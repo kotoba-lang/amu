@@ -209,7 +209,7 @@
                   artifact :string generation :string cdhash :string pid :i64] :i64
   (let [n (vector-count incoming)]
     (cond (mr-ready? incoming pair) 0
-          (not (hc-ok? incoming)) (if (= (hc-errno incoming) 60) 124 69)
+          (not (hc-ok? incoming)) (if (or (= (hc-errno incoming) 60) (not (mr-timer 0))) 124 69)
           (or (< n 109)
               (not (mr-same? incoming 1 [75 82 66 49 1 0 0 0])) (not (mr-same? incoming 9 pair))
               (not= (mr-word incoming 41) (- n 45))) 69
@@ -319,7 +319,9 @@
                                (mr-controller app journal artifact generation cdhash pid)
                              :else 69)
                 reaped (mc-exit (hc-call 34 [(if (= status 0) 0 1)]))
-                actual (if (= status 0) reaped status)
+                ;; The child's exec-preserved watchdog can close the socket
+                ;; before the launcher observes its independent timer.
+                actual (if (or (= status 0) (= reaped 124)) reaped status)
                 reported (and (mr-timer mr-turn-ms) (mr-send-record 7 (mr-zero-pair) (mr-u32 actual)))]
             actual))))
 

@@ -198,8 +198,10 @@ terminated by LF: `artifact`, `generation`, `principal`, `wire`, `schema`,
 `expires`, `tokens`. The payload cap is 4096 bytes. The SHA-256 fields
 are lowercase hex, generation/session/turn are 32 lowercase hex digits,
 and `principal` is the signed resident's decimal PID. `expires` is Unix
-seconds, at most 60 seconds in the future at admission, and `tokens` is a
-decimal output-token budget of 1–4096. The
+seconds. The host samples Unix milliseconds when it handles the arm. An
+expiry is admissible when `0 < expires * 1000 - now_ms <= 60000`. A
+nonpositive or greater remaining interval gets KRO1 5 reason 2. `tokens`
+is a decimal output-token budget of 1–4096. The
 launcher publishes the live PID and generation before accepting approvals.
 The trusted controller owns authorization and supplies the approval on this
 host-only stream and serializes its record writes. The guest cannot arm
@@ -297,7 +299,11 @@ ledger deny launch. The broker exclusively creates and syncs the consumed
 marker and registers the pair in the namespace-bound ledger with a synced
 atomic update before entering the provider. A recorded pair with a missing
 turn file remains unknown. The ledger keeps up to 2,048 consumed pairs in
-one state root. A failed write, sync or ledger update dispatches nothing.
+one state root across generation restarts. At capacity, a valid new provider
+request produces KRO1 5 reason 1 and closes that generation with status 69
+before consumption or provider dispatch. Read-only lookup and recovery of
+earlier commits remain available on a fresh generation with the same root.
+A failed write, sync or ledger update dispatches nothing.
 There is no path back to armed. The host writes and syncs a validated result
 in a same-directory temporary file, atomically renames it over the marker,
 and syncs the directory before commit notification or reply. On restart it

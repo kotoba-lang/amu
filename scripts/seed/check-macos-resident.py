@@ -30,6 +30,10 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def revision():
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+
+
 def u32(value):
     return struct.pack("<I", value)
 
@@ -214,7 +218,17 @@ def normal_input(current, pair, mode):
     current.expect(2, pair, b"")
 
 
+def start_of_unix_second():
+    while True:
+        sampled = time.time()
+        second = int(sampled)
+        if sampled - second < 0.2:
+            return second
+        time.sleep(0.01)
+
+
 def run_gate(cli, output, limits):
+    source_revision, fixture_source = revision(), digest(FIXTURE)
     output.mkdir(mode=0o700)
     # Darwin's /var and /tmp aliases are symlinks. The native state-root
     # opener deliberately refuses aliases in every path component.
@@ -349,6 +363,22 @@ def run_gate(cli, output, limits):
                      "empty-input",
                      "fragmented-max-input", "mismatched-approval-bindings"):
             row(case, 0)
+
+    with launch("arm-expiry-interval") as current:
+        current.start()
+        for sequence, (offset, kind, reason) in enumerate(((0, 5, 2), (61, 5, 2), (60, 3, None), (1, 3, None)), 14):
+            pair = ids(7, sequence)
+            second = start_of_unix_second()
+            current.write(current.approval(pair, "ok", expires=second + offset))
+            current.expect(kind, pair, b"" if reason is None else u32(reason))
+            assert time.time() < second + 1, "controller expiry probe crossed a Unix-second boundary"
+            if kind == 3:
+                current.write(controller_record(1, pair))
+                current.expect(2, pair, b"")
+            row(f"arm-expiry-floor-now-plus-{offset}-seconds", 0, decision="armed" if kind == 3 else "refused",
+                expirySecondsAheadOfFloorNow=offset, refusalReason=reason)
+        current.finish(0, eof=True)
+        current.calls(0)
 
     for number, (case, prompt, grant_prompt, model, reason, count) in enumerate((
         ("missing-grant", "ok", None, ":synthetic/model", 1, 0),
@@ -519,12 +549,27 @@ def run_gate(cli, output, limits):
     full_root = output / "full-ledger-state"
     full_id = initialize(cli, full_root)
     full_journal = full_root / PROFILE / "journal"
+    prior_pair = ids(99, 1)
+    with launch("full-ledger-prior-commit", root=full_root, identity=full_id) as current:
+        current.start()
+        current.arm(prior_pair, "max-completion")
+        current.input(prior_pair, "max-completion")
+        prior_result = current.expect(4, prior_pair)
+        assert integer(prior_result) == len(prior_result) - 4 == 66112
+        current.expect(9, prior_pair, b"")
+        current.wait_log("app:pending-max-completion")
+        current.calls(1)
+        current.kill()
+    row("full-ledger-prior-native-commit", 1, resultBytes=66112)
     namespace = (full_journal / ".resident-journal").read_bytes()
-    entries = b"".join(ids(99, i + 1).hex().encode() + b"\n" for i in range(2048))
+    prior_entry = (full_journal / ".ledger").read_bytes()[70:]
+    assert prior_entry == prior_pair.hex().encode() + b"\n"
+    entries = prior_entry + b"".join(ids(99, i).hex().encode() + b"\n" for i in range(2, 2049))
     full_digest = hashlib.sha256(namespace + entries).hexdigest().encode()
     (full_journal / ".ledger").write_bytes(b"KRL1\n" + full_digest + b"\n" + entries)
     with launch("full-ledger", root=full_root, identity=full_id) as current:
         current.start()
+        current.lookup(prior_pair, 10, prior_result)
         current.lookup(ids(99, 2048), 6, b"")
         granted = ids(99, 2049)
         current.arm(granted, "ok")
@@ -533,7 +578,18 @@ def run_gate(cli, output, limits):
         current.finish(69)
         current.calls(0)
     assert not (full_journal / granted[:16].hex() / granted[16:].hex()).exists()
-    row("ledger-capacity-refused-before-consumption", 0, durablePairs=2048)
+    row("ledger-capacity-refused-before-consumption", 0, durablePairs=2048, stagedLedgerEntries=2047,
+        refusalReason=1, exit=69)
+    with launch("full-ledger-recovery", root=full_root, identity=full_id) as current:
+        current.start()
+        current.lookup(prior_pair, 10, prior_result)
+        current.write(controller_record(4, prior_pair))
+        current.expect(11, prior_pair, b"")
+        current.expect(2, prior_pair, b"")
+        assert f"app:committed:max-completion:{prior_pair[16:].hex()}" in current.log()
+        current.finish(0, eof=True)
+        current.calls(0)
+    row("full-ledger-prior-commit-recovered-after-refusal", 0, durablePairs=2048, resultBytes=66112)
 
     with open(os.devnull, "rb") as harmless:
         extra = fcntl.fcntl(harmless, fcntl.F_DUPFD, 501)
@@ -630,13 +686,14 @@ def run_gate(cli, output, limits):
     signed = {"launcherAndBroker": native_cli, "resident": image, "compiler": compiler, "packager": packager}
     for role, binary in signed.items():
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", binary], check=True, timeout=10)
+    assert revision() == source_revision and digest(FIXTURE) == fixture_source, "checkout changed during the gate"
     receipt = output / "receipt.json"
     receipt.write_text(json.dumps({
         "schema": "amu.darwin-resident.fixture.v1",
-        "sourceRevision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(),
+        "sourceRevision": source_revision,
         "artifacts": {role: dict(file=binary.name, bytes=binary.stat().st_size, sha256=digest(binary))
                       for role, binary in signed.items()},
-        "fixtureSourceSha256": digest(FIXTURE), "provider": "synthetic-v1", "cases": rows,
+        "fixtureSourceSha256": fixture_source, "provider": "synthetic-v1", "cases": rows,
     }, indent=2) + "\n")
     with tarfile.open(output / "darwin-resident-arm64.tar.gz", "w:gz") as artifact:
         for binary in [*signed.values(), FIXTURE, receipt]:

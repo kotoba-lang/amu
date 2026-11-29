@@ -90,6 +90,21 @@ controller records, 60 seconds per complete controller frame, five minutes
 total and five seconds per active turn. Restart preserves journal and app
 heads, and retires any previous approvals. [Frames, deadlines and FD ownership](native-llm-wire-v1.md#darwin-resident-v1-proposal)
 
+At approval admission, `expires` is a canonical decimal Unix second. The
+remaining interval at the host's millisecond sample must be strictly
+positive and at most 60,000 ms, inclusive at the upper bound. An expiry
+outside that interval returns KRO1 5 reason 2 while the generation is still
+available. Once input starts, the active deadline is the lesser of five
+seconds and the remaining approval interval. The host rechecks Unix expiry
+before dispatch.
+
+Each state root holds up to 2,048 distinct consumed session and turn pairs
+across generations. At capacity a valid new provider request returns KRO1 5
+reason 1, dispatches nothing, and terminates the active generation with exit
+69. Existing committed lookups and guest recovery still work on the same
+root after restart. V1 supplies no compaction or migration command. Retain
+a full root for recovery and initialize a separate root for more turns.
+
 From a pinned Amu checkout on Darwin arm64, build and verify the fixture with
 the ordinary entry.
 
