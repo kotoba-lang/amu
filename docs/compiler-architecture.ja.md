@@ -16,9 +16,10 @@ Amu は開発中の Kotoba Lisp マシン向けネイティブ・セルフホス
 
 ### 入力・リーダーシュガー境界
 
-[`AGENTS.md`](../AGENTS.md) の規定および [`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba)・[`seed/05-definition-report.kotoba`](../seed/05-definition-report.kotoba) の実装で確認した現在の入力境界は次のとおりである。
+[`AGENTS.md`](../AGENTS.md) の規定および [`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba)・[`seed/05-definition-report.kotoba`](../seed/05-definition-report.kotoba)・[`seed/macos-cli.kotoba`](../seed/macos-cli.kotoba) の実装で確認した現在の入力境界は次のとおりである。
 
-- **正準ソース (`.kotoba`)**: `compile`、`run`、`--source-lock`、およびマルチモジュール・プロジェクト経路すべてで必須。
+- **正準ソース (`.kotoba`)** は、`compile`、`run`、およびロック済みまたは複数モジュールのプロジェクト経路でソースを入力する際に必須。
+- **コンパイル済み Amu 成果物 (`PROGRAM`)** も、macOS ARM64 の公開 CLI の `run` で受理される（`run FILE.kotoba|PROGRAM`）。CLI は `.kotoba` で終わるパスをソースとして扱い、それ以外は成果物経路に振り分ける。成果物に埋め込まれたソースまたはロック済みプロジェクトバンドルを取り出して再ビルドし、生成したバイト列が入力成果物と一致することを確認してから実行する。
 - **リーダーシュガー (`.cljk`)**: 同一フロントエンドを通る次の 2 つの単体検査コマンドのみネイティブ受理される（`dsr-source-input?` / `full-source-ok?`）：
   - `check FILE.cljk`（`argc == 2` の単体実行のみ。ロック／プロジェクト指定時は不可）
   - `definition-cids FILE.cljk [--groups]`（ADR 0300 定義アイデンティティ報告）
@@ -29,11 +30,13 @@ Amu は開発中の Kotoba Lisp マシン向けネイティブ・セルフホス
 
 ```mermaid
 flowchart TD
-  subgraph IN["入力境界 (seed/78-full-entry, seed/05-definition-report)"]
-    KOT[".kotoba (正準: check, compile, run, lock, project)"]
+  subgraph IN["入力境界 (seed/78-full-entry, seed/05-definition-report, seed/macos-cli)"]
+    KOT[".kotoba (正準ソース: check, compile, ソース run, lock, project)"]
     CLJK[".cljk (リーダーシュガー: 単体 check および definition-cids のみ)"]
     REJ[".cljc / .cljs / .clj (ネイティブ拒否; usage エラー)"]
-    CBOR["正準 DAG-CBOR (compile-kototama プロファイル)"]
+    CBOR["正準 DAG-CBOR (compile-kototama / compile-kototama-cache)"]
+    KTVAL["Kototama DAG-CBOR 検証・ソース合成 (83-kototama-i64: kt-read, kt-program?, kt-source)"]
+    CBOR --> KTVAL
   end
 
   subgraph FE["フロントエンドおよび型検査 (10-lex .. 21-check)"]
@@ -63,7 +66,7 @@ flowchart TD
     LINX["Linux 静的 ELF64 (70-x86_64-linux, 75-static, 76/77-static-rt, 80-aarch64-linux, 98-project/b2)"]
     AIU["AIUEOS フリースタンディング (74-object, 84..97-aiueos-* -> kernel-v1..v3, user-v1..v5, user-plc-v1, UEFI PE32+)"]
     WASM["ブラウザ向け (81-wasm32 + 82-wasm32-rt -> wasm32-browser; 81-js-esm -> js-browser)"]
-    KOTM["Kototama 純粋 i64 (83-kototama-i64, 84-receipt, 85-cache -> aot/v1, receipt/v2, cache)"]
+    KOTM["Kototama 純粋 i64 Linux スカラー ELF64 (83: xa-code または xg-build による AOT、84/85: レシート・キャッシュ用プロファイル)"]
     CDCI["ネイティブ CDCI ファクトリ (79-native-cdci -> cdci-build)"]
   end
 
@@ -75,16 +78,16 @@ flowchart TD
   end
 
   KOT --> LEX
-  CLJK --> LEX
-  CBOR --> KOTM
+  CLJK -->|"単体検査専用 (check / definition-cids)"| LEX
+  KTVAL --> LEX
   CHK --> DBRG
-  CHK --> LOW
+  CHK -->|"コンパイル経路"| LOW
   LOW --> A64
   LOW --> LINX
   LOW --> AIU
   LOW --> WASM
+  LOW --> KOTM
   LOW --> CDCI
-  A64 --> KOTM
   A64 --> MACCLI
   A64 --> ROOTS
   LINX --> LINCLI
@@ -94,7 +97,7 @@ flowchart TD
 
 ### 公開エントリポイント・コマンド・ターゲット一覧（`ADR 0396`）
 
-[`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba)、[`native-product.json`](../native-product.json)、[`seed/bootstrap/aarch64-macos/cli.json`](../seed/bootstrap/aarch64-macos/cli.json)、[`seed/bootstrap/aarch64-macos/root.json`](../seed/bootstrap/aarch64-macos/root.json) で確認した実測一覧：
+[`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba)、[`seed/83-kototama-i64.kotoba`](../seed/83-kototama-i64.kotoba)、[`seed/macos-cli.kotoba`](../seed/macos-cli.kotoba)、[`native-product.json`](../native-product.json)、[`seed/bootstrap/aarch64-macos/cli.json`](../seed/bootstrap/aarch64-macos/cli.json)、[`seed/bootstrap/aarch64-macos/root.json`](../seed/bootstrap/aarch64-macos/root.json) で確認した実測一覧：
 
 - **`seed/78-full-entry.kotoba` がディスパッチする明示 `--target` 値**:
   - コア AArch64: `aarch64-macos`（`90-drv` 経由）
@@ -104,12 +107,13 @@ flowchart TD
 - **その他のトップレベルコマンド（`seed/78-full-entry.kotoba`・`seed/90-drv.kotoba`）**:
   - `check`、`compile`、`extract-native`、`compile-kir`、`link`、`modules`
   - `definition-cids <file.kotoba|file.cljk> [--groups]`
-  - `compile-kototama`（`kototama.pure-i64-aot/v1` および `kototama.pure-i64-receipt/v2`）、`compile-kototama-cache`、`kototama-cache-host-build`
+  - `compile-kototama`（`kototama.pure-i64-aot/v1` および `kototama.pure-i64-receipt/v2`）と `compile-kototama-cache` は、正準 DAG-CBOR を検証して Kotoba ソースを生成し、共通フロントエンドと `30-lower` を経由する。AOT プロファイルは、`aarch64-linux` では `xa-code`、`x86_64-linux` では `xg-build` を使って ELF64 を出力する。
+  - `kototama-cache-host-build` は、Kotoba ソースからピン留め済みのローカルキャッシュホストをビルドする。
   - `cdci-build`、`bench-build`、`package-aiueos-boot`、`package-aiueos-user-payload`
 
 | エントリポイント／ルートパス | エイリアス | 形式・サイズ（バイト） | `--target` 省略時の挙動（ADR 0396） |
 | --- | --- | --- | --- |
-| `bin/amu` → `seed/bootstrap/aarch64-macos/amu-cli.macho` | `bin/kotoba`、`bin/kotoba-compiler` | Mach-O ARM64 (`2,907,488`) | `aarch64-macos` 向けにコンパイル・実行（有界ホスト CLI。明示 `--target` は usage エラー。内部で `amu-full-root.macho` `3,925,280` B と `kotoba-packager-root.macho` `182,432` B を起動） |
+| `bin/amu` → `seed/bootstrap/aarch64-macos/amu-cli.macho` | `bin/kotoba`、`bin/kotoba-compiler` | Mach-O ARM64 (`2,907,488`) | `aarch64-macos` 向けにコンパイルし、`run FILE.kotoba` または `run PROGRAM` で実行する。明示 `--target` は usage エラー。内部で `amu-full-root.macho`（`3,925,280` B）と `kotoba-packager-root.macho`（`182,432` B）を起動する。 |
 | `bin/x86_64-linux/amu` | `bin/x86_64-linux/kotoba`、`bin/x86_64-linux/kotoba-compiler` | ローダーレス静的 ELF64 (`10,695,168`) | `--target` 省略の `compile SRC ...` を `--target x86_64-linux` として解釈（`--format host-entry`。明示指定時は中立コンパイラと同一動作。`native-product.json` 上 `nativeQualified: false`） |
 | `bin/amu-linux-x86_64` | `bin/kotoba-linux-x86_64`、`bin/kotoba-compiler-linux-x86_64` | ローダーレス静的 ELF64 (`10,691,072`) | エンジン中立コンパイラ。`--target` 省略は `E2` 拒否 |
 | `seed/bootstrap/aarch64-macos/amu-full-root.macho` | — | Mach-O ARM64 (`3,925,280`) | エンジン中立ルート。`--target` 省略は `E2` 拒否 |
@@ -359,7 +363,7 @@ print("total=", len(floors), counts)
 
 | 記録ソース | スナップショット／コンパイラ | ワークロード範囲・計測手法 | 実測値（Kotoba / C 実行時間比、`< 1` が高速） | 主な留保・監査内容 |
 | --- | --- | --- | --- | --- |
-| [`bench/embench/REPORT-20260929.md`](../bench/embench/REPORT-20260929.md) | スタンドアロン ARM64 コンパイラ（`59e30812...`）、Apple M4、macOS 26.3.1 | Embench-IoT 19 ワークロード（**完全翻訳 9** + **簡易適合プローブ 10**）、各 5 回中央値 | Check: `12.69–49.94 ms`、Compile: `44.72–657.93 ms`、Execute: `4 µs–1.894 s`、Raw code: `448–55,960 B`（19/19 正当性エクスポートが `1` を返却） | 公式 Embench スコアではない。C との速度比は未算出。生コードサイズには分岐オフセット保持用のプレフィックスを含む |
+| [`bench/embench/REPORT-20260929.md`](../bench/embench/REPORT-20260929.md) | スタンドアロン ARM64 コンパイラ（`59e30812...`）、Apple M4、macOS 26.3.1 | Embench-IoT 19 ワークロード（**完全翻訳 9** + **簡易適合プローブ 10**）。各ワークロードで新規コンパイラプロセスとネイティブ実行をそれぞれ 5 回計測し、時間指標ごとに中央値を掲載 | Check: `12.69–49.94 ms`、Compile: `44.72–657.93 ms`、Execute: `4 µs–1.894 s`、Raw code: `448–55,960 B`（19/19 正当性エクスポートが `1` を返却） | 公式 Embench スコアではない。C との速度比は未算出。生コードサイズには分岐オフセット保持用のプレフィックスを含む |
 | [`seed/README.md`](../seed/README.md) | Round 83（ルックアップ導入前の履歴スナップショット。後続 Round 88・96 も記録あり） | 19 翻訳ワークロード、上流 Embench 速度ドライバ・計算式 | **Round 83**: `2.936×`（`2.936403450579294`） *(後続 Round 88: `2.946×`、Round 96: `2.874×`)* | 全体として C が高速。後の M104 以前の探索的ベースライン |
 | [`bench/embench/reproduce-20261015/README.md`](../bench/embench/reproduce-20261015/README.md) | **`m93`**（`be7f0ce3`、2026-10-15）、Apple M4 Mac mini vs Apple clang 17.0.0 `-O2` | 19 翻訳ワークロード、1 受理サンプル／ワークロード、CPU アイドル率 70% 以上ゲート、0.5 s 下限 | **`0.7999×`**（オフライン再計算 `0.7998826447941968`、後継により置換） | **置換済み**: カーネル監査で置換カーネル（`huffbench` `st`/`hd`/`eb`、`qrduino` `qa`/`bp`/`mr`、`tarfind` `lcg`、`ud` 列 0 `init`、`picojpeg` NEON IDCT）および Kotoba 側のみの `nettle-sha256` ARMv8 SHA-256 命令使用を確認 |
 | [`docs/adr/0370-embench-measured-compiler-core.md`](adr/0370-embench-measured-compiler-core.md) および [`bench/embench/reproduce-20261015/README.md`](../bench/embench/reproduce-20261015/README.md) | **`M104`**（`a9edc1f0`、同一アルゴリズム方針・スカラー SHA-256）、Apple M4 vs Apple clang `-O2` | 19 翻訳ワークロード、同一アルゴリズム限定セルフホスト固定点コンパイラ、スカラー SHA-256、上流ドライバ | **`0.8213×`**（`0.821298642657085`、オフライン監査 `0.8212986426570839`）。別個体 Apple M4 Mac mini（2026-10-16、clang 21.0.0）の独立サイクル: `0.7878×`（`0.7877703356`）。2026-10-16 Apple M1 Max 試行は CPU アイドル率 70% 未満で却下（`0/19` 受理） | ホスト別サイクルは平均化しない。採択済みコア系譜は **`M105`**（`6103f5cf`）であり、M105 や現行 61 モジュール `FULL-MANIFEST` ビルドには新規の公式計測値は付与されていない |

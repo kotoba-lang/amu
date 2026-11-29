@@ -16,9 +16,10 @@ Amu is the native, self-hosted compiler for Kotoba's Lisp machine in development
 
 ### Input & Reader-Sugar Boundary
 
-Per [`AGENTS.md`](../AGENTS.md) and verified in [`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba) and [`seed/05-definition-report.kotoba`](../seed/05-definition-report.kotoba):
+Per [`AGENTS.md`](../AGENTS.md) and verified in [`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba), [`seed/05-definition-report.kotoba`](../seed/05-definition-report.kotoba), and [`seed/macos-cli.kotoba`](../seed/macos-cli.kotoba):
 
-- **Canonical source (`.kotoba`)**: Required for all `compile`, `run`, `--source-lock`, and multi-module project routes.
+- **Canonical source (`.kotoba`)** is required for source inputs to `compile`, `run`, and locked or multi-module project routes.
+- **Compiled Amu artifact (`PROGRAM`)** is also accepted by `run` on the public macOS ARM64 CLI (`run FILE.kotoba|PROGRAM`). The CLI treats paths ending in `.kotoba` as source and dispatches other paths to the artifact route. That route extracts the embedded source or locked project bundle, rebuilds it, and checks that the rebuilt bytes match the supplied artifact before execution.
 - **Reader sugar (`.cljk`)**: Accepted natively only on two standalone frontend inspection routes through the same frontend (`dsr-source-input?` / `full-source-ok?`):
   - `check FILE.cljk` (single-file invocation with `argc == 2`, no lock/project flags)
   - `definition-cids FILE.cljk [--groups]` (ADR 0300 identity report)
@@ -29,11 +30,13 @@ Per [`AGENTS.md`](../AGENTS.md) and verified in [`seed/78-full-entry.kotoba`](..
 
 ```mermaid
 flowchart TD
-  subgraph IN["Input Boundary (seed/78-full-entry, seed/05-definition-report)"]
-    KOT[".kotoba (Canonical: check, compile, run, lock, project)"]
+  subgraph IN["Input Boundary (seed/78-full-entry, seed/05-definition-report, seed/macos-cli)"]
+    KOT[".kotoba (Canonical source: check, compile, source run, lock, project)"]
     CLJK[".cljk (Reader Sugar: standalone check and definition-cids only)"]
     REJ[".cljc / .cljs / .clj (Refused natively; usage error)"]
-    CBOR["Canonical DAG-CBOR (compile-kototama profiles)"]
+    CBOR["Canonical DAG-CBOR (compile-kototama / compile-kototama-cache)"]
+    KTVAL["Kototama DAG-CBOR Validation & Synthesis (83-kototama-i64: kt-read, kt-program?, kt-source)"]
+    CBOR --> KTVAL
   end
 
   subgraph FE["Frontend & Checking (10-lex .. 21-check)"]
@@ -63,7 +66,7 @@ flowchart TD
     LINX["Linux Static ELF64 (70-x86_64-linux, 75-static, 76/77-static-rt, 80-aarch64-linux, 98-project/b2)"]
     AIU["AIUEOS Freestanding (74-object, 84..97-aiueos-* -> kernel-v1..v3, user-v1..v5, user-plc-v1, UEFI PE32+)"]
     WASM["Browser Targets (81-wasm32 + 82-wasm32-rt -> wasm32-browser; 81-js-esm -> js-browser)"]
-    KOTM["Kototama Pure-i64 (83-kototama-i64, 84-receipt, 85-cache -> aot/v1, receipt/v2, cache)"]
+    KOTM["Kototama Pure-i64 Linux Scalar ELF64 (83: AOT via xa-code or xg-build; 84/85: receipt and cache variants)"]
     CDCI["Native CDCI Factory (79-native-cdci -> cdci-build)"]
   end
 
@@ -75,16 +78,16 @@ flowchart TD
   end
 
   KOT --> LEX
-  CLJK --> LEX
-  CBOR --> KOTM
+  CLJK -->|"inspection-only (check / definition-cids)"| LEX
+  KTVAL --> LEX
   CHK --> DBRG
-  CHK --> LOW
+  CHK -->|"compilation routes"| LOW
   LOW --> A64
   LOW --> LINX
   LOW --> AIU
   LOW --> WASM
+  LOW --> KOTM
   LOW --> CDCI
-  A64 --> KOTM
   A64 --> MACCLI
   A64 --> ROOTS
   LINX --> LINCLI
@@ -94,7 +97,7 @@ flowchart TD
 
 ### Verified CLI Commands, Targets, and Published Entrypoints (`ADR 0396`)
 
-Directly verified in [`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba), [`native-product.json`](../native-product.json), [`seed/bootstrap/aarch64-macos/cli.json`](../seed/bootstrap/aarch64-macos/cli.json), and [`seed/bootstrap/aarch64-macos/root.json`](../seed/bootstrap/aarch64-macos/root.json):
+Directly verified in [`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba), [`seed/83-kototama-i64.kotoba`](../seed/83-kototama-i64.kotoba), [`seed/macos-cli.kotoba`](../seed/macos-cli.kotoba), [`native-product.json`](../native-product.json), [`seed/bootstrap/aarch64-macos/cli.json`](../seed/bootstrap/aarch64-macos/cli.json), and [`seed/bootstrap/aarch64-macos/root.json`](../seed/bootstrap/aarch64-macos/root.json):
 
 - **Explicit `--target` values dispatched by `seed/78-full-entry.kotoba`**:
   - Core AArch64: `aarch64-macos` (via `90-drv`)
@@ -104,12 +107,13 @@ Directly verified in [`seed/78-full-entry.kotoba`](../seed/78-full-entry.kotoba)
 - **Additional top-level commands in `seed/78-full-entry.kotoba` and `seed/90-drv.kotoba`**:
   - `check`, `compile`, `extract-native`, `compile-kir`, `link`, `modules`
   - `definition-cids <file.kotoba|file.cljk> [--groups]`
-  - `compile-kototama` (`kototama.pure-i64-aot/v1` and `kototama.pure-i64-receipt/v2`), `compile-kototama-cache`, `kototama-cache-host-build`
+  - `compile-kototama` (`kototama.pure-i64-aot/v1` and `kototama.pure-i64-receipt/v2`) and `compile-kototama-cache` validate canonical DAG-CBOR, synthesize Kotoba source, and use the shared frontend and `30-lower`. The AOT profile emits ELF64 via `xa-code` for `aarch64-linux` or `xg-build` for `x86_64-linux`.
+  - `kototama-cache-host-build` builds the pinned local cache host from Kotoba sources.
   - `cdci-build`, `bench-build`, `package-aiueos-boot`, `package-aiueos-user-payload`
 
 | Entrypoint / Root Path | Aliases | Format & Size (bytes) | Omitted `--target` Behavior (ADR 0396) |
 | --- | --- | --- | --- |
-| `bin/amu` → `seed/bootstrap/aarch64-macos/amu-cli.macho` | `bin/kotoba`, `bin/kotoba-compiler` | Mach-O ARM64 (`2,907,488`) | Compiles/runs for `aarch64-macos` (bounded host CLI; explicit `--target` is a usage error; invokes `amu-full-root.macho` `3,925,280` B and `kotoba-packager-root.macho` `182,432` B) |
+| `bin/amu` → `seed/bootstrap/aarch64-macos/amu-cli.macho` | `bin/kotoba`, `bin/kotoba-compiler` | Mach-O ARM64 (`2,907,488`) | Compiles for `aarch64-macos` and runs with `run FILE.kotoba` or `run PROGRAM`. Explicit `--target` is a usage error. Invokes `amu-full-root.macho` (`3,925,280` B) and `kotoba-packager-root.macho` (`182,432` B). |
 | `bin/x86_64-linux/amu` | `bin/x86_64-linux/kotoba`, `bin/x86_64-linux/kotoba-compiler` | Loaderless static ELF64 (`10,695,168`) | Rewrites `compile SRC ...` without `--target` to `--target x86_64-linux` (`--format host-entry`; explicit `--target` matches engine-neutral compiler; `nativeQualified: false` in `native-product.json`) |
 | `bin/amu-linux-x86_64` | `bin/kotoba-linux-x86_64`, `bin/kotoba-compiler-linux-x86_64` | Loaderless static ELF64 (`10,691,072`) | Engine-neutral compiler; refuses omitted `--target` with `E2` |
 | `seed/bootstrap/aarch64-macos/amu-full-root.macho` | — | Mach-O ARM64 (`3,925,280`) | Engine-neutral root; refuses omitted `--target` with `E2` |
@@ -361,7 +365,7 @@ The canonical language surface registry lives in the public [`kotoba-lang/kotoba
 
 | Record Source | Snapshot / Compiler | Workload Scope & Method | Measured Result (Kotoba / C Time Ratio; `< 1` = Faster) | Key Caveats & Audit Notes |
 | --- | --- | --- | --- | --- |
-| [`bench/embench/REPORT-20260929.md`](../bench/embench/REPORT-20260929.md) | Standalone ARM64 compiler (`59e30812...`), Apple M4, macOS 26.3.1 | 19 named Embench-IoT ports (**9 full** single-iteration translations + **10 adapted** algorithmic probes); 5 medians per workload | Check: `12.69–49.94 ms`; Compile: `44.72–657.93 ms`; Execute: `4 µs–1.894 s`; Raw code: `448–55,960 B` (all 19 correctness exports returned `1`) | Not an official Embench score; no C speed ratio reported; raw code bytes include branch-offset prefix |
+| [`bench/embench/REPORT-20260929.md`](../bench/embench/REPORT-20260929.md) | Standalone ARM64 compiler (`59e30812...`), Apple M4, macOS 26.3.1 | 19 named Embench-IoT ports (**9 full** single-iteration translations + **10 adapted** algorithmic probes); five runs per workload (five fresh compiler processes and five native executions), reporting the median of each timing metric | Check: `12.69–49.94 ms`; Compile: `44.72–657.93 ms`; Execute: `4 µs–1.894 s`; Raw code: `448–55,960 B` (all 19 correctness exports returned `1`) | Not an official Embench score; no C speed ratio reported; raw code bytes include branch-offset prefix |
 | [`seed/README.md`](../seed/README.md) | Round 83 (pre-lookup historical snapshot; later Round 88 & Round 96 checkpoints also recorded) | 19 translated workloads via upstream Embench speed driver and formula | **Round 83**: `2.936×` (`2.936403450579294`) *(later Round 88: `2.946×`; Round 96: `2.874×`)* | C was faster overall; exploratory translated-port baseline prior to later M104 work |
 | [`bench/embench/reproduce-20261015/README.md`](../bench/embench/reproduce-20261015/README.md) | **`m93`** (`be7f0ce3`, 2026-10-15), Apple M4 Mac mini vs Apple clang 17.0.0 `-O2` | 19 translated workloads, 1 accepted sample/workload, ≥ 70% CPU idle gate, 0.5 s floor | **`0.7999×`** (`0.7998826447941968` offline recomputed; superseded) | **Superseded**: kernel audit found substitution kernels (`huffbench` `st`/`hd`/`eb`, `qrduino` `qa`/`bp`/`mr`, `tarfind` `lcg`, `ud` col-0 `init`, `picojpeg` NEON IDCT) and ARMv8 SHA-256 instructions in `nettle-sha256` on Kotoba only |
 | [`docs/adr/0370-embench-measured-compiler-core.md`](adr/0370-embench-measured-compiler-core.md) & [`bench/embench/reproduce-20261015/README.md`](../bench/embench/reproduce-20261015/README.md) | **`M104`** (`a9edc1f0`, same-algorithm policy, scalar SHA-256), Apple M4 vs Apple clang `-O2` | 19 translated workloads, same-algorithm-only fixed-point compiler, scalar SHA-256, upstream driver | **`0.8213×`** (`0.821298642657085`; offline audit `0.8212986426570839`). Separate 2026-10-16 cycle on another Apple M4 Mac mini (clang 21.0.0): `0.7878×` (`0.7877703356`). 2026-10-16 Apple M1 Max attempt: rejected (`0/19` accepted, CPU idle < 70%) | Host-specific cycles are not averaged. Adopted core lineage is **`M105`** (`6103f5cf`); no official timing round is attributed to M105 or the current 61-module `FULL-MANIFEST` build |
