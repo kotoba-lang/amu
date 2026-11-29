@@ -126,6 +126,110 @@ The `local:wire11-fixture` endpoint identifies that fixture in the grant.
 The broker can exercise both result arms without an external service.
 The ELF/CPL3 host binding remains KOTOBA-423.
 
+## Darwin resident v1 proposal
+
+`amu-program-resident-v1` uses a signed, reproducible Darwin arm64 image.
+`amu run-resident PROGRAM --state DIR` verifies and rebuilds the image with
+the pinned native tools before executing it. The resident can serve serial
+turns for multiple sessions in one PID. The launcher uses the live signed
+PID and CodeDirectory check from the scoped one-shot admission. The
+following contract is proposed for review in [Amu #1901](https://github.com/kotoba-lang/amu/issues/1901).
+
+| Descriptor | Launcher and host broker | Signed resident | Existing one-shot guest |
+| --- | --- | --- | --- |
+| 0 | Trusted local controller stream | Private launcher input, wire 41 | Ordinary inherited stdin, wire 41 refused |
+| 1, 2 | Controller records and diagnostics | Output and diagnostics | Output and diagnostics |
+| 3 | No inherited application descriptor | Owned FS35 directory | Single-use LLM socket |
+| 4 | No inherited application descriptor | Private broker socket | Closed |
+
+The launcher creates both private stream pairs. It retains the input writer
+and the broker peer and remaps the other ends at exec. It opens the application
+directory without following links, checks ownership and mode 0700, installs it
+on resident FD 3, and drops its copy. The host broker neither reads the resident
+input peer nor holds the application root. It receives controller metadata
+and independently issued approvals. The resident inherits neither controller
+authority nor provider credentials or connection handles. The launcher closes
+surplus FDs and duplicate ends to make EOF observable. Start fails before
+dispatch on missing, swapped or incorrect descriptor types. Restart creates
+new pairs and a fresh random 128-bit generation. A broken generation cannot
+reconnect.
+
+Controller input, resident input and broker IPC are byte streams with a
+four-byte unsigned little-endian length followed by one complete frame. A
+resident input body is `KRI1`, session ID (16 raw bytes), turn ID (16 raw
+bytes), and 0–65,536 application bytes. Wire 41 with the empty string reads
+one complete frame. EOF at a boundary returns the empty string and means
+shutdown. Only one input is active. A new read signals the previous turn's
+application boundary before receiving another frame. The runtime requires
+well-formed UTF-8 application bytes and restricts FS35 to the current
+session under the given profile and root. See the [public entry](native-public-entry.md#darwin-resident-v1-proposal).
+
+The broker socket uses the `KRB1` envelope. Its body has a four-byte magic
+`KRB1`, one byte kind, three zero bytes, then the 16-byte session and 16-byte
+turn IDs followed by the payload. The magic fixes version 1. Kind 1 means
+request and kind 2 means result. Their payload is the existing four-byte
+little-endian size and a complete, unchanged KLM1 or KLR1 frame. The outer
+caps are 131,692 bytes for a request and 66,156 bytes for a result. Kind 3
+means ready, with a zero pair for initial readiness or the active pair to
+complete an input boundary. Kind 4 means host refusal, with a single
+little-endian u32 reason: 1 denied, 2 expired, 3 unavailable, 4 unknown.
+No KLR1 is carried on a refusal. At most one request is outstanding. A
+result or refusal must echo the active pair. A host refusal is a terminal
+runtime event for this initial profile, with the status available to the
+controller. A valid KLR1 typed error completes a normal exchange and the
+resident can continue.
+
+A controller record begins with `KRC1`, a one-byte kind, three zero bytes,
+then the 16-byte session and 16-byte turn IDs. Kind 1 carries application bytes
+with the KRI1 limit. Kind 2 arms one approval for the matching future input.
+Its payload is UTF-8 with one `name=value` per line, in this order, each
+terminated by LF: `artifact`, `generation`, `principal`, `wire`, `schema`,
+`profile`, `session`, `turn`, `request`, `provider`, `endpoint`, `model`,
+`expires`, `tokens`. The payload cap is 4096 bytes. The SHA-256 fields
+are lowercase hex, generation/session/turn are 32 lowercase hex digits,
+and `principal` is the signed resident's decimal PID. `expires` is Unix
+seconds and `tokens` is a decimal output-token budget of 1–4096. The
+launcher publishes the live PID and generation before accepting approvals.
+The trusted controller owns authorization and supplies the approval on this
+host-only stream. The guest cannot arm approvals. The correlation IDs alone
+have no authority.
+
+Reads and writes handle fragmentation and back-to-back frames. Validate
+the header and length limits before allocating or publishing payload bytes.
+Truncation, oversize, unknown kind/version, nonzero reserved bytes, inner
+size mismatch, invalid scope or incorrect correlation ends the connection
+without resynchronizing. The launcher bounds a started turn to five seconds
+using monotonic time across input, request, dispatch and reply. A timeout,
+malformed result or disconnect surfaces no nominal guest value. Clean EOF
+between turns closes the input peer and reaps the child. All terminal paths
+close every private peer. A blocked, corrupt or dead peer requires a fresh
+generation and never resumes an outstanding request.
+
+The broker binds each approval to the SHA-256 of the signed artifact, live
+kernel identity and launcher generation, wire 11 and the schema digest
+above, the resident profile, session and turn, and the exact SHA-256 of the
+validated canonical KLM1 bytes in its private copy. It matches the registered
+provider, endpoint and exact model spelling and validates the token budget
+and deadline before dispatch. Both the approval deadline and monotonic
+turn deadline apply. The deterministic provider registration is
+`synthetic-v1`, `local:wire11-fixture`, `:synthetic/model`. Policy mismatch,
+missing approval, replay or expiry dispatches nothing. Provider
+unavailability fails that turn. The broker validates both KLR1 arms,
+including usage, before delivering a result.
+
+The host has exclusive ownership of the approval slot and records a durable
+consumed marker for the profile/session/turn before entering the provider.
+There is no path back to armed. It atomically commits a validated result
+before replying. Disconnect or crash leaves the turn unknown if there was
+consumption without a committed result. Only a positively established unsent
+turn is undispatched. A restart restores committed results without calling
+the provider, and old approvals, including unused ones, expire with their
+generation. Unknown turns are never replayed automatically. An operator can
+authorize another attempt with a fresh turn ID and independent approval.
+Record replies and guest storage commits can survive independently of one
+another. Reply delivery may fail after the commit, in which case recovery
+returns the committed record for the original pair.
+
 ## Reproduce the diagnostic
 
 Run from the Amu checkout on Darwin arm64.

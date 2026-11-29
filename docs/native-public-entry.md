@@ -49,6 +49,31 @@ The `amu-program-llm-v1` profile and `run-llm PROGRAM --grant FILE` opt in to
 the scoped synthetic Darwin broker. Ordinary `run` supplies no provider.
 [Native LLM wire contract](native-llm-wire-v1.md)
 
+## Darwin resident v1 proposal
+
+The proposed Darwin arm64 public commands are
+`amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 -o PROGRAM`
+and `amu run-resident PROGRAM --state DIR`. The launcher rebuilds and
+verifies the signed single-source image against its full SHA-256 and verifies
+the executing kernel CodeDirectory before accepting broker requests. The
+ordinary `run` and one-shot `run-llm` commands keep their existing profiles.
+
+The private launcher input on FD 0 enables bounded wire 41. FD 3 is reserved
+for the FS35 owned directory and FD 4 is reserved for broker IPC. The guest
+has no general filesystem or process grant. An active session scopes KFR1
+reads and FS35 mutation to its own directory under the resident profile.
+Use relative application names within that session. Traversal, symlinks and
+cross-session access refuse. Durable saves write a same-directory temporary
+file, sync it, rename it over the committed name and sync the containing
+directory before acknowledging. After SIGKILL only committed state is loaded.
+The host approval and completion journal is outside the guest's filesystem
+scope and binds recovery to the same profile and session.
+
+The controller owns the input stream and issues a fresh approval for each
+provider turn. It waits for readiness before starting each turn and can
+run two sessions without restarting the signed process. Synthetic local
+qualification uses the fixed provider. [Proposed frames and FD ownership](native-llm-wire-v1.md#darwin-resident-v1-proposal)
+
 Native Darwin ABI provenance: Apple's [syscall declarations](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/syscalls.master),
 [process information implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c),
 and [ARM64 fork return registers](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm64/status.c).
