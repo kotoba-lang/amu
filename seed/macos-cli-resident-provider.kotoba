@@ -1,0 +1,265 @@
+;; Host-only HTTP adapter for the independently signed resident provider fixture.
+;; The only locator is the private AF_UNIX pair created by the native host.
+(def mrp-provider "synthetic-uds-v1")
+(def mrp-model "amu-resident-fixture-v1")
+(def mrp-model-keyword ":amu-resident-fixture-v1")
+(def mrp-locator "local:resident-unnamed-unix-v1")
+(def mrp-path "/v1/chat/completions")
+(def mrp-max-request 262144)
+(def mrp-max-body 262144)
+
+(defn- mrp-byte [v :vector-i64 i :i64] :i64
+  (if (and (>= i 0) (< i (vector-count v))) (vector-at v i) -1))
+(defn- mrp-digit? [b :i64] :bool (and (>= b 48) (<= b 57)))
+(defn- mrp-hex [b :i64] :i64
+  (cond (mrp-digit? b) (- b 48)
+        (and (>= b 97) (<= b 102)) (- b 87)
+        (and (>= b 65) (<= b 70)) (- b 55)
+        :else -1))
+
+(defn- mrp-quote [text :string] :string
+  (let [input (hc-bytes text) n (vector-count input) out (vector-alloc (+ 2 (* 6 n)))
+        quote (vector-assoc! out 0 34)
+        end (loop [i 0 at 1]
+              (if (= i n) at
+                (let [b (vector-at input i)]
+                  (cond (or (= b 34) (= b 92))
+                        (let [w (-> out (vector-assoc! at 92) (vector-assoc! (+ at 1) b))]
+                          (recur (+ i 1) (+ at 2)))
+                        (< b 32)
+                        (let [hi (quot b 16) lo (rem b 16)
+                              w (-> out (vector-assoc! at 92) (vector-assoc! (+ at 1) 117)
+                                    (vector-assoc! (+ at 2) 48) (vector-assoc! (+ at 3) 48)
+                                    (vector-assoc! (+ at 4) (+ hi 48))
+                                    (vector-assoc! (+ at 5) (+ lo (if (< lo 10) 48 87))))]
+                          (recur (+ i 1) (+ at 6)))
+                        :else (let [w (vector-assoc! out at b)] (recur (+ i 1) (+ at 1)))))))
+        close (vector-assoc! out end 34)]
+    (hc-text (hc-slice out 0 (+ end 1)))))
+
+(defn- mrp-body [r [:ref :kotoba.llm/generate-request]] :string
+  (let [t (:temperature-milli r)]
+    (-> "{\"model\":\"" (string-concat mrp-model)
+        (string-concat "\",\"stream\":false,\"max_tokens\":") (string-concat (hc-dec (:max-output-tokens r)))
+        (string-concat ",\"temperature\":") (string-concat (hc-digit (quot t 1000))) (string-concat ".")
+        (string-concat (hc-digit (rem (quot t 100) 10))) (string-concat (hc-digit (rem (quot t 10) 10)))
+        (string-concat (hc-digit (rem t 10)))
+        (string-concat ",\"messages\":[{\"role\":\"system\",\"content\":") (string-concat (mrp-quote (:system r)))
+        (string-concat "},{\"role\":\"user\",\"content\":") (string-concat (mrp-quote (:prompt r)))
+        (string-concat "}]}"))))
+
+
+(defn- mrp-crlf [v :vector-i64 at :i64 end :i64] :i64
+  (loop [i at]
+    (cond (>= (+ i 1) end) -1
+          (and (= (mrp-byte v i) 13) (= (mrp-byte v (+ i 1)) 10)) i
+          :else (recur (+ i 1)))))
+(defn- mrp-number [v :vector-i64 a :i64 b :i64 radix :i64 limit :i64] :i64
+  (if (>= a b) -1
+    (loop [i a n 0]
+      (if (= i b) n
+        (let [d (mrp-hex (mrp-byte v i))]
+          (if (or (< d 0) (>= d radix) (> n (quot (- limit d) radix))) -1
+            (recur (+ i 1) (+ (* radix n) d))))))))
+
+;; JSON scanner. Offsets are byte offsets. All numbers and composite values
+;; are checked, selected keys are compared after decoding, and duplicate
+;; selected keys refuse. Parser recursion is capped at 24 nesting levels.
+(defn- mrp-space [v :vector-i64 at :i64] :i64
+  (loop [i at]
+    (let [b (mrp-byte v i)] (if (or (= b 32) (= b 9) (= b 10) (= b 13)) (recur (+ i 1)) i))))
+(defn- mrp-jdigits [v :vector-i64 at :i64] :i64
+  (loop [i at] (if (mrp-digit? (mrp-byte v i)) (recur (+ i 1)) i)))
+(defn- mrp-jnumber [v :vector-i64 at :i64] :i64
+  (let [a (if (= (mrp-byte v at) 45) (+ at 1) at) d (mrp-byte v a)
+        b (if (= d 48) (+ a 1) (mrp-jdigits v a))
+        dot? (= (mrp-byte v b) 46) c (if dot? (mrp-jdigits v (+ b 1)) b)
+        ex? (or (= (mrp-byte v c) 101) (= (mrp-byte v c) 69))
+        sign (mrp-byte v (+ c 1)) start (if (or (= sign 43) (= sign 45)) (+ c 2) (+ c 1))
+        d-end (if ex? (mrp-jdigits v start) c)]
+    (if (or (= a b) (and dot? (= c (+ b 1))) (and ex? (= d-end start))) -1 d-end)))
+(defn- mrp-uhex [v :vector-i64 from :i64] :i64 (mrp-number v from (+ from 4) 16 65535))
+(defn- mrp-hi-surrogate? [cp :i64] :bool (llmw-in-range? cp 55296 56319))
+(defn- mrp-lo-surrogate? [cp :i64] :bool (llmw-in-range? cp 56320 57343))
+(defn- mrp-jescape [v :vector-i64 slash :i64] :vector-i64
+  (let [b (mrp-byte v (+ slash 1))]
+    (cond (or (= b 34) (= b 47) (= b 92)) [(+ slash 2) b]
+          (= b 98) [(+ slash 2) 8] (= b 102) [(+ slash 2) 12]
+          (= b 110) [(+ slash 2) 10] (= b 114) [(+ slash 2) 13] (= b 116) [(+ slash 2) 9]
+          (= b 117)
+          (let [cp (mrp-uhex v (+ slash 2)) next (+ slash 6)]
+            (cond (or (< cp 0) (mrp-lo-surrogate? cp)) [-1 0]
+                  (mrp-hi-surrogate? cp)
+                  (let [tail (mrp-uhex v (+ next 2))]
+                    (if (and (= (mrp-byte v next) 92) (= (mrp-byte v (+ next 1)) 117) (mrp-lo-surrogate? tail))
+                      [(+ next 6) (+ 65536 (* 1024 (- cp 55296)) (- tail 56320))] [-1 0]))
+                  :else [next cp]))
+          :else [-1 0])))
+(defn- mrp-jstr-end [v :vector-i64 at :i64] :i64
+  (if (not= (mrp-byte v at) 34) -1
+    (loop [i (+ at 1)]
+      (let [b (mrp-byte v i)]
+        (cond (< b 32) -1 (= b 34) (+ i 1)
+              (= b 92) (let [next (vector-at (mrp-jescape v i) 0)] (if (< next 0) -1 (recur next)))
+              :else (recur (+ i 1)))))))
+(defn- mrp-jliteral [v :vector-i64 at :i64 word :string] :i64
+  (let [bytes (hc-bytes word) n (vector-count bytes)]
+    (if (loop [i 0] (or (= i n) (and (= (mrp-byte v (+ at i)) (vector-at bytes i)) (recur (+ i 1))))) (+ at n) -1)))
+(defn- mrp-jobject [v :vector-i64 at :i64 depth :i64] :i64
+  (let [a (mrp-space v (+ at 1))]
+    (if (= (mrp-byte v a) 125) (+ a 1)
+      (loop [i a]
+        (let [key (mrp-jstr-end v i) colon (mrp-space v key)]
+          (if (or (< key 0) (not= (mrp-byte v colon) 58)) -1
+            (let [value (mrp-jvalue v (mrp-space v (+ colon 1)) depth) e (mrp-space v value)]
+              (cond (< value 0) -1 (= (mrp-byte v e) 125) (+ e 1)
+                    (= (mrp-byte v e) 44) (recur (mrp-space v (+ e 1))) :else -1))))))))
+(defn- mrp-jarray [v :vector-i64 at :i64 depth :i64] :i64
+  (let [a (mrp-space v (+ at 1))]
+    (if (= (mrp-byte v a) 93) (+ a 1)
+      (loop [i a]
+        (let [value (mrp-jvalue v i depth) e (mrp-space v value)]
+          (cond (< value 0) -1 (= (mrp-byte v e) 93) (+ e 1)
+                (= (mrp-byte v e) 44) (recur (mrp-space v (+ e 1))) :else -1))))))
+(defn- mrp-jvalue [v :vector-i64 at :i64 depth :i64] :i64
+  (let [b (mrp-byte v at)]
+    (cond (> depth 24) -1 (= b 34) (mrp-jstr-end v at)
+          (= b 123) (mrp-jobject v at (+ depth 1)) (= b 91) (mrp-jarray v at (+ depth 1))
+          (= b 110) (mrp-jliteral v at "null") (= b 116) (mrp-jliteral v at "true")
+          (= b 102) (mrp-jliteral v at "false")
+          (or (= b 45) (mrp-digit? b)) (mrp-jnumber v at) :else -1)))
+(defn- mrp-cp-width [cp :i64] :i64
+  (cond (< cp 128) 1 (< cp 2048) 2 (< cp 65536) 3 :else 4))
+(defn- mrp-jtext [v :vector-i64 a :i64 b :i64] :string
+  (let [out (vector-alloc (- b a)) end (- b 1)
+        n (loop [i (+ a 1) at 0]
+            (if (>= i end) at
+              (let [c (vector-at v i)]
+                (if (not= c 92)
+                  (let [w (vector-assoc! out at c)] (recur (+ i 1) (+ at 1)))
+                  (let [esc (mrp-jescape v i) cp (vector-at esc 1) width (mrp-cp-width cp)
+                        w (loop [j 0]
+                            (if (= j width) 0
+                              (let [w (vector-assoc! out (+ at j) (mem-cp-byte cp j))] (recur (+ j 1)))))]
+                    (recur (vector-at esc 0) (+ at width)))))))]
+    (hc-text (hc-slice out 0 n))))
+(defn- mrp-jfield [v :vector-i64 obj :i64 key :string] :i64
+  ;; Input is already validated. -1 absent, -2 duplicate or wrong container.
+  (if (not= (mrp-byte v obj) 123) -2
+    (loop [i (mrp-space v (+ obj 1)) found -1]
+      (if (= (mrp-byte v i) 125) found
+        (let [e (mrp-jstr-end v i) from (mrp-space v (+ (mrp-space v e) 1))
+              end (mrp-space v (mrp-jvalue v from 0))
+              wanted (string=? (mrp-jtext v i e) key)]
+          (cond (and wanted (>= found 0)) -2
+                (= (mrp-byte v end) 125) (if wanted from found)
+                :else (recur (mrp-space v (+ end 1)) (if wanted from found))))))))
+(defn- mrp-jfield-text [v :vector-i64 obj :i64 name :string] :string
+  (let [a (mrp-jfield v obj name) b (mrp-jstr-end v a)] (if (< b 0) "" (mrp-jtext v a b))))
+(defn- mrp-jcount [v :vector-i64 obj :i64 name :string] :i64
+  (let [a (mrp-jfield v obj name) b (mrp-jvalue v a 0)]
+    (mrp-number v a b 10 9223372036854775807)))
+
+(defn- mrp-tuple [] :string
+  (str "KPT1\ntransport=af-unix-stream\nendpoint=" mrp-locator "\npath=" mrp-path
+       "\nprovider=" mrp-provider "\nmodel=" mrp-model-keyword "\nsha256=" MC-RESIDENT-PEER-SHA256
+       "\ncdhash=" MC-RESIDENT-PEER-CDHASH "\n"))
+
+(defn- mrp-request [r [:ref :kotoba.llm/generate-request]] :vector-i64
+  (let [body (mrp-body r)]
+    (hc-bytes (str "POST " mrp-path " HTTP/1.1\r\nHost: amu-resident-fixture\r\n"
+                   "Content-Type: application/json\r\nAccept: application/json\r\n"
+                   "Connection: close\r\nContent-Length: " (hc-dec (string-byte-length body)) "\r\n\r\n" body))))
+
+;; The fixture protocol admits only the two status lines below and exactly
+;; these headers in this order. EOF must follow the declared body.
+(defn- mrp-http-body [v :vector-i64 at :i64] :vector-i64
+  (let [prefix (hc-bytes "Content-Type: application/json\r\nConnection: close\r\nContent-Length: ")
+        start (+ at (vector-count prefix)) n (vector-count v)
+        line (mrp-crlf v start (min n 1024))
+        length (mrp-number v start line 10 mrp-max-body) body (+ line 4)]
+    (if (and (> length 0) (= (+ body length) n)
+             (mr-same? v at prefix) (= (mrp-byte v (+ line 2)) 13) (= (mrp-byte v (+ line 3)) 10))
+      (hc-slice v body length) [])))
+
+(defn- mrp-success [v :vector-i64 obj :i64 tokens :i64 capacity :i64] :bytes
+  (let [choices (mrp-jfield v obj "choices") first (mrp-space v (+ choices 1))
+        after (mrp-space v (mrp-jvalue v first 0))
+        message (mrp-jfield v first "message") content (mrp-jfield v message "content")
+        close (mrp-jstr-end v content) reason (mrp-jfield-text v first "finish_reason")
+        usage (mrp-jfield v obj "usage") in (mrp-jcount v usage "prompt_tokens")
+        out (mrp-jcount v usage "completion_tokens")]
+    (if (or (not (string=? (mrp-jfield-text v obj "object") "chat.completion"))
+            (not= (mrp-jfield v obj "error") -1)
+            (not= (mrp-byte v choices) 91) (not= (mrp-byte v after) 93)
+            (not= (mrp-jcount v first "index") 0)
+            (not (string=? (mrp-jfield-text v message "role") "assistant")) (< close 0)
+            (not= (mrp-jfield v first "delta") -1)
+            (not= (mrp-jfield v message "tool_calls") -1) (not= (mrp-jfield v message "function_call") -1)
+            (not (or (string=? reason "stop") (string=? reason "length")))
+            (< in 0) (not (llmw-in-range? out 0 tokens)) (> in (- 9223372036854775807 out))
+            (not= (mrp-jcount v usage "total_tokens") (+ in out)))
+      (bytes-from-vector-i64 [])
+      (llmw-encode-result
+        (variant-new [:ref :kotoba.llm/result] :ok
+          (record-new [:ref :kotoba.llm/completion] (mrp-jtext v content close)
+            (if (string=? reason "stop") :stop :length)
+            (record-new [:ref :kotoba.llm/usage] in out))) tokens capacity))))
+
+(defn- mrp-terminal-error [v :vector-i64 obj :i64 tokens :i64 capacity :i64] :bytes
+  (let [err (mrp-jfield v obj "error")]
+    (if (and (= (mrp-jfield v obj "choices") -1) (= (mrp-jfield v obj "usage") -1)
+             (string=? (mrp-jfield-text v err "type") "invalid_request_error")
+             (string=? (mrp-jfield-text v err "code") "fixture_rejected")
+             (string=? (mrp-jfield-text v err "message") "fixture declined request"))
+      (llmw-encode-result
+        (variant-new [:ref :kotoba.llm/result] :error
+          (record-new [:ref :kotoba.llm/error] :synthetic/fixture-rejected "fixture declined request" false))
+        tokens capacity)
+      (bytes-from-vector-i64 []))))
+
+(defn- mrp-decode [raw :vector-i64 tokens :i64 capacity :i64] :bytes
+  (let [ok (hc-bytes "HTTP/1.1 200 OK\r\n") error (hc-bytes "HTTP/1.1 422 Unprocessable Content\r\n")
+        success (mr-same? raw 0 ok) failure (mr-same? raw 0 error)
+        v (cond success (mrp-http-body raw (vector-count ok))
+                failure (mrp-http-body raw (vector-count error)) :else [])
+        n (vector-count v) obj (mrp-space v 0)]
+    (if (or (= n 0) (not (llmw-utf8? (bytes-from-vector-i64 v) 0 n))
+            (not= (mrp-byte v obj) 123) (not= (mrp-space v (mrp-jvalue v obj 0)) n)
+            (not (string=? (mrp-jfield-text v obj "model") mrp-model)))
+      (bytes-from-vector-i64 [])
+      (if success (mrp-success v obj tokens capacity) (mrp-terminal-error v obj tokens capacity)))))
+
+(defn- mrp-pin-bytes [] :vector-i64
+  (let [pin (hc-bytes MC-RESIDENT-PEER-CDHASH) out (vector-alloc 20)]
+    (loop [i 0]
+      (if (= i 20) out
+        (let [high (mrp-hex (vector-at pin (* i 2))) low (mrp-hex (vector-at pin (+ (* i 2) 1)))
+              write (vector-assoc! out i (+ (* 16 high) low))]
+          (recur (+ i 1)))))))
+
+(defn- mrp-log [line :string] :i64
+  (let [reply (hc-call 58 (hc-bytes (str "amu: resident " line "\n")))] 0))
+
+;; A returned reason of zero carries a decoded KLR1. An unaccepted response
+;; after a started send remains unknown, including transport-level errors.
+(defn- mrp-exchange [r [:ref :kotoba.llm/generate-request] peer :string tokens :i64 capacity :i64] :vector-i64
+  (let [request (mrp-request r) length (vector-count request)]
+    (cond (> length mrp-max-request) [3]
+          (not (mr-timer 0)) [2]
+          :else
+          (let [connect (mrp-log "provider-connect")
+                started (= (mc-exit (hc-spawn 101 "/" "" peer 1 (mc-argv "amu-resident-provider-fixture-v1"))) 0)]
+            (if (not started) [3]
+              (let [reply (hc-call 52 (hc-cat (mrp-pin-bytes) request))
+                    closed (hc-ok? (hc-call 53 []))
+                    valid (and (hc-ok? reply) (>= (vector-count reply) 6))
+                    reason (if valid (vector-at reply 1) 4)
+                    moved (if valid (mr-word reply 2) 0)
+                    submitted (mrp-log (str "provider-submit " (if (or (= reason 4) (> moved 0)) "started " "unsent ")
+                                           (hc-dec moved)))
+                    dispatch (if (or (= reason 4) (> moved 0)) (mrp-log "provider-dispatch") 0)]
+                (cond (not closed) [4]
+                      (not= reason 0) [reason]
+                      :else (let [result (mrp-decode (hc-slice reply 6 (- (vector-count reply) 6)) tokens capacity)]
+                              (if (= (bytes-count result) 0) [4] (hc-cat [0] (vector-i64-from-bytes result)))))))))))
