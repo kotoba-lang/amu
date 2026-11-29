@@ -22,9 +22,9 @@ separately. A changed root, packager or CLI source invalidates the public
 CLI gate until it is rebuilt and repinned.
 
 The native CLI host has filesystem/process authority for its explicit local
-operations. Generated programs have only CLI/stdout/stderr grants. Children
-receive a minimal environment and no inherited FD >=3; compiler helpers alone
-receive the private work directory as FD3. An exec-preserved kernel timer
+operations. Ordinary generated programs have only CLI/stdout/stderr grants.
+Ordinary children receive a minimal environment and no inherited FD >=3.
+Compiler helpers receive the private work directory as FD3. An exec-preserved kernel timer
 bounds guests to5s, compiler helpers to120s and platform signing to30s.
 The original compiler/runtime resource limits and Linux gates remain intact.
 
@@ -53,7 +53,7 @@ the scoped synthetic Darwin broker. Ordinary `run` supplies no provider.
 
 The proposed Darwin arm64 public commands are
 `amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 -o PROGRAM`
-and `amu run-resident PROGRAM --state DIR`. The launcher rebuilds and
+and `amu run-resident PROGRAM --state DIR --state-id ID`. The launcher rebuilds and
 verifies the signed single-source image against its full SHA-256 and verifies
 the executing kernel CodeDirectory before accepting broker requests. The
 ordinary `run` and one-shot `run-llm` commands keep their existing profiles.
@@ -75,14 +75,45 @@ The approval and completion journal is outside the app filesystem scope.
 After restart, recover the app head with scoped KFR1 and look up the broker
 outcome independently by profile, session and turn ID. If the broker commit
 is present and the app head has yet to include that turn, the controller can
-provide the recovered result as app input to finish saving without model
-dispatch. App progress does not establish a broker commit. The state root
-must be an existing directory owned by the launcher UID with mode `0700`.
+request recovery delivery for that pair. The launcher reads the original
+verified result from the journal and the app receives it without model
+dispatch. App progress does not establish a broker commit. Initialize a new
+mode `0700` state root with `amu init-resident-state DIR` and keep the returned
+state ID separately. `run-resident` verifies that ID and the recorded root
+and journal device and inode before accepting input.
 
 The controller owns the input stream and issues a fresh approval for each
 provider turn. It waits for readiness before starting each turn and can
 run two sessions without restarting the signed process. Synthetic local
-qualification uses the fixed provider. [Proposed frames and FD ownership](native-llm-wire-v1.md#darwin-resident-v1-proposal)
+qualification uses the fixed provider. A generation admits at most 192
+controller records, 60 seconds per complete controller frame, five minutes
+total and five seconds per active turn. Restart preserves journal and app
+heads, and retires any previous approvals. [Frames, deadlines and FD ownership](native-llm-wire-v1.md#darwin-resident-v1-proposal)
+
+From a pinned Amu checkout on Darwin arm64, build and verify the fixture with
+the ordinary entry.
+
+```sh
+out=$(mktemp -d /private/tmp/amu-resident-example.XXXXXX)
+bin/amu compile seed/tests/llm-v1-darwin-resident.kotoba \
+  --runtime-profile amu-program-resident-v1 -o "$out/resident.macho"
+/usr/bin/codesign --verify --strict "$out/resident.macho"
+/usr/bin/shasum -a 256 "$out/resident.macho"
+state_id=$(bin/amu init-resident-state "$out/state" | cut -d ' ' -f 2)
+bin/amu run-resident "$out/resident.macho" --state "$out/state" --state-id "$state_id" \
+  </dev/null >"$out/startup.kro"
+python3 scripts/seed/check-macos-resident.py --limits --output "$out/gate"
+```
+
+The last command drives the binary controller protocol, both synthetic
+result arms, fault controls and shutdown. It saves a sanitized receipt and
+an archive with executable modes preserved. The `mac-resident` GitHub job
+uploads `darwin-resident-<head-sha>` for retrieval by workflow run ID.
+The archive holds the signed `amu-cli.macho` launcher and broker, the
+signed `resident.macho` fixture and the two pinned build helpers. The
+launcher and resident are the only persistent Amu processes after startup.
+The compiler, packager and platform signing tool are transient. The caller
+owns the controller process and supplies its own independent approvals.
 
 Native Darwin ABI provenance: Apple's [syscall declarations](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/syscalls.master),
 [process information implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c),

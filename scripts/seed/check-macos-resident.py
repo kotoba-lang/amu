@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""Drive the signed native resident with fixed controller bytes and observe its effects."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import select
+import signal
+import struct
+import subprocess
+import tarfile
+from threading import Barrier, Lock
+import time
+
+
+REPO = Path(__file__).resolve().parents[2]
+FIXTURE = REPO / "seed/tests/llm-v1-darwin-resident.kotoba"
+PROFILE = "amu-program-resident-v1"
+SCHEMA = "768859620bef185169b794b3ca1dbabb0de8e96186c61e698e61418afd27a034"
+DISPATCH = "amu: resident provider-dispatch\n"
+ZERO = bytes(32)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def u32(value):
+    return struct.pack("<I", value)
+
+
+def integer(data, offset=0):
+    return struct.unpack_from("<I", data, offset)[0]
+
+
+def ids(session, turn):
+    return session.to_bytes(16, "big") + turn.to_bytes(16, "big")
+
+
+def framed(data):
+    return u32(len(data)) + data
+
+
+def controller_record(kind, pair, payload=b""):
+    return framed(b"KRC1" + u32(kind) + pair + payload)
+
+
+def request(prompt, model=":synthetic/model"):
+    model, system, prompt = model.encode(), b"fixture system", prompt.encode()
+    payload = model + system + prompt
+    return struct.pack("<4s15I", b"KLM1", 1, 11, len(model), len(system), len(prompt), 42, 125,
+                       len(payload), 65536, 0, 0, 0, 0, 0, 0) + payload
+
+
+def command(mode, pair):
+    return mode.encode() + b"|" + pair[16:].hex().encode()
+
+
+class Resident:
+    def __init__(self, cli, image, state, state_id, diagnostics, extra_fd=()):
+        self.diagnostics = diagnostics
+        with diagnostics.open("wb") as log:
+            self.process = subprocess.Popen([cli, "run-resident", image, "--state", state, "--state-id", state_id],
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                                            bufsize=0, pass_fds=extra_fd)
+        self.pid = None
+        self.generation = None
+        self.artifact = digest(image)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=10)
+            if self.pid is not None:
+                try:
+                    os.kill(self.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        self.process.stdin.close()
+        self.process.stdout.close()
+
+    def read(self, timeout=15):
+        fd = self.process.stdout.fileno()
+        deadline = time.monotonic() + timeout
+
+        def exact(size):
+            result = bytearray()
+            while len(result) < size:
+                timeout = max(0, deadline - time.monotonic())
+                if not select.select([fd], [], [], timeout)[0]:
+                    raise AssertionError(f"controller reply timed out: {self.log()!r}")
+                data = os.read(fd, size - len(result))
+                if not data:
+                    raise AssertionError(f"controller EOF, exit {self.process.poll()}: {self.log()!r}")
+                result.extend(data)
+            return bytes(result)
+
+        length = integer(exact(4))
+        assert 40 <= length <= 66156, f"unexpected reply frame size {length}, {self.log()!r}"
+        frame = exact(length)
+        assert frame[:4] == b"KRO1" and frame[5:8] == bytes(3), frame[:40]
+        return frame[4], frame[8:40], frame[40:]
+
+    def expect(self, kind, pair=ZERO, payload=None, timeout=15):
+        actual, actual_pair, body = self.read(timeout)
+        assert (actual, actual_pair) == (kind, pair), (kind, actual, actual_pair.hex(), body, self.log())
+        if payload is not None:
+            assert body == payload, (body, payload, self.log())
+        return body
+
+    def start(self):
+        body = self.expect(1)
+        assert len(body) == 20 and body[4:] != bytes(16)
+        self.pid, self.generation = integer(body), body[4:].hex()
+        assert self.pid > 0 and self.pid != self.process.pid
+        os.kill(self.pid, 0)
+        return self.pid, self.generation
+
+    def approval(self, pair, prompt, *, model=":synthetic/model", expires=None, **edits):
+        fields = dict(artifact=self.artifact, generation=self.generation, principal=self.pid, wire=11,
+                      schema=SCHEMA, profile=PROFILE, session=pair[:16].hex(), turn=pair[16:].hex(),
+                      request=hashlib.sha256(request(prompt, model)).hexdigest(), provider="synthetic-v1",
+                      endpoint="local:wire11-fixture", model=":synthetic/model",
+                      expires=int(time.time()) + 30 if expires is None else expires, tokens=42)
+        fields.update(edits)
+        body = "".join(f"{key}={value}\n" for key, value in fields.items()).encode()
+        return controller_record(2, pair, body)
+
+    def write(self, data, *, fragments=()):
+        fd = self.process.stdin.fileno()
+        start = 0
+        for end in (*fragments, len(data)):
+            while start < end:
+                start += os.write(fd, data[start:end])
+            if end != len(data):
+                time.sleep(0.005)
+
+    def input(self, pair, mode):
+        self.write(controller_record(1, pair, command(mode, pair)))
+
+    def arm(self, pair, prompt, **edits):
+        grant = self.approval(pair, prompt, **edits)
+        self.write(grant)
+        self.expect(3, pair, b"")
+        return grant
+
+    def lookup(self, pair, kind, payload=None):
+        self.write(controller_record(3, pair))
+        return self.expect(kind, pair, payload)
+
+    def finish(self, status, *, eof=False, timeout=15):
+        if eof:
+            self.process.stdin.close()
+        self.expect(7, ZERO, u32(status), timeout=timeout)
+        assert self.process.wait(timeout=10) == status, self.log()
+        assert self.process.stdout.read() == b"", self.log()
+
+    def log(self):
+        return self.diagnostics.read_text(errors="replace")
+
+    def calls(self, expected):
+        assert self.log().count(DISPATCH) == expected, self.log()
+
+    def wait_log(self, message):
+        deadline = time.monotonic() + 5
+        while message not in self.log():
+            assert self.process.poll() is None and time.monotonic() < deadline, self.log()
+            time.sleep(0.005)
+
+    def kill(self):
+        self.process.kill()
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        assert self.process.wait(timeout=10) == -signal.SIGKILL, self.log()
+
+    def refused_start(self, diagnostic):
+        assert self.process.wait(timeout=15) == 69, self.log()
+        assert self.process.stdout.read() == b"" and diagnostic in self.log(), self.log()
+        self.calls(0)
+
+
+def result_payload(body, tag):
+    frame = body[4:]
+    assert integer(body) == len(frame) and frame[:4] == b"KLR1"
+    assert struct.unpack_from("<3I", frame, 4) == (1, 11, tag)
+    usage = struct.unpack_from("<QQ", frame, 32)
+    if tag == 1:
+        assert frame[64:] == b"fixture answer:synthetic/stop" and usage == (7, 1)
+    else:
+        assert frame[64:] == b":synthetic/failurefixture error" and usage == (0, 0)
+        assert integer(frame, 48) == 1
+    return body
+
+
+def initialize(cli, path):
+    output = subprocess.check_output([cli, "init-resident-state", path], text=True, timeout=10)
+    prefix, identity = output.rstrip("\n").split(" ")
+    assert prefix == "state-id" and len(bytes.fromhex(identity)) == 16
+    return identity
+
+
+def normal_input(current, pair, mode):
+    current.input(pair, mode)
+    current.expect(2, pair, b"")
+
+
+def run_gate(cli, output, limits):
+    output.mkdir(mode=0o700)
+    # Darwin's /var and /tmp aliases are symlinks. The native state-root
+    # opener deliberately refuses aliases in every path component.
+    output = output.resolve()
+    image = output / "resident.macho"
+    subprocess.run([cli, "compile", FIXTURE, "--runtime-profile", PROFILE, "-o", image], check=True, timeout=30)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", image], check=True, timeout=10)
+    state = output / "state"
+    state_id = initialize(cli, state)
+    rows = []
+
+    def row(case, calls, **other):
+        rows.append(dict(case=case, providerCalls=calls, **other))
+        print(f"PASS {case}: provider calls={calls}", flush=True)
+
+    def launch(name, *, root=state, identity=state_id, extra_fd=()):
+        return Resident(cli, image, root, identity, output / f"{name}.stderr", extra_fd)
+
+    first, second = ids(1, 1), ids(2, 2)
+    with launch("two-sessions") as current:
+        identity = current.start()
+        one = current.arm(first, "ok")
+        current.input(first, "ok")
+        completion = result_payload(current.expect(4, first), 1)
+        current.expect(9, first, b"")
+        current.expect(2, first, b"")
+        old_approval = current.arm(second, "error")
+        current.input(second, "error")
+        failure = result_payload(current.expect(4, second), 2)
+        current.expect(9, second, b"")
+        current.expect(2, second, b"")
+        assert current.pid == identity[0]
+        os.kill(current.pid, 0)
+        current.write(one)
+        current.expect(5, first, u32(6))
+        current.calls(2)
+        assert "app:completion:7:1" in current.log() and "app:typed-error:synthetic/failure" in current.log()
+        assert "app:committed:ok:" in current.log() and "app:committed:error:" in current.log()
+        row("two-sessions-two-grants-same-resident", 2, completionUsage=[7, 1], typedError="synthetic/failure")
+        row("same-generation-replay", 0)
+        current.kill()
+
+    with launch("restart") as current:
+        assert current.start() != identity and current.generation != identity[1]
+        current.lookup(first, 10, completion)
+        current.lookup(second, 10, failure)
+        current.write(old_approval)
+        current.expect(5, second, u32(1))
+        for pair, expected in ((ids(1, 3), "ok"), (ids(2, 4), "error")):
+            normal_input(current, pair, "read")
+            assert f"app:restored:{expected}:" in current.log(), current.log()
+        current.finish(0, eof=True)
+        current.calls(0)
+        row("sigkill-restart-committed-lookup-old-grant-and-app-heads", 0)
+
+    for tag, mode, pair in ((1, "max-completion", ids(3, 5)), (2, "max-error", ids(4, 6))):
+        with launch(f"pending-{mode}") as current:
+            current.start()
+            current.arm(pair, mode)
+            current.input(pair, mode)
+            committed = current.expect(4, pair)
+            frame = committed[4:]
+            assert integer(committed) == len(frame) == 66112
+            assert struct.unpack_from("<4s3I", frame) == (b"KLR1", 1, 11, tag)
+            assert frame[64:] == ((b"x" * 65536 + b":" + b"x" * 511) if tag == 1
+                                  else (b":" + b"x" * 511 + b"x" * 65536))
+            assert struct.unpack_from("<QQ", frame, 32) == ((7, 1) if tag == 1 else (0, 0))
+            current.expect(9, pair, b"")
+            current.wait_log(f"app:pending-{mode}")
+            current.calls(1)
+            current.kill()
+        with launch(f"recover-{mode}") as current:
+            current.start()
+            current.lookup(pair, 10, committed)
+            for _ in range(2):
+                current.write(controller_record(4, pair))
+                current.expect(11, pair, b"")
+                current.expect(2, pair, b"")
+            current.finish(0, eof=True)
+            current.calls(0)
+            log = current.log()
+            assert log.count(f"app:committed:{mode}:") == 1
+            assert log.count(f"app:already-applied:{mode}:") == 1
+        row(f"sigkill-after-{mode}-broker-commit-full-recovery", 1, recoveryDispatches=0, resultBytes=66112)
+
+    with launch("refusal-continuation") as current:
+        current.start()
+        pair, other = ids(6, 11), ids(7, 11)
+        request_pair = current.approval(pair, "ok")
+        ready, writer_lock = Barrier(2), Lock()
+
+        def race_arm():
+            ready.wait(timeout=5)
+            with writer_lock:
+                current.write(request_pair)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            writers = [pool.submit(race_arm) for _ in range(2)]
+            for writer in writers:
+                writer.result()
+        current.expect(3, pair, b"")
+        current.expect(5, pair, u32(6))
+        current.input(other, "ok")
+        current.expect(5, other, u32(1))
+        current.write(current.approval(other, "ok", expires=int(time.time()) - 1))
+        current.expect(5, other, u32(2))
+        armed_expiry = ids(7, 12)
+        current.arm(armed_expiry, "ok", expires=int(time.time()) + 2)
+        time.sleep(2.05)
+        current.input(armed_expiry, "ok")
+        current.expect(5, armed_expiry, u32(2))
+        idle_grant = ids(7, 13)
+        unused = current.arm(idle_grant, "ok")
+        normal_input(current, idle_grant, "save-only")
+        current.write(unused)
+        current.expect(5, idle_grant, u32(6))
+        current.write(controller_record(1, ids(6, 12)))
+        current.expect(2, ids(6, 12), b"")
+        assert "app:empty-input" in current.log()
+        maximum = ids(6, 13)
+        payload = b"max-input|" + b"x" * 65526
+        current.write(controller_record(1, maximum, payload), fragments=(1, 4, 19, 99, 8192, 33000))
+        current.expect(2, maximum, b"")
+        assert "app:max-input" in current.log()
+        for field, wrong in (("wire", 12), ("schema", "a" * 64), ("principal", 1),
+                             ("artifact", "a" * 64), ("provider", "absent"), ("endpoint", "local:other")):
+            current.write(current.approval(other, "ok", **{field: wrong}))
+            current.expect(5, other, u32(1))
+        current.finish(0, eof=True)
+        current.calls(0)
+        for case in ("concurrent-arm-replay", "cross-session", "expired-arm", "expired-before-input", "unused-arm-replay",
+                     "empty-input",
+                     "fragmented-max-input", "mismatched-approval-bindings"):
+            row(case, 0)
+
+    for number, (case, prompt, grant_prompt, model, reason, count) in enumerate((
+        ("missing-grant", "ok", None, ":synthetic/model", 1, 0),
+        ("wrong-model", "wrong-model", "wrong-model", ":synthetic/other", 1, 0),
+        ("wrong-canonical-request", "error", "ok", ":synthetic/model", 1, 0),
+        ("provider-unavailable", "unavailable", "unavailable", ":synthetic/model", 3, 0),
+        ("malformed-response-withheld", "malformed-response", "malformed-response", ":synthetic/model", 4, 1),
+    ), 20):
+        pair = ids(8, number)
+        with launch(case) as current:
+            current.start()
+            if grant_prompt is not None:
+                current.arm(pair, grant_prompt, model=model)
+            current.input(pair, prompt)
+            current.expect(6 if reason == 4 else 5, pair, b"" if reason == 4 else u32(reason))
+            current.finish(69)
+            current.calls(count)
+            assert "app:" not in current.log(), current.log()
+        row(case, count)
+
+    for label, payload, eof in (
+        ("truncated-controller-header", b"\x28\x00", True),
+        ("truncated-controller-body", u32(40) + b"KRC1", True),
+        ("oversized-controller-frame", u32(65577), False),
+        ("nonzero-reserved-byte", framed(b"KRC1" + b"\x01\x01\x00\x00" + first), False),
+        ("invalid-utf8-controller-input", controller_record(1, ids(11, 1), b"\xff"), False),
+        ("substitute-recovery-result", controller_record(4, first, completion), False),
+    ):
+        with launch(label) as current:
+            current.start()
+            current.write(payload, fragments=(1,))
+            current.finish(69, eof=eof)
+            current.calls(0)
+        row(label, 0)
+
+    with launch("bounded-turn-timeout") as current:
+        current.start()
+        clock = time.monotonic()
+        current.input(ids(12, 1), "stall")
+        current.finish(124)
+        assert 4.5 <= time.monotonic() - clock < 9
+        current.calls(0)
+    with launch("after-timeout") as current:
+        current.start()
+        normal_input(current, ids(12, 2), "save-only")
+        assert "app:committed:save-only:" in current.log()
+        current.finish(0, eof=True)
+        current.calls(0)
+    row("bounded-turn-timeout-and-fresh-generation", 0, limitSeconds=5)
+
+    pair = ids(13, 1)
+    with launch("before-dispatch") as current:
+        current.start()
+        unspent = current.arm(pair, "ok")
+        current.calls(0)
+        current.kill()
+    with launch("after-before-dispatch-kill") as current:
+        current.start()
+        current.lookup(pair, 8, b"")
+        current.write(unspent)
+        current.expect(5, pair, u32(1))
+        current.finish(0, eof=True)
+        current.calls(0)
+    row("sigkill-before-dispatch-and-unused-grant-refused", 0)
+
+    pair = ids(13, 2)
+    with launch("after-dispatch") as current:
+        current.start()
+        current.arm(pair, "interrupt-after-dispatch")
+        current.input(pair, "interrupt-after-dispatch")
+        current.wait_log(DISPATCH)
+        current.calls(1)
+        current.kill()
+    with launch("unknown-recovery") as current:
+        current.start()
+        current.lookup(pair, 6, b"")
+        current.write(controller_record(4, pair))
+        current.expect(6, pair, b"")
+        current.write(current.approval(pair, "interrupt-after-dispatch"))
+        current.expect(5, pair, u32(6))
+        current.finish(0, eof=True)
+        current.calls(0)
+    row("sigkill-after-provider-entry-unknown-stays-terminal", 1, recoveryDispatches=0)
+
+    prior = ids(14, 1)
+    with launch("app-baseline") as current:
+        current.start()
+        normal_input(current, prior, "save-only")
+        current.finish(0, eof=True)
+    for mode, marker, turn, restored in (("scratch", "app:scratch-synced", 2, prior),
+                                         ("rename-only", "app:head-renamed", 3, ids(14, 3))):
+        with launch(f"kill-{mode}") as current:
+            current.start()
+            current.input(ids(14, turn), mode)
+            current.wait_log(marker)
+            current.calls(0)
+            current.kill()
+        with launch(f"restart-{mode}") as current:
+            current.start()
+            normal_input(current, ids(14, turn + 8), "read")
+            assert f"app:restored:{'save-only' if mode == 'scratch' else mode}:{restored[16:].hex()}" in current.log()
+            current.finish(0, eof=True)
+            current.calls(0)
+        row(f"sigkill-app-{mode}-independent-head", 0)
+
+    with launch("storage-scope") as current:
+        current.start()
+        scope = ids(15, 1)
+        normal_input(current, scope, "save-only")
+        data = state / PROFILE / "app" / scope[:16].hex() / "data"
+        outside = output / "outside.txt"
+        outside.write_text("sentinel\n")
+        (data / "escape").symlink_to(outside)
+        normal_input(current, ids(15, 2), "escape")
+        assert "app:scope-refused" in current.log() and outside.read_text() == "sentinel\n"
+        current.finish(0, eof=True)
+        current.calls(0)
+    row("storage-traversal-symlink-and-rename-escape", 0)
+
+    pristine = output / "pristine"
+    pristine.mkdir(mode=0o700)
+    foreign = output / "foreign"
+    initialize(cli, foreign)
+    for case, root in (("pristine-state-refused", pristine), ("foreign-state-refused", foreign)):
+        with launch(case, root=root) as current:
+            current.refused_start("cannot exclusively open the owned state root")
+        row(case, 0)
+
+    tampered = output / "tampered.macho"
+    tampered.write_bytes(image.read_bytes() + b"\x00")
+    with Resident(cli, tampered, state, state_id, output / "tampered.stderr") as current:
+        current.refused_start("differs from its signed resident rebuild")
+    row("tampered-signed-image-refused", 0)
+
+    journal = state / PROFILE / "journal"
+    ledger = journal / ".ledger"
+    with launch("journal-continuity") as current:
+        current.start()
+        current.lookup(ids(90, 1), 8, b"")
+        current.calls(0)
+        with launch("same-root-writer") as second_writer:
+            second_writer.refused_start("cannot exclusively open the owned state root")
+        original = ledger.read_bytes()
+        ledger.write_bytes(b"invalid ledger")
+        try:
+            current.lookup(ids(90, 1), 6, b"")
+        finally:
+            ledger.write_bytes(original)
+        pair_file = journal / first[:16].hex() / first[16:].hex()
+        renamed = pair_file.with_suffix(".quarantine")
+        pair_file.rename(renamed)
+        try:
+            current.lookup(first, 6, b"")
+        finally:
+            renamed.rename(pair_file)
+        current.finish(0, eof=True)
+    row("established-absent-and-damaged-record-or-ledger-unknown", 0)
+    row("same-root-concurrent-launcher-refused", 0)
+    missing_journal = journal.with_name("journal-missing-fixture")
+    journal.rename(missing_journal)
+    try:
+        with launch("missing-journal") as current:
+            current.refused_start("cannot exclusively open the owned state root")
+    finally:
+        missing_journal.rename(journal)
+    row("missing-journal-refused", 0)
+
+    full_root = output / "full-ledger-state"
+    full_id = initialize(cli, full_root)
+    full_journal = full_root / PROFILE / "journal"
+    namespace = (full_journal / ".resident-journal").read_bytes()
+    entries = b"".join(ids(99, i + 1).hex().encode() + b"\n" for i in range(2048))
+    full_digest = hashlib.sha256(namespace + entries).hexdigest().encode()
+    (full_journal / ".ledger").write_bytes(b"KRL1\n" + full_digest + b"\n" + entries)
+    with launch("full-ledger", root=full_root, identity=full_id) as current:
+        current.start()
+        current.lookup(ids(99, 2048), 6, b"")
+        granted = ids(99, 2049)
+        current.arm(granted, "ok")
+        current.input(granted, "ok")
+        current.expect(5, granted, u32(1))
+        current.finish(69)
+        current.calls(0)
+    assert not (full_journal / granted[:16].hex() / granted[16:].hex()).exists()
+    row("ledger-capacity-refused-before-consumption", 0, durablePairs=2048)
+
+    with open(os.devnull, "rb") as harmless:
+        extra = fcntl.fcntl(harmless, fcntl.F_DUPFD, 501)
+        try:
+            with launch("surplus-fd", extra_fd=(extra,)) as current:
+                current.start()
+                inherited = subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(current.pid), "-d", str(extra), "-Ff"],
+                                           capture_output=True, timeout=10, check=False)
+                assert f"f{extra}\n".encode() not in inherited.stdout
+                mapped = subprocess.check_output(["/usr/sbin/lsof", "-a", "-p", str(current.pid), "-d", "0-4", "-Ff"], timeout=10)
+                assert set(mapped.splitlines()[1:]) == {b"f0", b"f1", b"f2", b"f3", b"f4"}, mapped
+                current.finish(0, eof=True)
+                current.calls(0)
+        finally:
+            os.close(extra)
+    row("surplus-inherited-fd-closed", 0)
+
+    with launch("record-limit") as current:
+        current.start()
+        for record in range(192):
+            pair = ids(90, 10 + record)
+            if record == 190:
+                # A complete, well-framed refusal counts toward the limit.
+                current.write(current.approval(pair, "ok", expires=int(time.time()) - 1))
+                current.expect(5, pair, u32(2))
+            elif record == 191:
+                current.write(controller_record(3, pair) + controller_record(3, ids(90, 202)))
+                current.expect(8, pair, b"")
+            else:
+                current.lookup(pair, 8, b"")
+        current.finish(124)
+        current.calls(0)
+    row("record-limit-counts-refusals-and-stops-after-192", 0, recordLimit=192)
+
+    controls = output / "controls"
+    subprocess.run(["basilisp", "run", "-p", "scripts/seed", "scripts/seed/build-macos-resident-controls.cljc",
+                    "--", cli, controls], cwd=REPO, check=True, timeout=180)
+    for case in ("fd-miswire", "malformed-wire", "journal-fsync-failure"):
+        test_cli = controls / case / "amu-cli.macho"
+        test_image = controls / case / "resident.macho"
+        subprocess.run([test_cli, "compile", FIXTURE, "--runtime-profile", PROFILE, "-o", test_image],
+                       check=True, timeout=30)
+        with Resident(test_cli, test_image, state, state_id, output / f"{case}.stderr") as current:
+            if case == "fd-miswire":
+                assert current.read() == (7, ZERO, u32(69))
+                assert current.process.wait(timeout=10) == 69
+            else:
+                pair = ids(91, 1 if case == "malformed-wire" else 2)
+                current.start()
+                current.arm(pair, "ok")
+                current.input(pair, "ok")
+                if case == "journal-fsync-failure":
+                    current.expect(5, pair, u32(1))
+                current.finish(69)
+            current.calls(0)
+            assert "app:" not in current.log(), current.log()
+        row(case, 0)
+
+    if limits:
+        def timed_generation(name, total):
+            root = output / f"{name}-state"
+            identity = initialize(cli, root)
+            with launch(name, root=root, identity=identity) as current:
+                current.start()
+                since = time.monotonic()
+                if total:
+                    # Valid records reset the controller clock, while the
+                    # total generation clock is already running independently.
+                    for i in range(6):
+                        time.sleep(max(0, since + 45 * (i + 1) - time.monotonic()))
+                        current.lookup(ids(92, i + 1), 8, b"")
+                    time.sleep(max(0, since + 297 - time.monotonic()))
+                    current.input(ids(92, 7), "stall")
+                    current.finish(124, timeout=10)
+                    assert 299 <= time.monotonic() - since < 302
+                else:
+                    current.write(b"\x28")
+                    time.sleep(max(0, since + 50 - time.monotonic()))
+                    current.write(b"\x00")
+                    current.finish(124, timeout=20)
+                    assert 58 <= time.monotonic() - since < 65
+                current.calls(0)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            generation = pool.submit(timed_generation, "generation-deadline", True)
+            controller = pool.submit(timed_generation, "controller-deadline", False)
+            controller.result()
+            row("partial-record-cannot-reset-controller-deadline", 0, limitSeconds=60)
+            generation.result()
+            row("generation-deadline-precedes-active-turn", 0, limitSeconds=300)
+
+    native_cli = cli.resolve()
+    compiler, packager = (native_cli.parent / name for name in ("amu-full-root.macho", "kotoba-packager-root.macho"))
+    signed = {"launcherAndBroker": native_cli, "resident": image, "compiler": compiler, "packager": packager}
+    for role, binary in signed.items():
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", binary], check=True, timeout=10)
+    receipt = output / "receipt.json"
+    receipt.write_text(json.dumps({
+        "schema": "amu.darwin-resident.fixture.v1",
+        "sourceRevision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(),
+        "artifacts": {role: dict(file=binary.name, bytes=binary.stat().st_size, sha256=digest(binary))
+                      for role, binary in signed.items()},
+        "fixtureSourceSha256": digest(FIXTURE), "provider": "synthetic-v1", "cases": rows,
+    }, indent=2) + "\n")
+    with tarfile.open(output / "darwin-resident-arm64.tar.gz", "w:gz") as artifact:
+        for binary in [*signed.values(), FIXTURE, receipt]:
+            artifact.add(binary, arcname=binary.name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--cli", type=Path, default=REPO / "bin/amu")
+    parser.add_argument("--limits", action="store_true", help="also measure the full 60- and 300-second deadlines")
+    args = parser.parse_args()
+    if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+        parser.error("native Darwin arm64 is required")
+    run_gate(args.cli.absolute(), args.output, args.limits)
+
+
+if __name__ == "__main__":
+    main()

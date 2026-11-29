@@ -129,7 +129,7 @@ The ELF/CPL3 host binding remains KOTOBA-423.
 ## Darwin resident v1 proposal
 
 `amu-program-resident-v1` uses a signed, reproducible Darwin arm64 image.
-`amu run-resident PROGRAM --state DIR` verifies and rebuilds the image with
+`amu run-resident PROGRAM --state DIR --state-id ID` verifies and rebuilds the image with
 the pinned native tools before executing it. The resident can serve serial
 turns for multiple sessions in one PID. The launcher uses the live signed
 PID and CodeDirectory check from the scoped one-shot admission. The
@@ -189,7 +189,8 @@ resident can continue.
 A controller input record begins with `KRC1`, a one-byte kind, three zero
 bytes, then the 16-byte session and 16-byte turn IDs. Neither ID can be all
 zero. Kind 1 carries application bytes with the KRI1 limit. Kind 3 looks up
-the pair with an empty payload. Kind 2 arms one approval for the matching
+the pair with an empty payload. Kind 4 requests recovery delivery for the
+pair with an empty payload. Kind 2 arms one approval for the matching
 future input.
 Its payload is UTF-8 with one `name=value` per line, in this order, each
 terminated by LF: `artifact`, `generation`, `principal`, `wire`, `schema`,
@@ -197,10 +198,12 @@ terminated by LF: `artifact`, `generation`, `principal`, `wire`, `schema`,
 `expires`, `tokens`. The payload cap is 4096 bytes. The SHA-256 fields
 are lowercase hex, generation/session/turn are 32 lowercase hex digits,
 and `principal` is the signed resident's decimal PID. `expires` is Unix
-seconds and `tokens` is a decimal output-token budget of 1–4096. The
+seconds, at most 60 seconds in the future at admission, and `tokens` is a
+decimal output-token budget of 1–4096. The
 launcher publishes the live PID and generation before accepting approvals.
 The trusted controller owns authorization and supplies the approval on this
-host-only stream. The guest cannot arm approvals. The resident can send
+host-only stream and serializes its record writes. The guest cannot arm
+approvals. The resident can send
 one provider request per input. The correlation IDs alone have no authority.
 
 Only the launcher writes `KRO1` records to controller FD 1. `KRO1` uses the
@@ -219,16 +222,35 @@ controller record or active input being reported.
 | 8 Absent | looked-up pair | empty |
 | 9 Reply sent | active pair | empty |
 | 10 Recovered commit | looked-up pair | u32 length and validated KLR1 (either arm) |
+| 11 Recovery reply sent | recovered pair | empty |
 
 The maximum KRC1 body is 65,576 bytes and maximum KRO1 body is 66,156
 bytes. The latter includes the inner size and maximum KLR1 body. KRO1 9
 attests the complete socket write. The controller waits for readiness before
 starting another input. A well-framed arm rejected before input gets a
-correlated KRO1 5 and the generation stays available. A host-only lookup
+correlated KRO1 5 and the generation stays available. A controller input
+clears the armed slot after that input or after a pair mismatch. An accepted
+arm cannot be armed again in its generation, even if its input made no
+provider request. A host-only lookup
 is read-only under the exclusive state root lease and restores no approval.
 It returns KRO1 10 for a trusted commit bound to the artifact, profile and
-pair, KRO1 8 for ENOENT, or KRO1 6 for a consumed, corrupt or unreadable
-record. Application output goes to launcher FD 2 throughout this exchange.
+pair. KRO1 8 requires a verified initialized root identity and journal
+namespace, a valid ledger, no ledger entry for the pair and ENOENT for the
+record. The observation conveys no approval. A consumed pair with no trusted
+commit or a corrupt or unreadable record returns KRO1 6.
+
+KRC1 4 uses the same lookup and refuses while a grant is armed. A trusted
+commit becomes a private `KRR1` input frame with a 36-byte prefix (magic and
+both original IDs), a u32 little-endian inner length, and the complete KLR1.
+The KRR1 body is bounded to 66,152 bytes. A string read on wire 41 returns
+`KRR1` followed by the 32 lowercase hex digits of the original turn ID.
+The guest reads the exact committed KLR1 once with wire 35 byte-to-byte and
+an empty byte value. Its filesystem scope is the original session, and
+the runtime refuses wire 11 while that recovery input is active. The host
+accepts no controller-supplied result bytes. KRO1 11 reports the KRR1 write.
+The app verifies the original turn against its durable head and applies
+the result if needed. Reapplying a turn already saved leaves the head
+unchanged. Application output goes to launcher FD 2 throughout.
 
 Reads and writes handle fragmentation and back-to-back frames. Validate
 the header and length limits before allocating or publishing payload bytes.
@@ -238,8 +260,17 @@ without resynchronizing. The launcher bounds controller inactivity to 60
 seconds and a started turn to the lesser of five seconds and the time
 remaining on its approval. The monotonic deadline covers input, request,
 dispatch and reply. The host checks Unix expiry again before provider entry.
-The generation is limited to 192 controller records and the child has a
-five-minute execution ceiling. A timeout,
+The public generation bounds are 60 seconds for the next complete record,
+192 complete valid controller records and five minutes total. The five-minute
+clock starts before spawning the resident and does not reset. The 60-second
+clock starts when the launcher is ready for the next controller record.
+Partial input does not reset it. Arm attempts, inputs, lookups and recovery
+requests all count, including well-framed refusals. The 192nd receives its
+normal response before shutdown and the 193rd is never processed. The first
+of the applicable generation, controller, turn or approval deadlines wins.
+On timeout or record exhaustion KRO1 7 reports 124 if controller output is
+still open. The record and lifetime ceilings bound accumulation in the
+native arenas and terminate orphaned guests. A timeout,
 malformed result or disconnect surfaces no nominal guest value. Clean EOF
 between turns closes the input peer and reaps the child. All terminal paths
 close every private peer. A blocked, corrupt or dead peer requires a fresh
@@ -258,9 +289,15 @@ unavailability fails that turn. The broker validates both KLR1 arms,
 including usage, before delivering a result.
 
 The host owns the sole armed slot and holds an exclusive advisory lock on
-the state root for the launcher lifetime. It writes the consumed marker
-exclusively for the profile/session/turn, syncs the file and directory, and
-then enters the provider. Failed marker writes or syncs dispatch nothing.
+the state root for the launcher lifetime. The controller supplies the
+separately retained state ID printed by `amu init-resident-state DIR`.
+Root and journal markers bind that ID to the profile and each directory's
+device and inode. Missing or mismatching markers or a missing or invalid
+ledger deny launch. The broker exclusively creates and syncs the consumed
+marker and registers the pair in the namespace-bound ledger with a synced
+atomic update before entering the provider. A recorded pair with a missing
+turn file remains unknown. The ledger keeps up to 2,048 consumed pairs in
+one state root. A failed write, sync or ledger update dispatches nothing.
 There is no path back to armed. The host writes and syncs a validated result
 in a same-directory temporary file, atomically renames it over the marker,
 and syncs the directory before commit notification or reply. On restart it

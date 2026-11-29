@@ -1,0 +1,100 @@
+(ns llm.resident-fixture
+  (:export [main])
+  (:schemas
+   {:kotoba.llm/generate-request
+    [:record :kotoba.llm/generate-request
+     [[:model :keyword] [:system :string] [:prompt :string]
+      [:max-output-tokens :i64] [:temperature-milli :i64]]]
+    :kotoba.llm/result
+    [:variant :kotoba.llm/result
+     [[:ok [:record :kotoba.llm/completion
+             [[:text :string] [:finish-reason :keyword]
+              [:usage [:record :kotoba.llm/usage
+                       [[:input-tokens :i64] [:output-tokens :i64]]]]]]]
+      [:error [:record :kotoba.llm/error
+                [[:code :keyword] [:message :string] [:retryable :bool]]]]]]}))
+
+(defn- fs [form :string] :string (typed-cap-call 35 :string :string form))
+(defn- report [text :string] :i64
+  (let [printed (typed-cap-call :io/write :string :string (string-concat text "\n"))] 0))
+(defn- save [content :string mode :string] :i64
+  (cond (not (string=? (fs (string-concat "/data/pendingWRITE_SEP" content)) content)) 10
+        (not (string=? (fs "/data/pendingFSYNC_SEP") "1")) 11
+        (string=? mode "scratch") (report "app:scratch-synced")
+        (not (string=? (fs "/data/pendingRENAME_SEP/data/head") "1")) 12
+        (string=? mode "rename-only") (report "app:head-renamed")
+        (not (string=? (fs "/dataFSYNC_SEP") "1")) 13
+        :else (report (string-concat "app:committed:" content))))
+(defn- head [] :string
+  (let [nul (string-from-utf8 (bytes-from-vector-i64 [0]))
+        request (string-to-utf8 (str nul "KFR1" nul "/data/head"))
+        result (typed-cap-call 35 :bytes :bytes request)]
+    (if (and (> (bytes-count result) 1) (= (bytes-at result 0) 1))
+      (string-from-utf8 (bytes-slice result 1 (bytes-count result))) "")))
+(defn- load-head [] :i64
+  (let [current (head)]
+    (cond (string=? current "") (report "app:absent")
+          (not= (string-length current) (+ 33 (string-index-of current ":"))) 23
+          (not (string=? (fs "/dataFSYNC_SEP") "1")) 24
+          :else (report (string-concat "app:restored:" current)))))
+(defn- stall [] :i64
+  (loop [i 0] (if (= i 30000000000) i (recur (+ i 1)))))
+(defn- recover [turn :string] :i64
+  (let [reply (typed-cap-call 35 :bytes :bytes (bytes-from-vector-i64 []))
+        size (bytes-count reply) tag (if (>= size 64) (bytes-at reply 12) 0)
+        mode (if (= tag 1) "max-completion" "max-error") content (str mode ":" turn)]
+    (cond (or (not= size 66112) (or (< tag 1) (> tag 2))) 22
+          (string=? (head) content) (report (str "app:already-applied:" content))
+          :else (let [recovered (report (str "app:recovered:" content))]
+                  (save content "recover")))))
+(defn- broker [mode :string turn :string] :i64
+  (let [model (if (string=? mode "wrong-model") :synthetic/other :synthetic/model)
+        request (record-new [:ref :kotoba.llm/generate-request]
+                  model "fixture system" mode 42 125)
+        result (typed-cap-call :llm/generate
+                 [:ref :kotoba.llm/generate-request] [:ref :kotoba.llm/result] request)]
+    (match-variant result [:ref :kotoba.llm/result]
+      (:ok completion
+        (cond (and (string=? mode "max-completion") (= (string-length (:text completion)) 65536)
+                   (= (:input-tokens (:usage completion)) 7) (= (:output-tokens (:usage completion)) 1))
+                (let [pending (report "app:pending-max-completion") waiting (stall)] pending)
+              (and (string=? (:text completion) "fixture answer")
+                   (= (:finish-reason completion) :synthetic/stop)
+                   (= (:input-tokens (:usage completion)) 7)
+                   (= (:output-tokens (:usage completion)) 1))
+                (let [evidence (report "app:completion:7:1")] (save (str mode ":" turn) mode))
+              :else 20))
+      (:error failure
+        (cond (and (string=? mode "max-error") (= (string-length (:message failure)) 65536) (not (:retryable failure)))
+                (let [pending (report "app:pending-max-error") waiting (stall)] pending)
+              (and (= (:code failure) :synthetic/failure)
+                   (string=? (:message failure) "fixture error") (:retryable failure))
+                (let [evidence (report "app:typed-error:synthetic/failure")]
+                  (save (str mode ":" turn) mode))
+              :else 21)))))
+(defn- execute-turn [mode :string turn :string] :i64
+  (cond (string=? mode "read") (load-head)
+        (string=? mode "max-input")
+          (if (= (string-length turn) 65526) (report "app:max-input") 25)
+        (string=? mode "save-only") (save (str mode ":" turn) mode)
+        (or (string=? mode "scratch") (string=? mode "rename-only"))
+          (let [saved (save (str mode ":" turn) mode) waiting (stall)] saved)
+        (string=? mode "stall") (stall)
+        (string=? mode "escape")
+          (if (and (string=? (fs "/../other/data/headEXISTS_SEP") "0")
+                   (string=? (fs "/data/escapeEXISTS_SEP") "0")
+                   (string=? (fs "/data/headRENAME_SEP/../escaped") "0"))
+            (report "app:scope-refused") 30)
+        :else (broker mode turn)))
+
+(defn main [] :i64
+  (loop [turns 0]
+    (let [frame (typed-cap-call 41 :string :string "") n (string-length frame)]
+      (if (= n 0) 0
+        (let [cut (string-index-of frame "|")
+              result (cond (and (= n 36) (string=? (string-substring frame 0 4) "KRR1"))
+                              (recover (string-substring frame 4 n))
+                           (= n 4) (report "app:empty-input")
+                           (< cut 4) 31
+                           :else (execute-turn (string-substring frame 4 cut) (string-substring frame (+ cut 1) n)))]
+          (if (= result 0) (recur (+ turns 1)) result))))))

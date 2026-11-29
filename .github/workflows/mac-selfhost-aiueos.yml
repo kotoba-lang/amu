@@ -44,6 +44,8 @@ on:
       - 'scripts/seed/check-macos-keyword-intern.cljc'
       - 'scripts/seed/check_llm_v1_checker_macos.py'
       - 'scripts/seed/check-macos-llm-broker.cljc'
+      - 'scripts/seed/check-macos-resident.py'
+      - 'scripts/seed/build-macos-resident-controls.cljc'
       - 'scripts/seed/macos_cli_build.cljc'
       - 'resources/kotoba/lang/capability-catalog.edn'
       - 'resources/kotoba/lang/capability-kits/llm-v1.edn'
@@ -116,6 +118,31 @@ permissions:
   contents: read
 
 jobs:
+  mac-resident:
+    runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-macos-arm64' || 'macos-15' }}  # amu-runner: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: gate
+        uses: ./.github/actions/ci-gate
+        with:
+          job: mac-selfhost-aiueos-mac-resident
+      - name: Verify signed Darwin resident, broker policy and crash recovery
+        if: steps.gate.outputs.skip != 'true'
+        run: python3 scripts/seed/check-macos-resident.py --limits --output "$RUNNER_TEMP/mac-resident"
+      - name: Upload signed Darwin resident fixture and sanitized receipt
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: darwin-resident-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/mac-resident/darwin-resident-arm64.tar.gz
+          if-no-files-found: error
+      - if: success() && steps.gate.outputs.skip != 'true'
+        uses: ./.github/actions/ci-save
+        with:
+          key: ${{ steps.gate.outputs.key }}
   repin-inventory:
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-macos-arm64' || 'macos-15' }}  # amu-runner: macos-15
     timeout-minutes: 10
