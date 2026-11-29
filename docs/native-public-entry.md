@@ -70,13 +70,20 @@ nonempty, with no `.` or `..` component, trailing slash or symbolic link. The
 root must already exist, be owned by the effective UID with mode `0700`, and
 have no ACL. A filesystem that cannot establish ACL absence refuses. If the
 flag is omitted, the launcher uses its default private temporary path.
+With the flag present, the launcher walks the actual parents of the opened
+staging and state directories and compares device and inode identities. It
+refuses if either root contains the other or they identify the same directory.
+Sibling roots are supported. The overlap check precedes scratch creation
+and state mutation.
 
 The launcher opens the verified parent and exclusively creates a fresh
 unpredictable `amu-<32 lowercase hex digits>` child relative to it. The
 native compiler, packager and signer write verification inputs, outputs and
-logs with that child as their working directory. The launcher pins the
-parent and child directories until handoff and confirms their device and
-inode identities before launch and cleanup. A failed supplied path or lost
+logs relative to that child, with launcher-provided `TMPDIR=.` for those
+helpers. Reopening and handoff use that same working directory. This scope
+covers launcher-managed files and paths. The launcher pins the parent,
+child and state directories and confirms their device and inode identities
+before launch and the retained child again before cleanup. A failed supplied path or lost
 identity refuses with no startup frame or provider call. The supplied root
 does not change the guest's descriptor table or its separate state, app and
 journal roots.
@@ -85,8 +92,32 @@ The launcher removes the fresh scratch child before reporting startup and
 cleans its files on rebuild or admission failure. Cleanup preserves the
 supplied parent, siblings and persistent state. If the launcher is killed
 before cleanup, an isolated scratch child can remain. Launch always creates
-a fresh child. On an identity mismatch or disappearance, cleanup will not
-remove a replacement directory.
+a fresh child and leaves previous children alone. A cleanup refusal prevents
+startup publication. A resident already started at that point is stopped and
+reaped. On an identity mismatch or disappearance, cleanup preserves any
+same-name replacement.
+
+On a Darwin arm64 product worktree, set `RUN_ID` and `HEAD_SHA` to the
+qualified Amu workflow run and exact commit. Download the prebuilt fixture
+and run it without a separate compile step.
+
+```sh
+cd "$(pwd -P)"
+mkdir -p .agent-output
+out=$(mktemp -d "$PWD/.agent-output/amu-resident.XXXXXX")
+mkdir -m 700 "$out/stage"
+gh run download "$RUN_ID" --repo kotoba-lang/amu \
+  --name "darwin-resident-$HEAD_SHA" --dir "$out"
+tar -xf "$out/darwin-resident-arm64.tar.gz" -C "$out"
+state_id=$("$out/amu-cli.macho" init-resident-state "$out/state" | cut -d ' ' -f 2)
+"$out/amu-cli.macho" run-resident "$out/resident.macho" \
+  --state "$out/state" --state-id "$state_id" --staging-root "$out/stage" \
+  </dev/null >"$out/startup.kro"
+```
+
+The controller gets startup and clean EOF in `startup.kro`. A nonempty
+controller stream uses the same command. The separate `compile` command
+builds source using its existing staging path.
 
 The private launcher input on FD 0 enables bounded wire 41. FD 3 is reserved
 for the FS35 owned directory and FD 4 is reserved for broker IPC. The guest

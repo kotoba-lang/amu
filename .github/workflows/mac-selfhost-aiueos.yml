@@ -131,14 +131,17 @@ jobs:
           job: mac-selfhost-aiueos-mac-resident
       - name: Verify signed Darwin resident, broker policy and crash recovery
         if: steps.gate.outputs.skip != 'true'
-        run: python3 scripts/seed/check-macos-resident.py --limits --output "$RUNNER_TEMP/mac-resident"
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.agent-output"
+          python3 scripts/seed/check-macos-resident.py --limits --output "$GITHUB_WORKSPACE/.agent-output/mac-resident"
       - name: Upload signed Darwin resident fixture and sanitized receipt
         if: steps.gate.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: darwin-resident-${{ github.event.pull_request.head.sha || github.sha }}
-          path: ${{ runner.temp }}/mac-resident/darwin-resident-arm64.tar.gz
+          path: ${{ github.workspace }}/.agent-output/mac-resident/darwin-resident-arm64.tar.gz
           if-no-files-found: error
+          include-hidden-files: true
       - if: success() && steps.gate.outputs.skip != 'true'
         uses: ./.github/actions/ci-save
         with:

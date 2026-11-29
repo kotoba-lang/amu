@@ -16,7 +16,14 @@
     "(mh-b 0x54000002 92) (mh-mov 24 0) (mh-sys 95) (mh-b 0x54000002 93)"
     (str "(mh-b 0x54000002 92) (mh-mov 24 0) (mh-mov 1 23) (mh-sys 339) (mh-b 0x54000002 93) "
          "(mh-ldr 8 23 96) (mh-cmpi 8 172) (mh-b 0x54000001 262) "
-         "(mh-mov 0 24) (mh-sys 6) (mh-label 262) (mh-mov 0 24) (mh-sys 95) (mh-b 0x54000002 93)")]])
+         "(mh-mov 0 24) (mh-sys 6) (mh-label 262) (mh-mov 0 24) (mh-sys 95) (mh-b 0x54000002 93)")]
+   ["staging-identity-hold"
+    "(mh-label 330) (mh-ldr 8 19 RESIDENT-STAGE-PARENT)"
+    (str "(mh-label 330) (mh-imm 0 0) (mh-imm 1 0) (mh-imm 2 1250) (mh-sys 230) "
+         "(mh-ldr 8 19 RESIDENT-STAGE-PARENT)")]
+   ["staging-rebuild-failure"
+    "(if (or (= length 0) (> length 255) (not admitted)"
+    "(if (or (amu-program-resident? mode) (= length 0) (> length 255) (not admitted)"]])
 
 (defn- digest [image] (u/geti (mac/pin image) "sha256"))
 

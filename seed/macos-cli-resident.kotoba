@@ -59,6 +59,36 @@
 (defn- mr-directory [path :string] :bool
   (let [made (hc-path-call 3 path)]
     (and (or (hc-ok? made) (= (hc-errno made) 17)) (hc-ok? (hc-path-call 40 path)))))
+(defn- mr-stage-component? [path :vector-i64 start :i64 end :i64] :bool
+  (let [size (- end start)]
+    (and (> size 0)
+         (not (and (= size 1) (= (vector-at path start) 46)))
+         (not (and (= size 2) (= (vector-at path start) 46) (= (vector-at path (+ start 1)) 46))))))
+(defn- mr-stage-path? [path :string] :bool
+  (let [bytes (hc-bytes path) size (vector-count bytes)]
+    (and (mc-path? path) (> size 1) (= (vector-at bytes 0) 47)
+         (loop [i 1 start 1]
+           (cond (= i size) (mr-stage-component? bytes start i)
+                 (= (vector-at bytes i) 47) (and (mr-stage-component? bytes start i) (recur (+ i 1) (+ i 1)))
+                 :else (recur (+ i 1) start))))))
+(defn- mr-stage-open [root :string state :string name :string] :bool
+  (and (mr-stage-path? root)
+       (hc-ok? (hc-call 43 (hc-bytes (str (hc-field root) (hc-field state) (hc-field name)))))))
+(defn- mr-stage-verified? [root :string state :string] :bool
+  (or (string=? root "") (hc-ok? (hc-call 44 (hc-bytes (str (hc-field root) (hc-field state)))))))
+(defn- mr-stage-clean [dir :string root :string] :bool
+  (cond (string=? root "") (let [clean (mc-clean dir)] true)
+        (not (hc-ok? (hc-call 46 []))) true
+        :else
+        (let [owned (hc-ok? (hc-call 47 []))
+              removed (loop [i 0]
+                        (if (or (not owned) (= i 8)) 0
+                          (let [r (hc-path-call 4 (mc-join "." (case i
+                                    0 "source.kotoba" 1 "source.ksl" 2 "program.kseed" 3 "program.raw"
+                                    4 "compile.log" 5 "extract.log" 6 "program.macho" "sign.log")))]
+                            (recur (+ i 1)))))
+              closed (hc-ok? (hc-call 45 []))]
+          (and owned closed))))
 (defn- mr-session-path [root :string pair :vector-i64] :string (mc-join root (mr-hex pair 0 16)))
 (defn- mr-turn-path [root :string pair :vector-i64] :string
   (mc-join (mr-session-path root pair) (mr-hex pair 16 16)))
@@ -297,7 +327,7 @@
                                       (recur (+ records 1) [] history) (if (= status 0) 69 status)))))
                     :else 69))))))))
 
-(defn- mr-execute [image :string state :string state-id :string artifact :string cdhash :string info :vector-i64] :i64
+(defn- mr-execute [image :string state :string state-id :string staging :string artifact :string cdhash :string info :vector-i64] :i64
   (let [root (mc-join state mr-profile) app (mc-join root "app") journal (mc-join root "journal")
         entropy (hc-slice info (- (vector-count info) 16) 16) generation (mr-hex entropy 0 16)
         locked (mr-dir-identity (hc-path-call 38 state))]
@@ -306,15 +336,20 @@
             (mc-error "ERESIDENT cannot exclusively open the owned state root" 69)
           (not (and (mr-timer mr-turn-ms) (hc-ok? (hc-call 41 []))))
             (mc-error "ERESIDENT cannot set a monotonic deadline" 70)
+          (not (mr-stage-verified? staging state))
+            (mc-error "ERESIDENT staging directory identity or scope changed" 69)
           (not= (mc-exit (hc-spawn 98 app "" image 1 (mc-argv "amu-program-resident-v1"))) 0)
             (mc-error "ERESIDENT cannot start the verified resident" 69)
           :else
           (let [ready (hc-call 32 [1]) pid (mr-identity cdhash)
                 ;; The child has exec'd the verified image by this point. A
                 ;; later SIGKILL must not leave per-generation staging behind.
-                clean (if (and (mr-ready? ready (mr-zero-pair)) (> pid 0)) (mc-clean (mc-parent image)) 0)
+                clean (and (mr-ready? ready (mr-zero-pair)) (> pid 0)
+                           (mr-stage-verified? staging state) (mr-stage-clean (mc-parent image) staging))
                 status (cond (= (hc-errno ready) 60) 124
-                             (and (mr-ready? ready (mr-zero-pair)) (> pid 0)
+                             (and (mr-ready? ready (mr-zero-pair)) (> pid 0) (not clean))
+                               (mc-error "ERESIDENT staging identity or cleanup refused before startup" 69)
+                             (and clean
                                   (mr-send-record 1 (mr-zero-pair) (hc-cat (mr-u32 pid) entropy)))
                                (mr-controller app journal artifact generation cdhash pid)
                              :else 69)
@@ -325,20 +360,22 @@
                 reported (and (mr-timer mr-turn-ms) (mr-send-record 7 (mr-zero-pair) (mr-u32 actual)))]
             actual))))
 
-(defn- mr-rebuild [source :vector-i64 artifact :string state :string state-id :string dir :string
+(defn- mr-rebuild [source :vector-i64 artifact :string state :string state-id :string dir :string staging :string
                    compiler :string packager :string info :vector-i64] :i64
   (let [lock (mc-stage-single dir source)]
     (if (= (vector-count lock) 0) (mc-error "ERESIDENT cannot stage source" 70)
       (let [built (mc-compile dir compiler packager (sh-bytes lock) mr-profile)]
-        (if (not= built 0) built
+        (cond (not= built 0) built
+              (not (mr-stage-verified? staging state)) (mc-error "ERESIDENT staging directory identity or scope changed" 69)
+              :else
           (let [image (mc-join dir "program.macho") read (hc-read image)
                 signed (if (hc-ok? read) (mc-read-data read) [])
                 cdhash (ml-cdhash signed)]
             (if (and (= (string-length cdhash) 40) (string=? (sh-bytes signed) artifact))
-              (mr-execute image state state-id artifact cdhash info)
+              (mr-execute image state state-id staging artifact cdhash info)
               (mc-error "EARTIFACT supplied program differs from its signed resident rebuild" 69))))))))
 
-(defn- mr-work [program :string state :string state-id :string info :vector-i64] :i64
+(defn- mr-work [program :string state :string state-id :string staging :string info :vector-i64] :i64
   (let [cwd (hc-info-cwd info) root (mc-parent (hc-info-exe info))
         compiler (mc-join root "amu-full-root.macho") packager (mc-join root "kotoba-packager-root.macho")
         input (hc-read (mc-absolute cwd program))]
@@ -351,10 +388,15 @@
               (not (mc-main-checked? (hc-text source) true))
                 (mc-error "EABI expected main [] :i64 with a checked wire11 requirement" 69)
               :else
-              (let [dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
-                (if (not (hc-ok? (hc-path-call 3 dir))) (mc-error "ERESIDENT cannot create staging directory" 70)
-                  (let [result (mr-rebuild source (sh-bytes signed) (mc-absolute cwd state) state-id dir compiler packager info)
-                        clean (mc-clean dir)] result))))))))
+              (let [custom (not (string=? staging "")) base (str "amu-" (hc-info-random info))
+                    root-path (if custom (mc-absolute (if (string=? cwd "/") "" cwd) staging) "")
+                    state-path (mc-absolute cwd state)
+                    dir (if custom "." (mc-join "/private/tmp" base))
+                    opened (if custom (mr-stage-open root-path state-path base) (hc-ok? (hc-path-call 3 dir)))]
+                (if (not opened) (mc-error "ERESIDENT cannot exclusively open the requested staging directory" 69)
+                  (let [result (mr-rebuild source (sh-bytes signed) state-path state-id dir root-path compiler packager info)
+                        clean (mr-stage-clean dir root-path)]
+                    (if clean result (mc-error "ERESIDENT could not remove the verified staging child" 69))))))))))
 
 (defn- mr-init [directory :string info :vector-i64] :i64
   (let [state (mc-absolute (hc-info-cwd info) directory) state-id (hc-info-random info)

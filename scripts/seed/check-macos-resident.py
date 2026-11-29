@@ -91,11 +91,13 @@ def command(mode, pair):
 
 
 class Resident:
-    def __init__(self, cli, image, state, state_id, diagnostics, extra_fd=()):
+    def __init__(self, cli, image, state, state_id, diagnostics, extra_fd=(), *, staging=None, cwd=None):
         self.diagnostics = diagnostics
+        command = [cli, "run-resident", image, "--state", state, "--state-id", state_id]
+        if staging is not None:
+            command += ["--staging-root", staging]
         with diagnostics.open("wb") as log:
-            self.process = subprocess.Popen([cli, "run-resident", image, "--state", state, "--state-id", state_id],
-                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+            self.process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                                             bufsize=0, pass_fds=extra_fd)
         self.pid = None
         self.generation = None
@@ -218,6 +220,29 @@ class Resident:
         self.calls(0)
 
 
+def tree_contents(root):
+    contents = []
+    for path in sorted(root.rglob("*")):
+        rel = str(path.relative_to(root))
+        if path.is_symlink():
+            contents.append((rel, "link", os.readlink(path)))
+        elif path.is_file():
+            contents.append((rel, "file", path.stat().st_mode, digest(path)))
+        else:
+            contents.append((rel, "directory", path.stat().st_mode))
+    return contents
+
+
+def wait_for(current, probe):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and current.process.poll() is None:
+        result = probe()
+        if result:
+            return result
+        time.sleep(0.01)
+    raise AssertionError(f"staging observation unavailable: {current.log()!r}")
+
+
 def result_payload(body, tag):
     frame = body[4:]
     assert integer(body) == len(frame) and frame[:4] == b"KLR1"
@@ -265,16 +290,70 @@ def run_gate(cli, output, limits):
     assert pages == 4096, pages
     state = output / "state"
     state_id = initialize(cli, state)
+    staging = output / "stage"
+    staging.mkdir(mode=0o700)
+    sibling = output / "sibling.txt"
+    sibling.write_text("sibling sentinel\n")
     rows = []
 
     def row(case, calls, **other):
         rows.append(dict(case=case, providerCalls=calls, **other))
         print(f"PASS {case}: provider calls={calls}", flush=True)
 
-    def launch(name, *, root=state, identity=state_id, extra_fd=()):
-        return Resident(cli, image, root, identity, output / f"{name}.stderr", extra_fd)
+    def launch(name, *, root=state, identity=state_id, extra_fd=(), stage=staging, cwd=None):
+        return Resident(cli, image, root, identity, output / f"{name}.stderr", extra_fd, staging=stage, cwd=cwd)
 
     row("resident-code-directory-page-size", 0, pageBytes=pages)
+
+    # Plain and explicitly rooted startup share the named entry. The latter
+    # resolves the spelling relative to the physical caller directory.
+    initial_state = tree_contents(state)
+    with launch("staging-relative", stage="stage", cwd=output) as current:
+        current.start()
+        assert not list(staging.iterdir())
+        current.finish(0, eof=True)
+        current.calls(0)
+    with launch("staging-omitted", stage=None) as current:
+        current.start()
+        current.finish(0, eof=True)
+        current.calls(0)
+    row("explicit-relative-stage-clean-eof", 0)
+    row("omitted-stage-default-clean-eof", 0)
+
+    alias = output / "stage-alias"
+    alias.symlink_to(staging, target_is_directory=True)
+    parent_alias = output / "parent-alias"
+    parent_alias.symlink_to(output, target_is_directory=True)
+    state_alias = output / "state-alias"
+    state_alias.symlink_to(state, target_is_directory=True)
+    nonprivate = output / "stage-mode"
+    nonprivate.mkdir(mode=0o755)
+    acl = output / "stage-acl"
+    acl.mkdir(mode=0o700)
+    subprocess.run(["/bin/chmod", "+a", "everyone allow list", acl], check=True, timeout=10)
+    missing = output / "does-not-exist"
+    for name, stage, persistent in (
+        ("missing", missing, state), ("regular-file", sibling, state), ("permissions", nonprivate, state),
+        ("system-owner-or-mode", Path("/private"), state),
+        ("acl", acl, state), ("leaf-symlink", alias, state), ("ancestor-symlink", parent_alias / "stage", state),
+        ("state-symlink", staging, state_alias), ("dot-component", f"{output}/./stage", state),
+        ("dotdot-component", f"{staging}/../stage", state), ("empty-component", f"{output}//stage", state),
+        ("trailing-separator", f"{staging}/", state), ("same-as-state", state, state),
+        ("ancestor-of-state", output, state), ("inside-state-app", state / PROFILE / "app", state),
+        ("inside-state-journal", state / PROFILE / "journal", state),
+    ):
+        with launch(f"staging-refusal-{name}", root=persistent, stage=stage) as current:
+            current.refused_start("cannot exclusively open the requested staging directory")
+        assert tree_contents(state) == initial_state and not list(staging.iterdir()) and not missing.exists()
+        row(f"staging-refusal-{name}", 0)
+    assert not list(acl.iterdir()) and not list(nonprivate.iterdir()) and sibling.read_text() == "sibling sentinel\n"
+
+    with launch("staging-kill-after-ready") as current:
+        current.start()
+        assert not list(staging.iterdir())
+        current.kill()
+    assert not list(staging.iterdir()) and tree_contents(state) == initial_state
+    row("sigkill-after-startup-left-no-staging-child", 0)
 
     first, second = ids(1, 1), ids(2, 2)
     with launch("two-sessions") as current:
@@ -538,8 +617,9 @@ def run_gate(cli, output, limits):
 
     tampered = output / "tampered.macho"
     tampered.write_bytes(image.read_bytes() + b"\x00")
-    with Resident(cli, tampered, state, state_id, output / "tampered.stderr") as current:
+    with Resident(cli, tampered, state, state_id, output / "tampered.stderr", staging=staging) as current:
         current.refused_start("differs from its signed resident rebuild")
+    assert not list(staging.iterdir())
     row("tampered-signed-image-refused", 0)
 
     alternate = output / "alternate-page-signature.macho"
@@ -550,7 +630,7 @@ def run_gate(cli, output, limits):
                    check=True, timeout=10)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", alternate], check=True, timeout=10)
     assert code_directory_page_size(alternate) == 16384
-    with Resident(cli, alternate, state, state_id, output / "alternate-page-size.stderr") as current:
+    with Resident(cli, alternate, state, state_id, output / "alternate-page-size.stderr", staging=staging) as current:
         current.refused_start("differs from its signed resident rebuild")
     row("alternate-page-signature-refused", 0, pageBytes=16384)
 
@@ -673,7 +753,7 @@ def run_gate(cli, output, limits):
         test_image = controls / case / "resident.macho"
         subprocess.run([test_cli, "compile", FIXTURE, "--runtime-profile", PROFILE, "-o", test_image],
                        check=True, timeout=30)
-        with Resident(test_cli, test_image, state, state_id, output / f"{case}.stderr") as current:
+        with Resident(test_cli, test_image, state, state_id, output / f"{case}.stderr", staging=staging) as current:
             if case == "fd-miswire":
                 assert current.read() == (7, ZERO, u32(69))
                 assert current.process.wait(timeout=10) == 69
@@ -688,6 +768,109 @@ def run_gate(cli, output, limits):
             current.calls(0)
             assert "app:" not in current.log(), current.log()
         row(case, 0)
+
+    before_staging_faults = tree_contents(state)
+    failed_build = controls / "staging-rebuild-failure" / "amu-cli.macho"
+    with Resident(failed_build, image, state, state_id, output / "stage-build-failed.stderr", staging=staging) as current:
+        assert current.process.wait(timeout=15) == 70, current.log()
+        assert current.process.stdout.read() == b"" and not list(staging.iterdir())
+        current.calls(0)
+    assert tree_contents(state) == before_staging_faults
+    row("explicit-staging-rebuild-failure-cleanup", 0, exit=70)
+
+    held_cli = controls / "staging-identity-hold" / "amu-cli.macho"
+    expected_files = {"source.kotoba", "source.ksl", "program.kseed", "program.raw",
+                      "compile.log", "extract.log", "program.macho", "sign.log"}
+    signed_sha = digest(image)
+
+    def observe_rebuild(current, stage):
+        def compiled():
+            for child in stage.glob("amu-*"):
+                try:
+                    if {p.name for p in child.iterdir()} == expected_files and digest(child / "program.macho") == signed_sha:
+                        return child
+                except FileNotFoundError:
+                    pass
+            return None
+
+        child = wait_for(current, compiled)
+        assert len(child.name) == 36 and bytes.fromhex(child.name[4:])
+        assert child.stat().st_mode & 0o777 == 0o700
+        assert digest(child / "source.kotoba") == fixture_source
+        assert not (Path("/private/tmp") / child.name).exists()
+        return child
+
+    def hold(name):
+        stage = output / f"{name}-stage"
+        stage.mkdir(mode=0o700)
+        current = Resident(held_cli, image, state, state_id, output / f"{name}.stderr", staging=stage)
+        return stage, current
+
+    stage, observed = hold("root-replacement")
+    with observed as current:
+        observe_rebuild(current, stage)
+        former = stage.with_suffix(".original")
+        stage.rename(former)
+        stage.mkdir(mode=0o700)
+        (stage / "sentinel").write_text("replacement parent\n")
+        current.refused_start("staging directory identity or scope changed")
+    assert not list(former.iterdir()) and (stage / "sentinel").read_text() == "replacement parent\n"
+    assert tree_contents(state) == before_staging_faults
+    row("explicit-staging-pinned-helper-writes-and-parent-replacement", 0, stagedFiles=sorted(expected_files))
+
+    stage, observed = hold("child-replacement")
+    with observed as current:
+        child = observe_rebuild(current, stage)
+        moved = stage.with_suffix(".moved-child")
+        child.rename(moved)
+        child.mkdir(mode=0o700)
+        (child / "sentinel").write_text("replacement child\n")
+        current.refused_start("could not remove the verified staging child")
+    assert (child / "sentinel").read_text() == "replacement child\n"
+    assert {p.name for p in moved.iterdir()} == expected_files
+    assert tree_contents(state) == before_staging_faults
+    row("explicit-staging-preserved-same-name-replacement", 0)
+
+    stage, observed = hold("kill-before-stage-cleanup")
+    with observed as current:
+        remnant = observe_rebuild(current, stage)
+        current.process.kill()
+        assert current.process.wait(timeout=10) == -signal.SIGKILL
+        assert current.process.stdout.read() == b""
+        current.calls(0)
+    retained = tree_contents(remnant)
+    with launch("restart-after-staging-kill", stage=stage) as current:
+        current.start()
+        current.finish(0, eof=True)
+        current.calls(0)
+    assert list(stage.iterdir()) == [remnant] and tree_contents(remnant) == retained
+    assert tree_contents(state) == before_staging_faults
+    row("sigkill-before-staging-cleanup-isolated-remnant-preserved", 0)
+
+    stage, observed = hold("staging-cleanup-failure")
+    with observed as current:
+        child = observe_rebuild(current, stage)
+
+        def live_guest():
+            children = subprocess.run(["/usr/bin/pgrep", "-P", str(current.process.pid)], capture_output=True,
+                                      text=True, timeout=5, check=False)
+            for candidate in children.stdout.split():
+                mapped = subprocess.run(["/usr/sbin/lsof", "-a", "-p", candidate, "-d", "txt", "-Fn"],
+                                        capture_output=True, text=True, timeout=5, check=False).stdout
+                if f"n{child / 'program.macho'}" in mapped.splitlines():
+                    return int(candidate)
+            return None
+
+        pid = wait_for(current, live_guest)
+        (child / "sentinel").write_text("leave unknown file\n")
+        current.finish(69)
+        current.calls(0)
+        assert "staging identity or cleanup refused before startup" in current.log()
+        assert subprocess.run(["/bin/ps", "-p", str(pid), "-o", "pid="], capture_output=True,
+                              timeout=5, check=False).returncode == 1
+    assert (child / "sentinel").read_text() == "leave unknown file\n" and list(child.iterdir()) == [child / "sentinel"]
+    assert tree_contents(state) == before_staging_faults and sibling.read_text() == "sibling sentinel\n"
+    row("explicit-staging-cleanup-failure-stops-unpublished-guest", 0, exit=69)
 
     if limits:
         def timed_generation(name, total):
