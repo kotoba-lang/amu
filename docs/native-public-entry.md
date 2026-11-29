@@ -62,12 +62,22 @@ The private launcher input on FD 0 enables bounded wire 41. FD 3 is reserved
 for the FS35 owned directory and FD 4 is reserved for broker IPC. The guest
 has no general filesystem or process grant. An active session scopes KFR1
 reads and FS35 mutation to its own directory under the resident profile.
-Use relative application names within that session. Traversal, symlinks and
-cross-session access refuse. Durable saves write a same-directory temporary
-file, sync it, rename it over the committed name and sync the containing
-directory before acknowledging. After SIGKILL only committed state is loaded.
-The host approval and completion journal is outside the guest's filesystem
-scope and binds recovery to the same profile and session.
+Paths start with `/` within the session scope, with an owned `/data`
+directory supplied for saves. Traversal, symlinks and cross-session access
+refuse. A durable application head includes its turn ID. Write a
+same-directory temporary file, sync it, rename it over the committed name,
+and sync the containing directory before acknowledging. A failed write or
+sync before rename leaves the previous head. A failed directory sync after
+rename leaves the save uncertain until the application reopens, verifies the
+head and syncs the directory. Temporary files never stand for a head.
+
+The approval and completion journal is outside the app filesystem scope.
+After restart, recover the app head with scoped KFR1 and look up the broker
+outcome independently by profile, session and turn ID. If the broker commit
+is present and the app head has yet to include that turn, the controller can
+provide the recovered result as app input to finish saving without model
+dispatch. App progress does not establish a broker commit. The state root
+must be an existing directory owned by the launcher UID with mode `0700`.
 
 The controller owns the input stream and issues a fresh approval for each
 provider turn. It waits for readiness before starting each turn and can

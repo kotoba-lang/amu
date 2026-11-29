@@ -138,31 +138,38 @@ following contract is proposed for review in [Amu #1901](https://github.com/koto
 | Descriptor | Launcher and host broker | Signed resident | Existing one-shot guest |
 | --- | --- | --- | --- |
 | 0 | Trusted local controller stream | Private launcher input, wire 41 | Ordinary inherited stdin, wire 41 refused |
-| 1, 2 | Controller records and diagnostics | Output and diagnostics | Output and diagnostics |
+| 1 | KRO1 controller output | App stdout, routed to launcher FD 2 | Output |
+| 2 | Diagnostics and app output | App stderr, routed to launcher FD 2 | Diagnostics |
 | 3 | No inherited application descriptor | Owned FS35 directory | Single-use LLM socket |
 | 4 | No inherited application descriptor | Private broker socket | Closed |
 
-The launcher creates both private stream pairs. It retains the input writer
-and the broker peer and remaps the other ends at exec. It opens the application
-directory without following links, checks ownership and mode 0700, installs it
-on resident FD 3, and drops its copy. The host broker neither reads the resident
-input peer nor holds the application root. It receives controller metadata
-and independently issued approvals. The resident inherits neither controller
-authority nor provider credentials or connection handles. The launcher closes
-surplus FDs and duplicate ends to make EOF observable. Start fails before
-dispatch on missing, swapped or incorrect descriptor types. Restart creates
-new pairs and a fresh random 128-bit generation. A broken generation cannot
-reconnect.
+The launcher and host broker run in the same native host process. The
+launcher creates two Unix stream pairs and retains the input writer and its
+broker peer. It installs the input reader and private broker peer before
+exec and closes its copies. The app directory must be owned by the effective
+UID, opened without following links and have mode 0700. The launcher installs
+it as FD 3 and closes its copy. Before publishing any app input, the resident
+opens the correlated session directory relative to a private close-on-exec
+duplicate of the app root and installs the session directory at FD 3. The
+app can access only that session through the runtime grant. The host broker
+holds the controller metadata and approvals. The guest receives no provider
+credentials, connection handles, controller write access, or descriptors
+outside 0–4 at exec. The launcher validates startup readiness from its own
+pair and verifies the kernel identity of the unreaped child. Start fails
+before dispatch on missing or miswired peers. Restart creates new pairs and
+a fresh random 128-bit generation. A broken generation cannot reconnect.
 
 Controller input, resident input and broker IPC are byte streams with a
 four-byte unsigned little-endian length followed by one complete frame. A
 resident input body is `KRI1`, session ID (16 raw bytes), turn ID (16 raw
-bytes), and 0–65,536 application bytes. Wire 41 with the empty string reads
-one complete frame. EOF at a boundary returns the empty string and means
-shutdown. Only one input is active. A new read signals the previous turn's
-application boundary before receiving another frame. The runtime requires
-well-formed UTF-8 application bytes and restricts FS35 to the current
-session under the given profile and root. See the [public entry](native-public-entry.md#darwin-resident-v1-proposal).
+bytes), and 0–65,536 application bytes. Wire 41 with the empty request
+string reads one frame and returns `KRI1` followed by the UTF-8 application
+bytes. Zero app bytes return the four-character marker. The two IDs are
+transport data and are omitted from the string. An empty return indicates
+clean EOF at a frame boundary and means shutdown. Only one input is active.
+A subsequent read signals readiness for input. It carries the previous
+pair for correlation and attests neither FS35 save nor broker commit.
+[Public entry](native-public-entry.md#darwin-resident-v1-proposal)
 
 The broker socket uses the `KRB1` envelope. Its body has a four-byte magic
 `KRB1`, one byte kind, three zero bytes, then the 16-byte session and 16-byte
@@ -179,9 +186,11 @@ runtime event for this initial profile, with the status available to the
 controller. A valid KLR1 typed error completes a normal exchange and the
 resident can continue.
 
-A controller record begins with `KRC1`, a one-byte kind, three zero bytes,
-then the 16-byte session and 16-byte turn IDs. Kind 1 carries application bytes
-with the KRI1 limit. Kind 2 arms one approval for the matching future input.
+A controller input record begins with `KRC1`, a one-byte kind, three zero
+bytes, then the 16-byte session and 16-byte turn IDs. Neither ID can be all
+zero. Kind 1 carries application bytes with the KRI1 limit. Kind 3 looks up
+the pair with an empty payload. Kind 2 arms one approval for the matching
+future input.
 Its payload is UTF-8 with one `name=value` per line, in this order, each
 terminated by LF: `artifact`, `generation`, `principal`, `wire`, `schema`,
 `profile`, `session`, `turn`, `request`, `provider`, `endpoint`, `model`,
@@ -191,15 +200,46 @@ and `principal` is the signed resident's decimal PID. `expires` is Unix
 seconds and `tokens` is a decimal output-token budget of 1–4096. The
 launcher publishes the live PID and generation before accepting approvals.
 The trusted controller owns authorization and supplies the approval on this
-host-only stream. The guest cannot arm approvals. The correlation IDs alone
-have no authority.
+host-only stream. The guest cannot arm approvals. The resident can send
+one provider request per input. The correlation IDs alone have no authority.
+
+Only the launcher writes `KRO1` records to controller FD 1. `KRO1` uses the
+same 40-byte header as `KRC1`, with magic `KRO1`. Nonzero pairs echo the
+controller record or active input being reported.
+
+| KRO1 kind | Pair | Payload |
+| --- | --- | --- |
+| 1 Startup ready | both zero | u32 PID and 16-byte generation |
+| 2 Ready for input | previous input | empty |
+| 3 Arm accepted | armed pair | empty |
+| 4 Broker committed | active pair | u32 length and validated KLR1 (either arm) |
+| 5 Refusal | refused pair | u32 reason (1 denied, 2 expired, 3 unavailable, 6 replay or busy) |
+| 6 Unknown | active or looked-up pair | empty |
+| 7 Terminated | both zero | u32 exit status |
+| 8 Absent | looked-up pair | empty |
+| 9 Reply sent | active pair | empty |
+| 10 Recovered commit | looked-up pair | u32 length and validated KLR1 (either arm) |
+
+The maximum KRC1 body is 65,576 bytes and maximum KRO1 body is 66,156
+bytes. The latter includes the inner size and maximum KLR1 body. KRO1 9
+attests the complete socket write. The controller waits for readiness before
+starting another input. A well-framed arm rejected before input gets a
+correlated KRO1 5 and the generation stays available. A host-only lookup
+is read-only under the exclusive state root lease and restores no approval.
+It returns KRO1 10 for a trusted commit bound to the artifact, profile and
+pair, KRO1 8 for ENOENT, or KRO1 6 for a consumed, corrupt or unreadable
+record. Application output goes to launcher FD 2 throughout this exchange.
 
 Reads and writes handle fragmentation and back-to-back frames. Validate
 the header and length limits before allocating or publishing payload bytes.
 Truncation, oversize, unknown kind/version, nonzero reserved bytes, inner
 size mismatch, invalid scope or incorrect correlation ends the connection
-without resynchronizing. The launcher bounds a started turn to five seconds
-using monotonic time across input, request, dispatch and reply. A timeout,
+without resynchronizing. The launcher bounds controller inactivity to 60
+seconds and a started turn to the lesser of five seconds and the time
+remaining on its approval. The monotonic deadline covers input, request,
+dispatch and reply. The host checks Unix expiry again before provider entry.
+The generation is limited to 192 controller records and the child has a
+five-minute execution ceiling. A timeout,
 malformed result or disconnect surfaces no nominal guest value. Clean EOF
 between turns closes the input peer and reaps the child. All terminal paths
 close every private peer. A blocked, corrupt or dead peer requires a fresh
@@ -217,18 +257,20 @@ missing approval, replay or expiry dispatches nothing. Provider
 unavailability fails that turn. The broker validates both KLR1 arms,
 including usage, before delivering a result.
 
-The host has exclusive ownership of the approval slot and records a durable
-consumed marker for the profile/session/turn before entering the provider.
-There is no path back to armed. It atomically commits a validated result
-before replying. Disconnect or crash leaves the turn unknown if there was
-consumption without a committed result. Only a positively established unsent
-turn is undispatched. A restart restores committed results without calling
-the provider, and old approvals, including unused ones, expire with their
-generation. Unknown turns are never replayed automatically. An operator can
-authorize another attempt with a fresh turn ID and independent approval.
-Record replies and guest storage commits can survive independently of one
-another. Reply delivery may fail after the commit, in which case recovery
-returns the committed record for the original pair.
+The host owns the sole armed slot and holds an exclusive advisory lock on
+the state root for the launcher lifetime. It writes the consumed marker
+exclusively for the profile/session/turn, syncs the file and directory, and
+then enters the provider. Failed marker writes or syncs dispatch nothing.
+There is no path back to armed. The host writes and syncs a validated result
+in a same-directory temporary file, atomically renames it over the marker,
+and syncs the directory before commit notification or reply. On restart it
+validates and re-syncs the reopened record before returning its KLR1. A
+consumed turn without a trusted commit remains unknown. Unavailable (reason
+3) means the provider was positively known to be unsent. Old approvals,
+including unused ones, expire with their generation. Unknown turns are
+never replayed automatically. An operator can authorize a distinct attempt
+with a fresh turn ID and independent approval. Guest saves and broker
+commits recover independently.
 
 ## Reproduce the diagnostic
 
