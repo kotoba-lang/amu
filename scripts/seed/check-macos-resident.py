@@ -578,7 +578,7 @@ def run_provider_gate(cli, image, output, controls, staging, row, legacy=None):
         old_pair = ids(110, 1)
         with launch("provider-fixed-old-binary", tool=old_cli, fixture=old_peer, tuple_pin=old_tuple) as old:
             old.start()
-            for consumed in (ok, ids(109, 1)):
+            for consumed in (ok, error):
                 # The older executable cannot interpret KRJ3. It still sees the
                 # durable ledger and refuses even if no new provider is usable.
                 old.write(old.approval(consumed, "transport-ok"))
@@ -753,6 +753,16 @@ def run_provider_gate(cli, image, output, controls, staging, row, legacy=None):
     row("provider-real-host-kill-after-peer-counted-request", 1, connectAttempts=1, firstSubmitted=1, writeStarts=1,
         submittedBytes=sent, fixtureRequestBytes=[sent], commits=0, deliveries=0,
         recovery=counts, recoveryApprovals=0, recoveryDispatches=0, outcome="unknown")
+
+    if legacy is not None:
+        with launch("provider-fixed-old-binary-replay-unknown", tool=old_cli, fixture=old_peer, tuple_pin=old_tuple) as old:
+            old.start()
+            old.lookup(pair, 6, b"")
+            old.write(old.approval(pair, prompt))
+            old.expect(5, pair, u32(6))
+            old.finish(0, eof=True)
+            calls, counts = provider_counts(old, connect=0)
+        row("fixed-old-binary-refuses-consumed-unknown-attempt", calls, **counts, historicalSource=BASE_RESIDENT)
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as proxy:
         proxy.bind(("127.0.0.1", 0))
