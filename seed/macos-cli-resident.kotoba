@@ -360,11 +360,58 @@
                 reported (and (mr-timer mr-turn-ms) (mr-send-record 7 (mr-zero-pair) (mr-u32 actual)))]
             actual))))
 
+(defn- mr-sha-block [hash :vector-i64 constants :vector-i64 bytes :vector-i64 offset :i64] :i64
+  (let [updated (sh-accumulate (sh-rounds (sh-working (sh-expand (sh-load hash bytes offset 0))) constants))]
+    0))
+
+(defn- mr-sha-tail [hash :vector-i64 constants :vector-i64 bytes :vector-i64
+                    offset :i64 length :i64 size :i64] :i64
+  (let [padded (if (< length 56) 64 128) tail (vector-alloc padded)
+        copied (loop [i 0]
+                 (if (= i length) (vector-assoc! tail i 128)
+                   (let [saved (vector-assoc! tail i (vector-at bytes (+ offset i)))]
+                     (recur (+ i 1)))))
+        counted (loop [i 0]
+                  (if (= i 8) 0
+                    (let [byte (bit-and (u64-shift-right (* size 8) (* i 8)) 255)
+                          saved (vector-assoc! tail (- (- padded 1) i) byte)]
+                      (recur (+ i 1)))))
+        first (mr-sha-block hash constants tail 0)
+        second (if (= padded 128) (mr-sha-block hash constants tail 64) 0)]
+    -2))
+
+;; The native read fills a fixed-size chunk or reaches EOF. A short final
+;; chunk must end at the opened size, and an aligned size still requires EOF.
+;; Each scope releases the temporary reply while retaining the hash state.
+(defn- mr-pin-chunk [role :i64 size :i64 offset :i64 hash :vector-i64 constants :vector-i64] :i64
+  (let [bytes (hc-call 49 [role]) length (- (vector-count bytes) 1) end (+ offset length)]
+    (if (or (not (hc-ok? bytes)) (> end size) (and (< length 16384) (not= end size))) -1
+      (loop [at 1]
+        (let [remaining (- (+ length 1) at)]
+          (cond (>= remaining 64) (let [updated (mr-sha-block hash constants bytes at)] (recur (+ at 64)))
+                (= length 16384) end
+                :else (mr-sha-tail hash constants bytes at remaining size)))))))
+
+(defn- mr-tool-path [role :i64 path :string expected :string] :string
+  (let [opened (hc-call 48 (hc-cat [role] (hc-bytes (hc-field path))))]
+    (if (or (not (hc-ok? opened)) (not= (vector-count opened) 32)) ""
+      (let [size (mc-u64 opened 8) device (mc-u64 opened 16) inode (mc-u64 opened 24)
+            hash (sh-new) constants (sh-round-constants)
+            complete (loop [offset 0]
+                       (let [next (arena-scope (mr-pin-chunk role size offset hash constants))]
+                         (if (< next 0) (= next -2) (recur next))))]
+        (if (and complete (> device 0) (> inode 0) (string=? (sh-render hash) expected)
+                 (hc-ok? (hc-call 51 [role])))
+          ;; Darwin's file-ID path names the held vnode even if its original
+          ;; directory entry changes. The exec child checks both identities.
+          (str "/.vol/" (hc-dec device) "/" (hc-dec inode))
+          "")))))
+
 (defn- mr-rebuild [source :vector-i64 artifact :string state :string dir :string staging :string
                    compiler :string packager :string prepared :vector-i64] :i64
   (let [lock (mc-stage-single dir source)]
     (if (= (vector-count lock) 0) (mc-error "ERESIDENT cannot stage source" 70)
-      (let [built (mc-compile dir compiler packager (sh-bytes lock) mr-profile)]
+      (let [built (mc-compile dir compiler packager (sh-bytes lock) mr-profile true)]
         (cond (not= built 0) built
               (not (mr-stage-verified? staging state)) (mc-error "ERESIDENT staging directory identity or scope changed" 69)
               :else
@@ -381,23 +428,23 @@
 
 (defn- mr-prepare [program :string state :string dir :string staging :string base :string
                    info :vector-i64 prepared :vector-i64] :i64
-  (let [root (mc-parent (hc-info-exe info))
-        compiler (mc-join root "amu-full-root.macho") packager (mc-join root "kotoba-packager-root.macho")
-        input (hc-read program)]
+  (let [root (mc-parent (hc-info-exe info)) input (hc-read program)]
     (if (not (hc-ok? input)) (mc-error "EARTIFACT expected a signed resident program" 69)
       (let [signed (mc-read-data input) source (mc-source signed true) n (vector-count source)]
-        (cond (or (= n 0) (> n 1048576) (not (llmw-utf8? (bytes-from-vector-i64 source) 0 n)))
-                (mc-error "EARTIFACT expected a checked single-source resident" 69)
-              (not (and (mc-pinned? compiler MC-COMPILER-SHA256) (mc-pinned? packager MC-PACKAGER-SHA256)))
-                (mc-error "EPROVENANCE compiler or packager digest mismatch" 70)
-              (not (mc-main-checked? (hc-text source) true))
-                (mc-error "EABI expected main [] :i64 with a checked wire11 requirement" 69)
-              :else
-              (let [opened (if (string=? staging "") (hc-ok? (hc-path-call 3 dir))
-                             (mr-stage-open staging state base))]
-                (if (not opened) (mc-error "ERESIDENT cannot exclusively open the requested staging directory" 69)
-                  (let [owned (vector-assoc! prepared 0 1)]
-                    (mr-rebuild source (sh-bytes signed) state dir staging compiler packager prepared)))))))))
+        (if (or (= n 0) (> n 1048576) (not (llmw-utf8? (bytes-from-vector-i64 source) 0 n)))
+          (mc-error "EARTIFACT expected a checked single-source resident" 69)
+          (let [compiler (mr-tool-path 0 (mc-join root "amu-full-root.macho") MC-COMPILER-SHA256)
+                packager (if (string=? compiler "") ""
+                           (mr-tool-path 1 (mc-join root "kotoba-packager-root.macho") MC-PACKAGER-SHA256))]
+            (cond (string=? packager "") (mc-error "EPROVENANCE compiler or packager digest mismatch" 70)
+                  (not (mc-main-checked? (hc-text source) true))
+                    (mc-error "EABI expected main [] :i64 with a checked wire11 requirement" 69)
+                  :else
+                    (let [opened (if (string=? staging "") (hc-ok? (hc-path-call 3 dir))
+                                   (mr-stage-open staging state base))]
+                      (if (not opened) (mc-error "ERESIDENT cannot exclusively open the requested staging directory" 69)
+                        (let [owned (vector-assoc! prepared 0 1)]
+                          (mr-rebuild source (sh-bytes signed) state dir staging compiler packager prepared)))))))))))
 
 (defn- mr-work [program :string state :string state-id :string staging :string info :vector-i64] :i64
   (let [cwd (hc-info-cwd info) custom (not (string=? staging ""))
@@ -407,7 +454,11 @@
         ;; The caller owns the only surviving values: stage ownership, the
         ;; full signed image digest and its CodeDirectory hash.
         prepared (vector-alloc 105)
-        status (arena-scope (mr-prepare (mc-absolute cwd program) state-path dir root base info prepared))
+        status (arena-scope
+                 (let [checked (mr-prepare (mc-absolute cwd program) state-path dir root base info prepared)
+                       closed (hc-call 50 [])]
+                   (if (or (not= checked 0) (hc-ok? closed)) checked
+                     (mc-error "EPROVENANCE could not close the verified helpers" 70))))
         result (if (= status 0)
                  (mr-execute (mc-join dir "program.macho") state-path state-id root
                    (hc-text (hc-slice prepared 1 64)) (hc-text (hc-slice prepared 65 40)) info)
