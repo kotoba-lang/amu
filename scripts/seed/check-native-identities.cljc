@@ -62,7 +62,9 @@
             _ (u/chk (= (set (python/list (u/geti cli "sources"))) (set source-names)) "public Mac source recipe mismatch")]
         (doseq [name source-names]
           (u/chk (u/deq (id-of (r name)) (u/geti (u/geti cli "sources") name)) (str "public Mac source pin mismatch: " name)))
-        (let [pins (cli-build/cli-pins (u/geti (u/geti mac "compiler") "sha256") (u/geti (u/geti mac "packager") "sha256"))
+        (let [peer (u/geti cli "residentProviderFixture")
+              pins (cli-build/cli-pins (u/geti (u/geti mac "compiler") "sha256") (u/geti (u/geti mac "packager") "sha256")
+                                      (u/geti peer "sha256") (u/geti peer "cdhash"))
               cli-unity (cli-build/cli-unity-bytes root core pins)]
           (u/chk (u/deq (identity cli-unity) (u/geti cli "unity")) "public Mac unity pin mismatch"))
         (doseq [name ["amu" "kotoba" "kotoba-compiler"]]
