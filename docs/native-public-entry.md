@@ -61,6 +61,33 @@ same compiled image can be reproduced on Darwin arm64 hosts with different
 signer defaults. The
 ordinary `run` and one-shot `run-llm` commands keep their existing profiles.
 
+### Explicit resident staging root proposal
+
+Pass `--staging-root DIR` after `--state-id ID` to keep the resident
+verification rebuild within a worktree. `DIR` can be absolute or relative to
+the launcher's physical working directory. Each component must be literal and
+nonempty, with no `.` or `..` component, trailing slash or symbolic link. The
+root must already exist, be owned by the effective UID with mode `0700`, and
+have no ACL. A filesystem that cannot establish ACL absence refuses. If the
+flag is omitted, the launcher uses its default private temporary path.
+
+The launcher opens the verified parent and exclusively creates a fresh
+unpredictable `amu-<32 lowercase hex digits>` child relative to it. The
+native compiler, packager and signer write verification inputs, outputs and
+logs with that child as their working directory. The launcher pins the
+parent and child directories until handoff and confirms their device and
+inode identities before launch and cleanup. A failed supplied path or lost
+identity refuses with no startup frame or provider call. The supplied root
+does not change the guest's descriptor table or its separate state, app and
+journal roots.
+
+The launcher removes the fresh scratch child before reporting startup and
+cleans its files on rebuild or admission failure. Cleanup preserves the
+supplied parent, siblings and persistent state. If the launcher is killed
+before cleanup, an isolated scratch child can remain. Launch always creates
+a fresh child. On an identity mismatch or disappearance, cleanup will not
+remove a replacement directory.
+
 The private launcher input on FD 0 enables bounded wire 41. FD 3 is reserved
 for the FS35 owned directory and FD 4 is reserved for broker IPC. The guest
 has no general filesystem or process grant. An active session scopes KFR1

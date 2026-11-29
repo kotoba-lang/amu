@@ -161,6 +161,8 @@ outside 0–4 at exec. The launcher validates startup readiness from its own
 pair and verifies the kernel identity of the unreaped child. Start fails
 before dispatch on missing or miswired peers. Restart creates new pairs and
 a fresh random 128-bit generation. A broken generation cannot reconnect.
+An explicit resident staging root governs verification rebuild files and
+has its own admission and cleanup boundary. [Staging contract](native-public-entry.md#explicit-resident-staging-root-proposal)
 
 Controller input, resident input and broker IPC are byte streams with a
 four-byte unsigned little-endian length followed by one complete frame. A
