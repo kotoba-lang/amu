@@ -124,8 +124,8 @@
     (check-case rows "no-broker" (native out ok) 69 "" nil "")
     (doseq [[name anchor replacement diagnostic]
             [["bad-transport-magic"
-              "(mh-label 3) (mh-imm 0 3) (mh-mov 1 23)"
-              "(mh-label 3) (mh-sb 31 24 0) (mh-imm 0 3) (mh-mov 1 23)"
+              "(mh-label 3) (mh-imm 0 fd) (mh-mov 1 23)"
+              "(mh-label 3) (mh-sb 31 24 0) (mh-imm 0 fd) (mh-mov 1 23)"
               "ELLMBROKER"]
              ["bad-running-cdhash"
               "(mh-add 25 26 21) (mh-b 0x14000000 95)"

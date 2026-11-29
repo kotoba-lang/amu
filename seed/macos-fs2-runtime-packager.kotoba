@@ -48,6 +48,27 @@
 (def LLM-HOST-PID 16400)
 (def LLM-HOST-PHASE 16408)
 (def LLM-HOST-DEADLINE 16416)  ; parent-only kqueue descriptor plus one
+(def RESIDENT-ROOT 16560)      ; private duplicate of the startup root, plus one
+(def RESIDENT-ACTIVE 16568)
+(def RESIDENT-PAIR 16576)      ; four words of opaque session and turn IDs
+(def RESIDENT-CALLED 16608)
+(def RESIDENT-RECOVERY 16616)
+(def RESIDENT-RECOVERY-BUFFER 16624)
+(def RESIDENT-RECOVERY-LENGTH 16632)
+(def RESIDENT-INPUT-BYTES 65536)
+(def RESIDENT-INPUT-CODE 3072)
+(def RESIDENT-ENVELOPE 44)
+(def RESIDENT-HOST-INPUT 16480) ; parent input writer plus one
+(def RESIDENT-HOST-LOCK 16488)  ; exclusive state root descriptor plus one
+(def RESIDENT-HOST-LIFETIME 16528)
+(def RESIDENT-STAGE-PARENT 16640)
+(def RESIDENT-STAGE-CHILD 16648)
+(def RESIDENT-STAGE-CWD 16656)
+(def RESIDENT-STAGE-NAME 16664)
+(def RESIDENT-STAGE-STATE 16704)
+;; Modes 8–97 and AMUH ops 15–16 are used by the separate Hiring QA runner.
+(def RESIDENT-EXEC-MODE 98)
+(def HOST-CODE-BYTES 16384)
 (def MAC-PACKAGER-RAW-BYTES 49680)
 (def MAC-PACKAGER-ENTRY-OFFSET 44880)
 
@@ -55,9 +76,11 @@
   (string=? mode "amu-program-metal"))
 (defn- amu-program-llm? [mode :string] :bool
   (string=? mode "amu-program-llm-v1"))
+(defn- amu-program-resident? [mode :string] :bool
+  (string=? mode "amu-program-resident-v1"))
 (defn- amu-program-mode? [mode :string] :bool
   (or (string=? mode "amu-program") (string=? mode "amu-program-fs35")
-      (amu-program-metal? mode) (amu-program-llm? mode)))
+      (amu-program-metal? mode) (amu-program-llm? mode) (amu-program-resident? mode)))
 (defn- amu-program-fs35? [mode :string] :bool
   (string=? mode "amu-program-fs35"))
 
@@ -68,7 +91,7 @@
 (defn- mh-host? [mode :string] :bool
   (or (string=? mode "amu-cli-host") (string=? mode "amu-cli-host-cwd")))
 (defn- mh-data-bytes [mode :string] :i64
-  (if (or (mh-host? mode) (amu-program-metal? mode)) 32768 DATA-BYTES))
+  (if (or (mh-host? mode) (amu-program-metal? mode) (amu-program-resident? mode)) 32768 DATA-BYTES))
 ;; Bytes after __DATA: the dyld bind stream of the Metal profile, in __LINKEDIT.
 (defn- mh-tail-bytes [mode :string] :i64
   (if (amu-program-metal? mode) METAL-BIND-BYTES 0))
@@ -164,7 +187,7 @@
    (adr8 1152 TYPED-START) 0xf9004268
    (adr8 1160 POOL-EQUAL-START) 0xf9003a68
    (adr8 1168 CONCAT-START) 0xf9003e68
-   (if (string=? mode "fs2-cli-stdio-read") 0xd2c05d08
+   (if (or (string=? mode "fs2-cli-stdio-read") (amu-program-resident? mode)) 0xd2c05d08
     (if (or (string=? mode "amu-program") (amu-program-metal? mode) (amu-program-llm? mode)) 0xd2c01c08
      (if (or (string=? mode "fs2-cli-stdio") general) 0xd2c01d08
      (if (string=? mode "stdout") 0xd2c00408
@@ -177,7 +200,7 @@
    0xf900c668
    ;; The pure helper setup installs four additional ABI callbacks and then
    ;; invokes the existing bounded pool setup at 2048.
-   (bl-direct 1204 (if (string=? mode "amu-cli-host-cwd") (+ (mh-extra-start raw-bytes) 8192)
+   (bl-direct 1204 (if (string=? mode "amu-cli-host-cwd") (+ (mh-extra-start raw-bytes) HOST-CODE-BYTES)
                     (if (string=? mode "amu-cli-host") (mh-extra-start raw-bytes)
                      (if (string=? mode "fs2-cli-stdio-cwd") (+ (mh-extra-start raw-bytes) FS35-BYTES) SLICE-SETUP-START))))
    (bl-direct 1208 (+ RAW-START entry-offset))
@@ -1066,7 +1089,10 @@
         fs35-start (if (amu-program-fs35? mode)
           (+ extra 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4))) extra)
         metal (amu-program-metal? mode)
+        resident (amu-program-resident? mode)
         metal-start (+ extra 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4)))
+        resident-llm (+ metal-start RESIDENT-INPUT-CODE)
+        resident-fs (+ resident-llm LLM-ADAPTER-BYTES)
         result (-> v
       ;; mach_header_64: MH_EXECUTE, CPU_TYPE_ARM64, nine commands.
       ;; Direct-syscall launch uses NOUNDEFS|DYLDLINK|PIE (0x00200005).
@@ -1133,6 +1159,7 @@
                   (vector-assoc! (cli-helper-words CODEPOINT-FAST-START) 6
                     (b-direct (+ CLI-RUNTIME-START 24) VECTOR-RUNTIME-START))
                   8 (b-direct TYPED-START (cond host (+ extra 64) (string=? mode "fs2-cli-stdio-read") (+ extra FS35-BYTES) fs35 fs35-start
+                                           resident metal-start
                                            (or metal (amu-program-llm? mode)) metal-start
                                            :else (+ fs2-start FS2-DA-BYTES FS2-BC-BYTES FS2-KIND9-BYTES)))))
       (words-at (+ at RUNTIME-START)
@@ -1172,11 +1199,11 @@
           (words-at (+ at extra) (mh-startup-words extra))
           (words-at (+ at extra 64)
             (mh-service-words (+ extra 64) (+ fs2-start FS2-DA-BYTES FS2-BC-BYTES FS2-KIND9-BYTES)
-              (+ extra 9216)))
-          (words-at (+ at extra 9216)
-            (fs35-helper-words (+ extra 9216) (+ fs2-start FS2-DA-BYTES FS2-BC-BYTES FS2-KIND9-BYTES))))]
+              (+ extra HOST-CODE-BYTES 1024)))
+          (words-at (+ at extra HOST-CODE-BYTES 1024)
+            (fs35-helper-words (+ extra HOST-CODE-BYTES 1024) (+ fs2-start FS2-DA-BYTES FS2-BC-BYTES FS2-KIND9-BYTES))))]
         (if (string=? mode "amu-cli-host-cwd")
-          (words-at with-host (+ at extra 8192) (mh-cwd-scope-words (+ extra 8192) true))
+          (words-at with-host (+ at extra HOST-CODE-BYTES) (mh-cwd-scope-words (+ extra HOST-CODE-BYTES) true))
           with-host))
       (if (amu-program-mode? mode)
         (let [start (+ extra 512)]
@@ -1198,7 +1225,13 @@
                 at total-bytes)
               (amu-program-llm? mode)
               (words-at program (+ at metal-start)
-                (mh-llm-guest-words metal-start (+ fs2-start FS2-DA-BYTES FS2-BC-BYTES FS2-KIND9-BYTES)))
+                (mh-llm-guest-words metal-start (+ fs2-start FS2-DA-BYTES FS2-BC-BYTES FS2-KIND9-BYTES) false))
+              resident
+              (-> program
+                (words-at (+ at metal-start) (mh-resident-input-words metal-start resident-llm))
+                (words-at (+ at resident-llm) (mh-llm-guest-words resident-llm resident-fs true))
+                (words-at (+ at resident-fs) (fs35-helper-words resident-fs
+                  (+ fs2-start FS2-DA-BYTES FS2-BC-BYTES FS2-KIND9-BYTES))))
               :else program)))
         (if fs35
           (let [with-fs (words-at result (+ at extra)
@@ -1253,12 +1286,13 @@
             (string-concat fs2-prefix (string-concat "A" (string-concat
               (typed-cap-call :cli/args :string :string "4") (string-from-utf8 (bytes-from-vector-i64 [0])))))))
           [0 70 83 50 0])
-        fs2-end (+ (mh-extra-start raw-bytes) (if (mh-host? mode) (+ 9216 FS35-BYTES)
+        fs2-end (+ (mh-extra-start raw-bytes) (if (mh-host? mode) (+ HOST-CODE-BYTES 1024 FS35-BYTES)
           (if (amu-program-mode? mode)
             (+ 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4))
               (if (amu-program-fs35? mode) FS35-BYTES 0)
               (if (amu-program-metal? mode) METAL-BYTES 0)
-              (if (amu-program-llm? mode) LLM-ADAPTER-BYTES 0))
+              (if (amu-program-llm? mode) LLM-ADAPTER-BYTES 0)
+              (if (amu-program-resident? mode) (+ RESIDENT-INPUT-CODE LLM-ADAPTER-BYTES FS35-BYTES) 0))
             (if (string=? mode "fs2-cli-stdio-general") FS35-BYTES
               (if (or (string=? mode "fs2-cli-stdio-cwd") (string=? mode "fs2-cli-stdio-read")) (+ FS35-BYTES 1024) 0)))))
         text-bytes (* 16384 (quot (+ fs2-end 16383) 16384))
@@ -1266,16 +1300,21 @@
     (if (or (= length 0) (> length 255) (not admitted)
             (and (mh-host? mode)
               (let [words (vector-count (mh-service-words (+ (mh-extra-start raw-bytes) 64) 0 0))]
-                (or (= words 0) (> (+ 64 (* words 4)) 8192))))
+                (or (= words 0) (> (+ 64 (* words 4)) HOST-CODE-BYTES))))
             (and (string=? mode "amu-cli-host-cwd")
-              (let [words (vector-count (mh-cwd-scope-words (+ (mh-extra-start raw-bytes) 8192) true))]
+              (let [words (vector-count (mh-cwd-scope-words (+ (mh-extra-start raw-bytes) HOST-CODE-BYTES) true))]
                 (or (= words 0) (> (* words 4) 1024))))
             (and (amu-program-mode? mode)
               (let [words (vector-count (mh-result-words (mh-extra-start raw-bytes)))]
                 (or (= words 0) (> (* words 4) 512))))
             (and (amu-program-llm? mode)
-              (let [words (vector-count (mh-llm-guest-words 0 0))]
+              (let [words (vector-count (mh-llm-guest-words 0 0 false))]
                 (or (= words 0) (> (* words 4) LLM-ADAPTER-BYTES))))
+            (and (amu-program-resident? mode)
+              (let [input (vector-count (mh-resident-input-words 0 0))
+                    llm (vector-count (mh-llm-guest-words 0 0 true))]
+                (or (= input 0) (> (* input 4) RESIDENT-INPUT-CODE)
+                    (= llm 0) (> (* llm 4) LLM-ADAPTER-BYTES))))
             (and (string=? mode "fs2-cli-stdio-cwd")
               (let [words (vector-count (mh-cwd-scope-words (+ (mh-extra-start raw-bytes) FS35-BYTES) false))]
                 (or (= words 0) (> (* words 4) 1024))))
@@ -1322,17 +1361,17 @@
 ;; only the code below; it is not an assembler dependency or compiler route.
 ;; Labels and branches are resolved by this Amu-built Kotoba packager.
 (defn- mh-new [base :i64] :vector-i64
-  (vector-assoc! (vector-alloc 4096) 2 base))
+  (vector-assoc! (vector-alloc 7168) 2 base))
 (defn- mh-i [s :vector-i64 word :i64] :vector-i64
   (let [n (vector-at s 0)]
-    (if (>= n 2816) (vector-assoc! s 3 1)
-      (-> s (vector-assoc! (+ 256 n) word) (vector-assoc! 0 (+ n 1))))))
+    (if (>= n 3968) (vector-assoc! s 3 1)
+      (-> s (vector-assoc! (+ 512 n) word) (vector-assoc! 0 (+ n 1))))))
 (defn- mh-label [s :vector-i64 label :i64] :vector-i64
-  (if (or (< label 1) (> label 191) (not= (vector-at s (+ 8 label)) 0))
+  (if (or (< label 1) (> label 503) (not= (vector-at s (+ 8 label)) 0))
     (vector-assoc! s 3 1) (vector-assoc! s (+ 8 label) (+ 1 (vector-at s 0)))))
 (defn- mh-b [s :vector-i64 opcode :i64 label :i64] :vector-i64
-  (let [n (vector-at s 0) f (vector-at s 1) at (+ 3072 (* f 3))]
-    (if (or (>= f 341) (< label 1) (> label 191)) (vector-assoc! s 3 1)
+  (let [n (vector-at s 0) f (vector-at s 1) at (+ 4480 (* f 3))]
+    (if (or (>= f 896) (< label 1) (> label 503)) (vector-assoc! s 3 1)
       (-> s (vector-assoc! at n) (vector-assoc! (+ at 1) opcode)
             (vector-assoc! (+ at 2) label) (vector-assoc! 1 (+ f 1))
             (mh-i opcode)))))
@@ -1407,13 +1446,13 @@
   (let [words (vector-at s 0)
         valid (and (= (vector-at s 3) 0)
           (loop [i 0] (if (= i (vector-at s 1)) true
-            (if (= (vector-at s (+ 8 (vector-at s (+ 3074 (* i 3)))) ) 0) false (recur (+ i 1))))))
+            (if (= (vector-at s (+ 8 (vector-at s (+ 4482 (* i 3)))) ) 0) false (recur (+ i 1))))))
         base (loop [i 0 out (vector-alloc words)]
                (if (= i words) out
-                 (recur (+ i 1) (vector-assoc! out i (vector-at s (+ 256 i))))))]
+                 (recur (+ i 1) (vector-assoc! out i (vector-at s (+ 512 i))))))]
     (if (not valid) [] (loop [i 0 out base]
       (if (= i (vector-at s 1)) out
-        (let [at (+ 3072 (* i 3)) pc (vector-at s at)
+        (let [at (+ 4480 (* i 3)) pc (vector-at s at)
               op (vector-at s (+ at 1))
               delta (- (- (vector-at s (+ 8 (vector-at s (+ at 2)))) 1) pc)
               mask (if (= (bit-and op 0x7c000000) 0x14000000) 0x03ffffff 0x0007ffff)
@@ -1446,18 +1485,171 @@
     (mh-i 0xa9425bf5) (mh-i 0xa94153f3) (mh-i 0xa9407bfd)
     (mh-add 31 31 48) (mh-i 0xd65f03c0)))
 
+(defn- mh-resident-pair [s :vector-i64 pointer :i64 sending :bool label :i64] :vector-i64
+  (loop [offset 0 out s]
+    (if (= offset 32) out
+      (let [next (mh-ldr out 8 19 (+ RESIDENT-PAIR offset))]
+        (recur (+ offset 8)
+          (if sending (mh-str next 8 pointer offset)
+            (-> next (mh-ldr 9 pointer offset) (mh-cmp 8 9) (mh-b 0x54000001 label))))))))
+
+;; FD 3 starts at the profile's app directory. The runtime privately keeps
+;; that anchor and replaces FD 3 with the active session directory before
+;; exposing application bytes. No guest surface can access the anchor FD.
+(defn- mh-resident-input-words [base :i64 fallback :i64] :vector-i64
+  (mh-finish (-> (mh-new base)
+    (mh-cmpi 1 41) (mh-b 0x54000000 1)
+    (mh-cmpi 1 35) (mh-b 0x54000001 2)
+    (mh-ldr 8 0 RESIDENT-ACTIVE) (mh-b 0xb4000008 29)
+    (mh-cmpi 8 2) (mh-b 0x54000001 2)
+    (mh-cmpi 2 8) (mh-b 0x54000001 2) (mh-cmpi 3 8) (mh-b 0x54000001 2)
+    (mh-b 0xb4000004 29) (mh-ldr 8 0 16008) (mh-cmp 4 8) (mh-b 0x54000008 29)
+    (mh-ldr 8 0 16000) (mh-sub 9 4 1) (mh-ar 8 8 9 4) (mh-ldr 8 8 8)
+    (mh-b 0xb4000008 1)
+    (mh-label 2) (mh-jump fallback)
+    (mh-label 1) (mh-sub 31 31 256)
+    (mh-i 0xa9007bfd) (mh-i 0xa90153f3) (mh-i 0xa9025bf5)
+    (mh-i 0xa90363f7) (mh-i 0xa9046bf9) (mh-i 0xa90573fb)
+    (mh-mov 19 0)
+    (mh-cmpi 1 35) (mh-b 0x54000000 13)
+    (mh-cmpi 2 1) (mh-b 0x54000001 29) (mh-cmpi 3 1) (mh-b 0x54000001 29)
+    (mh-b 0xb4000004 29) (mh-ldr 8 19 288) (mh-ldr 8 8 0)
+    (mh-cmp 4 8) (mh-b 0x54000008 29)
+    (mh-ldr 8 19 296) (mh-sub 9 4 1) (mh-ar 8 8 9 4) (mh-ldr 8 8 8)
+    (mh-b 0xb5000008 29)
+    (mh-ldr 8 19 RESIDENT-ROOT) (mh-b 0xb5000008 4)
+    (mh-imm 0 3) (mh-b 0x94000000 22)
+    (mh-imm 0 3) (mh-sys 13) (mh-b 0x54000002 29)
+    (mh-imm 0 0) (mh-b 0x94000000 23)
+    (mh-imm 0 4) (mh-b 0x94000000 23)
+    (mh-imm 0 3) (mh-imm 1 67) (mh-imm 2 64) (mh-sys 92)
+    (mh-b 0x54000002 29) (mh-add 8 0 1) (mh-str 8 19 RESIDENT-ROOT)
+    (mh-label 4) (mh-str 31 19 RESIDENT-ACTIVE) (mh-str 31 19 RESIDENT-CALLED)
+    (mh-str 31 19 RESIDENT-RECOVERY) (mh-str 31 19 RESIDENT-RECOVERY-LENGTH)
+    ;; A legacy FS35 lock cannot survive a session change.
+    (mh-ldr 0 19 13312) (mh-b 0xb4000000 5) (mh-sub 0 0 1) (mh-sys 6)
+    (mh-str 31 19 13312)
+    (mh-label 5) (mh-add 20 31 96)
+    (mh-imm 8 40) (mh-sw 8 20 0) (mh-imm 8 0x3142524b) (mh-sw 8 20 4)
+    (mh-imm 8 3) (mh-sw 8 20 8) (mh-add 24 20 12)
+    (mh-resident-pair 24 true 29)
+    (mh-imm 0 4) (mh-mov 1 20) (mh-imm 2 44) (mh-imm 3 1)
+    (mh-b 0x94000000 30) (mh-b 0xb5000000 29)
+    ;; Read one byte first to distinguish boundary EOF from truncation.
+    (mh-label 6) (mh-imm 0 0) (mh-mov 1 20) (mh-imm 2 1) (mh-sys 3)
+    (mh-b 0x54000003 7) (mh-cmpi 0 4) (mh-b 0x54000000 6) (mh-b 0x14000000 29)
+    (mh-label 7) (mh-b 0xb4000000 19)
+    (mh-imm 0 0) (mh-add 1 20 1) (mh-imm 2 3) (mh-imm 3 0)
+    (mh-b 0x94000000 30) (mh-b 0xb5000000 29)
+    (mh-lw 21 20 0) (mh-cmpi 21 36) (mh-b 0x54000003 29)
+    (mh-imm 8 (+ 40 LLM-RESULT-BYTES)) (mh-cmp 21 8) (mh-b 0x54000008 29)
+    (mh-imm 0 0) (mh-mov 1 20) (mh-imm 2 36) (mh-imm 3 0)
+    (mh-b 0x94000000 30) (mh-b 0xb5000000 29)
+    (mh-lw 8 20 0) (mh-imm 9 0x3149524b) (mh-cmp 8 9) (mh-b 0x54000001 8)
+    (mh-imm 8 (+ 36 RESIDENT-INPUT-BYTES)) (mh-cmp 21 8) (mh-b 0x54000008 29)
+    (mh-b 0x14000000 10)
+    (mh-label 8) (mh-imm 9 0x3152524b) (mh-cmp 8 9) (mh-b 0x54000001 29)
+    (mh-cmpi 21 104) (mh-b 0x54000003 29)
+    (mh-imm 8 1) (mh-str 8 19 RESIDENT-RECOVERY)
+    (mh-label 10) (mh-add 24 20 4) (mh-add 22 31 144)
+    (mh-b 0x94000000 38) (mh-sb 31 22 32)
+    (mh-ldr 0 19 RESIDENT-ROOT) (mh-sub 0 0 1) (mh-mov 1 22)
+    (mh-imm 2 0x21101000) (mh-imm 3 0) (mh-sys 463) (mh-b 0x54000002 29)
+    (mh-mov 25 0)
+    (mh-mov 0 25) (mh-imm 1 3) (mh-sys 90) (mh-b 0x54000002 29)
+    (mh-mov 0 25) (mh-sys 6)
+    (mh-ldr 8 24 0) (mh-str 8 19 RESIDENT-PAIR)
+    (mh-ldr 8 24 8) (mh-str 8 19 (+ RESIDENT-PAIR 8))
+    (mh-ldr 8 24 16) (mh-str 8 19 (+ RESIDENT-PAIR 16))
+    (mh-ldr 8 24 24) (mh-str 8 19 (+ RESIDENT-PAIR 24))
+    (mh-imm 0 3) (mh-b 0x94000000 22)
+    (mh-ldr 23 19 408) (mh-imm 8 268369916) (mh-cmp 23 8) (mh-b 0x54000008 29)
+    (mh-ldr 22 19 400) (mh-ar 22 22 23 0)
+    (mh-ldr 8 19 RESIDENT-RECOVERY) (mh-b 0xb5000008 24)
+    (mh-imm 8 0x3149524b) (mh-sw 8 22 0)
+    (mh-imm 0 0) (mh-add 1 22 4) (mh-sub 2 21 36) (mh-imm 3 0)
+    (mh-b 0x94000000 30) (mh-b 0xb5000000 29)
+    (mh-sub 21 21 32) (mh-ar 8 23 21 0) (mh-str 8 19 408)
+    (mh-imm 8 1) (mh-str 8 19 RESIDENT-ACTIVE) (mh-b 0x14000000 20)
+    ;; The scoped byte-call empty request consumes a host-verified KLR1
+    ;; during recovery. Ordinary FS35 calls retain their original grammar.
+    (mh-label 13) (mh-cmpi 3 8) (mh-b 0x54000001 29)
+    (mh-ldr 21 19 RESIDENT-RECOVERY-LENGTH) (mh-b 0xb4000015 29)
+    (mh-b 0xb4000004 29) (mh-ldr 8 19 16008) (mh-cmp 4 8) (mh-b 0x54000008 29)
+    (mh-ldr 8 19 16000) (mh-sub 9 4 1) (mh-ar 8 8 9 4) (mh-ldr 8 8 8)
+    (mh-b 0xb5000008 29) (mh-str 31 19 RESIDENT-RECOVERY-LENGTH)
+    (mh-mov 0 19) (mh-mov 1 21) (mh-ldr 16 19 200) (mh-i 0xd63f0200)
+    (mh-b 0xb4000000 29) (mh-mov 27 0)
+    (mh-ldr 8 19 16000) (mh-sub 9 0 1) (mh-ar 8 8 9 4) (mh-ldr 9 8 0)
+    (mh-ldr 8 19 16016) (mh-ar 24 8 9 3) (mh-imm 25 0)
+    (mh-ldr 22 19 RESIDENT-RECOVERY-BUFFER)
+    (mh-label 14) (mh-cmp 25 21) (mh-b 0x54000002 15)
+    (mh-ar 8 22 25 0) (mh-lb 9 8 0) (mh-ar 8 24 25 3) (mh-str 9 8 0)
+    (mh-add 25 25 1) (mh-b 0x14000000 14)
+    (mh-label 15) (mh-mov 0 27) (mh-b 0x14000000 21)
+    (mh-label 19) (mh-ldr 23 19 408) (mh-imm 21 0)
+    (mh-label 20) (mh-mov 0 19) (mh-i 0xaa3703e1) (mh-mov 2 21)
+    (mh-ldr 16 19 56) (mh-i 0xd63f0200)
+    (mh-label 21)
+    (mh-i 0xa94573fb) (mh-i 0xa9446bf9) (mh-i 0xa94363f7)
+    (mh-i 0xa9425bf5) (mh-i 0xa94153f3) (mh-i 0xa9407bfd)
+    (mh-add 31 31 256) (mh-i 0xd65f03c0)
+    ;; Validate both the root and each opened session before use.
+    (mh-label 22) (mh-add 1 31 96) (mh-sys 339) (mh-b 0x54000002 29)
+    (mh-lh 8 31 100) (mh-imm 9 0x41c0) (mh-cmp 8 9) (mh-b 0x54000001 29)
+    (mh-sys 25) (mh-lw 8 31 112) (mh-cmp 8 0) (mh-b 0x54000001 29)
+    (mh-i 0xd65f03c0)
+    (mh-label 23) (mh-imm 1 65535) (mh-imm 2 0x1008)
+    (mh-add 3 31 96) (mh-add 4 31 104) (mh-imm 8 4) (mh-sw 8 4 0)
+    (mh-sys 118) (mh-b 0x54000002 29) (mh-lw 8 31 96)
+    (mh-cmpi 8 1) (mh-b 0x54000001 29) (mh-i 0xd65f03c0)
+    (mh-label 24) (mh-imm 0 0) (mh-add 1 31 96) (mh-imm 2 4) (mh-imm 3 0)
+    (mh-b 0x94000000 30) (mh-b 0xb5000000 29)
+    (mh-sub 21 21 40) (mh-lw 8 31 96) (mh-cmp 21 8) (mh-b 0x54000001 29)
+    (mh-ldr 24 19 RESIDENT-RECOVERY-BUFFER) (mh-b 0xb5000018 25)
+    (mh-imm 0 0) (mh-imm 1 LLM-RESULT-BYTES) (mh-imm 2 3) (mh-imm 3 4098)
+    (mh-i 0x92800004) (mh-imm 5 0) (mh-sys 197) (mh-b 0x54000002 29)
+    (mh-mov 24 0) (mh-str 0 19 RESIDENT-RECOVERY-BUFFER)
+    (mh-label 25) (mh-imm 0 0) (mh-mov 1 24) (mh-mov 2 21) (mh-imm 3 0)
+    (mh-b 0x94000000 30) (mh-b 0xb5000000 29)
+    (mh-lw 8 24 0) (mh-imm 9 0x31524c4b) (mh-cmp 8 9) (mh-b 0x54000001 29)
+    (mh-str 21 19 RESIDENT-RECOVERY-LENGTH)
+    (mh-imm 8 0x3152524b) (mh-sw 8 22 0)
+    (mh-add 22 22 4)
+    (mh-imm 24 (+ RESIDENT-PAIR 16)) (mh-ar 24 19 24 0)
+    (mh-b 0x94000000 38)
+    (mh-imm 21 36) (mh-add 8 23 36) (mh-str 8 19 408)
+    (mh-imm 8 2) (mh-str 8 19 RESIDENT-ACTIVE) (mh-b 0x14000000 20)
+    (mh-label 29) (mh-imm 0 69) (mh-sys 1) (mh-i 0xd4200000)
+    (mh-llm-io 30)
+    ;; Encode a 16-byte identifier (x24) at the caller's buffer (x22).
+    (mh-label 38) (mh-imm 25 0)
+    (mh-label 39) (mh-ar 8 24 25 0) (mh-lb 9 8 0)
+    (mh-ar 8 22 25 1) (mh-imm 10 15) (mh-and 10 9 10)
+    (mh-i 0xd344fd29) (mh-cmpi 9 10) (mh-b 0x54000003 40) (mh-add 9 9 39)
+    (mh-label 40) (mh-add 9 9 48) (mh-sb 9 8 0)
+    (mh-cmpi 10 10) (mh-b 0x54000003 41) (mh-add 10 10 39)
+    (mh-label 41) (mh-add 10 10 48) (mh-sb 10 8 1)
+    (mh-add 25 25 1) (mh-cmpi 25 16) (mh-b 0x54000003 39) (mh-i 0xd65f03c0))))
+
 ;; Only the explicit LLM Mach-O profile contains this callback. It accepts
 ;; the private byte handle ABI and copies into a temporary mapping before I/O.
 ;; FD3 carries a four-byte size then a complete KLM1/KLR1 frame. No guest
 ;; address goes over the stream. A missing/denied broker exits 69.
-(defn- mh-llm-guest-words [base :i64 fallback :i64] :vector-i64
-  (mh-finish (-> (mh-new base)
+(defn- mh-llm-guest-words [base :i64 fallback :i64 resident :bool] :vector-i64
+  (let [fd (if resident 4 3) prefix (if resident 48 4)
+        start (-> (mh-new base)
     (mh-cmpi 1 11) (mh-b 0x54000000 1) (mh-jump fallback)
     (mh-label 1) (mh-cmpi 2 12) (mh-b 0x54000001 9)
     (mh-cmpi 3 12) (mh-b 0x54000001 9)
     (mh-sub 31 31 80) (mh-i 0xa9007bfd) (mh-i 0xa90153f3)
     (mh-i 0xa9025bf5) (mh-i 0xa90363f7) (mh-i 0xa9046bf9)
-    (mh-mov 19 0)
+    (mh-mov 19 0))
+        active (if resident
+          (-> start (mh-ldr 8 19 RESIDENT-ACTIVE) (mh-cmpi 8 1) (mh-b 0x54000001 9)
+            (mh-ldr 8 19 RESIDENT-CALLED) (mh-b 0xb5000008 9)
+            (mh-imm 8 1) (mh-str 8 19 RESIDENT-CALLED)) start)
+        mapping (-> active
     (mh-b 0xb4000004 9) (mh-ldr 8 19 16008) (mh-cmp 4 8) (mh-b 0x54000008 9)
     (mh-ldr 8 19 16000) (mh-sub 9 4 1) (mh-ar 8 8 9 4)
     (mh-ldr 21 8 0) (mh-ldr 22 8 8)
@@ -1466,20 +1658,32 @@
     (mh-ldr 8 19 16024) (mh-cmp 21 8) (mh-b 0x54000008 9)
     (mh-subr 8 8 21) (mh-cmp 22 8) (mh-b 0x54000008 9)
     (mh-ldr 8 19 16016) (mh-ar 21 8 21 3)
-    (mh-imm 0 0) (mh-imm 1 (+ LLM-REQUEST-BYTES 4))
+    (mh-imm 0 0) (mh-imm 1 (+ LLM-REQUEST-BYTES prefix))
     (mh-imm 2 3) (mh-imm 3 4098) (mh-i 0x92800004) (mh-imm 5 0)
     (mh-sys 197) (mh-b 0x54000002 9) (mh-mov 23 0)
-    (mh-sw 22 23 0) (mh-add 24 23 4) (mh-imm 25 0)
+    (mh-sw 22 23 (- prefix 4)) (mh-add 24 23 prefix))
+        header (if resident
+          (-> mapping (mh-add 8 22 RESIDENT-ENVELOPE) (mh-sw 8 23 0)
+            (mh-imm 8 0x3142524b) (mh-sw 8 23 4) (mh-imm 8 1) (mh-sw 8 23 8)
+            (mh-add 0 23 12) (mh-resident-pair 0 true 9)) mapping)
+        exchange (-> header (mh-imm 25 0)
     (mh-label 2) (mh-cmp 25 22) (mh-b 0x54000002 3)
     (mh-ar 8 21 25 3) (mh-ldr 9 8 0) (mh-cmpi 9 255) (mh-b 0x54000008 9)
     (mh-ar 8 24 25 0) (mh-sb 9 8 0) (mh-add 25 25 1) (mh-b 0x14000000 2)
-    (mh-label 3) (mh-imm 0 3) (mh-mov 1 23) (mh-add 2 22 4) (mh-imm 3 1)
+    (mh-label 3) (mh-imm 0 fd) (mh-mov 1 23) (mh-add 2 22 prefix) (mh-imm 3 1)
     (mh-b 0x94000000 10) (mh-b 0xb5000000 9)
-    (mh-imm 0 3) (mh-mov 1 23) (mh-imm 2 4) (mh-imm 3 0)
+    (mh-imm 0 fd) (mh-mov 1 23) (mh-imm 2 prefix) (mh-imm 3 0)
     (mh-b 0x94000000 10) (mh-b 0xb5000000 9)
-    (mh-lw 22 23 0) (mh-cmpi 22 64) (mh-b 0x54000003 9)
+    (mh-lw 22 23 (- prefix 4)))
+        reply (if resident
+          (-> exchange
+            (mh-lw 8 23 4) (mh-imm 9 0x3142524b) (mh-cmp 8 9) (mh-b 0x54000001 9)
+            (mh-lw 8 23 8) (mh-cmpi 8 2) (mh-b 0x54000001 9)
+            (mh-add 0 23 12) (mh-resident-pair 0 false 9)
+            (mh-lw 8 23 0) (mh-add 9 22 RESIDENT-ENVELOPE) (mh-cmp 8 9) (mh-b 0x54000001 9)) exchange)
+        result (-> reply (mh-cmpi 22 64) (mh-b 0x54000003 9)
     (mh-imm 8 LLM-RESULT-BYTES) (mh-cmp 22 8) (mh-b 0x54000008 9)
-    (mh-imm 0 3) (mh-mov 1 24) (mh-mov 2 22) (mh-imm 3 0)
+    (mh-imm 0 fd) (mh-mov 1 24) (mh-mov 2 22) (mh-imm 3 0)
     (mh-b 0x94000000 10) (mh-b 0xb5000000 9)
     ;; Allocate a fresh vector only after receiving every response byte.
     (mh-mov 0 19) (mh-mov 1 22) (mh-ldr 16 19 200) (mh-i 0xd63f0200)
@@ -1489,12 +1693,13 @@
     (mh-label 4) (mh-cmp 20 22) (mh-b 0x54000002 5)
     (mh-ar 8 24 20 0) (mh-lb 9 8 0) (mh-ar 8 21 20 3) (mh-str 9 8 0)
     (mh-add 20 20 1) (mh-b 0x14000000 4)
-    (mh-label 5) (mh-mov 0 23) (mh-imm 1 (+ LLM-REQUEST-BYTES 4)) (mh-sys 73)
-    (mh-imm 0 3) (mh-sys 6) (mh-mov 0 25)
+    (mh-label 5) (mh-mov 0 23) (mh-imm 1 (+ LLM-REQUEST-BYTES prefix)) (mh-sys 73))
+        closed (if resident result (-> result (mh-imm 0 3) (mh-sys 6)))]
+    (mh-finish (-> closed (mh-mov 0 25)
     (mh-i 0xa9446bf9) (mh-i 0xa94363f7) (mh-i 0xa9425bf5)
     (mh-i 0xa94153f3) (mh-i 0xa9407bfd) (mh-add 31 31 80) (mh-i 0xd65f03c0)
     (mh-label 9) (mh-imm 0 69) (mh-sys 1) (mh-i 0xd4200000)
-    (mh-llm-io 10))))
+    (mh-llm-io 10)))))
 
 ;; AMUH host-only ops. The socket and PID came from the private spawn,
 ;; never from an input frame. The peer is an unreaped child throughout the
@@ -1546,6 +1751,391 @@
     (mh-imm 8 2) (mh-str 8 19 LLM-HOST-PHASE) (mh-b 0x14000000 56)
     (mh-label 146) (mh-imm 0 60) (mh-b 0x14000000 92)
     (mh-llm-io 150)))
+
+(defn- mh-resident-spawn [s :vector-i64] :vector-i64
+  (-> s
+    (mh-label 224) (mh-i 0x92800008) (mh-str 8 23 608) (mh-str 8 23 632)
+    (mh-add 0 23 608) (mh-b 0x94000000 264) (mh-b 0xb5000000 227)
+    (mh-add 0 23 632) (mh-b 0x94000000 264) (mh-b 0xb5000000 227)
+    (mh-b 0x14000000 127)
+    (mh-label 227) (mh-str 0 23 264)
+    (mh-lw 0 23 608) (mh-sys 6) (mh-lw 0 23 612) (mh-sys 6)
+    (mh-lw 0 23 632) (mh-sys 6) (mh-lw 0 23 636) (mh-sys 6)
+    (mh-ldr 0 23 264) (mh-b 0x14000000 68)
+    (mh-label 228) (mh-str 26 19 LLM-HOST-PID) (mh-str 31 19 LLM-HOST-PHASE)
+    (mh-lw 8 23 608) (mh-add 8 8 1) (mh-str 8 19 LLM-HOST-FD)
+    (mh-lw 8 23 636) (mh-add 8 8 1) (mh-str 8 19 RESIDENT-HOST-INPUT)
+    (mh-lw 0 23 612) (mh-sys 6) (mh-lw 0 23 632) (mh-sys 6)
+    (mh-imm 8 0) (mh-imm 9 0) (mh-b 0x14000000 69)
+    (mh-label 230) (mh-mov 0 24) (mh-imm 1 3) (mh-sys 90) (mh-b 0x54000002 89)
+    (mh-mov 0 24) (mh-sys 6)
+    (mh-lw 0 23 612) (mh-imm 1 4) (mh-sys 90) (mh-b 0x54000002 89)
+    (mh-lw 0 23 612) (mh-sys 6)
+    (mh-lw 0 23 632) (mh-imm 1 0) (mh-sys 90) (mh-b 0x54000002 89)
+    (mh-lw 0 23 632) (mh-sys 6)
+    ;; The child cannot write into the controller's protocol stream.
+    (mh-imm 0 2) (mh-imm 1 1) (mh-sys 90) (mh-b 0x54000002 89)
+    (mh-b 0x14000000 75)
+    (mh-label 231) (mh-imm 8 300) (mh-b 0x14000000 79)
+    ;; Allocate a private pair and relocate both endpoints above the exec
+    ;; allowlist so dup2 cannot clobber any endpoint. Both originals close.
+    (mh-label 264) (mh-sub 31 31 32) (mh-str 30 31 0) (mh-str 0 31 8)
+    (mh-imm 0 1) (mh-imm 1 1) (mh-imm 2 0) (mh-add 3 31 16)
+    (mh-sys 135) (mh-b 0x54000002 270)
+    (mh-lw 0 31 16) (mh-imm 1 67) (mh-imm 2 64) (mh-sys 92) (mh-b 0x54000002 266)
+    (mh-ldr 8 31 8) (mh-sw 0 8 0)
+    (mh-lw 0 31 20) (mh-imm 1 67) (mh-imm 2 64) (mh-sys 92) (mh-b 0x54000002 266)
+    (mh-ldr 8 31 8) (mh-sw 0 8 4) (mh-imm 0 0)
+    (mh-label 266) (mh-str 0 31 24)
+    (mh-lw 0 31 16) (mh-sys 6) (mh-lw 0 31 20) (mh-sys 6)
+    (mh-ldr 0 31 24)
+    (mh-label 270) (mh-ldr 30 31 0) (mh-add 31 31 32) (mh-i 0xd65f03c0)))
+
+;; A frame uses the same one-shot monotonic timer for every fragment. Poll
+;; prioritizes that timer even when a peer is also ready. Nonblocking sends
+;; and writes keep a peer that stopped draining from defeating the deadline.
+(defn- mh-resident-transfer [s :vector-i64] :vector-i64
+  (-> s (mh-label 284) (mh-sub 31 31 112)
+    (mh-i 0xa9007bfd) (mh-i 0xa90153f3) (mh-i 0xa9025bf5) (mh-i 0xa90363f7)
+    (mh-i 0xa9046bf9)
+    (mh-mov 19 0) (mh-mov 20 1) (mh-mov 21 2) (mh-mov 22 3) (mh-mov 23 4) (mh-mov 24 2) (mh-mov 25 5)
+    (mh-cmpi 23 0) (mh-b 0x5400000b 293)
+    (mh-imm 1 4) (mh-imm 2 4) (mh-sys 92) (mh-b 0x54000002 294)
+    (mh-label 285) (mh-b 0xb4000015 292)
+    (mh-sw 19 31 80) (mh-sw 23 31 88) (mh-sw 25 31 96)
+    (mh-imm 8 1) (mh-sw 8 31 92) (mh-sw 8 31 100)
+    (mh-b 0xb4000016 286) (mh-imm 8 4)
+    (mh-label 286) (mh-sw 8 31 84)
+    (mh-add 0 31 80) (mh-imm 1 3) (mh-i 0x92800002) (mh-sys 230)
+    (mh-b 0x54000002 290) (mh-lh 8 31 94) (mh-b 0xb5000008 293)
+    (mh-lh 8 31 102) (mh-b 0xb5000008 293)
+    (mh-mov 0 19) (mh-mov 1 20) (mh-mov 2 21)
+    (mh-b 0xb4000016 287) (mh-cmpi 22 2) (mh-b 0x54000000 288)
+    (mh-imm 3 524288) (mh-imm 4 0) (mh-imm 5 0) (mh-sys 133) (mh-b 0x14000000 289)
+    (mh-label 287) (mh-sys 3) (mh-b 0x14000000 289)
+    (mh-label 288) (mh-sys 4)
+    (mh-label 289) (mh-b 0x54000002 290) (mh-b 0xb4000000 291)
+    (mh-ar 20 20 0 0) (mh-subr 21 21 0) (mh-b 0x14000000 285)
+    (mh-label 290) (mh-cmpi 0 4) (mh-b 0x54000000 285)
+    (mh-cmpi 0 35) (mh-b 0x54000000 285) (mh-b 0x14000000 294)
+    (mh-label 291) (mh-imm 0 32) (mh-cmp 21 24) (mh-b 0x54000001 294)
+    (mh-b 0xb5000016 294) (mh-imm 0 61) (mh-b 0x14000000 294)
+    (mh-label 292) (mh-imm 0 0) (mh-b 0x14000000 294)
+    (mh-label 293) (mh-imm 0 60)
+    (mh-label 294) (mh-i 0xa9446bf9) (mh-i 0xa94363f7) (mh-i 0xa9425bf5) (mh-i 0xa94153f3) (mh-i 0xa9407bfd)
+    (mh-add 31 31 112) (mh-i 0xd65f03c0)))
+(defn- mh-resident-lifetime-arg [s :vector-i64] :vector-i64
+  (-> s (mh-ldr 5 19 RESIDENT-HOST-LIFETIME) (mh-sub 5 5 1)))
+
+;; Resident-only AMUH operations. Callers choose a stream role, never a
+;; numeric FD. The ordinary and one-shot commands do not invoke these ops.
+(defn- mh-resident-host [s :vector-i64] :vector-i64
+  (-> s
+    ;; Receive a complete length-delimited frame. Only a header-boundary EOF
+    ;; yields ENODATA, and only on controller input does that mean shutdown.
+    (mh-label 234) (mh-cmpi 20 8) (mh-b 0x54000001 90)
+    (mh-lb 8 21 7) (mh-imm 24 0) (mh-imm 26 65576) (mh-b 0xb4000008 235)
+    (mh-cmpi 8 1) (mh-b 0x54000001 90)
+    (mh-ldr 24 19 LLM-HOST-FD) (mh-b 0xb4000018 91) (mh-sub 24 24 1)
+    (mh-imm 26 (+ LLM-REQUEST-BYTES RESIDENT-ENVELOPE))
+    (mh-label 235) (mh-ldr 27 19 LLM-HOST-DEADLINE) (mh-sub 27 27 1)
+    (mh-mov 0 24) (mh-add 1 23 720) (mh-imm 2 4) (mh-imm 3 0) (mh-mov 4 27)
+    (mh-resident-lifetime-arg)
+    (mh-b 0x94000000 284) (mh-b 0xb5000000 92)
+    (mh-lw 25 23 720) (mh-cmpi 25 40) (mh-b 0x54000003 90)
+    (mh-cmp 25 26) (mh-b 0x54000008 90)
+    (mh-mov 0 24) (mh-add 1 22 1) (mh-mov 2 25) (mh-imm 3 0) (mh-mov 4 27)
+    (mh-resident-lifetime-arg)
+    (mh-b 0x94000000 284) (mh-b 0xb5000000 236)
+    (mh-add 25 25 1) (mh-b 0x14000000 95)
+    (mh-label 236) (mh-cmpi 0 61) (mh-b 0x54000001 92) (mh-imm 0 32) (mh-b 0x14000000 92)
+    ;; Send a frame through the specified peer, or protocol stdout.
+    (mh-label 238) (mh-sub 26 20 8) (mh-cmpi 26 36) (mh-b 0x54000003 90)
+    (mh-imm 8 (+ LLM-RESULT-BYTES RESIDENT-ENVELOPE)) (mh-cmp 26 8) (mh-b 0x54000008 90)
+    (mh-lb 8 21 7) (mh-imm 24 1) (mh-imm 25 2) (mh-b 0xb4000008 240)
+    (mh-imm 25 1) (mh-cmpi 8 1) (mh-b 0x54000001 239)
+    (mh-ldr 24 19 LLM-HOST-FD) (mh-b 0x14000000 241)
+    (mh-label 239) (mh-cmpi 8 2) (mh-b 0x54000001 90) (mh-ldr 24 19 RESIDENT-HOST-INPUT)
+    (mh-label 241) (mh-b 0xb4000018 91) (mh-sub 24 24 1)
+    (mh-label 240) (mh-ldr 27 19 LLM-HOST-DEADLINE) (mh-sub 27 27 1)
+    (mh-sw 26 23 720) (mh-mov 0 24) (mh-add 1 23 720) (mh-imm 2 4) (mh-mov 3 25) (mh-mov 4 27)
+    (mh-resident-lifetime-arg)
+    (mh-b 0x94000000 284) (mh-b 0xb5000000 92)
+    (mh-mov 0 24) (mh-add 1 21 8) (mh-mov 2 26) (mh-mov 3 25) (mh-mov 4 27)
+    (mh-resident-lifetime-arg)
+    (mh-b 0x94000000 284) (mh-b 0xb5000000 92) (mh-b 0x14000000 56)
+    ;; Close the peers and reap. Graceful EOF gets a separate five-second
+    ;; ceiling so a guest that stops reading cannot keep the state lock.
+    (mh-label 242) (mh-cmpi 20 8) (mh-b 0x54000001 90)
+    (mh-ldr 26 19 LLM-HOST-PID) (mh-b 0xb400001a 91) (mh-str 31 19 LLM-HOST-PID)
+    (mh-ldr 0 19 RESIDENT-HOST-INPUT) (mh-str 31 19 RESIDENT-HOST-INPUT)
+    (mh-sub 0 0 1) (mh-sys 6)
+    (mh-ldr 0 19 LLM-HOST-FD) (mh-str 31 19 LLM-HOST-FD) (mh-sub 0 0 1) (mh-sys 6)
+    (mh-ldr 0 19 RESIDENT-HOST-LIFETIME) (mh-str 31 19 RESIDENT-HOST-LIFETIME) (mh-sub 0 0 1) (mh-sys 6)
+    (mh-lb 8 21 7) (mh-b 0xb5000008 245) (mh-imm 24 500)
+    (mh-label 243) (mh-mov 0 26) (mh-add 1 23 576) (mh-imm 2 1) (mh-imm 3 0)
+    (mh-sys 7) (mh-b 0x54000002 244) (mh-b 0xb5000000 65)
+    (mh-imm 0 0) (mh-imm 1 0) (mh-imm 2 10) (mh-sys 230)
+    (mh-sub 24 24 1) (mh-b 0xb5000018 243)
+    (mh-label 245) (mh-mov 0 26) (mh-imm 1 9) (mh-sys 37) (mh-b 0x14000000 64)
+    (mh-label 244) (mh-cmpi 0 4) (mh-b 0x54000000 243) (mh-b 0x14000000 92)
+    ;; Trusted wall-clock Unix seconds; progression uses kqueue below.
+    (mh-label 246) (mh-cmpi 20 7) (mh-b 0x54000001 90)
+    (mh-str 31 23 728) (mh-add 0 23 720) (mh-imm 1 0) (mh-imm 2 0)
+    (mh-sys 116) (mh-b 0x54000002 92)
+    (mh-add 9 22 1) (mh-ldr 8 23 720) (mh-str 8 9 0)
+    (mh-ldr 8 23 728) (mh-str 8 9 8) (mh-imm 25 17) (mh-b 0x14000000 95)
+    ;; Start/reset a kernel timer or check it without consuming readiness.
+    (mh-label 248) (mh-cmpi 20 11) (mh-b 0x54000001 90)
+    (mh-add 8 21 7) (mh-lw 26 8 0) (mh-imm 8 60000) (mh-cmp 26 8) (mh-b 0x54000008 90)
+    (mh-ldr 24 19 LLM-HOST-DEADLINE) (mh-b 0xb400001a 250)
+    (mh-b 0xb4000018 247) (mh-sub 0 24 1) (mh-sys 6)
+    (mh-label 247) (mh-str 31 19 LLM-HOST-DEADLINE)
+    (mh-imm 8 1) (mh-str 8 23 656) (mh-str 31 23 664)
+    (mh-imm 0 13) (mh-add 1 23 656) (mh-imm 2 0) (mh-sys 46) (mh-b 0x54000002 92)
+    (mh-sys 362) (mh-b 0x54000002 92)
+    (mh-add 8 0 1) (mh-str 8 19 LLM-HOST-DEADLINE)
+    (mh-add 1 23 2048) (mh-imm 8 1) (mh-str 8 1 0)
+    (mh-imm 8 0x0011fff9) (mh-sw 8 1 8) (mh-sw 31 1 12)
+    (mh-str 26 1 16) (mh-str 31 1 24)
+    (mh-imm 2 1) (mh-imm 3 0) (mh-imm 4 0) (mh-imm 5 0)
+    (mh-sys 363) (mh-b 0x54000002 92) (mh-b 0x14000000 56)
+    (mh-label 250) (mh-b 0xb4000018 91) (mh-sub 8 24 1) (mh-sw 8 23 720)
+    (mh-ldr 8 19 RESIDENT-HOST-LIFETIME) (mh-sub 8 8 1) (mh-sw 8 23 728)
+    (mh-imm 8 1) (mh-sw 8 23 724) (mh-sw 8 23 732)
+    (mh-add 0 23 720) (mh-imm 1 2) (mh-imm 2 0)
+    (mh-sys 230) (mh-b 0x54000002 92) (mh-b 0xb4000000 56)
+    (mh-imm 0 60) (mh-b 0x14000000 92)
+    ;; This kernel identity is tied to the unreaped child owned by the
+    ;; launcher. The only broker peer was installed in that child at fork.
+    (mh-label 251) (mh-cmpi 20 7) (mh-b 0x54000001 90)
+    (mh-ldr 26 19 LLM-HOST-PID) (mh-b 0xb400001a 91)
+    (mh-mov 0 26) (mh-imm 1 0) (mh-add 2 23 720) (mh-imm 3 4)
+    (mh-sys 169) (mh-b 0x54000002 92)
+    (mh-lw 8 23 720) (mh-imm 9 1) (mh-and 8 8 9) (mh-b 0xb4000008 91)
+    (mh-mov 0 26) (mh-imm 1 5) (mh-add 2 22 1) (mh-imm 3 20)
+    (mh-sys 169) (mh-b 0x54000002 92)
+    (mh-add 8 22 21) (mh-str 26 8 0) (mh-imm 25 29) (mh-b 0x14000000 95)
+    ;; Exclusive root lease and validation of owned state subdirectories.
+    (mh-label 252) (mh-ldr 8 19 RESIDENT-HOST-LOCK) (mh-b 0xb5000008 91)
+    (mh-imm 25 1) (mh-b 0x14000000 258)
+    (mh-label 257) (mh-imm 25 0)
+    (mh-label 258) (mh-b 0x94000000 20)
+    (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
+    (mh-mov 0 26) (mh-imm 1 0x21100000) (mh-imm 2 0) (mh-sys 5)
+    (mh-b 0x54000002 92) (mh-mov 24 0)
+    (mh-mov 1 23) (mh-sys 339) (mh-b 0x54000002 93)
+    (mh-lh 8 23 4) (mh-imm 9 0x41c0) (mh-cmp 8 9) (mh-b 0x54000001 94)
+    (mh-sys 25) (mh-lw 8 23 16) (mh-cmp 0 8) (mh-b 0x54000001 94)
+    (mh-b 0xb4000019 259) (mh-mov 0 24) (mh-imm 1 6) (mh-sys 131)
+    (mh-b 0x54000002 93) (mh-add 8 24 1) (mh-str 8 19 RESIDENT-HOST-LOCK)
+    (mh-b 0x14000000 260)
+    (mh-label 259) (mh-mov 0 24) (mh-sys 6)
+    (mh-label 260) (mh-add 9 22 1) (mh-lw 8 23 0) (mh-sw 8 9 0)
+    (mh-add 9 22 5) (mh-ldr 8 23 8) (mh-str 8 9 0)
+    (mh-imm 25 13) (mh-b 0x14000000 95)
+    ;; File or directory sync for the host journal. Refuse symlinks and
+    ;; blocking file types. The exclusive root lease spans every update.
+    (mh-label 254) (mh-ldr 8 19 RESIDENT-HOST-LOCK) (mh-b 0xb4000008 91)
+    (mh-b 0x94000000 20) (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
+    (mh-mov 0 26) (mh-imm 1 0x21000004) (mh-imm 2 0) (mh-sys 5)
+    (mh-b 0x54000002 92) (mh-mov 24 0) (mh-sys 95) (mh-b 0x54000002 93)
+    (mh-mov 0 24) (mh-sys 6) (mh-b 0x54000002 92) (mh-b 0x14000000 56)
+    ;; The generation timer is independent of per-frame and approval clocks.
+    (mh-label 261) (mh-cmpi 20 7) (mh-b 0x54000001 90)
+    (mh-ldr 8 19 RESIDENT-HOST-LIFETIME) (mh-b 0xb5000008 91)
+    (mh-sys 362) (mh-b 0x54000002 92)
+    (mh-add 8 0 1) (mh-str 8 19 RESIDENT-HOST-LIFETIME)
+    (mh-add 1 23 2048) (mh-imm 8 1) (mh-str 8 1 0)
+    (mh-imm 8 0x0011fff9) (mh-sw 8 1 8) (mh-imm 8 1) (mh-sw 8 1 12)
+    (mh-imm 8 300) (mh-str 8 1 16) (mh-str 31 1 24)
+    (mh-imm 2 1) (mh-imm 3 0) (mh-imm 4 0) (mh-imm 5 0)
+    (mh-sys 363) (mh-b 0x54000002 92) (mh-b 0x14000000 56)
+    ;; Deterministic synthetic-provider fault fixture. The caller uses this
+    ;; only after the interrupt point has actually entered the provider.
+    (mh-label 263) (mh-cmpi 20 7) (mh-b 0x54000001 90)
+    (mh-imm 0 0) (mh-imm 1 0) (mh-imm 2 1000) (mh-sys 230)
+    (mh-b 0x54000002 92) (mh-b 0x14000000 56)
+    (mh-resident-transfer)))
+
+;; Check an opened private directory (x0). Refuse filesystems that cannot
+;; establish ACL absence, using the same attribute checks as the cwd profile.
+(defn- mh-stage-private-dir [s :vector-i64] :vector-i64
+  (-> s (mh-label 360) (mh-str 0 23 176) (mh-mov 1 23)
+    (mh-sys 339) (mh-b 0x54000002 364)
+    (mh-lh 8 23 4) (mh-imm 9 0x41c0) (mh-cmp 8 9) (mh-b 0x54000001 363)
+    (mh-sys 25) (mh-b 0x54000002 364) (mh-lw 8 23 16) (mh-cmp 0 8) (mh-b 0x54000001 363)
+    (mh-str 31 23 192) (mh-str 31 23 200) (mh-str 31 23 208)
+    (mh-imm 8 5) (mh-sh 8 23 192) (mh-imm 8 2147483648) (mh-sw 8 23 196)
+    (mh-imm 8 3221356544) (mh-sw 8 23 200)
+    (mh-ldr 0 23 176) (mh-add 1 23 192) (mh-add 2 23 224) (mh-imm 3 96) (mh-imm 4 0)
+    (mh-sys 228) (mh-b 0x54000002 364)
+    (mh-lw 8 23 224) (mh-cmpi 8 96) (mh-b 0x54000001 363)
+    (mh-lw 8 23 228) (mh-imm 9 2147483648) (mh-cmp 8 9) (mh-b 0x54000001 363)
+    (mh-lw 8 23 232) (mh-imm 9 1073872896) (mh-cmp 8 9) (mh-b 0x54000001 363)
+    (mh-imm 9 1024) (mh-lw 8 23 252) (mh-and 8 8 9) (mh-cmp 8 9) (mh-b 0x54000001 363)
+    (mh-lw 8 23 268) (mh-and 8 8 9) (mh-cmp 8 9) (mh-b 0x54000001 363)
+    (mh-imm 9 4194304) (mh-lw 8 23 280) (mh-and 8 8 9) (mh-cmp 8 9) (mh-b 0x54000001 363)
+    (mh-lw 8 23 300) (mh-and 8 8 9) (mh-cmp 8 9) (mh-b 0x54000001 363)
+    (mh-imm 8 2151677952) (mh-sw 8 23 196) (mh-sw 31 23 200)
+    (mh-str 31 23 320) (mh-str 31 23 328) (mh-str 31 23 336) (mh-str 31 23 344)
+    (mh-ldr 0 23 176) (mh-add 1 23 192) (mh-add 2 23 320) (mh-imm 3 32) (mh-imm 4 0)
+    (mh-sys 228) (mh-b 0x54000002 364)
+    (mh-lw 8 23 320) (mh-cmpi 8 32) (mh-b 0x54000001 363)
+    (mh-lw 8 23 324) (mh-imm 9 2147483648) (mh-cmp 8 9) (mh-b 0x54000001 363)
+    (mh-ldr 8 23 328) (mh-b 0xb5000008 363)
+    (mh-ldr 8 23 336) (mh-b 0xb5000008 363)
+    (mh-ldr 8 23 344) (mh-b 0xb5000008 363)
+    (mh-imm 0 0) (mh-i 0xd65f03c0)
+    (mh-label 363) (mh-imm 0 13) (mh-label 364) (mh-i 0xd65f03c0)))
+
+;; Compare opened directories (x0, x1) by device and inode. Zero is same,
+;; -1 is different, and a positive Darwin errno is a failed observation.
+(defn- mh-stage-same-dir [s :vector-i64] :vector-i64
+  (-> s (mh-label 365) (mh-str 1 23 176) (mh-mov 1 23)
+    (mh-sys 339) (mh-b 0x54000002 368)
+    (mh-ldr 0 23 176) (mh-add 1 23 192) (mh-sys 339) (mh-b 0x54000002 368)
+    (mh-lw 8 23 0) (mh-lw 9 23 192) (mh-cmp 8 9) (mh-b 0x54000001 367)
+    (mh-ldr 8 23 8) (mh-ldr 9 23 200) (mh-cmp 8 9) (mh-b 0x54000001 367)
+    (mh-imm 0 0) (mh-i 0xd65f03c0)
+    (mh-label 367) (mh-i 0x92800000) (mh-label 368) (mh-i 0xd65f03c0)))
+
+;; Walk actual directory ancestry from x0, refusing if x1 is encountered.
+;; A retained descriptor, rather than a textual path prefix, sets each start.
+(defn- mh-stage-disjoint [s :vector-i64] :vector-i64
+  (-> s (mh-label 380) (mh-str 30 23 704) (mh-str 1 23 712)
+    (mh-imm 1 67) (mh-imm 2 64) (mh-sys 92) (mh-b 0x54000002 388)
+    (mh-str 0 23 720) (mh-imm 8 2048) (mh-str 8 23 736)
+    (mh-label 381) (mh-ldr 0 23 720) (mh-ldr 1 23 712) (mh-b 0x94000000 365)
+    (mh-cmpi 0 0) (mh-b 0x5400000a 385)
+    (mh-ldr 0 23 720) (mh-b 0x10000001 389) (mh-imm 2 0x21100000) (mh-imm 3 0)
+    (mh-sys 463) (mh-b 0x54000002 386) (mh-str 0 23 728)
+    (mh-ldr 1 23 720) (mh-b 0x94000000 365) (mh-cmpi 0 0) (mh-b 0x5400000a 384)
+    (mh-ldr 0 23 720) (mh-sys 6) (mh-ldr 0 23 728) (mh-str 0 23 720)
+    (mh-ldr 8 23 736) (mh-sub 8 8 1) (mh-str 8 23 736) (mh-b 0xb5000008 381)
+    (mh-imm 0 13) (mh-b 0x14000000 386)
+    (mh-label 384) (mh-str 0 23 744) (mh-ldr 0 23 728) (mh-sys 6)
+    (mh-ldr 0 23 744) (mh-b 0x14000000 386)
+    (mh-label 385) (mh-imm 0 13)
+    (mh-label 386) (mh-str 0 23 744) (mh-ldr 0 23 720) (mh-sys 6) (mh-ldr 0 23 744)
+    (mh-label 388) (mh-ldr 30 23 704) (mh-i 0xd65f03c0)
+    (mh-label 389) (mh-text "..")))
+
+;; Reopen the child from the still-pinned parent and compare its identity.
+;; Its name was captured after an exclusive mkdirat and is never caller data.
+(defn- mh-stage-child-identity [s :vector-i64] :vector-i64
+  (-> s (mh-label 390) (mh-str 30 23 560)
+    (mh-ldr 0 19 RESIDENT-STAGE-PARENT) (mh-sub 0 0 1)
+    (mh-imm 1 RESIDENT-STAGE-NAME) (mh-ar 1 19 1 0)
+    (mh-imm 2 0x21100000) (mh-imm 3 0) (mh-sys 463) (mh-b 0x54000002 391)
+    (mh-str 0 23 568) (mh-ldr 1 19 RESIDENT-STAGE-CHILD) (mh-sub 1 1 1)
+    (mh-b 0x94000000 365) (mh-str 0 23 576) (mh-ldr 0 23 568) (mh-sys 6)
+    (mh-ldr 0 23 576)
+    (mh-label 391) (mh-ldr 30 23 560) (mh-i 0xd65f03c0)))
+
+(defn- mh-resident-staging [s :vector-i64] :vector-i64
+  (-> s
+    ;; Enter verified staging from parent/NUL, state/NUL, fresh basename/NUL.
+    (mh-label 320) (mh-ldr 8 19 RESIDENT-STAGE-PARENT) (mh-b 0xb5000008 91)
+    (mh-b 0x94000000 20) (mh-str 26 23 536)
+    (mh-mov 26 27) (mh-b 0x94000000 23) (mh-b 0xb4000009 90) (mh-str 26 23 544)
+    (mh-mov 26 27) (mh-b 0x94000000 23) (mh-cmpi 9 36) (mh-b 0x54000001 90)
+    (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
+    (mh-lw 8 26 0) (mh-imm 9 0x2d756d61) (mh-cmp 8 9) (mh-b 0x54000001 90)
+    (mh-imm 9 4)
+    (mh-label 321) (mh-ar 8 26 9 0) (mh-lb 8 8 0) (mh-cmpi 8 48) (mh-b 0x54000003 90)
+    (mh-cmpi 8 57) (mh-b 0x54000009 322)
+    (mh-cmpi 8 97) (mh-b 0x54000003 90) (mh-cmpi 8 102) (mh-b 0x54000008 90)
+    (mh-label 322) (mh-add 9 9 1) (mh-cmpi 9 36) (mh-b 0x54000003 321)
+    (mh-str 26 23 552) (mh-ldr 0 23 536) (mh-imm 1 0x21100000) (mh-imm 2 0)
+    (mh-sys 5) (mh-b 0x54000002 92) (mh-mov 24 0)
+    (mh-b 0x94000000 360) (mh-b 0xb5000000 93)
+    (mh-ldr 0 23 544) (mh-imm 1 0x21100000) (mh-imm 2 0) (mh-sys 5)
+    (mh-b 0x54000002 93) (mh-str 0 23 584)
+    (mh-mov 1 24) (mh-b 0x94000000 380) (mh-b 0xb5000000 329)
+    (mh-mov 0 24) (mh-ldr 1 23 584) (mh-b 0x94000000 380) (mh-b 0xb5000000 329)
+    (mh-b 0x10000000 110) (mh-imm 1 0x21100000) (mh-imm 2 0) (mh-sys 5)
+    (mh-b 0x54000002 329) (mh-mov 25 0)
+    (mh-mov 0 24) (mh-ldr 1 23 552) (mh-imm 2 448) (mh-sys 475) (mh-b 0x54000002 328)
+    (mh-mov 0 24) (mh-ldr 1 23 552) (mh-imm 2 0x21101000) (mh-imm 3 0) (mh-sys 463)
+    (mh-b 0x54000002 328) (mh-mov 27 0)
+    (mh-imm 1 448) (mh-sys 124) (mh-b 0x54000002 327)
+    (mh-mov 0 27) (mh-b 0x94000000 360) (mh-b 0xb5000000 327)
+    (mh-mov 0 27) (mh-sys 13) (mh-b 0x54000002 327)
+    (mh-add 8 24 1) (mh-str 8 19 RESIDENT-STAGE-PARENT)
+    (mh-add 8 27 1) (mh-str 8 19 RESIDENT-STAGE-CHILD)
+    (mh-add 8 25 1) (mh-str 8 19 RESIDENT-STAGE-CWD)
+    (mh-ldr 8 23 584) (mh-add 8 8 1) (mh-str 8 19 RESIDENT-STAGE-STATE)
+    (mh-ldr 26 23 552) (mh-imm 27 RESIDENT-STAGE-NAME) (mh-ar 27 19 27 0)
+    (mh-imm 9 0)
+    (mh-label 323) (mh-ar 8 26 9 0) (mh-lb 10 8 0)
+    (mh-ar 8 27 9 0) (mh-sb 10 8 0) (mh-add 9 9 1)
+    (mh-cmpi 9 37) (mh-b 0x54000003 323) (mh-b 0x14000000 56)
+    ;; Roll back an empty child only while the name identifies the descriptor
+    ;; we opened. If opening it failed, there is no verified entry to remove.
+    (mh-label 327) (mh-str 0 23 592)
+    (mh-mov 0 24) (mh-ldr 1 23 552) (mh-imm 2 0x21100000) (mh-imm 3 0) (mh-sys 463)
+    (mh-b 0x54000002 326) (mh-str 0 23 600) (mh-mov 1 27)
+    (mh-b 0x94000000 365) (mh-str 0 23 608) (mh-ldr 0 23 600) (mh-sys 6)
+    (mh-ldr 8 23 608) (mh-b 0xb5000008 326)
+    (mh-mov 0 24) (mh-ldr 1 23 552) (mh-imm 2 128) (mh-sys 472)
+    (mh-label 326) (mh-mov 0 27) (mh-sys 6) (mh-ldr 0 23 592)
+    (mh-label 328) (mh-str 0 23 544) (mh-mov 0 25) (mh-sys 6) (mh-ldr 0 23 544)
+    (mh-label 329) (mh-str 0 23 544) (mh-ldr 0 23 584) (mh-sys 6) (mh-ldr 0 23 544)
+    (mh-b 0x14000000 93)
+
+    ;; Reopen named roots, compare to their retained descriptors, and verify
+    ;; the child beneath the retained parent before publishing readiness.
+    (mh-label 330) (mh-ldr 8 19 RESIDENT-STAGE-PARENT) (mh-b 0xb4000008 91)
+    (mh-b 0x94000000 20) (mh-str 26 23 536)
+    (mh-mov 26 27) (mh-b 0x94000000 23) (mh-b 0xb4000009 90)
+    (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90) (mh-str 26 23 544)
+    (mh-ldr 0 23 536) (mh-imm 1 0x21100000) (mh-imm 2 0) (mh-sys 5)
+    (mh-b 0x54000002 92) (mh-mov 24 0)
+    (mh-b 0x94000000 360) (mh-b 0xb5000000 93)
+    (mh-mov 0 24) (mh-ldr 1 19 RESIDENT-STAGE-PARENT) (mh-sub 1 1 1)
+    (mh-b 0x94000000 365) (mh-b 0xb5000000 94)
+    (mh-mov 0 24) (mh-sys 6)
+    (mh-ldr 0 23 544) (mh-imm 1 0x21100000) (mh-imm 2 0) (mh-sys 5)
+    (mh-b 0x54000002 92) (mh-mov 24 0)
+    (mh-ldr 1 19 RESIDENT-STAGE-STATE) (mh-sub 1 1 1)
+    (mh-b 0x94000000 365) (mh-b 0xb5000000 94)
+    (mh-mov 0 24) (mh-sys 6)
+    (mh-ldr 0 19 RESIDENT-STAGE-CHILD) (mh-sub 0 0 1)
+    (mh-b 0x94000000 360) (mh-b 0xb5000000 92)
+    (mh-ldr 0 19 RESIDENT-STAGE-PARENT) (mh-sub 0 0 1)
+    (mh-ldr 1 19 RESIDENT-STAGE-STATE) (mh-sub 1 1 1)
+    (mh-b 0x94000000 380) (mh-b 0xb5000000 91)
+    (mh-ldr 0 19 RESIDENT-STAGE-STATE) (mh-sub 0 0 1)
+    (mh-ldr 1 19 RESIDENT-STAGE-PARENT) (mh-sub 1 1 1)
+    (mh-b 0x94000000 380) (mh-b 0xb5000000 91) (mh-b 0x14000000 346)
+
+    ;; Delete one exact entry under the retained parent after restoring cwd.
+    ;; If the named child was swapped, preserve the replacement directory.
+    (mh-label 340) (mh-cmpi 20 7) (mh-b 0x54000001 90)
+    (mh-ldr 8 19 RESIDENT-STAGE-PARENT) (mh-b 0xb4000008 91)
+    (mh-b 0x94000000 390) (mh-str 0 23 536)
+    (mh-ldr 0 19 RESIDENT-STAGE-CWD) (mh-sub 0 0 1) (mh-sys 13) (mh-b 0x54000002 342)
+    (mh-ldr 0 23 536) (mh-b 0xb5000000 342)
+    (mh-ldr 0 19 RESIDENT-STAGE-PARENT) (mh-sub 0 0 1)
+    (mh-imm 1 RESIDENT-STAGE-NAME) (mh-ar 1 19 1 0) (mh-imm 2 128)
+    (mh-sys 472) (mh-b 0x54000002 342) (mh-imm 0 0)
+    (mh-label 342) (mh-mov 25 0)
+    (mh-ldr 0 19 RESIDENT-STAGE-CWD) (mh-str 31 19 RESIDENT-STAGE-CWD) (mh-sub 0 0 1) (mh-sys 6)
+    (mh-ldr 0 19 RESIDENT-STAGE-CHILD) (mh-str 31 19 RESIDENT-STAGE-CHILD) (mh-sub 0 0 1) (mh-sys 6)
+    (mh-ldr 0 19 RESIDENT-STAGE-STATE) (mh-str 31 19 RESIDENT-STAGE-STATE) (mh-sub 0 0 1) (mh-sys 6)
+    (mh-ldr 0 19 RESIDENT-STAGE-PARENT) (mh-str 31 19 RESIDENT-STAGE-PARENT) (mh-sub 0 0 1) (mh-sys 6)
+    (mh-b 0xb5000019 91) (mh-b 0x14000000 56)
+    (mh-label 345) (mh-cmpi 20 7) (mh-b 0x54000001 90)
+    (mh-ldr 8 19 RESIDENT-STAGE-PARENT) (mh-b 0xb4000008 91) (mh-b 0x14000000 56)
+    (mh-label 346) (mh-ldr 8 19 RESIDENT-STAGE-PARENT) (mh-b 0xb4000008 91)
+    (mh-b 0x94000000 390) (mh-b 0xb5000000 91)
+    (mh-b 0x10000000 110) (mh-imm 1 0x21100000) (mh-imm 2 0) (mh-sys 5)
+    (mh-b 0x54000002 92) (mh-mov 24 0)
+    (mh-ldr 1 19 RESIDENT-STAGE-CHILD) (mh-sub 1 1 1)
+    (mh-b 0x94000000 365) (mh-b 0xb5000000 94)
+    (mh-mov 0 24) (mh-sys 6) (mh-b 0x14000000 56)
+    (mh-stage-private-dir) (mh-stage-same-dir) (mh-stage-disjoint) (mh-stage-child-identity)))
 
 ;; Diagnostic opt-in wire 41 provider for fs2-cli-stdio-read only. Empty
 ;; request reads through EOF, bounded to 1 MiB; decimal requests read at most
@@ -1773,7 +2363,23 @@
     (mh-cmpi 8 11) (mh-b 0x54000000 140)
     (mh-cmpi 8 12) (mh-b 0x54000000 142)
     (mh-cmpi 8 13) (mh-b 0x54000000 144)
-    (mh-cmpi 8 14) (mh-b 0x54000000 145) (mh-b 0x14000000 90)
+    (mh-cmpi 8 14) (mh-b 0x54000000 145)
+    (mh-cmpi 8 32) (mh-b 0x54000000 234)
+    (mh-cmpi 8 33) (mh-b 0x54000000 238)
+    (mh-cmpi 8 34) (mh-b 0x54000000 242)
+    (mh-cmpi 8 35) (mh-b 0x54000000 246)
+    (mh-cmpi 8 36) (mh-b 0x54000000 248)
+    (mh-cmpi 8 37) (mh-b 0x54000000 251)
+    (mh-cmpi 8 38) (mh-b 0x54000000 252)
+    (mh-cmpi 8 39) (mh-b 0x54000000 254)
+    (mh-cmpi 8 40) (mh-b 0x54000000 257)
+    (mh-cmpi 8 41) (mh-b 0x54000000 261)
+    (mh-cmpi 8 42) (mh-b 0x54000000 263)
+    (mh-cmpi 8 43) (mh-b 0x54000000 320)
+    (mh-cmpi 8 44) (mh-b 0x54000000 330)
+    (mh-cmpi 8 45) (mh-b 0x54000000 340)
+    (mh-cmpi 8 46) (mh-b 0x54000000 345)
+    (mh-cmpi 8 47) (mh-b 0x54000000 346) (mh-b 0x14000000 90)
     ;; INFO: actual executable vnode path, cwd and 128 bits of kernel entropy.
     (mh-label 10) (mh-cmpi 20 7) (mh-b 0x54000001 90)
     (mh-sys 20) (mh-mov 1 0) (mh-imm 0 2) (mh-imm 2 11)
@@ -1882,7 +2488,9 @@
     ;; cwd, capture-output-or-empty, executable, exactly argc argv fields.
     (mh-label 60) (mh-cmpi 20 10) (mh-b 0x54000003 90)
     (mh-imm 8 65536) (mh-cmp 20 8) (mh-b 0x54000008 90)
-    (mh-lb 8 21 7) (mh-cmpi 8 7) (mh-b 0x54000008 91) (mh-str 8 23 512)
+    (mh-lb 8 21 7) (mh-cmpi 8 RESIDENT-EXEC-MODE) (mh-b 0x54000000 233)
+    (mh-cmpi 8 7) (mh-b 0x54000008 91)
+    (mh-label 233) (mh-str 8 23 512)
     (mh-cmpi 8 3) (mh-b 0x54000003 126)
     (mh-ldr 9 19 LLM-HOST-PID) (mh-b 0xb5000009 91)
     (mh-label 126)
@@ -1901,7 +2509,9 @@
     (mh-label 62) (mh-add 8 23 1024) (mh-ar 8 8 25 3) (mh-str 31 8 0)
     (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
     ;; Relocate internal descriptors above stdio/FD3 before forking.
-    (mh-ldr 0 23 528) (mh-imm 1 17826048) (mh-imm 2 0) (mh-sys 5)
+    (mh-ldr 0 23 528) (mh-imm 1 17826048) (mh-ldr 8 23 512) (mh-cmpi 8 RESIDENT-EXEC-MODE)
+    (mh-b 0x54000001 232) (mh-imm 1 0x21100000)
+    (mh-label 232) (mh-imm 2 0) (mh-sys 5)
     (mh-b 0x54000002 92) (mh-mov 24 0)
     (mh-imm 1 67) (mh-imm 2 64) (mh-sys 92) (mh-b 0x54000002 93)
     (mh-mov 26 0) (mh-mov 0 24) (mh-sys 6) (mh-mov 24 26)
@@ -1913,8 +2523,9 @@
     (mh-mov 26 0) (mh-mov 0 25) (mh-sys 6) (mh-mov 25 26)
     (mh-mov 0 25) (mh-imm 1 384) (mh-sys 124) (mh-b 0x54000002 68)
     (mh-str 25 23 560)
-    (mh-label 63) (mh-str 31 23 624)
+    (mh-label 63) (mh-str 31 23 624) (mh-str 31 23 632)
     (mh-ldr 8 23 512) (mh-cmpi 8 3) (mh-b 0x54000003 127)
+    (mh-cmpi 8 RESIDENT-EXEC-MODE) (mh-b 0x54000000 224)
     (mh-imm 0 1) (mh-imm 1 1) (mh-imm 2 0) (mh-add 3 23 608)
     (mh-sys 135) (mh-b 0x54000002 68)
     (mh-lw 8 23 608) (mh-cmpi 8 3) (mh-b 0x54000003 129)
@@ -1938,6 +2549,7 @@
     (mh-mov 0 25) (mh-sys 6)
     (mh-label 128)
     (mh-ldr 8 23 512) (mh-cmpi 8 3) (mh-b 0x54000003 64)
+    (mh-cmpi 8 RESIDENT-EXEC-MODE) (mh-b 0x54000000 228)
     (mh-str 26 19 LLM-HOST-PID) (mh-str 31 19 LLM-HOST-PHASE)
     (mh-ldr 8 23 624) (mh-str 8 19 LLM-HOST-DEADLINE)
     (mh-lw 8 23 608) (mh-add 8 8 1) (mh-str 8 19 LLM-HOST-FD)
@@ -1956,6 +2568,7 @@
     (mh-label 129) (mh-imm 0 22)
     (mh-label 130)
     (mh-ldr 8 23 512) (mh-cmpi 8 3) (mh-b 0x54000003 68)
+    (mh-cmpi 8 RESIDENT-EXEC-MODE) (mh-b 0x54000000 227)
     (mh-str 0 23 264) (mh-lw 0 23 608) (mh-sys 6)
     (mh-lw 0 23 612) (mh-sys 6)
     (mh-ldr 0 23 624) (mh-b 0xb4000000 134)
@@ -1965,7 +2578,10 @@
     (mh-cmpi 25 0) (mh-b 0x5400000b 26) (mh-mov 0 25) (mh-sys 6)
     (mh-label 26) (mh-ldr 0 23 256) (mh-b 0x14000000 93)
     ;; Child: set cwd, enumerate its complete FD table and close all extras.
-    (mh-label 70) (mh-mov 0 24) (mh-sys 13) (mh-b 0x54000002 89)
+    (mh-label 70) (mh-ldr 8 23 512) (mh-cmpi 8 RESIDENT-EXEC-MODE)
+    (mh-b 0x54000001 370) (mh-ldr 8 19 RESIDENT-STAGE-CHILD) (mh-b 0xb5000008 371)
+    (mh-label 370) (mh-mov 0 24) (mh-sys 13) (mh-b 0x54000002 89)
+    (mh-label 371)
     (mh-sys 20) (mh-mov 28 0) (mh-mov 1 28) (mh-imm 0 2)
     (mh-imm 2 1) (mh-imm 3 0) (mh-imm 4 0) (mh-imm 5 0)
     (mh-sys 336) (mh-b 0x54000002 89)
@@ -1980,10 +2596,13 @@
     (mh-cmp 8 25) (mh-b 0x54000000 73)
     (mh-ldr 9 23 512) (mh-cmpi 9 3) (mh-b 0x54000003 131)
     (mh-lw 9 23 612) (mh-cmp 8 9) (mh-b 0x54000000 73)
+    (mh-ldr 9 23 512) (mh-cmpi 9 RESIDENT-EXEC-MODE) (mh-b 0x54000001 131)
+    (mh-lw 9 23 632) (mh-cmp 8 9) (mh-b 0x54000000 73)
     (mh-label 131)
     (mh-mov 0 8) (mh-sys 6)
     (mh-label 73) (mh-add 27 27 8) (mh-b 0x14000000 71)
-    (mh-label 72) (mh-ldr 8 23 512) (mh-cmpi 8 1) (mh-b 0x54000001 74)
+    (mh-label 72) (mh-ldr 8 23 512) (mh-cmpi 8 RESIDENT-EXEC-MODE) (mh-b 0x54000000 230)
+    (mh-cmpi 8 1) (mh-b 0x54000001 74)
     (mh-mov 0 24) (mh-imm 1 3) (mh-sys 90) (mh-b 0x54000002 89)
     (mh-label 74) (mh-mov 0 24) (mh-sys 6)
     (mh-ldr 8 23 512) (mh-cmpi 8 3) (mh-b 0x54000003 132)
@@ -2013,6 +2632,7 @@
     (mh-str 31 23 672) (mh-str 31 23 680) (mh-str 31 23 696)
     (mh-ldr 8 23 512) (mh-b (bit-or 0xb4000000 8) 77)
     (mh-cmpi 8 1) (mh-b 0x54000000 78)
+    (mh-cmpi 8 RESIDENT-EXEC-MODE) (mh-b 0x54000000 231)
     (mh-cmpi 8 2) (mh-b 0x54000001 133)
     (mh-imm 8 30) (mh-b 0x14000000 79)
     (mh-label 133) (mh-sub 8 8 2) (mh-b 0x14000000 79)
@@ -2065,6 +2685,9 @@
     (mh-imm 2 (string-length "amu: EHOST invalid host ABI or exhausted buffer\n"))
     (mh-sys 4) (mh-imm 0 70) (mh-sys 1) (mh-i 0xd4200000)
     (mh-llm-host)
+    (mh-resident-spawn)
+    (mh-resident-host)
+    (mh-resident-staging)
     (mh-label 110) (mh-text ".")
     (mh-label 111) (mh-text "PATH=/usr/bin:/bin")
     (mh-label 112) (mh-text "LANG=C")

@@ -163,15 +163,14 @@
                  (>= start 8192) (> size 0) (<= size 10485760)
                  (<= start (vector-count input)) (<= size (- (vector-count input) start)))
           (hc-slice input start size) [])))))
-(defn- mc-sign [dir :string image :string] :i64
+(defn- mc-sign [dir :string image :string resident :bool] :i64
   (let [r (hc-path-call 6 image)]
     (if (not (hc-ok? r)) (mc-error "EHOST cannot make native program executable" 70)
-      (mc-exit (hc-spawn 2 dir (mc-join dir "sign.log") "/usr/bin/codesign" 10
-        (string-concat (mc-argv "codesign")
-          (string-concat (mc-argv "--force") (string-concat (mc-argv "--sign")
-          (string-concat (mc-argv "-") (string-concat (mc-argv "--identifier")
-          (string-concat (mc-argv "org.kotoba.amu.program.v1") (string-concat (mc-argv "--timestamp=none")
-          (string-concat (mc-argv "--digest-algorithm=sha256") (string-concat (mc-argv "--") (mc-argv image)))))))))))))))
+      (mc-exit (hc-spawn 2 dir (mc-join dir "sign.log") "/usr/bin/codesign" (if resident 11 10)
+        (str (mc-argv "codesign") (mc-argv "--force") (mc-argv "--sign") (mc-argv "-")
+             (mc-argv "--identifier") (mc-argv "org.kotoba.amu.program.v1") (mc-argv "--timestamp=none")
+             (mc-argv "--digest-algorithm=sha256") (if resident (mc-argv "--pagesize=4096") "")
+             (mc-argv "--") (mc-argv image)))))))
 (defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string] :i64
   (let [compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 11
           (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
@@ -193,7 +192,7 @@
             (string-concat (mc-argv "program.raw") (string-concat (mc-argv (mc-packager-profile profile))
             (string-concat (mc-argv (hc-dec offset)) (mc-argv "/source.kotoba")))))))]
             (if (not= (mc-exit packed) 0) (mc-error "EHOST native packaging failed" 70)
-              (mc-sign dir (mc-join dir "program.macho")))))))))
+              (mc-sign dir (mc-join dir "program.macho") (string=? profile mr-profile)))))))))
 (defn- mc-guest-args [start :i64] :string
   (loop [i start out (mc-argv "amu-program")]
     (if (>= i (hc-argc)) out (recur (+ i 1) (string-concat out (mc-argv (hc-arg i)))))))
@@ -369,7 +368,7 @@
                       (if (not= (mc-exit packed) 0)
                         (let [logged (mc-log-error (mc-join dir "package.log"))]
                           (mc-error "EHOST native project packaging failed" 70))
-                        (let [signed (mc-sign dir image)
+                        (let [signed (mc-sign dir image false)
                               packaged (hc-read image)]
                           (if (not= signed 0)
                             (let [logged (mc-log-error (mc-join dir "sign.log"))]
@@ -710,7 +709,8 @@
         simple-profile? (and (string=? command "compile")
           (or (= n 4) (= n 6))
           (string=? (hc-arg 2) "--runtime-profile")
-          (or (mc-program-profile? (hc-arg 3)) (string=? (hc-arg 3) ml-profile))
+          (or (mc-program-profile? (hc-arg 3)) (string=? (hc-arg 3) ml-profile)
+              (string=? (hc-arg 3) mr-profile))
           (or (= n 4) (and (= n 6)
                            (or (string=? (hc-arg 4) "-o") (string=? (hc-arg 4) "--output")))))
         simple-profile-output? (and simple-profile? (= n 6)
@@ -728,7 +728,22 @@
                      (and simple-profile-output? (= n 6)) (hc-arg 5)
                      output-flag (hc-arg 3) :else (mc-default-output source))
         guest-start (cond receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)]
-    (cond (string=? command "run-llm")
+    (cond (string=? command "init-resident-state")
+            (if (and (= n 2) (mc-path? source))
+              (let [info (hc-call 0 [])]
+                (if (hc-ok? info) (mr-init source info)
+                  (mc-error "EHOST cannot resolve native host context" 70)))
+              (mc-error "usage: amu init-resident-state DIR" 2))
+      (string=? command "run-resident")
+            (if (and (or (= n 6) (and (= n 8) (string=? (hc-arg 6) "--staging-root") (mc-path? (hc-arg 7))))
+                     (string=? (hc-arg 2) "--state") (string=? (hc-arg 4) "--state-id")
+                     (mc-path? source) (mc-path? (hc-arg 3)) (mr-lower-hex? (hc-arg 5) 32)
+                     (not (mc-ends? source ".kotoba")))
+              (let [info (hc-call 0 [])]
+                (if (hc-ok? info) (mr-work source (hc-arg 3) (hc-arg 5) (if (= n 8) (hc-arg 7) "") info)
+                  (mc-error "EHOST cannot resolve native host context" 70)))
+              (mc-error "usage: amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR]" 2))
+      (string=? command "run-llm")
             (if (and (= n 4) (string=? (hc-arg 2) "--grant") (mc-path? source)
                      (mc-path? (hc-arg 3)) (not (mc-ends? source ".kotoba")))
               (let [info (hc-call 0 [])]
@@ -736,7 +751,7 @@
                   (ml-refuse "EHOST cannot resolve native host context" 70)))
               (ml-refuse "usage: amu run-llm PROGRAM --grant FILE" 2))
       (or (= n 0) (string=? command "--help") (string=? command "help"))
-            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk\n  amu check ENTRY.kotoba --source-lock FILE.ksl\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n")
+            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk\n  amu check ENTRY.kotoba --source-lock FILE.ksl\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR]\n")
       (and (> (mc-sp-mode command n) 0) (mc-path? source) (mc-ends? source ".kotoba"))
         (let [info (hc-call 0 [])
               mode (mc-sp-mode command n)
