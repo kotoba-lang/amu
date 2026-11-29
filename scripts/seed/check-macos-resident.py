@@ -790,8 +790,10 @@ def run_gate(cli, output, limits):
     row("record-limit-counts-refusals-and-stops-after-192", 0, recordLimit=192)
 
     controls = output / "controls"
+    # This bounds the hosted build of eight signed diagnostic images and
+    # their toolchain inputs, independently of the native resident deadlines.
     subprocess.run(["basilisp", "run", "-p", "scripts/seed", "scripts/seed/build-macos-resident-controls.cljc",
-                    "--", cli, controls], cwd=REPO, check=True, timeout=180)
+                    "--", cli, controls], cwd=REPO, check=True, timeout=360)
     digest_cli = controls / "tool-digest" / "amu-cli.macho"
     sample = controls / "tool-digest" / "data"
     sizes = (0, 55, 56, 63, 64, 16383, 16384, 16385, 16439, 16440, 32768, 32775)
