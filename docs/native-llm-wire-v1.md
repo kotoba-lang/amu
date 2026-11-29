@@ -250,6 +250,9 @@ namespace, a valid ledger, no ledger entry for the pair and ENOENT for the
 record. The observation conveys no approval. A consumed pair with no trusted
 commit or a corrupt or unreadable record returns KRO1 6.
 
+The signed synthetic AF_UNIX adapter adds optional controller-only KRC1 kind 7
+and KRO1 kinds 12–14 for [same-attempt origin recovery](darwin-resident-origin-receipt.md).
+
 KRC1 4 uses the same lookup and refuses while a grant is armed. A trusted
 commit becomes a private `KRR1` input frame with a 36-byte prefix (magic and
 both original IDs), a u32 little-endian inner length, and the complete KLR1.

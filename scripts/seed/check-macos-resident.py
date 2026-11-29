@@ -31,6 +31,10 @@ PEER_FILE = "amu-resident-provider-fixture.macho"
 PEER_MODEL = ":amu-resident-fixture-v1"
 PEER_LOCATOR = "local:resident-unnamed-unix-v1"
 PEER_PROVIDER = "synthetic-uds-v1"
+ORIGIN_NODE = b"amu-fixture-node-v1"
+ORIGIN_ID = b"fixture-response-7"
+KRJ3_HEADER = 424
+BASE_RESIDENT = "d3ec11ce0ea9b01fe0b3fa9ae3af4f0224bb404e"
 
 
 def digest(path):
@@ -127,6 +131,7 @@ class Resident:
         self.generation = None
         self.artifact = digest(image)
         self.peer_tuple_digest = peer_tuple_digest
+        self.grants = {}
 
     def __enter__(self):
         return self
@@ -213,10 +218,15 @@ class Resident:
         grant = self.approval(pair, prompt, **edits)
         self.write(grant)
         self.expect(3, pair, b"")
+        self.grants[pair] = grant
         return grant
 
     def lookup(self, pair, kind, payload=None):
         self.write(controller_record(3, pair))
+        return self.expect(kind, pair, payload)
+
+    def lookup_origin(self, pair, run, kind, payload):
+        self.write(controller_record(7, pair, run.encode() + u32(1)))
         return self.expect(kind, pair, payload)
 
     def finish(self, status, *, eof=False, timeout=15):
@@ -327,10 +337,14 @@ def provider_counts(current, *, connect, submitted=(), committed=0, delivered=0)
                        fixtureRequestBytes=received, commits=committed, deliveries=delivered)
 
 
-def provider_request_size(prompt):
-    body = (b'{"model":"amu-resident-fixture-v1","stream":false,"max_tokens":42,"temperature":0.125,'
+def provider_request_body(prompt):
+    return (b'{"model":"amu-resident-fixture-v1","stream":false,"max_tokens":42,"temperature":0.125,'
             b'"messages":[{"role":"system","content":"fixture system"},{"role":"user","content":'
             + json.dumps(prompt, ensure_ascii=False).encode() + b"}]}")
+
+
+def provider_request_size(prompt):
+    body = provider_request_body(prompt)
     return len(b"POST /v1/chat/completions HTTP/1.1\r\nHost: amu-resident-fixture\r\n"
                b"Content-Type: application/json\r\nAccept: application/json\r\nConnection: close\r\n"
                + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
@@ -345,7 +359,16 @@ def fixture_child(current):
     return None
 
 
-def run_provider_gate(cli, image, output, controls, staging, row):
+def hex_digest(value):
+    return hashlib.sha256(value).hexdigest().encode()
+
+
+def seal_krj3(header, frame, receipt):
+    payload = struct.pack("<II", len(frame), len(receipt)) + frame + receipt
+    return header + hex_digest(header + payload) + payload
+
+
+def run_provider_gate(cli, image, output, controls, staging, row, legacy=None):
     peer = controls / PEER_FILE
     peer_identity = cdhash(peer)
     assert code_directory_page_size(peer) == 4096
@@ -362,7 +385,7 @@ def run_provider_gate(cli, image, output, controls, staging, row):
     def controlled(name):
         return controls / name / "amu-cli.macho"
 
-    def result(current, pair, prompt, terminal=False):
+    def result(current, pair, prompt, terminal=False, eligible=True):
         body = current.expect(4, pair)
         frame = body[4:]
         assert integer(body) == len(frame) and frame[:12] == b"KLR1" + u32(1) + u32(11)
@@ -375,30 +398,42 @@ def run_provider_gate(cli, image, output, controls, staging, row):
             assert frame[64:] == b"fixture answer:stop"
         current.expect(9, pair, b"")
         current.expect(2, pair, b"")
-        verify_journal(pair, prompt, frame)
+        recovered, receipt = verify_journal(current, pair, prompt, frame, eligible=eligible and not terminal)
+        current.lookup_origin(pair, current.generation, 12 if receipt else 14, recovered + receipt)
         return body
 
-    def verify_journal(pair, prompt, frame=None):
+    def verify_journal(current, pair, prompt, frame=None, *, eligible=True):
         raw = (journal / pair[:16].hex() / pair[16:].hex()).read_bytes()
-        header = (b"KRJ2" + pair + digest(image).encode() + hashlib.sha256(request(prompt, PEER_MODEL)).hexdigest().encode()
-                  + u32(42) + u32(65536) + tuple_digest.encode() + PROFILE.encode() + b"\n")
-        assert raw.startswith(header), raw[:len(header)]
+        grant = current.grants[pair]
+        assert grant[:8] == u32(len(grant) - 4) + b"KRC1"
+        grant_hash = hex_digest(grant[44:])
+        body_hash = hex_digest(provider_request_body(prompt))
+        klm = hex_digest(request(prompt, PEER_MODEL))
+        header = (b"KRJ3" + pair + digest(image).encode() + klm + u32(42) + u32(65536)
+                  + tuple_digest.encode() + PROFILE.encode() + b"\n" + current.generation.encode()
+                  + u32(1) + grant_hash + body_hash)
+        assert len(header) == KRJ3_HEADER and raw.startswith(header), raw[:len(header)]
         if frame is None:
-            frame = raw[len(header) + 68:]
+            length = integer(raw, KRJ3_HEADER + 64)
+            frame = raw[KRJ3_HEADER + 72:KRJ3_HEADER + 72 + length]
             assert frame.startswith(b"KLR1")
-        seal = hashlib.sha256(header + frame).hexdigest().encode()
-        assert raw == header + seal + framed(frame)
-        return framed(frame)
+        receipt = (b"KOR1" + tuple_digest.encode() + grant_hash + pair + current.generation.encode() + u32(1)
+                   + body_hash + klm + hex_digest(frame) + struct.pack("<IQQI", 1, 7, 1, 200)
+                   + PEER_MODEL[1:].encode() + ORIGIN_NODE + ORIGIN_ID) if eligible else b""
+        assert raw == seal_krj3(header, frame, receipt)
+        return framed(frame), receipt
 
     ok, error = ids(101, 1), ids(102, 1)
     private_copy = output / "provider-positive.macho"
     shutil.copy2(peer, private_copy)
+    positive = {}
     with launch("provider-positive", fixture=private_copy) as current:
         current.start()
         for pair, prompt in ((ok, "transport-ok"), (error, "transport-error")):
             current.arm(pair, prompt)
             current.input(pair, prompt)
-            result(current, pair, prompt, terminal=pair == error)
+            body = result(current, pair, prompt, terminal=pair == error)
+            positive[pair] = verify_journal(current, pair, prompt, body[4:], eligible=pair == ok)
         current.finish(0, eof=True)
         sent = [provider_request_size(p) for p in ("transport-ok", "transport-error")]
         calls, counts = provider_counts(current, connect=2, submitted=[("started", n) for n in sent],
@@ -406,33 +441,171 @@ def run_provider_gate(cli, image, output, controls, staging, row):
         assert counts["fixtureRequestBytes"] == sent and not list(staging.iterdir())
     row("registered-signed-peer-two-approvals", calls, **counts, completionUsage=[7, 1],
         terminalError="synthetic/fixture-rejected")
+    run = current.generation
     private_copy.unlink()
     with launch("provider-recover-both", fixture=None, tuple_pin=None) as current:
         current.start()
-        for pair, prompt in ((ok, "transport-ok"), (error, "transport-error")):
-            current.lookup(pair, 10, verify_journal(pair, prompt))
+        for pair, (body, receipt) in positive.items():
+            current.lookup_origin(pair, run, 12 if receipt else 14, body + receipt)
+            current.lookup(pair, 10, body)
             current.write(controller_record(4, pair))
             current.expect(11, pair, b"")
             current.expect(2, pair, b"")
         current.finish(0, eof=True)
         calls, counts = provider_counts(current, connect=0)
-    row("krj2-both-arms-krr1-without-approval-or-peer", calls, **counts, recoveryDispatches=0)
+    row("krj3-both-arms-krr1-without-approval-or-peer", calls, **counts, recoveryApprovals=0, recoveryDispatches=0)
+
+    with launch("provider-origin-headers") as current:
+        current.start()
+        for turn, case in enumerate(("alias", "missing-model", "missing-node", "duplicate-model", "duplicate-node",
+                                     "folded-model", "folded-node", "wrong-model", "wrong-node", "missing-id",
+                                     "duplicate-id", "invalid-id"), 1):
+            pair, prompt = ids(108, turn), f"transport-origin-{case}"
+            sent = provider_request_size(prompt)
+            current.arm(pair, prompt)
+            current.input(pair, prompt)
+            result(current, pair, prompt, eligible=case == "alias")
+            row(f"origin-{case}", 1, approvals=1, connectAttempts=1, writeStarts=1, submittedBytes=sent,
+                commits=1, deliveries=1, outcome="receipt" if case == "alias" else "ineligible")
+        current.finish(0, eof=True)
+        submitted = [provider_request_size(f"transport-origin-{case}") for case in (
+            "alias", "missing-model", "missing-node", "duplicate-model", "duplicate-node", "folded-model", "folded-node",
+            "wrong-model", "wrong-node", "missing-id", "duplicate-id", "invalid-id")]
+        _, counts = provider_counts(current, connect=len(submitted), submitted=[("started", size) for size in submitted],
+                                    committed=len(submitted), delivered=len(submitted))
+        assert counts["fixtureRequestBytes"] == submitted
+
+    with launch("provider-origin-selectors", fixture=None, tuple_pin=None) as current:
+        current.start()
+        current.lookup_origin(ok, current.generation, 6, b"")
+        current.lookup_origin(ids(102, 2), run, 8, b"")
+        current.lookup_origin(ok, run, 12, b"".join(positive[ok]))
+        current.finish(0, eof=True)
+        calls, counts = provider_counts(current, connect=0)
+    row("origin-stale-run-and-unseen-pair", calls, **counts, recoveryApprovals=0, recoveryDispatches=0)
+
+    for case, selector in (("attempt", run.encode() + u32(2)), ("zero-run", b"0" * 32 + u32(1)),
+                           ("uppercase-run", b"A" * 32 + u32(1)), ("missing-attempt", run.encode()),
+                           ("trailing-byte", run.encode() + u32(1) + b"\0")):
+        with launch(f"provider-origin-selector-{case}", fixture=None, tuple_pin=None) as current:
+            current.start()
+            current.write(controller_record(7, ok, selector))
+            current.finish(69)
+            calls, counts = provider_counts(current, connect=0)
+        row(f"origin-selector-refused-{case}", calls, **counts, exit=69)
 
     bound = journal / ok[:16].hex() / ok[16:].hex()
     original = bound.read_bytes()
-    flipped = b"0" if original[172:173] != b"0" else b"1"
+    header, (body, origin) = original[:KRJ3_HEADER], positive[ok]
+    frame = body[4:]
+
+    def flip_at(data, offset):
+        return data[:offset] + bytes([data[offset] ^ 1]) + data[offset + 1:]
+
+    def reseal_lengths(lengths):
+        payload = lengths + frame + origin
+        return header + hex_digest(header + payload) + payload
+
+    controls_to_refuse = {
+        "seal": flip_at(original, KRJ3_HEADER),
+        "receipt-with-stale-seal": flip_at(original, len(original) - 1),
+        "format": seal_krj3(b"KRJ4" + header[4:], frame, origin),
+        "pair": seal_krj3(flip_at(header, 35), frame, origin),
+        "unsigned-artifact": seal_krj3(header[:36] + b"a" * 64 + header[100:], frame, origin),
+        "tuple": seal_krj3(header[:172] + b"a" * 64 + header[236:], frame, origin[:4] + b"a" * 64 + origin[68:]),
+        "body-order": seal_krj3(header, origin, frame),
+        "klr-magic": seal_krj3(header, b"KLR2" + frame[4:], origin),
+        "klr-digest": seal_krj3(header, flip_at(frame, 64), origin),
+        "klr-length": reseal_lengths(struct.pack("<II", len(frame) + 1, len(origin) - 1)),
+        "receipt-length": reseal_lengths(struct.pack("<II", len(frame), len(origin) + 1)),
+        "receipt-format": seal_krj3(header, frame, b"KOR2" + origin[4:]),
+        "receipt-id": seal_krj3(header, frame, origin[:-1] + b","),
+    }
+    for field, offset in (("grant", 68), ("pair", 163), ("run", 164), ("attempt", 196), ("body", 200), ("klm", 264),
+                          ("klr", 328), ("finish", 392), ("usage", 396), ("status", 412), ("model", 416), ("node", 439)):
+        controls_to_refuse[f"receipt-{field}"] = seal_krj3(header, frame, flip_at(origin, offset))
     try:
-        bound.write_bytes(original[:172] + flipped + original[173:])
-        with launch("provider-corrupt-tuple", fixture=None, tuple_pin=None) as current:
+        with launch("provider-origin-journal-controls", fixture=None, tuple_pin=None) as current:
             current.start()
-            current.lookup(ok, 6, b"")
-            current.write(controller_record(4, ok))
-            current.expect(6, ok, b"")
+            for case, mutant in controls_to_refuse.items():
+                bound.write_bytes(mutant)
+                current.lookup_origin(ok, run, 6, b"")
+                current.lookup(ok, 6, b"")
+                current.write(controller_record(4, ok))
+                current.expect(6, ok, b"")
+                row(f"origin-journal-refused-{case}", 0, recoveryApprovals=0, recoveryDispatches=0,
+                    control="injected journal bytes")
             current.finish(0, eof=True)
-            calls, counts = provider_counts(current, connect=0)
-        row("krj2-tuple-corruption-refused-without-dispatch", calls, **counts, recoveryDispatches=0)
+            provider_counts(current, connect=0)
     finally:
         bound.write_bytes(original)
+
+    legacy_originals = {}
+    try:
+        for pair, (body, _) in positive.items():
+            file = journal / pair[:16].hex() / pair[16:].hex()
+            raw = file.read_bytes()
+            legacy_originals[file] = raw
+            old_header = b"KRJ2" + raw[4:260]
+            file.write_bytes(old_header + hex_digest(old_header + body[4:]) + body)
+        with launch("provider-legacy-krj2", fixture=None, tuple_pin=None) as current:
+            current.start()
+            for pair, (body, _) in positive.items():
+                current.lookup_origin(pair, run, 13, body)
+                current.lookup(pair, 10, body)
+                current.write(controller_record(4, pair))
+                current.expect(11, pair, b"")
+                current.expect(2, pair, b"")
+            current.finish(0, eof=True)
+            calls, counts = provider_counts(current, connect=0)
+        assert all(file.read_bytes().startswith(b"KRJ2") for file in legacy_originals)
+        row("krj2-on-disk-both-arms-project-old-krr1-without-upgrade", calls, **counts,
+            recoveryApprovals=0, recoveryDispatches=0, control="KRJ2 bytes seeded from live registered commits")
+    finally:
+        for file, raw in legacy_originals.items():
+            file.write_bytes(raw)
+
+    if legacy is not None:
+        legacy_pins = json.loads(subprocess.check_output(
+            ["git", "show", f"{BASE_RESIDENT}:seed/bootstrap/aarch64-macos/cli.json"], cwd=REPO))
+        old_cli, old_peer, old_image = (legacy / name for name in ("amu-cli.macho", PEER_FILE, "resident.macho"))
+        assert digest(old_cli) == legacy_pins["image"]["sha256"]
+        assert digest(old_peer) == legacy_pins["residentProviderFixture"]["sha256"]
+        assert digest(old_image) == digest(image), "KRR1 must use the unchanged resident guest"
+        for binary in (old_cli, old_peer, old_image):
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", binary], check=True, timeout=10)
+        old_tuple = hex_digest(peer_tuple(old_peer)).decode()
+        old_pair = ids(110, 1)
+        with launch("provider-fixed-old-binary", tool=old_cli, fixture=old_peer, tuple_pin=old_tuple) as old:
+            old.start()
+            for consumed in (ok, ids(109, 1)):
+                # The older executable cannot interpret KRJ3. It still sees the
+                # durable ledger and refuses even if no new provider is usable.
+                old.write(old.approval(consumed, "transport-ok"))
+                old.expect(5, consumed, u32(6))
+            old.arm(old_pair, "transport-ok")
+            old.input(old_pair, "transport-ok")
+            old_body = old.expect(4, old_pair, positive[ok][0])
+            old.expect(9, old_pair, b"")
+            old.expect(2, old_pair, b"")
+            old.finish(0, eof=True)
+            calls, counts = provider_counts(old, connect=1, submitted=[("started", provider_request_size("transport-ok"))],
+                                            committed=1, delivered=1)
+        old_record = journal / old_pair[:16].hex() / old_pair[16:].hex()
+        old_bytes = old_record.read_bytes()
+        assert old_bytes.startswith(b"KRJ2")
+        with launch("provider-fixed-old-binary-recovery", fixture=None, tuple_pin=None) as current:
+            current.start()
+            current.lookup_origin(old_pair, old.generation, 13, old_body)
+            current.lookup(old_pair, 10, old_body)
+            current.write(controller_record(4, old_pair))
+            current.expect(11, old_pair, b"")
+            current.expect(2, old_pair, b"")
+            current.finish(0, eof=True)
+            _, recovery = provider_counts(current, connect=0)
+        assert old_record.read_bytes() == old_bytes
+        row("fixed-old-binary-ledger-refusal-and-real-krj2-recovery", calls, **counts, historicalSource=BASE_RESIDENT,
+            recovery=recovery, recoveryApprovals=0, recoveryDispatches=0, oldRecordSha256=hex_digest(old_bytes).decode())
 
     for case, fixture in (("wrong-artifact", image), ("absent-artifact", output / "missing-provider.macho"),
                           ("plaintext-tcp-refused", "http://127.0.0.1:0/v1/chat/completions")):
@@ -497,6 +670,29 @@ def run_provider_gate(cli, image, output, controls, staging, row):
                 assert not any(counts["fixtureRequestBytes"])
         row(case, calls, **counts, outcome="unknown" if size is not None else "unsent")
 
+    pair, prompt = ids(104, 11), "transport-ok"
+    with launch("provider-commit-sync-failure", tool=controlled("provider-commit-sync-failure")) as current:
+        current.start()
+        current.arm(pair, prompt)
+        current.input(pair, prompt)
+        current.expect(6, pair, b"")
+        current.finish(69)
+        sent = provider_request_size(prompt)
+        calls, counts = provider_counts(current, connect=1, submitted=[("started", sent)])
+        assert counts["fixtureRequestBytes"] == [sent]
+    file = journal / pair[:16].hex() / pair[16:].hex()
+    assert file.stat().st_size == KRJ3_HEADER and file.with_suffix(f".{current.generation}").stat().st_size == 1055
+    with launch("provider-commit-sync-failure-recovery", fixture=None, tuple_pin=None) as recovered:
+        recovered.start()
+        recovered.lookup_origin(pair, current.generation, 6, b"")
+        recovered.lookup(pair, 6, b"")
+        recovered.write(controller_record(4, pair))
+        recovered.expect(6, pair, b"")
+        recovered.finish(0, eof=True)
+        provider_counts(recovered, connect=0)
+    row("provider-commit-sync-failure-withholds-both-payloads", calls, **counts,
+        recoveryApprovals=0, recoveryDispatches=0, control="forced pending-file fsync failure", outcome="unknown")
+
     with launch("provider-after-restart") as current:
         current.start()
         lost, fresh = ids(104, 7), ids(104, 10)
@@ -526,6 +722,37 @@ def run_provider_gate(cli, image, output, controls, staging, row):
         calls, counts = provider_counts(current, connect=1, submitted=[("started", provider_request_size(prompt))])
         assert counts["fixtureRequestBytes"] == [provider_request_size(prompt)]
     row("provider-lost-after-send", calls, **counts, outcome="unknown")
+
+    pair = ids(109, 1)
+    with launch("provider-host-killed-after-send") as current:
+        current.start()
+        current.arm(pair, prompt)
+        current.input(pair, prompt)
+        current.wait_log("amu: resident fixture-request-bytes")
+        sent = provider_request_size(prompt)
+        assert f"fixture-request-bytes {sent}\n" in current.log()
+        child = fixture_child(current)
+        assert child is not None, current.log()
+        original_run = current.generation
+        current.kill()
+        try:
+            os.kill(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        assert current.process.stdout.read() == b""
+    with launch("provider-recover-killed-host", fixture=None, tuple_pin=None) as recovered:
+        recovered.start()
+        recovered.lookup_origin(pair, original_run, 6, b"")
+        recovered.lookup(pair, 6, b"")
+        recovered.write(controller_record(4, pair))
+        recovered.expect(6, pair, b"")
+        recovered.write(recovered.approval(pair, "ok"))
+        recovered.expect(5, pair, u32(6))
+        recovered.finish(0, eof=True)
+        _, counts = provider_counts(recovered, connect=0)
+    row("provider-real-host-kill-after-peer-counted-request", 1, connectAttempts=1, firstSubmitted=1, writeStarts=1,
+        submittedBytes=sent, fixtureRequestBytes=[sent], commits=0, deliveries=0,
+        recovery=counts, recoveryApprovals=0, recoveryDispatches=0, outcome="unknown")
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as proxy:
         proxy.bind(("127.0.0.1", 0))
@@ -597,7 +824,8 @@ def run_provider_gate(cli, image, output, controls, staging, row):
             current.arm(pair, prompt)
             current.input(pair, prompt)
             current.wait_log("amu: resident provider-commit")
-            body = verify_journal(pair, prompt)
+            body, origin = verify_journal(current, pair, prompt)
+            original_run = current.generation
             if n == 1:
                 current.kill()
                 assert current.process.stdout.read() == b""
@@ -607,17 +835,21 @@ def run_provider_gate(cli, image, output, controls, staging, row):
                                             committed=1, delivered=0)
         with launch(f"provider-durable-recover-{n}", fixture=None, tuple_pin=None) as recovered:
             recovered.start()
+            recovered.lookup_origin(pair, original_run, 12, body + origin)
             recovered.lookup(pair, 10, body)
             recovered.write(controller_record(4, pair))
             recovered.expect(11, pair, b"")
             recovered.expect(2, pair, b"")
+            recovered.lookup_origin(pair, original_run, 12, body + origin)
             recovered.finish(0, eof=True)
             provider_counts(recovered, connect=0)
-        row(f"provider-durable-no-delivery-{n}", calls, **counts, recoveryDispatches=0)
+        row(f"provider-durable-no-delivery-{n}", calls, **counts, recoveryApprovals=0, recoveryConnects=0,
+            recoveryDispatches=0, recoveredKlrSha256=hex_digest(body[4:]).decode(),
+            recoveredOriginReceiptSha256=hex_digest(origin).decode(), control="forced hold after durable sync")
     return dict(locator=PEER_LOCATOR, tupleSha256=tuple_digest, cdhash=peer_identity, codeDirectoryPageSize=4096)
 
 
-def run_gate(cli, output, limits):
+def run_gate(cli, output, limits, legacy):
     source_revision, fixture_source, peer_source = revision(), digest(FIXTURE), digest(PEER_SOURCE)
     output.mkdir(mode=0o700)
     # Darwin's /var and /tmp aliases are symlinks. The native state-root
@@ -723,6 +955,8 @@ def run_gate(cli, output, limits):
         assert current.start() != identity and current.generation != identity[1]
         current.lookup(first, 10, completion)
         current.lookup(second, 10, failure)
+        current.lookup_origin(first, identity[1], 13, completion)
+        current.lookup_origin(second, identity[1], 13, failure)
         current.write(old_approval)
         current.expect(5, second, u32(1))
         for pair, expected in ((ids(1, 3), "ok"), (ids(2, 4), "error")):
@@ -731,6 +965,7 @@ def run_gate(cli, output, limits):
         current.finish(0, eof=True)
         current.calls(0)
         row("sigkill-restart-committed-lookup-old-grant-and-app-heads", 0)
+        row("native-krj1-lookup-projects-result-with-legacy-absent", 0, recoveryApprovals=0, recoveryDispatches=0)
 
     for tag, mode, pair in ((1, "max-completion", ids(3, 5)), (2, "max-error", ids(4, 6))):
         with launch(f"pending-{mode}") as current:
@@ -1324,7 +1559,7 @@ def run_gate(cli, output, limits):
     assert tree_contents(state) == before_staging_faults and sibling.read_text() == "sibling sentinel\n"
     row("explicit-staging-cleanup-failure-stops-unpublished-guest", 0, exit=69)
 
-    provider = run_provider_gate(cli, image, output, controls, staging, row)
+    provider = run_provider_gate(cli, image, output, controls, staging, row, legacy)
 
     if limits:
         def timed_generation(name, total):
@@ -1376,7 +1611,10 @@ def run_gate(cli, output, limits):
                       for role, binary in signed.items()},
         "fixtureSourceSha256": fixture_source, "residentCodeDirectoryPageSize": pages,
         "providerFixtureSourceSha256": peer_source, "registeredProvider": provider,
-        "provider": "synthetic-v1", "cases": rows,
+        "provider": "synthetic-v1",
+        "originReceipt": dict(baseRevision=BASE_RESIDENT, journal="KRJ3", receipt="KOR1", lookupKind=7,
+                              extendedDeadlines=limits, historicalBundleExercised=legacy is not None),
+        "cases": rows,
     }, indent=2) + "\n")
     with tarfile.open(output / "darwin-resident-arm64.tar.gz", "w:gz") as artifact:
         for binary in [*signed.values(), FIXTURE, PEER_SOURCE, receipt]:
@@ -1388,10 +1626,11 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--cli", type=Path, default=REPO / "bin/amu")
     parser.add_argument("--limits", action="store_true", help="also measure the full 60- and 300-second deadlines")
+    parser.add_argument("--legacy-bundle", type=Path, help="also exercise the existing signed #1907 bundle")
     args = parser.parse_args()
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         parser.error("native Darwin arm64 is required")
-    run_gate(args.cli.absolute(), args.output, args.limits)
+    run_gate(args.cli.absolute(), args.output, args.limits, args.legacy_bundle.resolve() if args.legacy_bundle else None)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 
 This work follows [Amu #1901](https://github.com/kotoba-lang/amu/issues/1901), Amu item #905, AmuSpec #904 and #906, and Itonami Bots #344. [Amu #1907](https://github.com/kotoba-lang/amu/pull/1907) is stacked on [Amu #1906](https://github.com/kotoba-lang/amu/pull/1906) at `3f07eea1ea154b533d243a0e16c1ae6d37c625e5` on `com-junkawasaki/amu-1905-resident-startup-peak`.
 
+The subsequent [origin-receipt slice](darwin-resident-origin-receipt.md) extends this fixture's response headers, journal and controller lookup.
+
 ## Launch and identity
 
 The trusted launcher option `--provider-fixture FILE` opens the separately signed fixture Mach-O and pins its exact bytes. The launcher build embeds the fixture's SHA-256 and CDHash. It holds the open vnode for the generation, rechecks the original directory entry and executes the same file by Darwin's file-ID path. The existing optionless launch uses the in-process `synthetic-v1` provider and its existing approvals. Neither the controller nor the guest can select a URL, install a provider, or alter the tuple. The guest has FDs 0–4. [Resident profile and staging](native-public-entry.md#darwin-resident-v1-proposal)
