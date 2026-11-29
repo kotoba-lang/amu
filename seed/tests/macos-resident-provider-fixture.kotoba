@@ -1,11 +1,18 @@
 ;; Independently signed single-connection fixture. The launcher privately
 ;; installs the sole peer at FD3. This artifact has no relay or spawn path.
-(def rpf-success "{\"object\":\"chat.completion\",\"model\":\"amu-resident-fixture-v1\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1,\"total_tokens\":8}}")
+(def rpf-id "\"id\":\"fixture-response-7\",")
+(def rpf-served "X-Murakumo-Served-Model: amu-resident-fixture-v1\r\n")
+(def rpf-node "X-Murakumo-Origin-Node: amu-fixture-node-v1\r\n")
 (def rpf-error "{\"model\":\"amu-resident-fixture-v1\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"fixture_rejected\",\"message\":\"fixture declined request\"}}")
+
+(defn- rpf-completion [id :string model :string] :vector-i64
+  (hc-bytes (str "{" id "\"object\":\"chat.completion\",\"model\":\"" model "\","
+                 "\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}],"
+                 "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1,\"total_tokens\":8}}")))
 
 (defn- rpf-frame [status :string headers :string body :vector-i64] :vector-i64
   (hc-cat (hc-bytes (str "HTTP/1.1 " status "\r\nContent-Type: application/json\r\nConnection: close\r\n"
-                        headers "Content-Length: " (hc-dec (vector-count body)) "\r\n\r\n")) body))
+                        "Content-Length: " (hc-dec (vector-count body)) "\r\n" headers "\r\n")) body))
 
 (defn- rpf-request [prompt :string] :string
   (let [body (str "{\"model\":\"amu-resident-fixture-v1\",\"stream\":false,\"max_tokens\":42,\"temperature\":0.125,"
@@ -28,8 +35,9 @@
         (let [saved (vector-assoc! out i 120)] (recur (+ i 1)))))))
 
 (defn- rpf-answer [prompt :string] :vector-i64
-  (let [success (hc-bytes rpf-success)
-        good (rpf-frame "200 OK" "" success)]
+  (let [success (rpf-completion rpf-id "amu-resident-fixture-v1")
+        origin (str rpf-served rpf-node)
+        good (rpf-frame "200 OK" origin success)]
     (cond
       (string=? prompt "transport-error")
         (rpf-frame "422 Unprocessable Content" "" (hc-bytes rpf-error))
@@ -47,6 +55,29 @@
           (str "{\"object\":\"chat.completion\",\"model\":\"amu-resident-fixture-v1\","
                "\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}],"
                "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":43,\"total_tokens\":50}}")))
+      (string=? prompt "transport-origin-alias")
+        (rpf-frame "200 OK" (str rpf-node "x-mURAKUMO-SERVED-mODEL:\tamu-resident-fixture-v1 \r\n")
+          (rpf-completion rpf-id "normalized-routing-alias"))
+      (string=? prompt "transport-origin-missing-model") (rpf-frame "200 OK" rpf-node success)
+      (string=? prompt "transport-origin-missing-node") (rpf-frame "200 OK" rpf-served success)
+      (string=? prompt "transport-origin-duplicate-model")
+        (rpf-frame "200 OK" (str origin "x-murakumo-served-model: amu-resident-fixture-v1\r\n") success)
+      (string=? prompt "transport-origin-duplicate-node") (rpf-frame "200 OK" (str origin rpf-node) success)
+      (string=? prompt "transport-origin-folded-model")
+        (rpf-frame "200 OK" (str rpf-node "X-Murakumo-Served-Model: amu-resident-fixture-v1, amu-resident-fixture-v1\r\n") success)
+      (string=? prompt "transport-origin-folded-node")
+        (rpf-frame "200 OK" (str rpf-served "X-Murakumo-Origin-Node: amu-fixture-node-v1, amu-fixture-node-v1\r\n") success)
+      (string=? prompt "transport-origin-wrong-model")
+        (rpf-frame "200 OK" (str rpf-node "X-Murakumo-Served-Model: different-model\r\n") success)
+      (string=? prompt "transport-origin-wrong-node")
+        (rpf-frame "200 OK" (str rpf-served "X-Murakumo-Origin-Node: different-node\r\n") success)
+      (string=? prompt "transport-origin-missing-id")
+        (rpf-frame "200 OK" origin (rpf-completion "" "amu-resident-fixture-v1"))
+      (string=? prompt "transport-origin-duplicate-id")
+        (rpf-frame "200 OK" origin (rpf-completion (str rpf-id rpf-id) "amu-resident-fixture-v1"))
+      (string=? prompt "transport-origin-invalid-id")
+        (rpf-frame "200 OK" origin
+          (rpf-completion "\"id\":\"not a canonical id\"," "amu-resident-fixture-v1"))
       (or (string=? prompt "transport-ok") (string=? prompt "transport-delay-below")
           (string=? prompt "transport-delay-over")) good
       :else [])))

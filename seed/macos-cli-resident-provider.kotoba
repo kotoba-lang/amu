@@ -3,6 +3,9 @@
 (def mrp-provider "synthetic-uds-v1")
 (def mrp-model "amu-resident-fixture-v1")
 (def mrp-model-keyword ":amu-resident-fixture-v1")
+(def mrp-origin-node "amu-fixture-node-v1")
+(def mrp-model-header "x-murakumo-served-model")
+(def mrp-node-header "x-murakumo-origin-node")
 (def mrp-locator "local:resident-unnamed-unix-v1")
 (def mrp-path "/v1/chat/completions")
 (def mrp-max-request 262144)
@@ -165,22 +168,61 @@
        "\nprovider=" mrp-provider "\nmodel=" mrp-model-keyword "\nsha256=" MC-RESIDENT-PEER-SHA256
        "\ncdhash=" MC-RESIDENT-PEER-CDHASH "\n"))
 
-(defn- mrp-request [r [:ref :kotoba.llm/generate-request]] :vector-i64
-  (let [body (mrp-body r)]
-    (hc-bytes (str "POST " mrp-path " HTTP/1.1\r\nHost: amu-resident-fixture\r\n"
-                   "Content-Type: application/json\r\nAccept: application/json\r\n"
-                   "Connection: close\r\nContent-Length: " (hc-dec (string-byte-length body)) "\r\n\r\n" body))))
+(defn- mrp-request [body :vector-i64] :vector-i64
+  (hc-cat (hc-bytes (str "POST " mrp-path " HTTP/1.1\r\nHost: amu-resident-fixture\r\n"
+                        "Content-Type: application/json\r\nAccept: application/json\r\n"
+                        "Connection: close\r\nContent-Length: " (hc-dec (vector-count body)) "\r\n\r\n")) body))
 
-;; The fixture protocol admits only the two status lines below and exactly
-;; these headers in this order. EOF must follow the declared body.
-(defn- mrp-http-body [v :vector-i64 at :i64] :vector-i64
+(defn- mrp-ascii-lower [b :i64] :i64
+  (if (llmw-in-range? b 65 90) (+ b 32) b))
+(defn- mrp-header-name? [v :vector-i64 at :i64 end :i64 name :string] :bool
+  (let [key (hc-bytes name) n (vector-count key)]
+    (and (< (+ at n) end) (= (vector-at v (+ at n)) 58)
+         (loop [i 0]
+           (or (= i n) (and (= (mrp-ascii-lower (vector-at v (+ at i))) (vector-at key i))
+                            (recur (+ i 1))))))))
+(defn- mrp-origin-value [v :vector-i64 at :i64 end :i64 name :string expected :string] :i64
+  (let [start (loop [i (+ at (string-byte-length name) 1)]
+                (let [b (mrp-byte v i)] (if (or (= b 32) (= b 9)) (recur (+ i 1)) i)))
+        finish (loop [i end]
+                 (let [b (mrp-byte v (- i 1))]
+                   (if (and (> i start) (or (= b 32) (= b 9))) (recur (- i 1)) i)))
+        value (hc-bytes expected)]
+    (if (and (= (- finish start) (vector-count value)) (mr-same? v start value)) start -2)))
+
+;; The framing headers are fixed. The two optional origin fields can occur
+;; in either order; a bad or repeated value poisons only the origin proof.
+(defn- mrp-http-layout [v :vector-i64 at :i64] :vector-i64
   (let [prefix (hc-bytes "Content-Type: application/json\r\nConnection: close\r\nContent-Length: ")
-        start (+ at (vector-count prefix)) n (vector-count v)
-        line (mrp-crlf v start (min n 1024))
-        length (mrp-number v start line 10 mrp-max-body) body (+ line 4)]
-    (if (and (> length 0) (= (+ body length) n)
-             (mr-same? v at prefix) (= (mrp-byte v (+ line 2)) 13) (= (mrp-byte v (+ line 3)) 10))
-      (hc-slice v body length) [])))
+        start (+ at (vector-count prefix)) n (vector-count v) limit (min n 1024)
+        line (mrp-crlf v start limit) length (mrp-number v start line 10 mrp-max-body)]
+    (if (or (<= length 0) (not (mr-same? v at prefix))) []
+      (loop [at (+ line 2) model -1 node -1]
+        (let [end (mrp-crlf v at limit)]
+          (cond (< end 0) []
+                (= end at) (if (= (+ end 2 length) n) [(+ end 2) length model node] [])
+                (mrp-header-name? v at end mrp-model-header)
+                (recur (+ end 2) (if (= model -1) (mrp-origin-value v at end mrp-model-header mrp-model) -2) node)
+                (mrp-header-name? v at end mrp-node-header)
+                (recur (+ end 2) model (if (= node -1) (mrp-origin-value v at end mrp-node-header mrp-origin-node) -2))
+                :else []))))))
+
+(defn- mrp-id? [id :vector-i64] :bool
+  (let [n (vector-count id)]
+    (and (llmw-in-range? n 1 32)
+         (loop [i 0]
+           (if (= i n) true
+             (let [b (vector-at id i)]
+               (and (or (mrp-digit? b) (llmw-in-range? (mrp-ascii-lower b) 97 122)
+                        (= b 45) (= b 46) (= b 95)) (recur (+ i 1)))))))))
+
+(defn- mrp-origin [raw :vector-i64 layout :vector-i64 v :vector-i64 obj :i64] :vector-i64
+  (let [model (vector-at layout 2) node (vector-at layout 3)
+        id (hc-bytes (mrp-jfield-text v obj "id"))]
+    (if (and (>= model 0) (>= node 0) (mrp-id? id))
+      (hc-cat (mr-u32 200)
+        (hc-cat (hc-slice raw model (string-byte-length mrp-model))
+          (hc-cat (hc-slice raw node (string-byte-length mrp-origin-node)) id))) [])))
 
 (defn- mrp-success [v :vector-i64 obj :i64 tokens :i64 capacity :i64] :bytes
   (let [choices (mrp-jfield v obj "choices") first (mrp-space v (+ choices 1))
@@ -218,17 +260,24 @@
         tokens capacity)
       (bytes-from-vector-i64 []))))
 
-(defn- mrp-decode [raw :vector-i64 tokens :i64 capacity :i64] :bytes
+(defn- mrp-decode [raw :vector-i64 tokens :i64 capacity :i64] :vector-i64
   (let [ok (hc-bytes "HTTP/1.1 200 OK\r\n") error (hc-bytes "HTTP/1.1 422 Unprocessable Content\r\n")
         success (mr-same? raw 0 ok) failure (mr-same? raw 0 error)
-        v (cond success (mrp-http-body raw (vector-count ok))
-                failure (mrp-http-body raw (vector-count error)) :else [])
-        n (vector-count v) obj (mrp-space v 0)]
-    (if (or (= n 0) (not (llmw-utf8? (bytes-from-vector-i64 v) 0 n))
-            (not= (mrp-byte v obj) 123) (not= (mrp-space v (mrp-jvalue v obj 0)) n)
-            (not (string=? (mrp-jfield-text v obj "model") mrp-model)))
-      (bytes-from-vector-i64 [])
-      (if success (mrp-success v obj tokens capacity) (mrp-terminal-error v obj tokens capacity)))))
+        layout (cond success (mrp-http-layout raw (vector-count ok))
+                     failure (mrp-http-layout raw (vector-count error)) :else [])]
+    (if (= (vector-count layout) 0) []
+      (let [n (vector-at layout 1) v (hc-slice raw (vector-at layout 0) n) obj (mrp-space v 0)]
+        (if (or (not (llmw-utf8? (bytes-from-vector-i64 v) 0 n))
+                (not= (mrp-byte v obj) 123) (not= (mrp-space v (mrp-jvalue v obj 0)) n)) []
+          (let [model (mrp-jfield-text v obj "model")
+                result (cond (and success (llmw-in-range? (string-byte-length model) 1 128))
+                               (mrp-success v obj tokens capacity)
+                             (and failure (string=? model mrp-model)) (mrp-terminal-error v obj tokens capacity)
+                             :else (llmw-empty))
+                size (bytes-count result)]
+            (if (= size 0) []
+              (hc-cat (mr-u32 size) (hc-cat (vector-i64-from-bytes result)
+                (if success (mrp-origin raw layout v obj) []))))))))))
 
 (defn- mrp-pin-bytes [] :vector-i64
   (let [pin (hc-bytes MC-RESIDENT-PEER-CDHASH) out (vector-alloc 20)]
@@ -243,8 +292,8 @@
 
 ;; A returned reason of zero carries a decoded KLR1. An unaccepted response
 ;; after a started send remains unknown, including transport-level errors.
-(defn- mrp-exchange [r [:ref :kotoba.llm/generate-request] peer :string tokens :i64 capacity :i64] :vector-i64
-  (let [request (mrp-request r) length (vector-count request)]
+(defn- mrp-exchange [body :vector-i64 peer :string tokens :i64 capacity :i64] :vector-i64
+  (let [request (mrp-request body) length (vector-count request)]
     (cond (> length mrp-max-request) [3]
           (not (mr-timer 0)) [2]
           :else
@@ -262,4 +311,4 @@
                 (cond (not closed) [4]
                       (not= reason 0) [reason]
                       :else (let [result (mrp-decode (hc-slice reply 6 (- (vector-count reply) 6)) tokens capacity)]
-                              (if (= (bytes-count result) 0) [4] (hc-cat [0] (vector-i64-from-bytes result)))))))))))
+                              (if (= (vector-count result) 0) [4] (hc-cat [0] result))))))))))
