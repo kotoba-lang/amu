@@ -1,0 +1,18 @@
+(ns seed.macos-cli-host-scope (:export [main]))
+
+(defn- scratch [] :i64
+  (let [v (vector-alloc 8193)
+        a (vector-assoc! v 0 17)
+        b (vector-assoc! a 4096 23)
+        c (vector-assoc! b 8192 31)]
+    (+ (vector-at c 0) (vector-at c 4096) (vector-at c 8192)
+       (arena-scope (vector-at [3] 0)))))
+
+(defn main [] :i64
+  (let [live [53 61 71]
+        result (arena-scope (scratch))
+        reused (vector-alloc 8193)]
+    (if (and (= result 74) (= (vector-at live 0) 53) (= (vector-at live 2) 71)
+             (= (vector-at reused 0) 0) (= (vector-at reused 4096) 0)
+             (= (vector-at reused 8192) 0))
+      (hc-out "PASS_NATIVE_HOST_SCOPE\n") 1)))

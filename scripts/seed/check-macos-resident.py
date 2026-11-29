@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -634,6 +635,26 @@ def run_gate(cli, output, limits):
         current.refused_start("differs from its signed resident rebuild")
     row("alternate-page-signature-refused", 0, pageBytes=16384)
 
+    before_bad_pins = tree_contents(state)
+    pinned_files = ("amu-cli.macho", "amu-full-root.macho", "kotoba-packager-root.macho")
+    for role, name in zip(("compiler", "packager"), pinned_files[1:]):
+        mismatch = output / f"wrong-{role}-pin"
+        mismatch.mkdir(mode=0o700)
+        for filename in pinned_files:
+            shutil.copy2(cli.resolve().parent / filename, mismatch / filename)
+        wrong = mismatch / name
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "org.kotoba.amu.bad-pin.v1",
+                        "--timestamp=none", "--", wrong], check=True, timeout=10, capture_output=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--strict", wrong], check=True, timeout=10)
+        assert digest(wrong) != digest(cli.resolve().parent / name)
+        with Resident(mismatch / "amu-cli.macho", image, state, state_id,
+                      output / f"wrong-{role}-pin.stderr", staging=staging) as current:
+            assert current.process.wait(timeout=15) == 70, current.log()
+            assert current.process.stdout.read() == b"" and "compiler or packager digest mismatch" in current.log()
+            current.calls(0)
+        assert not list(staging.iterdir()) and tree_contents(state) == before_bad_pins
+        row(f"wrong-signed-{role}-pin-refused", 0, exit=70)
+
     journal = state / PROFILE / "journal"
     ledger = journal / ".ledger"
     with launch("journal-continuity") as current:
@@ -757,6 +778,7 @@ def run_gate(cli, output, limits):
             if case == "fd-miswire":
                 assert current.read() == (7, ZERO, u32(69))
                 assert current.process.wait(timeout=10) == 69
+                assert current.process.stdout.read() == b"" and not list(staging.iterdir())
             else:
                 pair = ids(91, 1 if case == "malformed-wire" else 2)
                 current.start()
@@ -777,6 +799,31 @@ def run_gate(cli, output, limits):
         current.calls(0)
     assert tree_contents(state) == before_staging_faults
     row("explicit-staging-rebuild-failure-cleanup", 0, exit=70)
+
+    # Inject EINTR in the native staging check after the launcher takes its
+    # durable state lease, before it can spawn a guest or publish startup.
+    def lease_held():
+        fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+        return False
+
+    interrupted = controls / "lease-startup-eintr" / "amu-cli.macho"
+    with Resident(interrupted, image, state, state_id, output / "lease-startup-eintr.stderr", staging=staging) as current:
+        wait_for(current, lease_held)
+        with launch("second-launcher-during-startup-lease") as contender:
+            contender.refused_start("cannot exclusively open the owned state root")
+        current.refused_start("staging directory identity or scope changed")
+    assert not lease_held() and not list(staging.iterdir()) and tree_contents(state) == before_staging_faults
+    with launch("restart-after-lease-startup-eintr") as current:
+        current.start()
+        current.finish(0, eof=True)
+        current.calls(0)
+    row("lease-held-startup-eintr-cleanup-and-fresh-restart", 0, concurrentWriterRefused=True)
 
     held_cli = controls / "staging-identity-hold" / "amu-cli.macho"
     expected_files = {"source.kotoba", "source.ksl", "program.kseed", "program.raw",
