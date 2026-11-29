@@ -42,13 +42,20 @@
 (defn- recover [turn :string] :i64
   (let [reply (typed-cap-call 35 :bytes :bytes (bytes-from-vector-i64 []))
         size (bytes-count reply) tag (if (>= size 64) (bytes-at reply 12) 0)
-        mode (if (= tag 1) "max-completion" "max-error") content (str mode ":" turn)]
-    (cond (or (not= size 66112) (or (< tag 1) (> tag 2))) 22
+        mode (cond (= size 66112) (if (= tag 1) "max-completion" "max-error")
+                   (and (= tag 1) (= size (+ 64 (string-byte-length "fixture answer:stop")))) "transport-ok"
+                   (and (= tag 2) (= size (+ 64 (string-byte-length ":synthetic/fixture-rejectedfixture declined request"))))
+                     "transport-error"
+                   :else "")
+        content (str mode ":" turn)]
+    (cond (or (string=? mode "") (or (< tag 1) (> tag 2))) 22
           (string=? (head) content) (report (str "app:already-applied:" content))
           :else (let [recovered (report (str "app:recovered:" content))]
                   (save content "recover")))))
 (defn- broker [mode :string turn :string] :i64
-  (let [model (if (string=? mode "wrong-model") :synthetic/other :synthetic/model)
+  (let [transport (= (string-index-of mode "transport-") 0)
+        model (cond (string=? mode "wrong-model") :synthetic/other
+                    transport :amu-resident-fixture-v1 :else :synthetic/model)
         request (record-new [:ref :kotoba.llm/generate-request]
                   model "fixture system" mode 42 125)
         result (typed-cap-call :llm/generate
@@ -59,7 +66,7 @@
                    (= (:input-tokens (:usage completion)) 7) (= (:output-tokens (:usage completion)) 1))
                 (let [pending (report "app:pending-max-completion") waiting (stall)] pending)
               (and (string=? (:text completion) "fixture answer")
-                   (= (:finish-reason completion) :synthetic/stop)
+                   (= (:finish-reason completion) (if transport :stop :synthetic/stop))
                    (= (:input-tokens (:usage completion)) 7)
                    (= (:output-tokens (:usage completion)) 1))
                 (let [evidence (report "app:completion:7:1")] (save (str mode ":" turn) mode))
@@ -67,6 +74,10 @@
       (:error failure
         (cond (and (string=? mode "max-error") (= (string-length (:message failure)) 65536) (not (:retryable failure)))
                 (let [pending (report "app:pending-max-error") waiting (stall)] pending)
+              (and (string=? mode "transport-error") (= (:code failure) :synthetic/fixture-rejected)
+                   (string=? (:message failure) "fixture declined request") (not (:retryable failure)))
+                (let [evidence (report "app:typed-error:synthetic/fixture-rejected")]
+                  (save (str mode ":" turn) mode))
               (and (= (:code failure) :synthetic/failure)
                    (string=? (:message failure) "fixture error") (:retryable failure))
                 (let [evidence (report "app:typed-error:synthetic/failure")]

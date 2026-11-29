@@ -138,6 +138,10 @@ signer uses SHA-256 with 4,096-byte CodeDirectory pages, identifier
 fixes the layout across Darwin hosts with different signer page defaults. The
 following contract is proposed for review in [Amu #1901](https://github.com/kotoba-lang/amu/issues/1901).
 
+The opt-in signed local fixture adds a versioned tuple to KRC1 approvals
+and KRJ2 commits. It uses the same KLM1, KLR1 and KRR1 wire formats.
+[Darwin resident provider transport](darwin-resident-provider-transport.md)
+
 | Descriptor | Launcher and host broker | Signed resident | Existing one-shot guest |
 | --- | --- | --- | --- |
 | 0 | Trusted local controller stream | Private launcher input, wire 41 | Ordinary inherited stdin, wire 41 refused |

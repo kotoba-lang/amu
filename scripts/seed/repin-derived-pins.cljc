@@ -81,6 +81,7 @@
       (operator/setitem cli "compiler" (g rt "compiler"))
       (operator/setitem cli "packager" (g rt "packager"))
       (operator/setitem cli "unity" (g build "unity"))
+      (operator/setitem cli "residentProviderFixture" (g build "residentProviderFixture"))
       (.write_text cli-path (u/json-dump cli))
       (let [md (rp "examples/foundation-starter/MACOS-ARM64.md")
             text (.read_text md)]

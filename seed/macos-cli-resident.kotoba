@@ -134,14 +134,14 @@
 (defn- mr-grant-prefix [launch :string pair :vector-i64] :string
   (-> launch (string-concat "\nsession=") (string-concat (mr-hex pair 0 16))
       (string-concat "\nturn=") (string-concat (mr-hex pair 16 16)) (string-concat "\nrequest=")))
-(defn- mr-approval [frame :vector-i64 launch :string pair :vector-i64] :vector-i64
+(defn- mr-approval [frame :vector-i64 launch :string pair :vector-i64 fields :string] :vector-i64
   (let [size (- (vector-count frame) 41) prefix (mr-grant-prefix launch pair)
         start (string-length prefix) end (+ start 64)
-        fields (string-length mr-provider-fields) expires-start (+ end fields)]
+        expires-start (+ end (string-length fields))]
     (if (or (> size 4096) (<= size expires-start)
             (not (llmw-utf8? (bytes-from-vector-i64 frame) 41 size))
             (not (mr-same? frame 41 (hc-bytes prefix)))
-            (not (mr-same? frame (+ 41 end) (hc-bytes mr-provider-fields)))) []
+            (not (mr-same? frame (+ 41 end) (hc-bytes fields)))) []
       (let [body (hc-text (hc-slice frame 41 size)) digest (string-substring body start end)
             rest (string-substring body expires-start (string-length body))
             cut (string-index-of rest "\ntokens=") n (string-length rest)]
@@ -163,30 +163,42 @@
 
 ;; The single durable file goes from consumed to committed by atomic rename.
 ;; Its result is independently validated again before recovery can expose it.
-(defn- mr-journal-header [pair :vector-i64 artifact :string request :string tokens :i64 capacity :i64] :vector-i64
-  (hc-cat (hc-cat [75 82 74 49] pair)
-    (hc-cat (hc-bytes (string-concat artifact request)) (hc-cat (mr-u32 tokens) (mr-u32 capacity)))))
+(defn- mr-journal-header [pair :vector-i64 artifact :string request :string tokens :i64 capacity :i64
+                          tuple :string] :vector-i64
+  (hc-cat (hc-cat [75 82 74 (if (string=? tuple "") 49 50)] pair)
+    (hc-cat (hc-bytes (string-concat artifact request))
+      (hc-cat (mr-u32 tokens) (hc-cat (mr-u32 capacity)
+        (hc-bytes (if (string=? tuple "") "" (str tuple mr-profile "\n"))))))))
 (defn- mr-consume [path :string parent :string header :vector-i64] :bool
   (and (hc-ok? (hc-write path header)) (mr-sync path) (mr-sync parent)))
-(defn- mr-commit [path :string parent :string generation :string header :vector-i64 frame :vector-i64] :bool
+(defn- mr-commit [path :string parent :string generation :string header :vector-i64 frame :vector-i64
+                   timed :bool] :bool
   (let [pending (-> path (string-concat ".") (string-concat generation))
         content (hc-cat header (hc-cat (hc-bytes (sh-bytes (hc-cat header frame))) (hc-cat (mr-u32 (vector-count frame)) frame)))]
-    (and (hc-ok? (hc-write pending content)) (mr-sync pending)
+    (and (or (not timed) (mr-timer 0)) (hc-ok? (hc-write pending content)) (mr-sync pending)
+         (or (not timed) (mr-timer 0))
          (mr-rename pending path) (mr-sync parent))))
 (defn- mr-lookup [journal :string pair :vector-i64 artifact :string] :vector-i64
   (let [path (mr-turn-path journal pair) parent (mr-session-path journal pair)
         ledger (mr-ledger journal) seen (mr-ledger-has? ledger pair)
-        read (hc-read path) size (vector-count read)]
+        read (hc-read path) size (vector-count read)
+        registered (mr-same? read 1 [75 82 74 50])
+        header (if registered (+ 237 (string-byte-length mr-profile)) 172)
+        checksum (+ 1 header) offset (+ checksum 68)]
     (cond (= (vector-count ledger) 0) [6]
           (and (not seen) (not (hc-ok? read)) (= (hc-errno read) 2)) [8]
-          (or (not seen) (not (hc-ok? read)) (< size 305) (> size 66353)
-              (not (mr-same? read 1 (hc-cat (hc-cat [75 82 74 49] pair) (hc-bytes artifact))))) [6]
+          (or (not seen) (not (hc-ok? read)) (< size (+ offset 64)) (> size (+ offset 66112))
+              (not (or registered (mr-same? read 1 [75 82 74 49])))
+              (not (mr-same? read 5 (hc-cat pair (hc-bytes artifact))))) [6]
           :else (let [tokens (mr-word read 165) capacity (mr-word read 169)
-                      length (mr-word read 237) frame (hc-slice read 241 (- size 241))]
+                      length (mr-word read (+ checksum 64)) frame (hc-slice read offset (- size offset))]
                   (if (and (= length (vector-count frame)) (llmw-in-range? tokens 1 4096)
                            (llmw-in-range? capacity 1 65536)
                            (mr-lower-hex? (hc-text (hc-slice read 101 64)) 64)
-                           (mr-same? read 173 (hc-bytes (sh-bytes (hc-cat (hc-slice read 1 172) frame))))
+                           (or (not registered)
+                               (and (mr-lower-hex? (hc-text (hc-slice read 173 64)) 64)
+                                    (mr-same? read 237 (hc-bytes (str mr-profile "\n")))))
+                           (mr-same? read checksum (hc-bytes (sh-bytes (hc-cat (hc-slice read 1 header) frame))))
                            (option-some?-of [:option [:ref :kotoba.llm/result]]
                              (llmw-decode-result (bytes-from-vector-i64 frame) tokens capacity))
                            (mr-sync path) (mr-sync parent))
@@ -213,30 +225,42 @@
                 (record-new [:ref :kotoba.llm/error] (keyword-from-string (mr-fill 511)) (mr-fill 65536) false)) tokens capacity)
           :else (ml-provider request))))
 (defn- mr-result [request [:ref :kotoba.llm/generate-request] frame :bytes
-                  journal :string pair :vector-i64 artifact :string generation :string expires :i64] :i64
+                  journal :string pair :vector-i64 artifact :string generation :string expires :i64
+                  peer :string tuple :string] :i64
   (let [path (mr-turn-path journal pair) parent (mr-session-path journal pair)
         tokens (:max-output-tokens request) capacity (llmw-u32 frame 36)
+        registered (not (string=? peer ""))
         ledger-size (vector-count (mr-ledger journal))
-        header (mr-journal-header pair artifact (sh-bytes (vector-i64-from-bytes frame)) tokens capacity)]
-    (cond (string=? (:prompt request) "unavailable") (mr-refuse-turn pair 3)
+        header (mr-journal-header pair artifact (sh-bytes (vector-i64-from-bytes frame)) tokens capacity tuple)]
+    (cond (and (not registered) (string=? (:prompt request) "unavailable")) (mr-refuse-turn pair 3)
           (or (= ledger-size 0) (>= ledger-size 133121)) (mr-refuse-turn pair 1)
-          (not (and (mr-consume path parent header) (mr-ledger-append journal pair generation))) (mr-refuse-turn pair 1)
+          (and registered (not (mr-timer 0))) (mr-refuse-turn pair 2)
+          (not (mr-consume path parent header)) (mr-refuse-turn pair 1)
+          (and registered (not (mr-timer 0))) (mr-refuse-turn pair 2)
+          (not (mr-ledger-append journal pair generation)) (mr-refuse-turn pair 1)
           (not (and (mr-timer 0) (llmw-in-range? (mr-now) 1 (- expires 1)))) (mr-refuse-turn pair 2)
           :else
-          (let [result (mr-fixture-response request tokens capacity) observed (hc-err "amu: resident provider-dispatch\n")
-                fixture-continued (if (string=? (:prompt request) "interrupt-after-dispatch") (hc-ok? (hc-call 42 [])) true)
-                out (vector-i64-from-bytes result)]
-            (if (and fixture-continued (option-some?-of [:option [:ref :kotoba.llm/result]]
-                       (llmw-decode-result result tokens capacity))
-                     (mr-commit path parent generation header out))
-              (let [body (hc-cat (mr-u32 (vector-count out)) out)]
-                (if (and (mr-send-record 4 pair body) (mr-send-broker 2 pair body)
-                         (mr-send-record 9 pair []) (mr-ready? (hc-call 32 [1]) pair))
-                  0 (if (mr-timer 0) 69 124)))
-              (mr-refuse-turn pair 4))))))
+          (let [reply (if registered (mrp-exchange request peer tokens capacity)
+                        (let [result (mr-fixture-response request tokens capacity)
+                              observed (hc-err "amu: resident provider-dispatch\n")]
+                          (if (and (string=? (:prompt request) "interrupt-after-dispatch") (not (hc-ok? (hc-call 42 []))))
+                            [4] (hc-cat [0] (vector-i64-from-bytes result)))))
+                reason (vector-at reply 0)]
+            (if (not= reason 0) (mr-refuse-turn pair reason)
+              (let [out (hc-slice reply 1 (- (vector-count reply) 1))]
+                (if (and (option-some?-of [:option [:ref :kotoba.llm/result]]
+                           (llmw-decode-result (bytes-from-vector-i64 out) tokens capacity))
+                         (mr-commit path parent generation header out registered))
+                  (let [committed (if registered (mrp-log "provider-commit") 0)
+                        body (hc-cat (mr-u32 (vector-count out)) out)]
+                    (if (and (mr-send-record 4 pair body) (mr-send-broker 2 pair body)
+                             (mr-send-record 9 pair []) (mr-ready? (hc-call 32 [1]) pair))
+                      (if registered (mrp-log "provider-delivery") 0)
+                      (if (mr-timer 0) 69 124)))
+                  (mr-refuse-turn pair 4))))))))
 
 (defn- mr-broker [incoming :vector-i64 approval :vector-i64 pair :vector-i64 journal :string
-                  artifact :string generation :string cdhash :string pid :i64] :i64
+                  artifact :string generation :string cdhash :string pid :i64 peer :string tuple :string] :i64
   (let [n (vector-count incoming)]
     (cond (mr-ready? incoming pair) 0
           (not (hc-ok? incoming)) (if (or (= (hc-errno incoming) 60) (not (mr-timer 0))) 124 69)
@@ -251,24 +275,25 @@
               69
               request (cond (or (< now 0) (>= now (mr-expires approval)) (not (mr-timer 0))) (mr-refuse-turn pair 2)
                             (or (not= (mr-identity cdhash) pid) (> (:max-output-tokens request) (vector-at approval 98))
-                                (not (string=? (llmw-text-at frame 64 (llmw-u32 frame 12)) ml-model))
+                                (not (string=? (llmw-text-at frame 64 (llmw-u32 frame 12))
+                                               (if (string=? peer "") ml-model mrp-model-keyword)))
                                 (not (mr-same? copy 0 (vector-i64-from-bytes (llmw-encode-request request (llmw-u32 frame 36)))))
                                 (not (mr-same? approval 32 (hc-bytes (sh-bytes copy))))) (mr-refuse-turn pair 1)
-                            :else (mr-result request frame journal pair artifact generation (mr-expires approval))))))))
+                            :else (mr-result request frame journal pair artifact generation (mr-expires approval) peer tuple)))))))
 
 (defn- mr-session-ready [app :string journal :string pair :vector-i64] :bool
   (let [app-session (mr-session-path app pair) journal-session (mr-session-path journal pair)]
     (and (mr-directory app-session) (mr-directory (mc-join app-session "data"))
          (mr-directory journal-session) (mr-sync app-session) (mr-sync app) (mr-sync journal))))
 (defn- mr-turn [app :string journal :string artifact :string generation :string cdhash :string pid :i64
-                pair :vector-i64 payload :vector-i64 approval :vector-i64 remaining :i64] :i64
-  (cond (or (< remaining 1) (not (mr-timer remaining))) 124
+                pair :vector-i64 payload :vector-i64 approval :vector-i64 remaining :i64 peer :string tuple :string] :i64
+  (cond (or (< remaining 1) (not (mr-timer (if (string=? peer "") remaining 0)))) 124
         (not (mr-session-ready app journal pair)) 70
         (not (mr-send 2 (hc-cat (hc-cat [75 82 73 49] pair) payload))) 69
-        :else (mr-broker (hc-call 32 [1]) approval pair journal artifact generation cdhash pid)))
+        :else (mr-broker (hc-call 32 [1]) approval pair journal artifact generation cdhash pid peer tuple)))
 (defn- mr-recovery-turn [app :string journal :string cdhash :string pid :i64
-                         pair :vector-i64 payload :vector-i64] :i64
-  (cond (not (mr-timer mr-turn-ms)) 124
+                         pair :vector-i64 payload :vector-i64 registered :bool] :i64
+  (cond (not (mr-timer (if registered 0 mr-turn-ms))) 124
         (not (mr-session-ready app journal pair)) 70
         (not (and (= (mr-identity cdhash) pid)
                   (mr-send 2 (hc-cat (hc-cat [75 82 82 49] pair) payload))
@@ -276,13 +301,28 @@
         :else (let [ready (hc-call 32 [1])]
                 (cond (mr-ready? ready pair) 0 (= (hc-errno ready) 60) 124 :else 69))))
 
-(defn- mr-controller [app :string journal :string artifact :string generation :string cdhash :string pid :i64] :i64
+(defn- mr-controller-record [registered :bool armed :vector-i64] :vector-i64
+  (if (not registered) (hc-call 32 [0])
+    (let [first (hc-call 56 [])]
+      (if (not (hc-ok? first)) first
+        (let [now (mr-now) expiry (if (= (vector-count armed) 99) (mr-expires armed) 0)
+              remaining (if (> expiry now) (min mr-turn-ms (max 1 (- expiry now 1))) mr-turn-ms)]
+          (if (and (> now 0) (mr-timer remaining))
+            (hc-call 57 [(vector-at first 1)]) [1 60]))))))
+
+(defn- mr-controller [app :string journal :string artifact :string generation :string cdhash :string pid :i64
+                      peer :string] :i64
   (let [launch (-> "artifact=" (string-concat artifact) (string-concat "\ngeneration=") (string-concat generation)
                    (string-concat "\nprincipal=") (string-concat (hc-dec pid)) (string-concat "\nwire=11\nschema=")
-                   (string-concat ml-schema) (string-concat "\nprofile=") (string-concat mr-profile))]
+                   (string-concat ml-schema) (string-concat "\nprofile=") (string-concat mr-profile))
+        registered (not (string=? peer ""))
+        tuple (if registered (sh-bytes (hc-bytes (mrp-tuple))) "")
+        fields (if (not registered) mr-provider-fields
+                 (str "\nprovider=" mrp-provider "\nendpoint=" mrp-locator "\nmodel=" mrp-model-keyword
+                      "\ntuple=" tuple "\nexpires="))]
     (loop [records 0 armed [] history []]
       (if (or (>= records 192) (not (mr-timer mr-idle-ms))) 124
-        (let [record (hc-call 32 [0]) n (vector-count record)]
+        (let [record (mr-controller-record registered armed) n (vector-count record)]
           (cond (not (hc-ok? record)) (case (hc-errno record) 61 0 60 124 69)
                 (or (< n 41) (not (mr-same? record 1 [75 82 67 49]))
                     (not (mr-same? record 6 [0 0 0]))
@@ -297,12 +337,12 @@
                         (cond (and (= kind 4) (> (vector-count armed) 0))
                               (if (mr-send-record 5 pair (mr-u32 6)) (recur (+ records 1) armed history) 69)
                               (and (= kind 4) (= outcome 10))
-                              (let [status (mr-recovery-turn app journal cdhash pid pair result)]
+                              (let [status (mr-recovery-turn app journal cdhash pid pair result registered)]
                                 (if (and (= status 0) (mr-send-record 2 pair []))
                                   (recur (+ records 1) [] history) (if (= status 0) 69 status)))
                               :else (if (mr-send-record outcome pair result) (recur (+ records 1) armed history) 69))))
                     (= kind 2)
-                    (let [approval (mr-approval record launch pair) now (mr-now)
+                    (let [approval (mr-approval record launch pair fields) now (mr-now)
                           reason (cond (not (mr-approval-pair? approval pair)) 1
                                        (or (> (vector-count armed) 0) (mr-arm-seen? history pair)) 6
                                        (not= (vector-at (mr-lookup journal pair artifact) 0) 8) 6
@@ -322,12 +362,13 @@
                       (cond (not (llmw-utf8? (bytes-from-vector-i64 payload) 0 (vector-count payload))) 69
                             (> reason 0)
                             (if (mr-send-record 5 pair (mr-u32 reason)) (recur (+ records 1) [] history) 69)
-                            :else (let [status (mr-turn app journal artifact generation cdhash pid pair payload armed remaining)]
+                            :else (let [status (mr-turn app journal artifact generation cdhash pid pair payload armed remaining peer tuple)]
                                     (if (and (= status 0) (mr-send-record 2 pair []))
                                       (recur (+ records 1) [] history) (if (= status 0) 69 status)))))
                     :else 69))))))))
 
-(defn- mr-execute [image :string state :string state-id :string staging :string artifact :string cdhash :string info :vector-i64] :i64
+(defn- mr-execute [image :string state :string state-id :string staging :string artifact :string cdhash :string info :vector-i64
+                   peer :string] :i64
   (let [root (mc-join state mr-profile) app (mc-join root "app") journal (mc-join root "journal")
         entropy (hc-slice info (- (vector-count info) 16) 16) generation (mr-hex entropy 0 16)
         locked (mr-dir-identity (hc-path-call 38 state))]
@@ -351,7 +392,7 @@
                                (mc-error "ERESIDENT staging identity or cleanup refused before startup" 69)
                              (and clean
                                   (mr-send-record 1 (mr-zero-pair) (hc-cat (mr-u32 pid) entropy)))
-                               (mr-controller app journal artifact generation cdhash pid)
+                               (mr-controller app journal artifact generation cdhash pid peer)
                              :else 69)
                 reaped (mc-exit (hc-call 34 [(if (= status 0) 0 1)]))
                 ;; The child's exec-preserved watchdog can close the socket
@@ -446,7 +487,7 @@
                         (let [owned (vector-assoc! prepared 0 1)]
                           (mr-rebuild source (sh-bytes signed) state dir staging compiler packager prepared)))))))))))
 
-(defn- mr-work [program :string state :string state-id :string staging :string info :vector-i64] :i64
+(defn- mr-work [program :string state :string state-id :string staging :string fixture :string info :vector-i64] :i64
   (let [cwd (hc-info-cwd info) custom (not (string=? staging ""))
         base (str "amu-" (hc-info-random info)) dir (if custom "." (mc-join "/private/tmp" base))
         root (if custom (mc-absolute (if (string=? cwd "/") "" cwd) staging) "")
@@ -454,14 +495,18 @@
         ;; The caller owns the only surviving values: stage ownership, the
         ;; full signed image digest and its CodeDirectory hash.
         prepared (vector-alloc 105)
-        status (arena-scope
+        peer (if (string=? fixture "") ""
+               (mr-tool-path 2 (mc-absolute cwd fixture) MC-RESIDENT-PEER-SHA256))
+        status (if (and (not (string=? fixture "")) (string=? peer ""))
+                 (mc-error "EPROVIDER cannot pin the signed resident fixture" 69)
+                 (arena-scope
                  (let [checked (mr-prepare (mc-absolute cwd program) state-path dir root base info prepared)
                        closed (hc-call 50 [])]
                    (if (or (not= checked 0) (hc-ok? closed)) checked
-                     (mc-error "EPROVENANCE could not close the verified helpers" 70))))
+                     (mc-error "EPROVENANCE could not close the verified helpers" 70)))))
         result (if (= status 0)
                  (mr-execute (mc-join dir "program.macho") state-path state-id root
-                   (hc-text (hc-slice prepared 1 64)) (hc-text (hc-slice prepared 65 40)) info)
+                   (hc-text (hc-slice prepared 1 64)) (hc-text (hc-slice prepared 65 40)) info peer)
                  status)
         clean (or (= (vector-at prepared 0) 0) (mr-stage-clean dir root))]
     (if clean result (mc-error "ERESIDENT could not remove the verified staging child" 69))))
