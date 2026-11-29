@@ -163,15 +163,14 @@
                  (>= start 8192) (> size 0) (<= size 10485760)
                  (<= start (vector-count input)) (<= size (- (vector-count input) start)))
           (hc-slice input start size) [])))))
-(defn- mc-sign [dir :string image :string] :i64
+(defn- mc-sign [dir :string image :string resident :bool] :i64
   (let [r (hc-path-call 6 image)]
     (if (not (hc-ok? r)) (mc-error "EHOST cannot make native program executable" 70)
-      (mc-exit (hc-spawn 2 dir (mc-join dir "sign.log") "/usr/bin/codesign" 10
-        (string-concat (mc-argv "codesign")
-          (string-concat (mc-argv "--force") (string-concat (mc-argv "--sign")
-          (string-concat (mc-argv "-") (string-concat (mc-argv "--identifier")
-          (string-concat (mc-argv "org.kotoba.amu.program.v1") (string-concat (mc-argv "--timestamp=none")
-          (string-concat (mc-argv "--digest-algorithm=sha256") (string-concat (mc-argv "--") (mc-argv image)))))))))))))))
+      (mc-exit (hc-spawn 2 dir (mc-join dir "sign.log") "/usr/bin/codesign" (if resident 11 10)
+        (str (mc-argv "codesign") (mc-argv "--force") (mc-argv "--sign") (mc-argv "-")
+             (mc-argv "--identifier") (mc-argv "org.kotoba.amu.program.v1") (mc-argv "--timestamp=none")
+             (mc-argv "--digest-algorithm=sha256") (if resident (mc-argv "--pagesize=4096") "")
+             (mc-argv "--") (mc-argv image)))))))
 (defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string] :i64
   (let [compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 11
           (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
@@ -193,7 +192,7 @@
             (string-concat (mc-argv "program.raw") (string-concat (mc-argv (mc-packager-profile profile))
             (string-concat (mc-argv (hc-dec offset)) (mc-argv "/source.kotoba")))))))]
             (if (not= (mc-exit packed) 0) (mc-error "EHOST native packaging failed" 70)
-              (mc-sign dir (mc-join dir "program.macho")))))))))
+              (mc-sign dir (mc-join dir "program.macho") (string=? profile mr-profile)))))))))
 (defn- mc-guest-args [start :i64] :string
   (loop [i start out (mc-argv "amu-program")]
     (if (>= i (hc-argc)) out (recur (+ i 1) (string-concat out (mc-argv (hc-arg i)))))))
@@ -369,7 +368,7 @@
                       (if (not= (mc-exit packed) 0)
                         (let [logged (mc-log-error (mc-join dir "package.log"))]
                           (mc-error "EHOST native project packaging failed" 70))
-                        (let [signed (mc-sign dir image)
+                        (let [signed (mc-sign dir image false)
                               packaged (hc-read image)]
                           (if (not= signed 0)
                             (let [logged (mc-log-error (mc-join dir "sign.log"))]

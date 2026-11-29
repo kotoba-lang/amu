@@ -42,6 +42,31 @@ def integer(data, offset=0):
     return struct.unpack_from("<I", data, offset)[0]
 
 
+def code_directory_page_size(image):
+    data = image.read_bytes()
+    assert struct.unpack_from("<2I", data) == (0xFEEDFACF, 0x0100000C)
+    cursor = 32
+    for _ in range(integer(data, 16)):
+        command, size = struct.unpack_from("<2I", data, cursor)
+        if command == 0x1D:
+            offset, size = struct.unpack_from("<2I", data, cursor + 8)
+            signature = data[offset:offset + size]
+            magic, total, slots = struct.unpack_from(">3I", signature)
+            assert magic == 0xFADE0CC0 and total <= len(signature)
+            for slot in range(slots):
+                kind, at = struct.unpack_from(">2I", signature, 12 + slot * 8)
+                if kind == 0:
+                    assert struct.unpack_from(">I", signature, at)[0] == 0xFADE0C02
+                    assert signature[at + 36:at + 38] == b"\x20\x02"  # full SHA-256
+                    pages = 1 << signature[at + 39]
+                    code_slots, limit = struct.unpack_from(">2I", signature, at + 28)
+                    assert limit == offset and code_slots == (limit + pages - 1) // pages
+                    return pages
+            break
+        cursor += size
+    raise AssertionError("missing primary arm64 CodeDirectory")
+
+
 def ids(session, turn):
     return session.to_bytes(16, "big") + turn.to_bytes(16, "big")
 
@@ -236,6 +261,8 @@ def run_gate(cli, output, limits):
     image = output / "resident.macho"
     subprocess.run([cli, "compile", FIXTURE, "--runtime-profile", PROFILE, "-o", image], check=True, timeout=30)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", image], check=True, timeout=10)
+    pages = code_directory_page_size(image)
+    assert pages == 4096, pages
     state = output / "state"
     state_id = initialize(cli, state)
     rows = []
@@ -246,6 +273,8 @@ def run_gate(cli, output, limits):
 
     def launch(name, *, root=state, identity=state_id, extra_fd=()):
         return Resident(cli, image, root, identity, output / f"{name}.stderr", extra_fd)
+
+    row("resident-code-directory-page-size", 0, pageBytes=pages)
 
     first, second = ids(1, 1), ids(2, 2)
     with launch("two-sessions") as current:
@@ -513,6 +542,18 @@ def run_gate(cli, output, limits):
         current.refused_start("differs from its signed resident rebuild")
     row("tampered-signed-image-refused", 0)
 
+    alternate = output / "alternate-page-signature.macho"
+    alternate.write_bytes(image.read_bytes())
+    alternate.chmod(0o700)
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "org.kotoba.amu.program.v1",
+                    "--timestamp=none", "--digest-algorithm=sha256", "--pagesize=16384", "--", alternate],
+                   check=True, timeout=10)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", alternate], check=True, timeout=10)
+    assert code_directory_page_size(alternate) == 16384
+    with Resident(cli, alternate, state, state_id, output / "alternate-page-size.stderr") as current:
+        current.refused_start("differs from its signed resident rebuild")
+    row("alternate-page-signature-refused", 0, pageBytes=16384)
+
     journal = state / PROFILE / "journal"
     ledger = journal / ".ledger"
     with launch("journal-continuity") as current:
@@ -693,7 +734,8 @@ def run_gate(cli, output, limits):
         "sourceRevision": source_revision,
         "artifacts": {role: dict(file=binary.name, bytes=binary.stat().st_size, sha256=digest(binary))
                       for role, binary in signed.items()},
-        "fixtureSourceSha256": fixture_source, "provider": "synthetic-v1", "cases": rows,
+        "fixtureSourceSha256": fixture_source, "residentCodeDirectoryPageSize": pages,
+        "provider": "synthetic-v1", "cases": rows,
     }, indent=2) + "\n")
     with tarfile.open(output / "darwin-resident-arm64.tar.gz", "w:gz") as artifact:
         for binary in [*signed.values(), FIXTURE, receipt]:

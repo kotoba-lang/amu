@@ -132,7 +132,10 @@ The ELF/CPL3 host binding remains KOTOBA-423.
 `amu run-resident PROGRAM --state DIR --state-id ID` verifies and rebuilds the image with
 the pinned native tools before executing it. The resident can serve serial
 turns for multiple sessions in one PID. The launcher uses the live signed
-PID and CodeDirectory check from the scoped one-shot admission. The
+PID and CodeDirectory check from the scoped one-shot admission. The resident
+signer uses SHA-256 with 4,096-byte CodeDirectory pages, identifier
+`org.kotoba.amu.program.v1` and no timestamp on compile and rebuild. This
+fixes the layout across Darwin hosts with different signer page defaults. The
 following contract is proposed for review in [Amu #1901](https://github.com/kotoba-lang/amu/issues/1901).
 
 | Descriptor | Launcher and host broker | Signed resident | Existing one-shot guest |

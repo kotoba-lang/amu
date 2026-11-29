@@ -56,6 +56,9 @@ The proposed Darwin arm64 public commands are
 and `amu run-resident PROGRAM --state DIR --state-id ID`. The launcher rebuilds and
 verifies the signed single-source image against its full SHA-256 and verifies
 the executing kernel CodeDirectory before accepting broker requests. The
+resident profile signs with fixed 4,096-byte CodeDirectory pages so the
+same compiled image can be reproduced on Darwin arm64 hosts with different
+signer defaults. The
 ordinary `run` and one-shot `run-llm` commands keep their existing profiles.
 
 The private launcher input on FD 0 enables bounded wire 41. FD 3 is reserved
