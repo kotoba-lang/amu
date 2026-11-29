@@ -9,6 +9,8 @@
 (def SLICE-SETUP-START 1264)
 (def SCOPE-START 1768)
 (def SCOPE-LEAVE-START 1848)
+(def SCOPE-ZERO-START (+ SCOPE-LEAVE-START 104))
+(def SCOPE-RESTORE-START (+ SCOPE-LEAVE-START 132))
 (def KG-START 3720)
 (def KG-MSG-START 4944)
 (def KG-MSG "seed: keyword table failed (Mac runtime)\n")
@@ -69,6 +71,7 @@
 ;; Modes 8–97 and AMUH ops 15–16 are used by the separate Hiring QA runner.
 (def RESIDENT-EXEC-MODE 98)
 (def HOST-CODE-BYTES 16384)
+(def HOST-SCOPE-RELEASE-OFFSET (- HOST-CODE-BYTES 512))
 (def MAC-PACKAGER-RAW-BYTES 49680)
 (def MAC-PACKAGER-ENTRY-OFFSET 44880)
 
@@ -237,6 +240,7 @@
 ;; vector items it releases, because the Mac item arena is a bump allocator that
 ;; assumes everything above its use is zero (the Linux runtime zeroes up to a
 ;; high-water mark at allocation instead). The routines clobber only x8-x15.
+;; Host images can reclaim whole pages of a released vector item range.
 (defn- slice-setup-words [] :vector-i64
   [0xa9bf7bfd
    (bl-direct (+ SLICE-SETUP-START 4) PURE-RUNTIME-START)
@@ -1196,6 +1200,10 @@
       (generated-at (+ at RAW-START) raw))]
     (if host
       (let [with-host (-> result
+          (u32-at (+ at SCOPE-ZERO-START)
+            (b-direct SCOPE-ZERO-START (+ extra HOST-SCOPE-RELEASE-OFFSET)))
+          (words-at (+ at extra HOST-SCOPE-RELEASE-OFFSET)
+            (mh-scope-release-words (+ extra HOST-SCOPE-RELEASE-OFFSET)))
           (words-at (+ at extra) (mh-startup-words extra))
           (words-at (+ at extra 64)
             (mh-service-words (+ extra 64) (+ fs2-start FS2-DA-BYTES FS2-BC-BYTES FS2-KIND9-BYTES)
@@ -1299,8 +1307,10 @@
         total-bytes (+ text-bytes (mh-data-bytes mode) (mh-tail-bytes mode))]
     (if (or (= length 0) (> length 255) (not admitted)
             (and (mh-host? mode)
-              (let [words (vector-count (mh-service-words (+ (mh-extra-start raw-bytes) 64) 0 0))]
-                (or (= words 0) (> (+ 64 (* words 4)) HOST-CODE-BYTES))))
+              (let [words (vector-count (mh-service-words (+ (mh-extra-start raw-bytes) 64) 0 0))
+                    release (vector-count (mh-scope-release-words (+ (mh-extra-start raw-bytes) HOST-SCOPE-RELEASE-OFFSET)))]
+                (or (= words 0) (> (+ 64 (* words 4)) HOST-SCOPE-RELEASE-OFFSET)
+                    (= release 0) (> (* release 4) (- HOST-CODE-BYTES HOST-SCOPE-RELEASE-OFFSET)))))
             (and (string=? mode "amu-cli-host-cwd")
               (let [words (vector-count (mh-cwd-scope-words (+ (mh-extra-start raw-bytes) HOST-CODE-BYTES) true))]
                 (or (= words 0) (> (* words 4) 1024))))
@@ -2191,6 +2201,47 @@
 (defn- mh-startup-words [start :i64] :vector-i64
   [0xa9bf7bfd (bl-direct (+ start 4) SLICE-SETUP-START)
    0xf9400a68 0xd2a00209 0xaa090108 0xf9000a68 0xa8c17bfd 0xd65f03c0])
+
+;; The existing scope leave has checked the saved counters. For a large
+;; outermost scope in a host image, replace complete dead pages of the
+;; private vector-item mapping with fresh zero pages. Retained items can
+;; share the first page, so zero only the dead words of both edge pages.
+;; Darwin arm64 anonymous mappings are 16 KiB aligned. The vector allocator
+;; owns exactly 128 Mi words from ctx+16016, with its use at ctx+16024.
+;; A failed mmap keeps ordinary zero-on-release semantics.
+(defn- mh-scope-release-words [base :i64] :vector-i64
+  (mh-finish (-> (mh-new base)
+    (mh-b 0xb5000009 8)
+    (mh-imm 15 134217728) (mh-cmp 8 15) (mh-b 0x54000009 1)
+    (mh-jump REFUSE-START)
+    (mh-label 1) (mh-subr 15 8 14) (mh-imm 10 4096) (mh-cmp 15 10) (mh-b 0x54000003 8)
+    (mh-sub 31 31 128)
+    (mh-i 0xa90007e0) (mh-i 0xa9010fe2) (mh-i 0xa90217e4) (mh-i 0xa9031fe6) ;; stp x0-x7
+    (mh-str 9 31 64) (mh-str 11 31 72) (mh-str 12 31 80) (mh-str 13 31 88)
+    (mh-str 14 31 96) (mh-str 16 31 104)
+    (mh-ldr 10 0 16016) (mh-ar 8 10 8 3) (mh-ar 10 10 14 3)
+    (mh-imm 15 16383) (mh-ar 6 10 15 0)
+    (mh-i 0x8a2f00c6) (mh-i 0x8a2f0107) ;; bic x6,x6,x15 / bic x7,x8,x15
+    (mh-str 6 31 112)
+    (mh-label 2) (mh-cmp 10 6) (mh-b 0x54000002 3)
+    (mh-str 31 10 0) (mh-add 10 10 8) (mh-b 0x14000000 2)
+    (mh-label 3) (mh-mov 10 7)
+    (mh-label 4) (mh-cmp 10 8) (mh-b 0x54000002 5)
+    (mh-str 31 10 0) (mh-add 10 10 8) (mh-b 0x14000000 4)
+    (mh-label 5) (mh-mov 0 6) (mh-subr 1 7 6)
+    ;; mmap(alignedStart, length, PROT_READ|PROT_WRITE, MAP_FIXED|MAP_ANON|MAP_PRIVATE, -1, 0)
+    (mh-imm 2 3) (mh-imm 3 0x1012) (mh-i 0x92800004) (mh-mov 5 31) (mh-sys 197)
+    (mh-imm 15 1) (mh-b 0x54000002 6)
+    (mh-ldr 6 31 112) (mh-cmp 0 6) (mh-b 0x54000001 6) (mh-mov 15 31)
+    (mh-label 6)
+    (mh-i 0xa94007e0) (mh-i 0xa9410fe2) (mh-i 0xa94217e4) (mh-i 0xa9431fe6) ;; ldp x0-x7
+    (mh-ldr 9 31 64) (mh-ldr 11 31 72) (mh-ldr 12 31 80) (mh-ldr 13 31 88)
+    (mh-ldr 14 31 96) (mh-ldr 16 31 104) (mh-add 31 31 128)
+    (mh-b 0xb500000f 8)
+    (mh-i 0x9140040f) (mh-jump SCOPE-RESTORE-START) ;; add x15,x0,#4096
+    (mh-label 8) (mh-ldr 8 0 16024) (mh-ldr 10 0 16016)
+    (mh-i 0x9140040f)
+    (mh-jump (+ SCOPE-ZERO-START 4)))))
 
 ;; Diagnostic launchd command mode: bind FD3 to the already selected working
 ;; directory. Never replace an existing FD3, and require stdin/stdout/stderr to

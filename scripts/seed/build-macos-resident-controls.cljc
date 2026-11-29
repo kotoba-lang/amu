@@ -21,6 +21,12 @@
     "(mh-label 330) (mh-ldr 8 19 RESIDENT-STAGE-PARENT)"
     (str "(mh-label 330) (mh-imm 0 0) (mh-imm 1 0) (mh-imm 2 1250) (mh-sys 230) "
          "(mh-ldr 8 19 RESIDENT-STAGE-PARENT)")]
+   ["lease-startup-eintr"
+    "(mh-label 330) (mh-ldr 8 19 RESIDENT-STAGE-PARENT)"
+    (str "(mh-label 330) (mh-ldr 8 19 RESIDENT-HOST-LOCK) (mh-b 0xb4000008 347) "
+         "(mh-imm 0 0) (mh-imm 1 0) (mh-imm 2 1500) (mh-sys 230) "
+         "(mh-imm 0 4) (mh-b 0x14000000 92) "
+         "(mh-label 347) (mh-ldr 8 19 RESIDENT-STAGE-PARENT)")]
    ["staging-rebuild-failure"
     "(if (or (= length 0) (> length 255) (not admitted)"
     "(if (or (amu-program-resident? mode) (= length 0) (> length 255) (not admitted)"]])
