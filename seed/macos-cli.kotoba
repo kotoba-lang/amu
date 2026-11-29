@@ -171,8 +171,9 @@
              (mc-argv "--identifier") (mc-argv "org.kotoba.amu.program.v1") (mc-argv "--timestamp=none")
              (mc-argv "--digest-algorithm=sha256") (if resident (mc-argv "--pagesize=4096") "")
              (mc-argv "--") (mc-argv image)))))))
-(defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string] :i64
-  (let [compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 11
+(defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string pinned :bool] :i64
+  (let [compiler-mode (if pinned 99 1) packager-mode (if pinned 100 1)
+        compiled (hc-spawn compiler-mode dir (mc-join dir "compile.log") compiler 11
           (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
           (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--target")
           (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
@@ -180,14 +181,14 @@
           (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
           (mc-argv lock-hash))))))))))))]
     (if (not= (mc-exit compiled) 0) (mc-exit compiled)
-      (let [extracted (hc-spawn 1 dir (mc-join dir "extract.log") compiler 7
+      (let [extracted (hc-spawn compiler-mode dir (mc-join dir "extract.log") compiler 7
         (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "extract-native")
         (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--symbol")
         (string-concat (mc-argv "main") (string-concat (mc-argv "--output") (mc-argv "program.raw"))))))))
         log (hc-read (mc-join dir "extract.log"))
         offset (if (hc-ok? log) (mc-offset (mc-read-data log)) -1)]
         (if (or (not= (mc-exit extracted) 0) (< offset 0)) (mc-error "EHOST native extraction failed" 70)
-          (let [packed (hc-spawn 1 dir "" packager 6
+          (let [packed (hc-spawn packager-mode dir "" packager 6
             (string-concat (mc-argv "amu-packager") (string-concat (mc-argv "program.macho")
             (string-concat (mc-argv "program.raw") (string-concat (mc-argv (mc-packager-profile profile))
             (string-concat (mc-argv (hc-dec offset)) (mc-argv "/source.kotoba")))))))]
@@ -221,7 +222,7 @@
           (mc-argv (sh-bytes lock)))))))))]
           (if (= (mc-exit r) 0) (hc-out "ok\n") (mc-exit r)))
       (not (mc-main-abi? (hc-text source))) (mc-error "EABI expected one exported main [] :i64 in a single canonical Kotoba source" 1)
-      :else (let [status (mc-compile dir compiler packager (sh-bytes lock) profile)
+      :else (let [status (mc-compile dir compiler packager (sh-bytes lock) profile false)
                   image (mc-join dir "program.macho")]
         (cond (not= status 0) status
           (string=? command "compile")

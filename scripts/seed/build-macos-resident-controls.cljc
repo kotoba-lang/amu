@@ -29,7 +29,11 @@
          "(mh-label 347) (mh-ldr 8 19 RESIDENT-STAGE-PARENT)")]
    ["staging-rebuild-failure"
     "(if (or (= length 0) (> length 255) (not admitted)"
-    "(if (or (amu-program-resident? mode) (= length 0) (> length 255) (not admitted)"]])
+    "(if (or (amu-program-resident? mode) (= length 0) (> length 255) (not admitted)"]
+   ["tool-open-hold"
+    "(mh-add 24 24 1) (mh-str 24 25 0) (mh-imm 25 32)"
+    (str "(mh-add 24 24 1) (mh-str 24 25 0) "
+         "(mh-imm 0 0) (mh-imm 1 0) (mh-imm 2 1250) (mh-sys 230) (mh-imm 25 32)")]])
 
 (defn- digest [image] (u/geti (mac/pin image) "sha256"))
 
@@ -50,6 +54,19 @@
                          (.encode (.replace canonical before after)))
               pins (build/cli-pins (digest compiler) (digest packager))]
           (build/native-image compiler packager dir "amu-cli" "amu-cli-host"
-            (build/cli-unity-bytes u/root core pins)))))))
+            (build/cli-unity-bytes u/root core pins)))))
+    (let [dir (.joinpath out "tool-digest")
+          compiler (.joinpath boot "amu-full-root.macho")
+          pins (build/cli-pins (digest compiler) (digest bootstrap))
+          unity (.decode (build/cli-unity-bytes u/root core pins))
+          before "(cond (string=? command \"init-resident-state\")"
+          after (str "(cond (and (= n 3) (string=? command \"test-tool-pin\")) "
+                     "(let [tool (mr-tool-path 0 source (hc-arg 2)) closed (hc-call 50 [])] "
+                     "(if (and (not (string=? tool \"\")) (hc-ok? closed)) 0 70)) "
+                     "(string=? command \"init-resident-state\")")]
+      (u/chk (= (.count unity before) 1) "digest control lost its anchor")
+      (.mkdir dir ** :mode 0700)
+      (build/native-image compiler bootstrap dir "amu-cli" "amu-cli-host"
+        (.encode (.replace unity before after))))))
 
 (apply -main *command-line-args*)

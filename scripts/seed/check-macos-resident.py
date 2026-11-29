@@ -655,6 +655,29 @@ def run_gate(cli, output, limits):
         assert not list(staging.iterdir()) and tree_contents(state) == before_bad_pins
         row(f"wrong-signed-{role}-pin-refused", 0, exit=70)
 
+    for role, name in zip(("compiler", "packager"), pinned_files[1:]):
+        for fault in ("altered", "truncated"):
+            mismatch = output / f"{fault}-{role}-pin"
+            mismatch.mkdir(mode=0o700)
+            for filename in pinned_files:
+                shutil.copy2(cli.resolve().parent / filename, mismatch / filename)
+            wrong = mismatch / name
+            with wrong.open("r+b") as file:
+                if fault == "altered":
+                    file.seek(16384)
+                    original = file.read(1)
+                    file.seek(16384)
+                    file.write(bytes([original[0] ^ 1]))
+                else:
+                    file.truncate(wrong.stat().st_size - 1)
+            with Resident(mismatch / "amu-cli.macho", image, state, state_id,
+                          output / f"{fault}-{role}-pin.stderr", staging=staging) as current:
+                assert current.process.wait(timeout=15) == 70, current.log()
+                assert current.process.stdout.read() == b"" and "compiler or packager digest mismatch" in current.log()
+                current.calls(0)
+            assert not list(staging.iterdir()) and tree_contents(state) == before_bad_pins
+            row(f"{fault}-{role}-pin-refused", 0, exit=70)
+
     journal = state / PROFILE / "journal"
     ledger = journal / ".ledger"
     with launch("journal-continuity") as current:
@@ -767,8 +790,51 @@ def run_gate(cli, output, limits):
     row("record-limit-counts-refusals-and-stops-after-192", 0, recordLimit=192)
 
     controls = output / "controls"
+    # This bounds the hosted build of eight signed diagnostic images and
+    # their toolchain inputs, independently of the native resident deadlines.
     subprocess.run(["basilisp", "run", "-p", "scripts/seed", "scripts/seed/build-macos-resident-controls.cljc",
-                    "--", cli, controls], cwd=REPO, check=True, timeout=180)
+                    "--", cli, controls], cwd=REPO, check=True, timeout=360)
+    digest_cli = controls / "tool-digest" / "amu-cli.macho"
+    sample = controls / "tool-digest" / "data"
+    sizes = (0, 55, 56, 63, 64, 16383, 16384, 16385, 16439, 16440, 32768, 32775)
+    for size in sizes:
+        sample.write_bytes(bytes(range(256)) * (size // 256) + bytes(range(size % 256)))
+        sha = digest(sample)
+        wrong_sha = ("1" if sha.startswith("0") else "0") + sha[1:]
+        for expected, status in ((sha, 0), (wrong_sha, 70)):
+            result = subprocess.run([digest_cli, "test-tool-pin", sample, expected], capture_output=True, timeout=10)
+            assert (result.returncode, result.stdout, result.stderr) == (status, b"", b""), (size, result)
+    row("native-helper-digest-chunk-and-sha-padding-boundaries", 0, sizes=list(sizes))
+
+    # A native diagnostic briefly holds the opened compiler before the first
+    # read. The harness makes real file changes while that descriptor is live.
+    held_pin = controls / "tool-open-hold"
+    for fault in ("replacement", "in-place-truncate"):
+        directory = output / f"tool-{fault}"
+        directory.mkdir(mode=0o700)
+        for filename in pinned_files:
+            shutil.copy2(held_pin / filename, directory / filename)
+        tool = directory / "amu-full-root.macho"
+        with Resident(directory / "amu-cli.macho", image, state, state_id,
+                      output / f"tool-{fault}.stderr", staging=staging) as current:
+            def open_tool():
+                files = subprocess.check_output(
+                    ["/usr/sbin/lsof", "-a", "-p", str(current.process.pid), "-Fn"], timeout=5)
+                return f"n{tool}".encode() in files.splitlines()
+
+            wait_for(current, open_tool)
+            if fault == "replacement":
+                tool.rename(directory / "formerly-pinned.macho")
+                shutil.copy2(held_pin / tool.name, tool)
+            else:
+                with tool.open("r+b") as file:
+                    file.truncate(tool.stat().st_size - 1)
+            assert current.process.wait(timeout=15) == 70, current.log()
+            assert current.process.stdout.read() == b"" and "compiler or packager digest mismatch" in current.log()
+            current.calls(0)
+        assert not list(staging.iterdir()) and tree_contents(state) == before_bad_pins
+        row(f"opened-tool-{fault}-refused", 0, exit=70, diagnosticHold=True)
+
     for case in ("fd-miswire", "malformed-wire", "journal-fsync-failure"):
         test_cli = controls / case / "amu-cli.macho"
         test_image = controls / case / "resident.macho"
