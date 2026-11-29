@@ -35,7 +35,8 @@ STARTUP_CADENCE_MS = 15
 IDLE_CADENCE_MS = 100
 IDLE_SECONDS = 1.5
 IDLE_PHASES = ("ready-idle", "post-turn-idle", "restart-idle")
-HELPERS = {"amu-full-root.ma": "compiler/extractor", "kotoba-packager-": "packager", "codesign": "signer"}
+HELPERS = {"amu-full-root.ma": "compiler/extractor", "amu-bootstrap": "compiler/extractor",
+           "kotoba-packager-": "packager", "amu-packager": "packager", "codesign": "signer"}
 rows, events = [], []
 lock = threading.Lock()
 stop = threading.Event()
@@ -84,7 +85,7 @@ def census():
                 continue
             if pid == snapshot["pid"]:
                 role = "launcher/broker"
-            elif pid == snapshot["guest"] or command.startswith("program.macho"):
+            elif pid == snapshot["guest"] or command in ("program.macho", "amu-program-resident-v1"):
                 role = "resident"
             else:
                 role = next((role for prefix, role in HELPERS.items() if command.startswith(prefix)),
@@ -212,6 +213,8 @@ for trial in range(1, args.trials + 1):
         if phase in IDLE_PHASES:
             assert all({p["role"] for p in row["processes"]} == {"launcher/broker", "resident"} and
                        len(row["processes"]) == 2 for row in samples), (phase, samples)
+        if phase == "pre-start":
+            assert all(not row["processes"] for row in samples), samples
     summary["trials"].append(observations)
 (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 print(json.dumps(summary, indent=2))
