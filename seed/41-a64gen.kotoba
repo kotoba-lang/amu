@@ -4203,7 +4203,7 @@
         rv (gn-src M1 t 17 0)
         s (gn-co M1 i t)
         d (gn-dreg M1 t s)]
-    (-> M1 (gn-protect t s) (gn-ctx) (gn-ldt t 17 0) (alen-read i rv ri d slot k) (gn-fin t s d))))
+    (-> M1 (gn-protect t s) (gn-ctx) (gn-ldt t 17 0) (alen-read i t rv ri d slot k) (gn-fin t s d))))
 ;; (vector-assoc! v i x), temps t, t+1, t+2 (t <= 4); the result is v (its descriptor is kept)
 ;; Novel exact same-block read/constant-local/writer certificate; no cache relaxation.
 ;; Requires original valid typed SIR: branches target LABELs, private mode2 ABI unchanged.
@@ -15916,8 +15916,33 @@
   (-> (if safe V (-> V (gn-emit (enc-cmp-r ri 16))
        (gn-emit (enc-bcond (enc-cond-lo) 2)) (gn-emit (gn-e-udf))))
     (gn-emit (enc-ldr 16 7 328)) (gn-emit (enc-add-r 17 17 ri)))))
-(defn- alen-read [M :vector-i64 i :i64 rv :i64 ri :i64 d :i64 slot :i64 k :i64] :vector-i64
- (if (alen-enabled M i) (gn-emit (alen-address M i rv ri) (gn-e-ldrr d 16 17 1))
+;; Validate a one-word translation of the fixed-length read's address add.
+;; The immediately preceding SIR literal and the pre-pin constant descriptor
+;; agree with the length analysis. gn-pin materializes it in its canonical
+;; temp register, outside the read's x16/x17 scratch pair.
+;; Both adds compute the same i64 element offset and preserve NZCV. Keeping
+;; the load and every other word in place also preserves memory, trap PC and
+;; fuel operations. Failed validation leaves the already-emitted code intact.
+(defn- alen-read-immediate [M :vector-i64 i :i64 t :i64 ri :i64 d :i64 k :i64] :vector-i64
+ (let [fact (+ (gn-g M alen-state) (* i 3))
+       end (vector-at M MM-CODE-N)]
+  (if (and (= (vector-at M MM-ERR) 0) (>= end 2) (<= end MM-CODE-CAP)
+           (> i 1) (>= t 0) (<= t 5) (= ri (+ 10 t))
+           (>= k 0) (<= k 4095) (< k (vector-at M fact))
+           (= (vector-at M (inc fact)) 2) (= (vector-at M (+ fact 2)) k)
+           (gn-dot-at? M (dec i) OP-CONST (inc t) k 0)
+           (gn-dot-at? M i OP-RT RT-VECTOR-AT t 2))
+   (let [at (+ MM-CODE-BASE (- end 2))
+         before (vector-at M at)
+         after (enc-add-i 17 17 k)]
+    ;; Check the concrete ADD encodings as well as the following scaled LDR.
+    (if (and (= before (+ 2332033585 (i64-shift-left ri 16)))
+             (= after (+ 2432696881 (i64-shift-left k 10)))
+             (= (vector-at M (inc at)) (gn-e-ldrr d 16 17 1)))
+     (gn-put M at after) M)) M)))
+(defn- alen-read [M :vector-i64 i :i64 t :i64 rv :i64 ri :i64 d :i64 slot :i64 k :i64] :vector-i64
+ (if (alen-enabled M i)
+  (alen-read-immediate (gn-emit (alen-address M i rv ri) (gn-e-ldrr d 16 17 1)) i t ri d k)
   (gn-chain-read M rv ri d slot k)))
 (defn- alen-write [M :vector-i64 i :i64 rv :i64 ri :i64 rx :i64 slot :i64 k :i64] :vector-i64
  (if (alen-enabled M i) (gn-emit (alen-address M i rv ri) (gn-e-strr3 rx 16 17))
