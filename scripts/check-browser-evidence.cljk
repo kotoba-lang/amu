@@ -32,8 +32,12 @@
 (lib/ensure! (= platform (:platform evidence)) "browser evidence: platform mismatch")
 (lib/ensure! (= #{:cspWasmEnforced} (set (keys (:securityProperties evidence))))
              "browser evidence: security property schema mismatch")
-(lib/ensure! (= (not= "1" js/process.env.KOTOBA_SAFARI_ONLY)
-                (get-in evidence [:securityProperties :cspWasmEnforced]))
+;; Playwright engines must enforce CSP for Wasm. Safari only records what it observed:
+;; older releases did not enforce it, Safari 27.2 (macos-15 runners) does.
+(lib/ensure! (let [observed (get-in evidence [:securityProperties :cspWasmEnforced])]
+               (if (= "1" js/process.env.KOTOBA_SAFARI_ONLY)
+                 (boolean? observed)
+                 (true? observed)))
              "browser evidence: CSP Wasm enforcement observation mismatch")
 (when js/process.env.CI
   (lib/ensure! (= js/process.env.GITHUB_SHA (:commit evidence)) "browser evidence: commit mismatch")
