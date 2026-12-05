@@ -179,7 +179,8 @@ def verify_custody(paths, originals):
             path = Path(name)
             if path not in tracked or name != path.as_posix():
                 raise ValueError
-            if custody_pin(path.read_bytes()) != receipt["published"]:
+            published = path.read_bytes()
+            if custody_pin(published) != receipt["published"]:
                 raise ReceiptPrivacyError("published custody pin differs")
             if originals:
                 original = subprocess.check_output(
@@ -187,6 +188,8 @@ def verify_custody(paths, originals):
                 )
                 if custody_pin(original) != receipt["original"]:
                     raise ReceiptPrivacyError("original custody pin differs")
+                if publication_bytes(original, structured=path.suffix == ".json") != published:
+                    raise ReceiptPrivacyError("published copy differs from redacted original")
     except ReceiptPrivacyError as error:
         print(error)
         return True
