@@ -7,6 +7,8 @@ building and understanding systems. Amu carries that spirit toward native
 code, checking Kotoba programs before compiling them. The larger Lisp machine
 and its interactive system capabilities remain in development.
 
+## From Spec to Silicon, Preserve the Meaning.
+
 **Amu's correctness goal is to preserve the behavior specified by Kotoba.**
 The [Kotoba language semantics](https://github.com/kotoba-lang/kotoba-lang/blob/main/docs/lang/semantics-ssot.md)
 sets the direction for executable rewrite rules and graph reduction over
