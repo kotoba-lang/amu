@@ -7,6 +7,16 @@ building and understanding systems. Amu carries that spirit toward native
 code, checking Kotoba programs before compiling them. The larger Lisp machine
 and its interactive system capabilities remain in development.
 
+**Amu's correctness goal is to preserve the behavior specified by Kotoba.**
+The [Kotoba language semantics](https://github.com/kotoba-lang/kotoba-lang/blob/main/docs/lang/semantics-ssot.md)
+sets the direction for executable rewrite rules and graph reduction over
+checked S-forms. Amu aims to verify its lowering, optimization, and code
+generation against the specified observations for each supported profile,
+including values, traps, fuel, and ordered effects where applicable.
+The [Lean proof for one modeled i64 constant-addition rewrite](proofs/sir-i64-add/)
+is a first step. Connecting the proof to the compiler's actual transformations
+and extending verification to code generation remain separate milestones.
+
 In an exploratory Apple M4 measurement, translated Kotoba ports ran in
 **0.80× the time of C** across 19 Embench workloads. This was one sample per
 workload using a particular compiler snapshot with audited algorithm
