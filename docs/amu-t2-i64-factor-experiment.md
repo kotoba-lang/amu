@@ -40,8 +40,11 @@ before timing and after each block. Each compile has a fresh output. Repeated
 guest runs use the already packaged executable and report end-to-end wall
 time per input. The observer captures the native kernel words, raw code plus
 pool, Mach-O text segment, compile wall time, peak RSS, and paired ratios.
-The `crc32` and `matmult-int` cases are Embench-derived coverage controls
-with standalone test entries. Their results are outside Embench scoring.
+The paired protocol includes the synthetic kernel and the `crc32` and
+`matmult-int` Embench-derived controls with standalone test entries. This
+experiment uses no Embench scoring protocol. Fresh-output compiles use a
+warmed filesystem. OS cold-cache and unchanged incremental builds are
+listed as skips.
 
 The existing emitter can use `MUL + MADD` for the unfactored expression, so
 the SSA reduction alone predicts no instruction-count saving. Code selection,

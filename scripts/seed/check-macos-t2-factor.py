@@ -172,9 +172,14 @@ def embench_sources():
 
 
 def process_gate():
-    table = subprocess.check_output(["/bin/ps", "-axo", "pid=,comm=,args="], text=True)
-    competing = [line.split(maxsplit=2)[:2] for line in table.splitlines() if re.search(
-        r"\bGradleDaemon\b|\bGradleWrapperMain\b|(?:^|[/\s])(?:cargo|rustc)(?:\s|$)", line)]
+    table = subprocess.check_output(["/bin/ps", "-axo", "pid=,pcpu=,args="], text=True)
+    competing = []
+    for line in table.splitlines():
+        pid, cpu, command = line.split(maxsplit=2)
+        if re.search(r"gradle-wrapper\.jar|\bGradleWrapperMain\b|(?:^|[/\s])(?:cargo|rustc)(?:\s|$)", command):
+            competing.append({"pid": int(pid), "cpuPercent": float(cpu), "kind": "build process"})
+        elif "GradleDaemon" in command and float(cpu) >= 5:
+            competing.append({"pid": int(pid), "cpuPercent": float(cpu), "kind": "active Gradle daemon"})
     cpu = subprocess.check_output(["/usr/bin/top", "-l", "2", "-s", "1", "-n", "0"], text=True)
     cpu_line = [line for line in cpu.splitlines() if line.startswith("CPU usage:")][-1]
     idle = float(re.search(r"([\d.]+)% idle", cpu_line).group(1))
@@ -217,7 +222,8 @@ def main():
     output.mkdir(parents=True)
     receipt = {"images": {name: pin(path) for name, path in zip(("baseline", "candidate", "packager"),
                                                                   (base, candidate, packager))},
-               "os": platform.platform(), "target": MAC, "seedHex": "4b4f544f4241", "cases": {}, "runs": []}
+               "host": platform.node(), "logicalCpuCount": os.cpu_count(), "os": platform.platform(),
+               "target": MAC, "seedHex": "4b4f544f4241", "cases": {}, "runs": []}
 
     def save():
         (output / "observations.json").write_text(json.dumps(receipt, indent=2) + "\n")
@@ -259,7 +265,8 @@ def main():
     for name, source in controls().items():
         status = None if name == "quotient-trap" else (1 if name == "wrong-b-minus-c" else 0)
         case(name, source, status)
-    for name, source in embench_sources():
+    corpus = dict(embench_sources())
+    for name, source in corpus.items():
         case(name, source, kernel=False)
 
     if args.mutant:
@@ -286,31 +293,42 @@ def main():
         save()
 
     if args.pairs:
-        receipt["quietHost"] = [process_gate()]
+        receipt["timingState"] = "partial"
+        receipt["quietHost"] = []
         save()
-        for index in range(args.pairs // 2):
-            order = ("off", "on", "on", "off") if index % 2 == 0 else ("on", "off", "off", "on")
-            for arm in order:
-                number = len(receipt["runs"])
-                directory = output / "paired" / str(number)
-                lock = stage(directory, FIXTURE.read_bytes())
-                result = require(compile_probe(candidate, directory, lock, arm == "on", timed=True))
-                rss = int(re.search(r"^\s*(\d+)\s+maximum resident set size", result["stderr"], re.M).group(1))
-                container = pin(directory / "probe.kseed")
-                if container != rows[arm]["container"]:
-                    raise RuntimeError(f"nondeterministic container in {arm}")
-                warm = output / "factor" / arm
-                runtime = require(run(warm / "guest.macho", warm))
-                receipt["runs"].append({"arm": arm, "pair": number // 2, "compile": result, "rssBytes": rss,
-                                        "runtime": runtime, "runtimeNsPerInput": runtime["wallNs"] / 1000729})
+        receipt["summary"] = {}
+        for name, source in {"factor": FIXTURE.read_bytes(), **corpus}.items():
+            rows = receipt["cases"][name]
+            records = []
+            receipt["quietHost"].append({"case": name, "afterBlock": None, **process_gate()})
+            for index in range(args.pairs // 2):
+                order = ("off", "on", "on", "off") if index % 2 == 0 else ("on", "off", "off", "on")
+                for arm in order:
+                    number = len(records)
+                    directory = output / "paired" / name / str(number)
+                    lock = stage(directory, source)
+                    result = require(compile_probe(candidate, directory, lock, arm == "on", timed=True))
+                    rss = int(re.search(r"^\s*(\d+)\s+maximum resident set size", result["stderr"], re.M).group(1))
+                    container = pin(directory / "probe.kseed")
+                    if container != rows[arm]["container"]:
+                        raise RuntimeError(f"nondeterministic container in {name} {arm}")
+                    warm = output / name / arm
+                    runtime = require(run(warm / "guest.macho", warm))
+                    inputs = 1000729 if name == "factor" else 1
+                    record = {"case": name, "arm": arm, "pair": number // 2, "compile": result, "rssBytes": rss,
+                              "container": container, "lockSha256": lock[-1], "runtime": runtime,
+                              "runtimeNsPerInput": runtime["wallNs"] / inputs}
+                    records.append(record)
+                    receipt["runs"].append(record)
+                    save()
+                receipt["quietHost"].append({"case": name, "afterBlock": index, **process_gate()})
                 save()
-            receipt["quietHost"].append(process_gate())
-            save()
-        receipt["summary"] = summarize(receipt["runs"])
-        receipt["timingCoverage"] = {"factor": "20 pairs; fresh output compile and warm packaged guest",
-                                     "embench/crc32": "conformance and code size only; unchanged code",
-                                     "embench/matmult-int": "conformance and code size only; unchanged code",
-                                     "unchangedBuild": "skipped; no incremental build cache on this unity route"}
+            receipt["summary"][name] = summarize(records)
+        receipt["timingCoverage"] = {"cases": ["factor", *corpus], "pairsPerCase": args.pairs,
+                                     "compilation": "fresh output, warmed filesystem",
+                                     "runtime": "existing signed image, one process per observation",
+                                     "skipped": ["OS cold cache", "incremental build cache unavailable on unity route"]}
+        receipt["timingState"] = "complete"
     save()
     print(output / "observations.json")
 
