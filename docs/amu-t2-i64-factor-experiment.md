@@ -3,8 +3,11 @@
 Orca item 676 pins the initial compiler to `04777a0dd0ff2bdcb9dc95006695b7b1f6670949`.
 The prototype uses the low-level native compiler’s standalone unity command.
 
+With `probe.kotoba` in the granted scratch directory, run from the repository root.
+
 ```sh
-amu-native compile /probe.kotoba --target aarch64-macos --output probe.kseed --t2-factor
+seed/bootstrap/aarch64-macos/amu-full-root.macho compile /probe.kotoba \
+  --target aarch64-macos --output probe.kseed --t2-factor 3<"$scratch"
 ```
 
 An optional `--source-lock LOCK --source-lock-sha256 DIGEST` precedes `--t2-factor`.
