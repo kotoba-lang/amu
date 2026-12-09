@@ -58,6 +58,17 @@
 
 (defn- drv-arg [i :i64] :string (if (< i 0) "" (io-arg i)))
 
+;; Experimental low-level syntax. Keep the option off all other targets and
+;; command shapes, and let the ordinary driver validate any supplied lock.
+(defn- drv-t2-factor? [n :i64] :bool
+  (and (or (= n 7) (= n 11)) (string=? (io-arg 0) "compile")
+       (string=? (io-arg 2) "--target") (string=? (io-arg 3) "aarch64-macos")
+       (string=? (io-arg 4) "--output") (not= (string-length (io-arg 5)) 0)
+       (not (string=? (io-arg 5) "-"))
+       (or (= n 7) (and (string=? (io-arg 6) "--source-lock")
+                        (string=? (io-arg 8) "--source-lock-sha256")))
+       (string=? (io-arg (dec n)) "--t2-factor")))
+
 ;; ---- error texts (generated from seed/HEADS :errors + the local 4202-4205/5002 of 42-layout/50-out) ----
 ;; error text piece 0
 (defn- drv-et0 [c :i64] :string
@@ -410,7 +421,9 @@
 (defn- drv-c6 [M :vector-i64 S :string path :string out :string] :i64
   (if (= (vector-at M MM-ERR) 0) (drv-c7 (ly-run M) S path out) (drv-fail M path)))
 (defn- drv-c5 [M :vector-i64 S :string path :string out :string] :i64
-  (if (= (vector-at M MM-ERR) 0) (drv-c6 (gn-run M) S path out) (drv-fail M path)))
+  (if (= (vector-at M MM-ERR) 0)
+    (drv-c6 (gn-run (if (drv-t2-factor? (io-argc)) (mem-set M t2-factor-cell 1) M)) S path out)
+    (drv-fail M path)))
 (defn- drv-ok [M :vector-i64] :i64
   (let [w (io-out "ok\n")] 0))
 (defn- drv-c4 [M :vector-i64 S :string path :string mode :i64 out :string] :i64
@@ -805,7 +818,7 @@
       (if (= (drv-pj-has 1 (io-argc) "--source-lock") 1) (drv-fail0 E-PROJ-UNPINNED) (drv-pj-emitmod M1 path out))
     (if (and (= (vector-at M1 MM-ERR) 0)
              (or (= (drv-pj-has 1 (io-argc) "--source-path") 1) (= (pj-needed M1 S) 1)))
-      (drv-pj-compile M1 path mode out)
+      (if (drv-t2-factor? (io-argc)) (drv-usage) (drv-pj-compile M1 path mode out))
       (if (and (= (drv-pj-has 1 (io-argc) "--source-lock") 1) (not (drv-single-lock? original path)))
         (drv-fail0 E-PROJ-UNPINNED) (drv-c2 M1 S path mode out (string-length original)))))))
 ;; ==== END R5A project route ===========================================================================================
@@ -834,7 +847,8 @@
 (defn- drv-compile [n :i64] :i64
   (let [o (drv-flag 1 n -5168643622338417694)
         t (drv-flag 1 n 4838156518066596434)]
-    (cond (= (drv-target-ok t) 0) (drv-fail0 E-TARGET)
+    (cond (and (= (drv-pj-has 1 n "--t2-factor") 1) (not (drv-t2-factor? n))) (drv-usage)
+          (= (drv-target-ok t) 0) (drv-fail0 E-TARGET)
           (>= o 0) (drv-compile2 (drv-pos 1 n 0) o (drv-hexflag 1 n))
           :else (drv-compile2 (drv-pos 1 n 0) (drv-pos 1 n 1) (drv-hexflag 1 n)))))
 

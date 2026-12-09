@@ -19675,6 +19675,8 @@
 ;;   stay valid; x3/x4/x5 are never read on entry; x7 is never written; only x0-x17 (and saved x19-x28) are clobbered.
 ;; All branches go through FIX records to fresh global labels so post-emission passes see every target as a root.
 (def t2-cell 98)
+;; Private compiler-header word. Only the standalone Mac driver enables it.
+(def t2-factor-cell 41)
 (def t2-maxops 2048)
 (def t2-maxb 256)
 (def t2-maxv 2048)
@@ -21284,6 +21286,36 @@
     (t2-clear-x (-> M (t2-xs v t2-x-pos -1) (t2-xs v t2-x-start 999999) (t2-xs v t2-x-end -1)
                       (t2-xs v t2-x-flags 0) (t2-xs v t2-x-next 0) (t2-xs v t2-x-uses 0))
                 (inc v) nv)))
+;; First experiment: three adjacent, same-block integer BINs with only checked
+;; entry parameters as leaves. No load, call, trap or charge can be moved.
+(defn- t2-factor-bin? [M :vector-i64 v :i64 op :i64 b :i64] :bool
+  (and (> v 0) (= (t2-op-of M v) t2-bin) (= (t2-vf M v t2-f-a) op)
+       (= (t2-vf M v t2-f-blk) b) (not (t2-gone? M v))))
+(defn- t2-factor-param? [M :vector-i64 v :i64 before :i64] :bool
+  (and (> v 0) (< v before) (= (t2-op-of M v) t2-param)
+       (= (ck-pt M (t2-g M t2-s-f) (t2-vf M v t2-f-a)) TY-I64)))
+(defn- t2-factor-at [M :vector-i64 v :i64] :vector-i64
+  (let [block (t2-vf M v t2-f-blk) p (- v 2) q (dec v)]
+    (if (and (t2-factor-bin? M v BOP-ADD block) (t2-factor-bin? M p BOP-MUL block)
+             (t2-factor-bin? M q BOP-MUL block)
+             (= (t2-xf M p t2-x-uses) 1) (= (t2-xf M q t2-x-uses) 1)
+             (> (t2-xf M v t2-x-uses) 0))
+      (let [x (t2-res M (t2-vf M v t2-f-b)) y (t2-res M (t2-vf M v t2-f-c))
+            p0 (t2-res M (t2-vf M p t2-f-b)) p1 (t2-res M (t2-vf M p t2-f-c))
+            q0 (t2-res M (t2-vf M q t2-f-b)) q1 (t2-res M (t2-vf M q t2-f-c))
+            a (cond (or (= p0 q0) (= p0 q1)) p0 (or (= p1 q0) (= p1 q1)) p1 :else 0)
+            b (if (= a p0) p1 p0) c (if (= a q0) q1 q0)]
+        (if (and (or (and (= x p) (= y q)) (and (= x q) (= y p)))
+                 (t2-factor-param? M a p) (t2-factor-param? M b p) (t2-factor-param? M c p))
+          ;; Keep the root's ID and replace the later product. The earlier
+          ;; product has no remaining users and is removed by ordinary DCE.
+          (-> M (t2-vs q t2-f-a BOP-ADD) (t2-vs q t2-f-b b) (t2-vs q t2-f-c c)
+              (t2-vs v t2-f-a BOP-MUL) (t2-vs v t2-f-b a) (t2-vs v t2-f-c q))
+          M))
+      M)))
+(defn- t2-factor [M :vector-i64 nv :i64] :vector-i64
+  (loop [v 3 m (-> M (t2-clear-x 1 nv) (t2-hcflag 1 nv) (t2-uses 1 nv))]
+    (if (> v nv) m (recur (inc v) (t2-factor-at m v)))))
 ;; the last ordinary value of block b (its terminator when it has one), 0 when none
 (defn- t2-lastval [M :vector-i64 b :i64] :i64
   (loop [v (dec (t2-bget M t2-a-bv1 b))]
@@ -24905,7 +24937,8 @@
           (let [M2 (-> M1 (t2-clear-defs 0 nvar (t2-g M1 t2-s-nb)) (t2-build 0) (t2-gvn) (t2-reassoc))]
             (if (not (t2-ok? M2)) M
               (let [nv (t2-g M2 t2-s-nv)
-                    M3 (-> M2 (t2-clear-x 1 nv) (t2-hcflag 1 nv) (t2-uses 1 nv) (t2-dce nv) (t2-objs nv) (t2-handles nv))]
+                    factored (if (= (vector-at M2 t2-factor-cell) 1) (t2-factor M2 nv) M2)
+                    M3 (-> factored (t2-clear-x 1 nv) (t2-hcflag 1 nv) (t2-uses 1 nv) (t2-dce nv) (t2-objs nv) (t2-handles nv))]
                 (if (not (t2-ok? M3)) M
                   (let [M4 (-> M3 (t2-thread-snap 0) (t2-tuse 0) (t2-chk) (t2-fuse 0) (t2-tfuse 0) (t2-sfuse 0) (t2-mfuse 1 nv) (t2-positions 0 1))]
                     (if (not (t2-ok? M4)) M
