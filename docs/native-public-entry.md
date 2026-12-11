@@ -22,9 +22,9 @@ separately. A changed root, packager or CLI source invalidates the public
 CLI gate until it is rebuilt and repinned.
 
 The native CLI host has filesystem/process authority for its explicit local
-operations. Generated programs have only CLI/stdout/stderr grants. Children
-receive a minimal environment and no inherited FD >=3; compiler helpers alone
-receive the private work directory as FD3. An exec-preserved kernel timer
+operations. Ordinary generated programs have only CLI/stdout/stderr grants.
+Ordinary children receive a minimal environment and no inherited FD >=3.
+Compiler helpers receive the private work directory as FD3. An exec-preserved kernel timer
 bounds guests to5s, compiler helpers to120s and platform signing to30s.
 The original compiler/runtime resource limits and Linux gates remain intact.
 
@@ -48,6 +48,148 @@ Single-source wire-11 guests can be compiled with the exact LLM v1 schemas.
 The `amu-program-llm-v1` profile and `run-llm PROGRAM --grant FILE` opt in to
 the scoped synthetic Darwin broker. Ordinary `run` supplies no provider.
 [Native LLM wire contract](native-llm-wire-v1.md)
+
+## Darwin resident v1 proposal
+
+The proposed Darwin arm64 public commands are
+`amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 -o PROGRAM`
+and `amu run-resident PROGRAM --state DIR --state-id ID`. The launcher rebuilds and
+verifies the signed single-source image against its full SHA-256 and verifies
+the executing kernel CodeDirectory before accepting broker requests. The
+resident profile signs with fixed 4,096-byte CodeDirectory pages so the
+same compiled image can be reproduced on Darwin arm64 hosts with different
+signer defaults. The
+ordinary `run` and one-shot `run-llm` commands keep their existing profiles.
+
+### Explicit resident staging root proposal
+
+Pass `--staging-root DIR` after `--state-id ID` to keep the resident
+verification rebuild within a worktree. `DIR` can be absolute or relative to
+the launcher's physical working directory. Each component must be literal and
+nonempty, with no `.` or `..` component, trailing slash or symbolic link. The
+root must already exist, be owned by the effective UID with mode `0700`, and
+have no ACL. A filesystem that cannot establish ACL absence refuses. If the
+flag is omitted, the launcher uses its default private temporary path.
+With the flag present, the launcher walks the actual parents of the opened
+staging and state directories and compares device and inode identities. It
+refuses if either root contains the other or they identify the same directory.
+Sibling roots are supported. The overlap check precedes scratch creation
+and state mutation.
+
+The launcher opens the verified parent and exclusively creates a fresh
+unpredictable `amu-<32 lowercase hex digits>` child relative to it. The
+native compiler, packager and signer write verification inputs, outputs and
+logs relative to that child, with launcher-provided `TMPDIR=.` for those
+helpers. Reopening and handoff use that same working directory. This scope
+covers launcher-managed files and paths. The launcher pins the parent,
+child and state directories and confirms their device and inode identities
+before launch and the retained child again before cleanup. A failed supplied path or lost
+identity refuses with no startup frame or provider call. The supplied root
+does not change the guest's descriptor table or its separate state, app and
+journal roots.
+
+The launcher removes the fresh scratch child before reporting startup and
+cleans its files on rebuild or admission failure. Cleanup preserves the
+supplied parent, siblings and persistent state. If the launcher is killed
+before cleanup, an isolated scratch child can remain. Launch always creates
+a fresh child and leaves previous children alone. A cleanup refusal prevents
+startup publication. A resident already started at that point is stopped and
+reaped. On an identity mismatch or disappearance, cleanup preserves any
+same-name replacement.
+
+On a Darwin arm64 product worktree, set `RUN_ID` and `HEAD_SHA` to the
+qualified Amu workflow run and exact commit. Download the prebuilt fixture
+and run it without a separate compile step.
+
+```sh
+cd "$(pwd -P)"
+mkdir -p .agent-output
+out=$(mktemp -d "$PWD/.agent-output/amu-resident.XXXXXX")
+mkdir -m 700 "$out/stage"
+gh run download "$RUN_ID" --repo kotoba-lang/amu \
+  --name "darwin-resident-$HEAD_SHA" --dir "$out"
+tar -xf "$out/darwin-resident-arm64.tar.gz" -C "$out"
+state_id=$("$out/amu-cli.macho" init-resident-state "$out/state" | cut -d ' ' -f 2)
+"$out/amu-cli.macho" run-resident "$out/resident.macho" \
+  --state "$out/state" --state-id "$state_id" --staging-root "$out/stage" \
+  </dev/null >"$out/startup.kro"
+```
+
+The controller gets startup and clean EOF in `startup.kro`. A nonempty
+controller stream uses the same command. The separate `compile` command
+builds source using its existing staging path.
+
+The private launcher input on FD 0 enables bounded wire 41. FD 3 is reserved
+for the FS35 owned directory and FD 4 is reserved for broker IPC. The guest
+has no general filesystem or process grant. An active session scopes KFR1
+reads and FS35 mutation to its own directory under the resident profile.
+Paths start with `/` within the session scope, with an owned `/data`
+directory supplied for saves. Traversal, symlinks and cross-session access
+refuse. A durable application head includes its turn ID. Write a
+same-directory temporary file, sync it, rename it over the committed name,
+and sync the containing directory before acknowledging. A failed write or
+sync before rename leaves the previous head. A failed directory sync after
+rename leaves the save uncertain until the application reopens, verifies the
+head and syncs the directory. Temporary files never stand for a head.
+
+The approval and completion journal is outside the app filesystem scope.
+After restart, recover the app head with scoped KFR1 and look up the broker
+outcome independently by profile, session and turn ID. If the broker commit
+is present and the app head has yet to include that turn, the controller can
+request recovery delivery for that pair. The launcher reads the original
+verified result from the journal and the app receives it without model
+dispatch. App progress does not establish a broker commit. Initialize a new
+mode `0700` state root with `amu init-resident-state DIR` and keep the returned
+state ID separately. `run-resident` verifies that ID and the recorded root
+and journal device and inode before accepting input.
+
+The controller owns the input stream and issues a fresh approval for each
+provider turn. It waits for readiness before starting each turn and can
+run two sessions without restarting the signed process. Synthetic local
+qualification uses the fixed provider. A generation admits at most 192
+controller records, 60 seconds per complete controller frame, five minutes
+total and five seconds per active turn. Restart preserves journal and app
+heads, and retires any previous approvals. [Frames, deadlines and FD ownership](native-llm-wire-v1.md#darwin-resident-v1-proposal)
+
+At approval admission, `expires` is a canonical decimal Unix second. The
+remaining interval at the host's millisecond sample must be strictly
+positive and at most 60,000 ms, inclusive at the upper bound. An expiry
+outside that interval returns KRO1 5 reason 2 while the generation is still
+available. Once input starts, the active deadline is the lesser of five
+seconds and the remaining approval interval. The host rechecks Unix expiry
+before dispatch.
+
+Each state root holds up to 2,048 distinct consumed session and turn pairs
+across generations. At capacity a valid new provider request returns KRO1 5
+reason 1, dispatches nothing, and terminates the active generation with exit
+69. Existing committed lookups and guest recovery still work on the same
+root after restart. V1 supplies no compaction or migration command. Retain
+a full root for recovery and initialize a separate root for more turns.
+
+From a pinned Amu checkout on Darwin arm64, build and verify the fixture with
+the ordinary entry.
+
+```sh
+out=$(mktemp -d /private/tmp/amu-resident-example.XXXXXX)
+bin/amu compile seed/tests/llm-v1-darwin-resident.kotoba \
+  --runtime-profile amu-program-resident-v1 -o "$out/resident.macho"
+/usr/bin/codesign --verify --strict "$out/resident.macho"
+/usr/bin/shasum -a 256 "$out/resident.macho"
+state_id=$(bin/amu init-resident-state "$out/state" | cut -d ' ' -f 2)
+bin/amu run-resident "$out/resident.macho" --state "$out/state" --state-id "$state_id" \
+  </dev/null >"$out/startup.kro"
+python3 scripts/seed/check-macos-resident.py --limits --output "$out/gate"
+```
+
+The last command drives the binary controller protocol, both synthetic
+result arms, fault controls and shutdown. It saves a sanitized receipt and
+an archive with executable modes preserved. The `mac-resident` GitHub job
+uploads `darwin-resident-<head-sha>` for retrieval by workflow run ID.
+The archive holds the signed `amu-cli.macho` launcher and broker, the
+signed `resident.macho` fixture and the two pinned build helpers. The
+launcher and resident are the only persistent Amu processes after startup.
+The compiler, packager and platform signing tool are transient. The caller
+owns the controller process and supplies its own independent approvals.
 
 Native Darwin ABI provenance: Apple's [syscall declarations](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/syscalls.master),
 [process information implementation](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/proc_info.c),
