@@ -61,6 +61,10 @@ same compiled image can be reproduced on Darwin arm64 hosts with different
 signer defaults. The
 ordinary `run` and one-shot `run-llm` commands keep their existing profiles.
 
+The launcher can opt into the signed local provider fixture with
+`--provider-fixture FILE`. The option follows `--staging-root DIR` when both
+are present. [Registration, HTTP fixture and recovery](darwin-resident-provider-transport.md)
+
 ### Explicit resident staging root proposal
 
 Pass `--staging-root DIR` after `--state-id ID` to keep the resident

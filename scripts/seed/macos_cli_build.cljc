@@ -7,13 +7,16 @@
   (:import json operator pathlib platform re sys))
 
 (def pin-keys ["bytes" "sha256"])
+(def resident-peer-name "amu-resident-provider-fixture")
+(def resident-peer-source "seed/tests/macos-resident-provider-fixture.kotoba")
 (def cli-sources ["seed/macos-cli-api.kotoba" "seed/runtime/llm-v1-wire.kotoba"
-                  "seed/macos-cli-llm.kotoba" "seed/macos-cli-resident.kotoba" "seed/macos-cli.kotoba"])
+                  "seed/macos-cli-llm.kotoba" "seed/macos-cli-resident-provider.kotoba"
+                  "seed/macos-cli-resident.kotoba" "seed/macos-cli.kotoba" resident-peer-source])
 
 (defn pin-of [d key] (u/pydict-from (for [k pin-keys] [k (u/geti (u/geti d key) k)])))
 
 (defn cli-unity-bytes [root names pins]
-  (let [[api codec broker resident cli] (mapv #(.joinpath root %) cli-sources)
+  (let [[api codec broker provider resident cli] (mapv #(.joinpath root %) cli-sources)
         text (.read_text codec)
         mark (.index text "\n;; KLM1/KLR1")
         ns-head (.rstrip (subs text 0 mark))
@@ -29,13 +32,14 @@
               (.encode (str pins "\n"))
               (.encode (str (subs text mark) "\n"))
               (operator/add (.read_bytes broker) (.encode "\n"))
+              (operator/add (.read_bytes provider) (.encode "\n"))
               (operator/add (.read_bytes resident) (.encode "\n"))
               (operator/add (.read_bytes cli) (.encode "\n"))])))))
 
 (defn source-report [root names]
   (u/pydict-from (for [name (into names cli-sources)] [name (mac/pin (.joinpath root name))])))
 
-(defn native-image [compiler packager out stem mode data]
+(defn native-image [compiler packager out stem mode data & {:keys [signing] :or {signing []}}]
   (let [source (.joinpath out (str stem ".kotoba"))]
     (.write_bytes source data)
     (mac/native-run compiler out ["compile" (.-name source) "--target" "aarch64-macos" "--output" (str stem ".kseed")])
@@ -44,7 +48,7 @@
       (u/chk (and m (= (python/int (.group m 2)) (.-st_size (.stat (.joinpath out (str stem ".raw")))))))
       (mac/native-run packager out [(str stem "-unsigned.macho") (str stem ".raw") mode (.decode (.group m 1))]))
     (let [image (.joinpath out (str stem ".macho"))]
-      (mac/sign (.joinpath out (str stem "-unsigned.macho")) image)
+      (mac/sign (.joinpath out (str stem "-unsigned.macho")) image signing)
       (mac/verify-macho image)
       image)))
 
@@ -54,9 +58,30 @@
     (u/chk (and (= 18 (count core)) (= 18 (count (set core))) (contains? (set core) "seed/19-decimal.kotoba")))
     core))
 
-(defn cli-pins [compiler-digest packager-digest]
-  (str "(def MC-COMPILER-SHA256 \"" compiler-digest "\")\n"
-       "(def MC-PACKAGER-SHA256 \"" packager-digest "\")\n"))
+(defn cli-pins
+  ([compiler-digest packager-digest] (cli-pins compiler-digest packager-digest "" ""))
+  ([compiler-digest packager-digest peer-digest peer-cdhash]
+   (str "(def MC-COMPILER-SHA256 \"" compiler-digest "\")\n"
+        "(def MC-PACKAGER-SHA256 \"" packager-digest "\")\n"
+        "(def MC-RESIDENT-PEER-SHA256 \"" peer-digest "\")\n"
+        "(def MC-RESIDENT-PEER-CDHASH \"" peer-cdhash "\")\n")))
+
+(defn resident-peer [compiler packager out & {:keys [body] :or {body nil}}]
+  (let [api (.read_text (.joinpath u/root (first cli-sources)))
+        body (or body (.read_text (.joinpath u/root resident-peer-source)))
+        source (.encode (str "(ns resident-provider-fixture (:export [main]))\n" api "\n" body))
+        image (native-image compiler packager out resident-peer-name "amu-cli-host" source
+                :signing ["--identifier" "org.kotoba.amu.resident-provider-fixture.v1" "--timestamp=none"
+                          "--digest-algorithm=sha256" "--pagesize=4096"])
+        display (mac/process ["/usr/bin/codesign" "--display" "--verbose=4" image] :timeout 10)
+        details (.decode (.-stderr display))
+        match (re/search "(?m)^CDHash=([a-f0-9]{40})$" details)
+        pin (mac/pin image)]
+    (u/chk (and (zero? (.-returncode display)) match
+                (re/search "(?m)^Page size=4096$" details)))
+    (operator/setitem pin "cdhash" (.group match 1))
+    (operator/setitem pin "file" (.-name image))
+    pin))
 
 (defn build [out]
   (u/chk (and (= "Darwin" (platform/system)) (= "arm64" (platform/machine))))
@@ -73,12 +98,15 @@
           _ (u/chk (= (u/geti (mac/pin (.joinpath out "packager-unsigned.macho")) "sha256")
                       (u/geti (u/geti d "expectedFixedPoint") "packagerUnsignedSha256")))
           pins (.joinpath out "macos-cli-pins.kotoba")
-          _ (.write_text pins (cli-pins (u/geti (mac/pin compiler) "sha256") (u/geti (mac/pin bootstrap) "sha256")))
+          fixture (resident-peer compiler bootstrap out)
+          _ (.write_text pins (cli-pins (u/geti (mac/pin compiler) "sha256") (u/geti (mac/pin bootstrap) "sha256")
+                               (u/geti fixture "sha256") (u/geti fixture "cdhash")))
           names (cli-core-names)
           cli (native-image compiler bootstrap out "amu-cli" "amu-cli-host" (cli-unity-bytes root names (.read_text pins)))
           report (u/pydict "schema" "amu.macos-native-cli-build.v1" "status" "BUILT_NATIVE_MACOS_CLI"
                            "compiler" (mac/pin compiler) "packager" (mac/pin bootstrap) "rebuiltPackager" (mac/pin packager)
                            "cli" (mac/pin cli) "unity" (mac/pin (.joinpath out "amu-cli.kotoba"))
+                           "residentProviderFixture" fixture
                            "sources" (source-report root names)
                            "nativeBuild" true "hostedFallback" false "publicEntrySelected" false)]
       (.write_text (.joinpath out "cli-build.json") (u/json-dump report))

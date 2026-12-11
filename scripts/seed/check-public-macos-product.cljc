@@ -41,6 +41,7 @@
         _ (builder/build (.joinpath out "rebuild"))
         rebuilt (u/read-json (.joinpath out "rebuild/cli-build.json"))
         _ (u/chk (and (u/deq (u/geti rebuilt "unity") (u/geti d "unity")) (u/deq (u/geti rebuilt "sources") (u/geti d "sources"))))
+        _ (u/chk (u/deq (u/geti rebuilt "residentProviderFixture") (u/geti d "residentProviderFixture")))
         unsigned (.joinpath out "rebuild/amu-cli-unsigned.macho")
         _ (u/chk (u/deq (mac/pin unsigned) (u/geti d "unsigned")))
         stripped (.joinpath out "stripped.macho")

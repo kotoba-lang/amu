@@ -12,6 +12,7 @@ import platform
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import tarfile
@@ -21,10 +22,15 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "seed/tests/llm-v1-darwin-resident.kotoba"
+PEER_SOURCE = REPO / "seed/tests/macos-resident-provider-fixture.kotoba"
 PROFILE = "amu-program-resident-v1"
 SCHEMA = "768859620bef185169b794b3ca1dbabb0de8e96186c61e698e61418afd27a034"
 DISPATCH = "amu: resident provider-dispatch\n"
 ZERO = bytes(32)
+PEER_FILE = "amu-resident-provider-fixture.macho"
+PEER_MODEL = ":amu-resident-fixture-v1"
+PEER_LOCATOR = "local:resident-unnamed-unix-v1"
+PEER_PROVIDER = "synthetic-uds-v1"
 
 
 def digest(path):
@@ -68,6 +74,20 @@ def code_directory_page_size(image):
     raise AssertionError("missing primary arm64 CodeDirectory")
 
 
+def cdhash(image):
+    details = subprocess.run(["/usr/bin/codesign", "--display", "--verbose=4", image], check=True,
+                             capture_output=True, text=True, timeout=10).stderr
+    value, = (line.removeprefix("CDHash=") for line in details.splitlines() if line.startswith("CDHash="))
+    assert len(bytes.fromhex(value)) == 20
+    return value
+
+
+def peer_tuple(peer, expected_cdhash=None):
+    return (f"KPT1\ntransport=af-unix-stream\nendpoint={PEER_LOCATOR}\npath=/v1/chat/completions\n"
+            f"provider={PEER_PROVIDER}\nmodel={PEER_MODEL}\nsha256={digest(peer)}\n"
+            f"cdhash={expected_cdhash or cdhash(peer)}\n").encode()
+
+
 def ids(session, turn):
     return session.to_bytes(16, "big") + turn.to_bytes(16, "big")
 
@@ -92,17 +112,21 @@ def command(mode, pair):
 
 
 class Resident:
-    def __init__(self, cli, image, state, state_id, diagnostics, extra_fd=(), *, staging=None, cwd=None):
+    def __init__(self, cli, image, state, state_id, diagnostics, extra_fd=(), *, staging=None, cwd=None,
+                 peer=None, peer_tuple_digest=None, env=None):
         self.diagnostics = diagnostics
         command = [cli, "run-resident", image, "--state", state, "--state-id", state_id]
         if staging is not None:
             command += ["--staging-root", staging]
+        if peer is not None:
+            command += ["--provider-fixture", peer]
         with diagnostics.open("wb") as log:
             self.process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
-                                            bufsize=0, pass_fds=extra_fd)
+                                            bufsize=0, pass_fds=extra_fd, env=env)
         self.pid = None
         self.generation = None
         self.artifact = digest(image)
+        self.peer_tuple_digest = peer_tuple_digest
 
     def __enter__(self):
         return self
@@ -157,11 +181,18 @@ class Resident:
         return self.pid, self.generation
 
     def approval(self, pair, prompt, *, model=":synthetic/model", expires=None, **edits):
+        registered = self.peer_tuple_digest is not None
+        if registered and model == ":synthetic/model":
+            model = PEER_MODEL
         fields = dict(artifact=self.artifact, generation=self.generation, principal=self.pid, wire=11,
                       schema=SCHEMA, profile=PROFILE, session=pair[:16].hex(), turn=pair[16:].hex(),
-                      request=hashlib.sha256(request(prompt, model)).hexdigest(), provider="synthetic-v1",
-                      endpoint="local:wire11-fixture", model=":synthetic/model",
-                      expires=int(time.time()) + 30 if expires is None else expires, tokens=42)
+                      request=hashlib.sha256(request(prompt, model)).hexdigest(),
+                      provider=PEER_PROVIDER if registered else "synthetic-v1",
+                      endpoint=PEER_LOCATOR if registered else "local:wire11-fixture",
+                      model=PEER_MODEL if registered else ":synthetic/model")
+        if registered:
+            fields["tuple"] = self.peer_tuple_digest
+        fields.update(expires=int(time.time()) + 30 if expires is None else expires, tokens=42)
         fields.update(edits)
         body = "".join(f"{key}={value}\n" for key, value in fields.items()).encode()
         return controller_record(2, pair, body)
@@ -278,8 +309,316 @@ def start_of_unix_second():
         time.sleep(0.01)
 
 
+def provider_counts(current, *, connect, submitted=(), committed=0, delivered=0):
+    lines = current.log().splitlines()
+    prefix = "amu: resident provider-submit "
+    writes = [line[len(prefix):].split() for line in lines if line.startswith(prefix)]
+    actual = [(phase, int(size)) for phase, size in writes]
+    received_prefix = "amu: resident fixture-request-bytes "
+    received = [int(line[len(received_prefix):]) for line in lines if line.startswith(received_prefix)]
+    assert lines.count("amu: resident provider-connect") == connect, current.log()
+    assert actual == list(submitted), current.log()
+    assert lines.count("amu: resident provider-commit") == committed, current.log()
+    assert lines.count("amu: resident provider-delivery") == delivered, current.log()
+    calls = sum(phase == "started" for phase, _ in actual)
+    current.calls(calls)
+    return calls, dict(connectAttempts=connect, firstSubmitted=sum(size > 0 for _, size in actual),
+                       writeStarts=calls, submittedBytes=sum(size for _, size in actual),
+                       fixtureRequestBytes=received, commits=committed, deliveries=delivered)
+
+
+def provider_request_size(prompt):
+    body = (b'{"model":"amu-resident-fixture-v1","stream":false,"max_tokens":42,"temperature":0.125,'
+            b'"messages":[{"role":"system","content":"fixture system"},{"role":"user","content":'
+            + json.dumps(prompt, ensure_ascii=False).encode() + b"}]}")
+    return len(b"POST /v1/chat/completions HTTP/1.1\r\nHost: amu-resident-fixture\r\n"
+               b"Content-Type: application/json\r\nAccept: application/json\r\nConnection: close\r\n"
+               + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+
+
+def fixture_child(current):
+    rows = subprocess.check_output(["/bin/ps", "-ax", "-o", "pid=", "-o", "ppid="], text=True, timeout=5)
+    for line in rows.splitlines():
+        child, parent = map(int, line.split())
+        if parent == current.process.pid and child != current.pid:
+            return child
+    return None
+
+
+def run_provider_gate(cli, image, output, controls, staging, row):
+    peer = controls / PEER_FILE
+    peer_identity = cdhash(peer)
+    assert code_directory_page_size(peer) == 4096
+    canonical = peer_tuple(peer)
+    tuple_digest = hashlib.sha256(canonical).hexdigest()
+    state = output / "state-provider"
+    state_id = initialize(cli, state)
+    journal = state / PROFILE / "journal"
+
+    def launch(name, *, tool=cli, fixture=peer, tuple_pin=tuple_digest, env=None):
+        return Resident(tool, image, state, state_id, output / f"{name}.stderr", staging=staging,
+                        peer=fixture, peer_tuple_digest=tuple_pin, env=env)
+
+    def controlled(name):
+        return controls / name / "amu-cli.macho"
+
+    def result(current, pair, prompt, terminal=False):
+        body = current.expect(4, pair)
+        frame = body[4:]
+        assert integer(body) == len(frame) and frame[:12] == b"KLR1" + u32(1) + u32(11)
+        if terminal:
+            code, message = b":synthetic/fixture-rejected", b"fixture declined request"
+            assert struct.unpack_from("<5IQQI", frame, 12) == (2, 0, 0, len(code), len(message), 0, 0, 0)
+            assert frame[64:] == code + message
+        else:
+            assert struct.unpack_from("<5IQQI", frame, 12) == (1, 14, 5, 0, 0, 7, 1, 0)
+            assert frame[64:] == b"fixture answer:stop"
+        current.expect(9, pair, b"")
+        current.expect(2, pair, b"")
+        verify_journal(pair, prompt, frame)
+        return body
+
+    def verify_journal(pair, prompt, frame=None):
+        raw = (journal / pair[:16].hex() / pair[16:].hex()).read_bytes()
+        header = (b"KRJ2" + pair + digest(image).encode() + hashlib.sha256(request(prompt, PEER_MODEL)).hexdigest().encode()
+                  + u32(42) + u32(65536) + tuple_digest.encode() + PROFILE.encode() + b"\n")
+        assert raw.startswith(header), raw[:len(header)]
+        if frame is None:
+            frame = raw[len(header) + 68:]
+            assert frame.startswith(b"KLR1")
+        seal = hashlib.sha256(header + frame).hexdigest().encode()
+        assert raw == header + seal + framed(frame)
+        return framed(frame)
+
+    ok, error = ids(101, 1), ids(102, 1)
+    private_copy = output / "provider-positive.macho"
+    shutil.copy2(peer, private_copy)
+    with launch("provider-positive", fixture=private_copy) as current:
+        current.start()
+        for pair, prompt in ((ok, "transport-ok"), (error, "transport-error")):
+            current.arm(pair, prompt)
+            current.input(pair, prompt)
+            result(current, pair, prompt, terminal=pair == error)
+        current.finish(0, eof=True)
+        sent = [provider_request_size(p) for p in ("transport-ok", "transport-error")]
+        calls, counts = provider_counts(current, connect=2, submitted=[("started", n) for n in sent],
+                                        committed=2, delivered=2)
+        assert counts["fixtureRequestBytes"] == sent and not list(staging.iterdir())
+    row("registered-signed-peer-two-approvals", calls, **counts, completionUsage=[7, 1],
+        terminalError="synthetic/fixture-rejected")
+    private_copy.unlink()
+    with launch("provider-recover-both", fixture=None, tuple_pin=None) as current:
+        current.start()
+        for pair, prompt in ((ok, "transport-ok"), (error, "transport-error")):
+            current.lookup(pair, 10, verify_journal(pair, prompt))
+            current.write(controller_record(4, pair))
+            current.expect(11, pair, b"")
+            current.expect(2, pair, b"")
+        current.finish(0, eof=True)
+        calls, counts = provider_counts(current, connect=0)
+    row("krj2-both-arms-krr1-without-approval-or-peer", calls, **counts, recoveryDispatches=0)
+
+    bound = journal / ok[:16].hex() / ok[16:].hex()
+    original = bound.read_bytes()
+    flipped = b"0" if original[172:173] != b"0" else b"1"
+    try:
+        bound.write_bytes(original[:172] + flipped + original[173:])
+        with launch("provider-corrupt-tuple", fixture=None, tuple_pin=None) as current:
+            current.start()
+            current.lookup(ok, 6, b"")
+            current.write(controller_record(4, ok))
+            current.expect(6, ok, b"")
+            current.finish(0, eof=True)
+            calls, counts = provider_counts(current, connect=0)
+        row("krj2-tuple-corruption-refused-without-dispatch", calls, **counts, recoveryDispatches=0)
+    finally:
+        bound.write_bytes(original)
+
+    for case, fixture in (("wrong-artifact", image), ("absent-artifact", output / "missing-provider.macho"),
+                          ("plaintext-tcp-refused", "http://127.0.0.1:0/v1/chat/completions")):
+        with launch(f"provider-{case}", fixture=fixture) as current:
+            current.refused_start("EPROVIDER cannot pin the signed resident fixture")
+            calls, counts = provider_counts(current, connect=0)
+        row(f"provider-{case}", calls, **counts)
+
+    denied = ids(103, 1)
+    with launch("provider-approval-refusals") as current:
+        current.start()
+        good = current.approval(denied, "transport-ok")
+        variants = [
+            framed(good[4:].replace(f"tuple={tuple_digest}\n".encode(), b"")),
+            current.approval(denied, "transport-ok", tuple="a" * 64),
+            current.approval(denied, "transport-ok", endpoint="local:other"),
+            current.approval(denied, "transport-ok", provider="synthetic-v1"),
+        ]
+        for rejected in variants:
+            current.write(rejected)
+            current.expect(5, denied, u32(1))
+        current.write(current.approval(denied, "transport-ok", expires=int(time.time()) - 1))
+        current.expect(5, denied, u32(2))
+        current.input(denied, "transport-ok")
+        current.expect(5, denied, u32(1))
+        current.finish(69)
+        calls, counts = provider_counts(current, connect=0)
+    row("registered-missing-wrong-tuple-expired-and-no-approval", calls, **counts)
+
+    for n, case in enumerate(("provider-wrong-pid", "provider-wrong-pidversion", "provider-wrong-fd-type",
+                               "provider-peer-miswire", "provider-wrong-code", "provider-consume-failure",
+                               "provider-before-audit-hold", "provider-zero-started-send", "provider-partial-send"), 1):
+        wrong_code = case == "provider-wrong-code"
+        consume_failure = case == "provider-consume-failure"
+        before_audit = case == "provider-before-audit-hold"
+        size = {"provider-zero-started-send": 0, "provider-partial-send": 8}.get(case)
+        candidate = controls / case / PEER_FILE if wrong_code else peer
+        pin = hashlib.sha256(peer_tuple(candidate, peer_identity)).hexdigest()
+        tool = controls / case / "launcher" / "amu-cli.macho" if wrong_code else controlled(case)
+        pair = ids(104, n)
+        with launch(case, tool=tool, fixture=candidate, tuple_pin=pin) as current:
+            current.start()
+            current.arm(pair, "transport-ok")
+            current.input(pair, "transport-ok")
+            if before_audit:
+                current.wait_log("amu: resident provider-connect")
+                deadline = time.monotonic() + 1
+                child = fixture_child(current)
+                while child is None and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                    child = fixture_child(current)
+                assert child is not None, current.log()
+                os.kill(child, signal.SIGKILL)
+            if size is not None:
+                current.expect(6, pair, b"")
+            else:
+                current.expect(5, pair, u32(1 if consume_failure else 3))
+            current.finish(69)
+            writes = [] if consume_failure else [("unsent", 0) if size is None else ("started", size)]
+            calls, counts = provider_counts(current, connect=0 if consume_failure else 1, submitted=writes)
+            if size is None:
+                assert not any(counts["fixtureRequestBytes"])
+        row(case, calls, **counts, outcome="unknown" if size is not None else "unsent")
+
+    with launch("provider-after-restart") as current:
+        current.start()
+        lost, fresh = ids(104, 7), ids(104, 10)
+        current.lookup(lost, 6, b"")
+        current.write(current.approval(lost, "transport-ok"))
+        current.expect(5, lost, u32(6))
+        current.arm(fresh, "transport-ok")
+        current.input(fresh, "transport-ok")
+        result(current, fresh, "transport-ok")
+        current.finish(0, eof=True)
+        calls, counts = provider_counts(current, connect=1, submitted=[("started", provider_request_size("transport-ok"))],
+                                        committed=1, delivered=1)
+    row("provider-peer-loss-restart-requires-fresh-approval", calls, **counts, recoveryDispatches=0)
+
+    # Probe a real process loss after the peer independently counted its bytes.
+    pair, prompt = ids(105, 1), "transport-delay-below"
+    with launch("provider-lost-after-send") as current:
+        current.start()
+        current.arm(pair, prompt)
+        current.input(pair, prompt)
+        current.wait_log("amu: resident fixture-request-bytes")
+        child = fixture_child(current)
+        assert child is not None, current.log()
+        os.kill(child, signal.SIGKILL)
+        current.expect(6, pair, b"")
+        current.finish(69)
+        calls, counts = provider_counts(current, connect=1, submitted=[("started", provider_request_size(prompt))])
+        assert counts["fixtureRequestBytes"] == [provider_request_size(prompt)]
+    row("provider-lost-after-send", calls, **counts, outcome="unknown")
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as proxy:
+        proxy.bind(("127.0.0.1", 0))
+        proxy.listen()
+        proxy_address = f"http://127.0.0.1:{proxy.getsockname()[1]}"
+        env = {**os.environ, "HTTP_PROXY": proxy_address, "http_proxy": proxy_address,
+               "ALL_PROXY": proxy_address, "NO_PROXY": "", "no_proxy": ""}
+        for n, case in enumerate(("model", "schema", "usage", "utf8-invalid", "partial",
+                                   "framing", "oversize", "redirect"), 2):
+            pair, prompt = ids(105, n), f"transport-{case}"
+            with launch(f"provider-response-{case}", env=env) as current:
+                current.start()
+                current.arm(pair, prompt)
+                current.input(pair, prompt)
+                current.expect(6, pair, b"")
+                current.finish(69)
+                calls, counts = provider_counts(current, connect=1, submitted=[("started", provider_request_size(prompt))])
+                assert counts["fixtureRequestBytes"] == [provider_request_size(prompt)]
+            row(f"provider-response-{case}", calls, **counts, outcome="unknown", retries=0)
+        assert not select.select([proxy], [], [], 0)[0]
+    row("provider-ambient-http-proxy-unused", 0, observedProxyConnections=0)
+
+    for n, (prompt, input_delay, expected) in enumerate((
+            ("transport-delay-below", 0, 0), ("transport-delay-over", 0, 124),
+            ("transport-delay-below", 2, 124)), 1):
+        pair = ids(106, n)
+        with launch(f"provider-deadline-{n}") as current:
+            current.start()
+            current.arm(pair, prompt)
+            record = controller_record(1, pair, command(prompt, pair))
+            since = time.monotonic()
+            if input_delay:
+                current.write(record[:1])
+                time.sleep(input_delay)
+                current.write(record[1:])
+            else:
+                current.write(record)
+            if expected == 0:
+                result(current, pair, prompt)
+                elapsed = time.monotonic() - since
+                current.finish(0, eof=True)
+                assert 3.4 <= elapsed < 5, elapsed
+            else:
+                current.finish(124, timeout=7)
+                elapsed = time.monotonic() - since
+                assert 4.9 <= elapsed < 5.7, elapsed
+            calls, counts = provider_counts(current, connect=1, submitted=[("started", provider_request_size(prompt))],
+                                            committed=int(expected == 0), delivered=int(expected == 0))
+        row(f"provider-deadline-{n}", calls, **counts, inputDelaySeconds=input_delay,
+            elapsedSeconds=round(elapsed, 3), exit=expected)
+
+    with launch("provider-approval-deadline") as current:
+        current.start()
+        pair = ids(106, 4)
+        expires = start_of_unix_second() + 2
+        current.arm(pair, "transport-ok", expires=expires)
+        since = time.monotonic()
+        current.write(controller_record(1, pair, command("transport-ok", pair))[:1])
+        current.finish(124, timeout=4)
+        elapsed = time.monotonic() - since
+        assert 1.6 <= elapsed < 2.4, elapsed
+        calls, counts = provider_counts(current, connect=0)
+    row("registered-approved-expiry-bounds-controller-input", calls, **counts, elapsedSeconds=round(elapsed, 3))
+
+    for n, prompt in enumerate(("transport-ok", "transport-delay-below"), 1):
+        pair = ids(107, n)
+        with launch(f"provider-durable-no-delivery-{n}", tool=controlled("provider-commit-hold")) as current:
+            current.start()
+            current.arm(pair, prompt)
+            current.input(pair, prompt)
+            current.wait_log("amu: resident provider-commit")
+            body = verify_journal(pair, prompt)
+            if n == 1:
+                current.kill()
+                assert current.process.stdout.read() == b""
+            else:
+                current.finish(124, timeout=6)
+            calls, counts = provider_counts(current, connect=1, submitted=[("started", provider_request_size(prompt))],
+                                            committed=1, delivered=0)
+        with launch(f"provider-durable-recover-{n}", fixture=None, tuple_pin=None) as recovered:
+            recovered.start()
+            recovered.lookup(pair, 10, body)
+            recovered.write(controller_record(4, pair))
+            recovered.expect(11, pair, b"")
+            recovered.expect(2, pair, b"")
+            recovered.finish(0, eof=True)
+            provider_counts(recovered, connect=0)
+        row(f"provider-durable-no-delivery-{n}", calls, **counts, recoveryDispatches=0)
+    return dict(locator=PEER_LOCATOR, tupleSha256=tuple_digest, cdhash=peer_identity, codeDirectoryPageSize=4096)
+
+
 def run_gate(cli, output, limits):
-    source_revision, fixture_source = revision(), digest(FIXTURE)
+    source_revision, fixture_source, peer_source = revision(), digest(FIXTURE), digest(PEER_SOURCE)
     output.mkdir(mode=0o700)
     # Darwin's /var and /tmp aliases are symlinks. The native state-root
     # opener deliberately refuses aliases in every path component.
@@ -790,10 +1129,10 @@ def run_gate(cli, output, limits):
     row("record-limit-counts-refusals-and-stops-after-192", 0, recordLimit=192)
 
     controls = output / "controls"
-    # This bounds the hosted build of eight signed diagnostic images and
+    # This bounds the hosted build of the signed diagnostic images and
     # their toolchain inputs, independently of the native resident deadlines.
     subprocess.run(["basilisp", "run", "-p", "scripts/seed", "scripts/seed/build-macos-resident-controls.cljc",
-                    "--", cli, controls], cwd=REPO, check=True, timeout=360)
+                    "--", cli, controls], cwd=REPO, check=True, timeout=600)
     digest_cli = controls / "tool-digest" / "amu-cli.macho"
     sample = controls / "tool-digest" / "data"
     sizes = (0, 55, 56, 63, 64, 16383, 16384, 16385, 16439, 16440, 32768, 32775)
@@ -985,6 +1324,8 @@ def run_gate(cli, output, limits):
     assert tree_contents(state) == before_staging_faults and sibling.read_text() == "sibling sentinel\n"
     row("explicit-staging-cleanup-failure-stops-unpublished-guest", 0, exit=69)
 
+    provider = run_provider_gate(cli, image, output, controls, staging, row)
+
     if limits:
         def timed_generation(name, total):
             root = output / f"{name}-state"
@@ -1020,21 +1361,25 @@ def run_gate(cli, output, limits):
 
     native_cli = cli.resolve()
     compiler, packager = (native_cli.parent / name for name in ("amu-full-root.macho", "kotoba-packager-root.macho"))
-    signed = {"launcherAndBroker": native_cli, "resident": image, "compiler": compiler, "packager": packager}
+    signed = {"launcherAndBroker": native_cli, "resident": image, "compiler": compiler, "packager": packager,
+              "providerFixture": controls / PEER_FILE}
     for role, binary in signed.items():
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", binary], check=True, timeout=10)
-    assert revision() == source_revision and digest(FIXTURE) == fixture_source, "checkout changed during the gate"
+    assert (revision() == source_revision and digest(FIXTURE) == fixture_source
+            and digest(PEER_SOURCE) == peer_source), "checkout changed during the gate"
     receipt = output / "receipt.json"
     receipt.write_text(json.dumps({
         "schema": "amu.darwin-resident.fixture.v1",
         "sourceRevision": source_revision,
-        "artifacts": {role: dict(file=binary.name, bytes=binary.stat().st_size, sha256=digest(binary))
+        "host": dict(system=platform.system(), machine=platform.machine(), macos=platform.mac_ver()[0]),
+        "artifacts": {role: dict(file=binary.name, bytes=binary.stat().st_size, sha256=digest(binary), cdhash=cdhash(binary))
                       for role, binary in signed.items()},
         "fixtureSourceSha256": fixture_source, "residentCodeDirectoryPageSize": pages,
+        "providerFixtureSourceSha256": peer_source, "registeredProvider": provider,
         "provider": "synthetic-v1", "cases": rows,
     }, indent=2) + "\n")
     with tarfile.open(output / "darwin-resident-arm64.tar.gz", "w:gz") as artifact:
-        for binary in [*signed.values(), FIXTURE, receipt]:
+        for binary in [*signed.values(), FIXTURE, PEER_SOURCE, receipt]:
             artifact.add(binary, arcname=binary.name)
 
 

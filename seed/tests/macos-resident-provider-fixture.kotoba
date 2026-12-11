@@ -1,0 +1,64 @@
+;; Independently signed single-connection fixture. The launcher privately
+;; installs the sole peer at FD3. This artifact has no relay or spawn path.
+(def rpf-success "{\"object\":\"chat.completion\",\"model\":\"amu-resident-fixture-v1\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":1,\"total_tokens\":8}}")
+(def rpf-error "{\"model\":\"amu-resident-fixture-v1\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"fixture_rejected\",\"message\":\"fixture declined request\"}}")
+
+(defn- rpf-frame [status :string headers :string body :vector-i64] :vector-i64
+  (hc-cat (hc-bytes (str "HTTP/1.1 " status "\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                        headers "Content-Length: " (hc-dec (vector-count body)) "\r\n\r\n")) body))
+
+(defn- rpf-request [prompt :string] :string
+  (let [body (str "{\"model\":\"amu-resident-fixture-v1\",\"stream\":false,\"max_tokens\":42,\"temperature\":0.125,"
+                  "\"messages\":[{\"role\":\"system\",\"content\":\"fixture system\"},{\"role\":\"user\",\"content\":\""
+                  prompt "\"}]}")]
+    (str "POST /v1/chat/completions HTTP/1.1\r\nHost: amu-resident-fixture\r\n"
+         "Content-Type: application/json\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: "
+         (hc-dec (string-byte-length body)) "\r\n\r\n" body)))
+
+(defn- rpf-prompt [wire :string] :string
+  (let [start (string-index-of wire "transport-") end (- (string-length wire) 4)]
+    (if (or (< start 0) (>= start end) (> (- end start) 40)) ""
+      (let [candidate (string-substring wire start end)]
+        (if (string=? wire (rpf-request candidate)) candidate "")))))
+
+(defn- rpf-large [] :vector-i64
+  (let [out (vector-alloc 263169)]
+    (loop [i 0]
+      (if (= i (vector-count out)) out
+        (let [saved (vector-assoc! out i 120)] (recur (+ i 1)))))))
+
+(defn- rpf-answer [prompt :string] :vector-i64
+  (let [success (hc-bytes rpf-success)
+        good (rpf-frame "200 OK" "" success)]
+    (cond
+      (string=? prompt "transport-error")
+        (rpf-frame "422 Unprocessable Content" "" (hc-bytes rpf-error))
+      (string=? prompt "transport-partial") (hc-slice good 0 (- (vector-count good) 1))
+      (string=? prompt "transport-framing") (rpf-frame "200 OK" "Transfer-Encoding: chunked\r\n" success)
+      (string=? prompt "transport-redirect") (rpf-frame "302 Found" "Location: http://127.0.0.1:9/\r\n" success)
+      (string=? prompt "transport-oversize") (rpf-large)
+      (string=? prompt "transport-utf8-invalid") (rpf-frame "200 OK" "" [255])
+      (string=? prompt "transport-model")
+        (rpf-frame "200 OK" "" (hc-bytes "{\"model\":\"different-model\"}"))
+      (string=? prompt "transport-schema")
+        (rpf-frame "200 OK" "" (hc-bytes "{\"model\":\"amu-resident-fixture-v1\",\"choices\":[]}"))
+      (string=? prompt "transport-usage")
+        (rpf-frame "200 OK" "" (hc-bytes
+          (str "{\"object\":\"chat.completion\",\"model\":\"amu-resident-fixture-v1\","
+               "\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}],"
+               "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":43,\"total_tokens\":50}}")))
+      (or (string=? prompt "transport-ok") (string=? prompt "transport-delay-below")
+          (string=? prompt "transport-delay-over")) good
+      :else [])))
+
+(defn main [] :i64
+  (if (not (hc-ok? (hc-call 36 [16 39 0 0]))) 70
+    (let [reply (hc-call 54 [])]
+      (if (not (hc-ok? reply)) 69
+        (let [size (- (vector-count reply) 1)
+              observed (hc-err (str "amu: resident fixture-request-bytes " (hc-dec size) "\n"))
+              prompt (rpf-prompt (hc-text (hc-slice reply 1 size)))
+              delay (cond (string=? prompt "transport-delay-below") 3500
+                          (string=? prompt "transport-delay-over") 5750 :else 0)
+              response (rpf-answer prompt)]
+          (if (hc-ok? (hc-call 55 (hc-cat [(rem delay 256) (quot delay 256)] response))) 0 69))))))
