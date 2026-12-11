@@ -58,7 +58,12 @@
    ["provider-consume-failure"
     "(mh-b 0x54000002 92) (mh-mov 24 0) (mh-sys 95) (mh-b 0x54000002 93)"
     (str "(mh-b 0x54000002 92) (mh-mov 24 0) (mh-mov 1 23) (mh-sys 339) (mh-b 0x54000002 93) "
-         "(mh-ldr 8 23 96) (mh-cmpi 8 260) (mh-b 0x54000001 262) "
+         "(mh-ldr 8 23 96) (mh-cmpi 8 424) (mh-b 0x54000001 262) "
+         "(mh-mov 0 24) (mh-sys 6) (mh-label 262) (mh-mov 0 24) (mh-sys 95) (mh-b 0x54000002 93)")]
+   ["provider-commit-sync-failure"
+    "(mh-b 0x54000002 92) (mh-mov 24 0) (mh-sys 95) (mh-b 0x54000002 93)"
+    (str "(mh-b 0x54000002 92) (mh-mov 24 0) (mh-mov 1 23) (mh-sys 339) (mh-b 0x54000002 93) "
+         "(mh-ldr 8 23 96) (mh-cmpi 8 1055) (mh-b 0x54000001 262) "
          "(mh-mov 0 24) (mh-sys 6) (mh-label 262) (mh-mov 0 24) (mh-sys 95) (mh-b 0x54000002 93)")]
    ["provider-zero-started-send"
     "(mh-mov 0 24) (mh-add 1 21 27) (mh-mov 2 26) (mh-imm 3 4)"
