@@ -360,8 +360,8 @@
                 reported (and (mr-timer mr-turn-ms) (mr-send-record 7 (mr-zero-pair) (mr-u32 actual)))]
             actual))))
 
-(defn- mr-rebuild [source :vector-i64 artifact :string state :string state-id :string dir :string staging :string
-                   compiler :string packager :string info :vector-i64] :i64
+(defn- mr-rebuild [source :vector-i64 artifact :string state :string dir :string staging :string
+                   compiler :string packager :string prepared :vector-i64] :i64
   (let [lock (mc-stage-single dir source)]
     (if (= (vector-count lock) 0) (mc-error "ERESIDENT cannot stage source" 70)
       (let [built (mc-compile dir compiler packager (sh-bytes lock) mr-profile)]
@@ -372,13 +372,18 @@
                 signed (if (hc-ok? read) (mc-read-data read) [])
                 cdhash (ml-cdhash signed)]
             (if (and (= (string-length cdhash) 40) (string=? (sh-bytes signed) artifact))
-              (mr-execute image state state-id staging artifact cdhash info)
+              (let [identity (hc-bytes (string-concat artifact cdhash))]
+                (loop [i 0]
+                  (if (= i 104) 0
+                    (let [saved (vector-assoc! prepared (+ i 1) (vector-at identity i))]
+                      (recur (+ i 1))))))
               (mc-error "EARTIFACT supplied program differs from its signed resident rebuild" 69))))))))
 
-(defn- mr-work [program :string state :string state-id :string staging :string info :vector-i64] :i64
-  (let [cwd (hc-info-cwd info) root (mc-parent (hc-info-exe info))
+(defn- mr-prepare [program :string state :string dir :string staging :string base :string
+                   info :vector-i64 prepared :vector-i64] :i64
+  (let [root (mc-parent (hc-info-exe info))
         compiler (mc-join root "amu-full-root.macho") packager (mc-join root "kotoba-packager-root.macho")
-        input (hc-read (mc-absolute cwd program))]
+        input (hc-read program)]
     (if (not (hc-ok? input)) (mc-error "EARTIFACT expected a signed resident program" 69)
       (let [signed (mc-read-data input) source (mc-source signed true) n (vector-count source)]
         (cond (or (= n 0) (> n 1048576) (not (llmw-utf8? (bytes-from-vector-i64 source) 0 n)))
@@ -388,15 +393,27 @@
               (not (mc-main-checked? (hc-text source) true))
                 (mc-error "EABI expected main [] :i64 with a checked wire11 requirement" 69)
               :else
-              (let [custom (not (string=? staging "")) base (str "amu-" (hc-info-random info))
-                    root-path (if custom (mc-absolute (if (string=? cwd "/") "" cwd) staging) "")
-                    state-path (mc-absolute cwd state)
-                    dir (if custom "." (mc-join "/private/tmp" base))
-                    opened (if custom (mr-stage-open root-path state-path base) (hc-ok? (hc-path-call 3 dir)))]
+              (let [opened (if (string=? staging "") (hc-ok? (hc-path-call 3 dir))
+                             (mr-stage-open staging state base))]
                 (if (not opened) (mc-error "ERESIDENT cannot exclusively open the requested staging directory" 69)
-                  (let [result (mr-rebuild source (sh-bytes signed) state-path state-id dir root-path compiler packager info)
-                        clean (mr-stage-clean dir root-path)]
-                    (if clean result (mc-error "ERESIDENT could not remove the verified staging child" 69))))))))))
+                  (let [owned (vector-assoc! prepared 0 1)]
+                    (mr-rebuild source (sh-bytes signed) state dir staging compiler packager prepared)))))))))
+
+(defn- mr-work [program :string state :string state-id :string staging :string info :vector-i64] :i64
+  (let [cwd (hc-info-cwd info) custom (not (string=? staging ""))
+        base (str "amu-" (hc-info-random info)) dir (if custom "." (mc-join "/private/tmp" base))
+        root (if custom (mc-absolute (if (string=? cwd "/") "" cwd) staging) "")
+        state-path (mc-absolute cwd state)
+        ;; The caller owns the only surviving values: stage ownership, the
+        ;; full signed image digest and its CodeDirectory hash.
+        prepared (vector-alloc 105)
+        status (arena-scope (mr-prepare (mc-absolute cwd program) state-path dir root base info prepared))
+        result (if (= status 0)
+                 (mr-execute (mc-join dir "program.macho") state-path state-id root
+                   (hc-text (hc-slice prepared 1 64)) (hc-text (hc-slice prepared 65 40)) info)
+                 status)
+        clean (or (= (vector-at prepared 0) 0) (mr-stage-clean dir root))]
+    (if clean result (mc-error "ERESIDENT could not remove the verified staging child" 69))))
 
 (defn- mr-init [directory :string info :vector-i64] :i64
   (let [state (mc-absolute (hc-info-cwd info) directory) state-id (hc-info-random info)
