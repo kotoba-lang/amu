@@ -3,12 +3,15 @@
 
 import argparse
 import collections
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
 import platform
 import runpy
 import statistics
+import struct
 import subprocess
 import threading
 import time
@@ -19,6 +22,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("bundle", type=Path)
 parser.add_argument("output", type=Path)
 parser.add_argument("--trials", type=int, default=3)
+parser.add_argument("--libproc", action="store_true",
+                    help="use Darwin's process tree census at a 2 ms startup interval")
 args = parser.parse_args()
 if (platform.system(), platform.machine()) != ("Darwin", "arm64") or args.trials < 1:
     parser.error("native Darwin arm64 and at least one trial are required")
@@ -31,7 +36,7 @@ for artifact in artifacts:
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", artifact], check=True, timeout=10)
 assert h["code_directory_page_size"](image) == 4096
 
-STARTUP_CADENCE_MS = 15
+STARTUP_CADENCE_MS = 2 if args.libproc else 15
 IDLE_CADENCE_MS = 100
 IDLE_SECONDS = 1.5
 IDLE_PHASES = ("ready-idle", "post-turn-idle", "restart-idle")
@@ -43,6 +48,57 @@ stop = threading.Event()
 sample_errors = []
 state = dict(trial=0, phase="pre-start", pid=None, guest=None)
 origin = time.monotonic_ns()
+
+
+def libproc_census():
+    """Walk the live process tree and track observed children by birth time."""
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    lib.proc_listchildpids.argtypes = ctypes.c_int, ctypes.c_void_p, ctypes.c_int
+    lib.proc_pidinfo.argtypes = ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int
+    lib.proc_pid_rusage.argtypes = ctypes.c_int, ctypes.c_int, ctypes.c_void_p
+    children = (ctypes.c_int * 512)()
+    # Darwin arm64 struct proc_taskallinfo from <sys/proc_info.h>.
+    info = ctypes.create_string_buffer(232)
+    # Darwin struct rusage_info_v0 from <sys/resource.h>.
+    usage = ctypes.create_string_buffer(96)
+    observed = {}
+
+    def capture(root_pid):
+        frontier = (set(observed) | {root_pid}) if root_pid else set(observed)
+        visited, current = set(), {}
+        entries = []
+        while frontier:
+            pid = frontier.pop()
+            if pid in visited:
+                continue
+            visited.add(pid)
+            ctypes.set_errno(0)
+            count = lib.proc_pidinfo(pid, 2, 0, info, len(info))
+            if count == 0 and ctypes.get_errno() in (errno.ESRCH, errno.ENOENT):
+                continue
+            if count != len(info):
+                raise OSError(ctypes.get_errno(), f"proc_pidinfo({pid}) returned {count}")
+            data = info.raw
+            parent, = struct.unpack_from("<I", data, 16)
+            birth = struct.unpack_from("<QQ", data, 120)
+            if pid in observed and observed[pid] != birth and parent not in current:
+                continue
+            rss, = struct.unpack_from("<Q", data, 144)
+            command = data[64:96].split(b"\0", 1)[0] or data[48:64].split(b"\0", 1)[0]
+            footprint = None
+            if lib.proc_pid_rusage(pid, 0, usage) == 0:
+                footprint, = struct.unpack_from("<Q", usage.raw, 72)
+            entries.append((pid, parent, rss, command.decode(errors="replace"), footprint))
+            current[pid] = birth
+            count = lib.proc_listchildpids(pid, children, ctypes.sizeof(children))
+            if not 0 <= count < len(children):
+                raise OSError(ctypes.get_errno(), f"proc_listchildpids({pid}) returned {count}")
+            frontier.update(children[:count])
+        observed.clear()
+        observed.update(current)
+        return entries
+
+    return capture
 
 
 def stamp():
@@ -57,30 +113,34 @@ def event(**fields):
 
 def census():
     observed = set()
+    capture = libproc_census() if args.libproc else None
     while not stop.is_set():
         before = stamp()
         with lock:
             snapshot = state.copy()
-        data = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,ppid=,rss=,comm="], text=True)
+        if capture is None:
+            data = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,ppid=,rss=,comm="], text=True)
+            entries = []
+            for line in data.splitlines():
+                pid, parent, rss, command = line.split(None, 3)
+                entries.append((int(pid), int(parent), int(rss) * 1024, Path(command).name.strip("()"), None))
+        else:
+            entries = capture(snapshot["pid"])
         with lock:
             after = stamp()
             transition = snapshot != state
-        entries = []
-        for line in data.splitlines():
-            pid, parent, rss, command = line.split(None, 3)
-            entries.append((int(pid), int(parent), int(rss) * 1024, Path(command).name.strip("()")))
         # Keep following observed descendants if they change parents. Drop
         # them on the first complete census in which their PID is absent.
-        descendants = observed.intersection(pid for pid, _, _, _ in entries)
+        descendants = observed.intersection(pid for pid, _, _, _, _ in entries)
         if snapshot["pid"] is not None:
             descendants.add(snapshot["pid"])
         while True:
-            parents = descendants | {pid for pid, parent, _, _ in entries if parent in descendants}
+            parents = descendants | {pid for pid, parent, _, _, _ in entries if parent in descendants}
             if parents == descendants:
                 break
             descendants = parents
         processes = []
-        for pid, parent, rss, command in entries:
+        for pid, parent, rss, command, footprint in entries:
             if pid not in descendants:
                 continue
             if pid == snapshot["pid"]:
@@ -90,11 +150,18 @@ def census():
             else:
                 role = next((role for prefix, role in HELPERS.items() if command.startswith(prefix)),
                             "other descendant")
-            processes.append(dict(pid=pid, ppid=parent, rssBytes=rss, role=role, command=command))
+            row = dict(pid=pid, ppid=parent, rssBytes=rss, role=role, command=command)
+            if capture is not None:
+                row["footprintBytes"] = footprint
+            processes.append(row)
         observed = {process["pid"] for process in processes}
-        rows.append(dict(tMs=round((before + after) / 2, 3), psFromMs=before, psToMs=after,
-                         **snapshot, transition=transition, processes=processes,
-                         sumBytes=sum(p["rssBytes"] for p in processes)))
+        row = dict(tMs=round((before + after) / 2, 3), psFromMs=before, psToMs=after,
+                   **snapshot, transition=transition, processes=processes,
+                   sumBytes=sum(p["rssBytes"] for p in processes))
+        if capture is not None:
+            footprints = [p["footprintBytes"] for p in processes]
+            row["sumFootprintBytes"] = None if None in footprints else sum(footprints)
+        rows.append(row)
         period = IDLE_CADENCE_MS if snapshot["phase"] in IDLE_PHASES else STARTUP_CADENCE_MS
         stop.wait(max(0, (period - (after - before)) / 1000))
 
@@ -187,6 +254,7 @@ if sample_errors:
     raise sample_errors[0]
 summary = dict(platform=platform.platform(),
                osBuild=subprocess.check_output(["/usr/bin/sw_vers", "-buildVersion"], text=True).strip(),
+               census="Darwin libproc process tree" if args.libproc else "ps process table",
                startupCadenceMs=STARTUP_CADENCE_MS, idleCadenceMs=IDLE_CADENCE_MS, idleSeconds=IDLE_SECONDS,
                fixtureSourceSha256=h["digest"](h["FIXTURE"]), codeDirectoryPageBytes=4096,
                artifacts={p.name: h["digest"](p) for p in artifacts},

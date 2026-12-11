@@ -144,7 +144,7 @@
                 dir :string compiler :string packager :string] :i64
   (let [lock (mc-stage-single dir source)]
     (if (= (vector-count lock) 0) (ml-refuse "EHOST cannot stage private source snapshot" 70)
-      (let [status (mc-compile dir compiler packager (sh-bytes lock) ml-profile)]
+      (let [status (mc-compile dir compiler packager (sh-bytes lock) ml-profile false)]
         (if (not= status 0) (let [reported (ml-count 0)] status)
           (let [image (mc-join dir "program.macho") read (hc-read image)
                 signed (if (hc-ok? read) (mc-read-data read) [])]
