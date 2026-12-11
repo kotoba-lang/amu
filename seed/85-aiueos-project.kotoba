@@ -127,19 +127,22 @@
           (and (= (xg-si M i IF-OP) OP-CALL)
                (= (km-intr M (xg-si M i IF-A)) (+ KM-ISR-FIRST 4))) true
           :else (recur (inc i)))))
+;; KOTOBA-1028: the #MC handler address (KM 108) is past LV-FIRST but is
+;; neither a live/PCI root nor an owned-page user.
 (defn- kp-needs-owned? [M :vector-i64] :bool
   (loop [i 1]
     (cond (>= i (vector-at M MM-SIR-N)) false
           (and (= (xg-si M i IF-OP) OP-CALL)
                (let [k (km-intr M (xg-si M i IF-A))]
-                 (or (= k KM-OWNED-PAGE) (= k KM-OWNED-WINDOW) (= k KM-PCI-MMIO) (>= k LV-FIRST)))) true
+                 (or (= k KM-OWNED-PAGE) (= k KM-OWNED-WINDOW) (= k KM-PCI-MMIO)
+                     (and (>= k LV-FIRST) (not= k KM-MC-HANDLER))))) true
           :else (recur (inc i)))))
 (defn- kp-pci? [M :vector-i64] :bool
   (loop [i 1]
     (cond (>= i (vector-at M MM-SIR-N)) false
           (and (= (xg-si M i IF-OP) OP-CALL)
                (let [k (km-intr M (xg-si M i IF-A))]
-                 (or (= k KM-PCI-MMIO) (>= k LV-FIRST)))) true
+                 (or (= k KM-PCI-MMIO) (and (>= k LV-FIRST) (not= k KM-MC-HANDLER))))) true
           :else (recur (inc i)))))
 ;; This trusted bootstrap runs before the user's main and before any guest
 ;; operation can mutate public boot-info. This non-live profile reserves its
