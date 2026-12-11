@@ -1,0 +1,32 @@
+(ns t2-i64-factor (:export [main kernel]))
+
+(defn kernel [a :i64 b :i64 c :i64] :i64
+  (+ (* a b) (* a c)))
+
+(defn- next-value [n :i64] :i64
+  (let [a (bit-xor n (i64-shift-left n 13))
+        b (bit-xor a (u64-shift-right a 7))]
+    (bit-xor b (i64-shift-left b 17))))
+
+(defn- generated [f [:fn [[:i64 :i64 :i64] :i64]]] :i64
+  (loop [i 0 a 0x4b4f544f4241]
+    (if (= i 1000000) 0
+      (let [b (next-value a) c (next-value b)]
+        (if (= (f a b c) (* a (+ b c)))
+          (recur (inc i) (next-value c))
+          1)))))
+
+(defn- edges [f [:fn [[:i64 :i64 :i64] :i64]]] :i64
+  (let [extremes [0 1 2 3 9223372036854775807 -9223372036854775808 -9223372036854775807 -2 -1]]
+    (loop [i 0]
+      (if (= i 729) 0
+        (let [a (vector-at extremes (quot i 81))
+              b (vector-at extremes (rem (quot i 9) 9))
+              c (vector-at extremes (rem i 9))]
+          (if (= (f a b c) (* a (+ b c))) (recur (inc i)) 1))))))
+
+(defn main [] :i64
+  ;; Dispatch through a function value so the exercised body has the same
+  ;; identity as the extracted export, even with T2 call expansion enabled.
+  (let [f (fn-ref kernel)]
+    (if (= (edges f) 0) (generated f) 1)))
