@@ -17,7 +17,7 @@ C compiler / C loader / Node / JVM: **none (`false`)**
 - **Lean 4.21.0 kernel check** (`lean -DwarningAsError=true Fold.lean`, SHA-256 verified release `6741444a63ee`):
   - `SirI64Add.rawAccepts_implies_accepts`, `SirI64Add.rawAccepts_sound`, `SirI64Add.rawAccepts_continuation_sound`: **0 warnings, 0 `sorry`/`admit`, axioms strictly `[propext, Quot.sound]`**.
 - **Native `.kotoba` verification (`seed/tests/sir-i64-add-verify.kotoba` + `scripts/seed/check-sir-i64-add-verify.py`)**:
-  - `8/8` native positive & negative tests passed (`checkDurationNs = 25,968 ns` ≈ `26.0 µs`):
+  - `8/8` native positive & negative tests passed (`checkDurationNs = 26,160 ns` ≈ `26.2 µs`):
     - Positive wrapping/overflow (`-1 + 1 = 0`, `INT64_MAX + 1 = INT64_MIN`, `40 + 2 = 42`) with `lw-interp` equivalence (`result = 42`, fuel unchanged).
     - `rhsLive = 1` preservation (`[CONST (t+1) y, CONST t sum]` emitted and verified when `t+1` is read after `BIN BOP-ADD t`).
     - Not-applicable (`(+ x 1)`, `BOP-SUB`, `OP-FUEL`, `OP-TRAP`) preserves original SIR verbatim (`inputSirId == outputSirId`).
@@ -31,8 +31,8 @@ Full machine-readable report: [`qualification.json`](qualification.json).
 
 | Manifest | Generations | Fixed Point | Real Applications | Verified / Rejected | Not Applicable | `rhsDead` / `rhsLive` |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
-| `seed/FULL-MANIFEST` (61 modules) | `G1 → G2 → G3` | `G2 == G3 == bin/amu-linux-x86_64` (`45fcfb97c28d1394...`), `--sir-proof-receipt` byte-identical | **338** | **338 / 0** (100%) | 16,330 | 106 / 232 |
-| `seed/X86_64-LINUX-SELFHOST-MANIFEST` (30 modules) | `S1 → S2 → S3` | `S1 == S2 == S3` (`2cbbd58af6859bac...`) | **88** | **88 / 0** (100%) | 3,386 | 39 / 49 |
+| `seed/FULL-MANIFEST` (61 modules) | `G1 → G2 → G3` | `G2 == G3 == bin/amu-linux-x86_64` (`75eba86b4293c4ed...`), `--sir-proof-receipt` byte-identical | **338** | **338 / 0** (100%) | 16,330 | 106 / 232 |
+| `seed/X86_64-LINUX-SELFHOST-MANIFEST` (30 modules) | `S1 → S2 → S3` | `S1 == S2 == S3` (`1b336c49331b23a5...`) | **88** | **88 / 0** (100%) | 3,386 | 39 / 49 |
 
 ### Fail-Closed Negative Qualification Controls (`6/6` rejected)
 
@@ -42,11 +42,11 @@ Full machine-readable report: [`qualification.json`](qualification.json).
 
 | Workload / Metric | Baseline | Candidate (`G3`) | Delta |
 | --- | ---: | ---: | ---: |
-| `FULL-MANIFEST` compile median (3 alternating runs) | `10.0582 s` | `10.2943 s` | `+0.2361 s` (`+2.3%` incl. SIR hash + verify) |
-| `FULL-MANIFEST` ELF size / `:code-bytes` | `10,756,608 B` / `10,749,040 B` | `10,744,320 B` / `10,739,120 B` | **`-12,288 B` / `-9,920 B`** |
-| `X86_64-LINUX-SELFHOST-MANIFEST` ELF / `:code-bytes` | `3,043,840 B` / `3,037,223 B` | `3,039,744 B` / `3,034,447 B` | **`-4,096 B` / `-2,776 B`** |
+| `FULL-MANIFEST` compile median (3 alternating runs) | `10.1086 s` | `10.2816 s` | `+0.1730 s` (`+1.7%` incl. SIR hash + verify) |
+| `FULL-MANIFEST` ELF size / `:code-bytes` | `10,756,608 B` / `10,750,616 B` | `10,748,416 B` / `10,740,704 B` | **`-8,192 B` / `-9,912 B`** |
+| `X86_64-LINUX-SELFHOST-MANIFEST` ELF / `:code-bytes` | `3,043,840 B` / `3,038,799 B` | `3,043,840 B` / `3,036,023 B` | **`0 B` / `-2,776 B`** |
 | `seed/static-cases.json` (`24` cases) | `24/24` pass | `24/24` pass | **Exact result & `remainingFuel` parity** |
 | `i64-add` 200k-iter benchmark (`8/8` folded) `:code-bytes` | `392,147 B` | `391,819 B` | **`-328 B`** |
-| `i64-add` 200k-iter benchmark runtime median (7 runs) | `3.270 ms` | `1.859 ms` | **`1.76×` speedup** (exact result & fuel parity) |
+| `i64-add` 200k-iter benchmark runtime median (7 runs) | `3.456 ms` | `2.764 ms` | **`1.25×` speedup** (exact result & fuel parity) |
 | Arena (`:vector-descriptors`) | `4,194,304` | `4,194,304` | Unchanged |
 | Hardening & Refusals (`seccomp`, `SIGSYS`, `SIGXCPU`, `SIGSEGV`, `E2`, `E2101`) | Pass | Pass | Exact parity |
