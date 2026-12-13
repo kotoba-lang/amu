@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'proofs/sir-i64-add/**'
+      - 'seed/30-lower.kotoba'
       - '.github/workflows/sir-i64-add-proof.yml'
   push:
     branches: [main]
     paths:
       - 'proofs/sir-i64-add/**'
+      - 'seed/30-lower.kotoba'
       - '.github/workflows/sir-i64-add-proof.yml'
   workflow_dispatch:
 
@@ -40,6 +42,8 @@ jobs:
             "$RUNNER_TEMP/$archive" | sha256sum --check
           tar --zstd -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - name: Check shared rule spec sync between Lean and native Kotoba
+        run: python3 generate_rule.py --check
       - name: Check theorem, axioms, and regression examples
         run: |
           lean --version

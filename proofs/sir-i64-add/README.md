@@ -122,3 +122,30 @@ entry marker, after the earlier emitted body ends.
 
 The existing Mac CLI pure-forms corpus runs with
 `bin/amu run seed/tests/native-pure-forms.kotoba` and expects `0`.
+
+## KOTOBA-964 · Shared specification and native SIR reconciliation
+
+[`rule-spec.json`](rule-spec.json) is the single machine-readable source of truth for the `sir-i64-add` rule (`v1`).
+[`generate_rule.py`](generate_rule.py) generates and `--check`s byte-exact synchronization of:
+
+1. The generated raw 4-word SIR predicate (`RawInstr`, `rawBeforeOk`, `rawAfterOk`, `rawAccepts`) inside [`Fold.lean`](Fold.lean).
+2. The generated native Kotoba predicate (`lw-sfa-before-ok?`, `lw-sfa-after-dead-ok?`, `lw-sfa-after-live0-ok?`, `lw-sfa-after-live1-ok?`, `lw-sfa-after-ok-at?`, `lw-sfa-accepts-at?`) inside [`seed/30-lower.kotoba`](../../seed/30-lower.kotoba).
+
+[`Fold.lean`](Fold.lean) proves the correspondence theorems `rawAccepts_implies_accepts`, `rawAccepts_sound`, and `rawAccepts_continuation_sound` (axioms strictly `[propext, Quot.sound]`, zero `sorry`/`admit`), lifting `rawAccepts` on raw 4-word SIR records directly to `SirI64Add.accepts_sound` and `SirI64Add.continuation_sound`.
+
+In `seed/30-lower.kotoba`, `lw-sfa-run` runs inside `lw-run` on the actual SIR passed to downstream codegen:
+- Only accepted rewrites are applied; non-applicable candidates (including non-constant operands, non-`BOP-ADD`, and windows crossing `OP-FUEL` or `OP-TRAP`) and rejected proposals preserve the original SIR verbatim.
+- Conservative local forward liveness (`lw-sfa-rhs-live?`) determines whether `t+1` is provably dead (`folded [3]` → `[CONST t sum]`) or potentially live (`folded [2, 3]` → `[CONST (t+1) y, CONST t sum]`).
+- Every applied site is independently re-read from `M` and verified; any mismatch (`verified != accepted` or `rejected != 0`) fails closed.
+- Optional `--sir-proof-receipt <path>` on `--target x86_64-linux --format static` emits a deterministic JSON receipt (`amu.sir-i64-add-receipt.v1`) with rule version, `specTag`, 128-bit `inputSirId`/`outputSirId`, accepted/verified/rejected/notApplicable counts, and a 128-bit `receiptDigest`, without altering compiler output bytes.
+- Normal native build, bootstrap, and runtime require **no Lean, Lake, or SAT solver**.
+
+Native positive/negative verification (including mutated instructions/opcodes, mutant compiler refusal, cross-sequence receipts, missing verification, and native nanosecond check timing) runs via `scripts/seed/check-sir-i64-add-verify.py` and `seed/tests/sir-i64-add-verify.kotoba`.
+
+## KOTOBA-965 · Native `x86_64-linux` selfbuild qualification
+
+`scripts/seed/check-sir-i64-add-selfbuild.py` qualifies the rule on the existing `x86_64` Linux native selfhost path:
+- Verifies consecutive selfbuild generations (`G1 → G2 → G3` on `seed/FULL-MANIFEST` and `S1 → S2 → S3` on `seed/X86_64-LINUX-SELFHOST-MANIFEST`) reach an exact byte-for-byte fixed point with `>= 1` real rule applications and `100%` check parity (`accepted == verified`, `rejected == 0`).
+- Fails closed on applied/verified mismatch, corrupted receipt JSON/digest, missing receipt, cross-sequence receipt, or zero applications.
+- Records same-host, same-input baseline vs candidate compile/check time, output size, runtime output and execution latency, and observable `fuel` / `arena` (`:vector-descriptors`) / `refusal` parity.
+- **Explicit guarantee boundary**: SIR→SIR semantics preservation for `sir-i64-add` only. Graph reduction equivalence and SIR→machine-code semantics preservation remain separate future verification targets.

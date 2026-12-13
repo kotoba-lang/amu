@@ -480,6 +480,14 @@
     (if (ck-hint-again? H m4) (xg-front-h S H)
       (if (= (vector-at m4 MM-ERR) 0) (lw-run m4) m4))))
 (defn- xg-front [S :string] :vector-i64 (xg-front-h S (ck-hint-new)))
+(defn- xg-front-raw-h [S :string H :vector-i64] :vector-i64
+  (let [m0 (mem-set (mem-new) MM-SRC-LEN (string-length S)) m1 (lx-run m0 S)
+        m2 (if (= (vector-at m1 MM-ERR) 0) (rd-run m1 S) m1)
+        m3 (if (= (vector-at m2 MM-ERR) 0) (nm-run m2 S) m2)
+        m4 (if (= (vector-at m3 MM-ERR) 0) (ck-run-h m3 S H) m3)]
+    (if (ck-hint-again? H m4) (xg-front-raw-h S H)
+      (if (= (vector-at m4 MM-ERR) 0) (lw-run-raw m4) m4))))
+(defn- xg-front-raw [S :string] :vector-i64 (xg-front-raw-h S (ck-hint-new)))
 (defn- xg-source [S :string path :string out :string fuel :i64] :i64
   (let [text (string-concat S (ck-r6b-lib S)) front (xg-front text)]
     (if (= (vector-at front MM-ERR) 0) (xg-report (xg-build front text fuel) path out) (drv-fail front path))))
@@ -499,7 +507,7 @@
   (if (and (>= (io-argc) 4) (string=? (io-arg 0) "compile") (string=? (io-arg 2) "--target")
            (string=? (io-arg 3) "x86_64-linux"))
     (cond (and (= (io-argc) 8) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "kx64-v1")) (xr-command)
-          (and (or (= (io-argc) 8) (= (io-argc) 10)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "static")) (xs-command 0)
+          (and (or (= (io-argc) 8) (= (io-argc) 10) (= (io-argc) 12)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "static")) (xs-command 0)
           (and (or (= (io-argc) 8) (= (io-argc) 10)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "kx64-runner")) (xs-command 1)
           (and (or (= (io-argc) 10) (= (io-argc) 12)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "packed")) (xs-command 2)
           (and (or (= (io-argc) 8) (= (io-argc) 10)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "launcher")) (xs-command 4)

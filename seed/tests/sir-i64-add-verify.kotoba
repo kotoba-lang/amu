@@ -1,0 +1,199 @@
+;; KOTOBA-964 native verification test suite for the proven sir-i64-add SIR->SIR rule.
+;; Assembled after seed/00-ns-static .. seed/30-lower (replacing 99-entry), compiled to
+;; x86_64-linux static ELF with zero Lean / Lake / SAT solver dependency.
+
+(defn- t-hex64 [v :i64] :string
+  (loop [k 0 acc ""]
+    (if (= k 16) acc
+      (let [nib (bit-and (u64-shift-right v (* 4 (- 15 k))) 15)]
+        (recur (inc k) (string-concat acc (io-hexd nib)))))))
+
+(defn- t-now-ns [] :i64
+  (let [s (typed-cap-call :clock/now :string :string "monotonic")]
+    (mem-parse-dec s 0 (string-length s))))
+
+(defn- t-lower-raw [S :string] :vector-i64
+  (let [m0 (mem-set (mem-new) MM-SRC-LEN (string-length S))
+        m1 (lx-run m0 S)
+        m2 (if (= (vector-at m1 MM-ERR) 0) (rd-run m1 S) m1)
+        m3 (if (= (vector-at m2 MM-ERR) 0) (nm-run m2 S) m2)
+        m4 (if (= (vector-at m3 MM-ERR) 0) (ck-run-h m3 S (ck-hint-new)) m3)]
+    (if (= (vector-at m4 MM-ERR) 0)
+      (lw-fns (lw-sx-exports m4 1) 1)
+      m4)))
+
+(defn- t-main-fn [M :vector-i64] :i64
+  (loop [f 1 lim (vector-at M MM-FN-N)]
+    (cond (>= f lim) 0
+          (= (lw-ff M f FF-EXPORT) 1) f
+          :else (recur (inc f) lim))))
+
+(defn- t-interp [M :vector-i64 f :i64] :vector-i64
+  (lw-interp M (vector-alloc 1048576) 1048576 f 0))
+
+(defn- t-receipt-valid? [M :vector-i64 exp-inh1 :i64 exp-inh2 :i64 exp-d1 :i64 exp-d2 :i64] :bool
+  (and (= (vector-at M lw-sfa-c-ver) lw-sfa-rule-ver)
+       (= (vector-at M lw-sfa-c-inh1) exp-inh1)
+       (= (vector-at M lw-sfa-c-inh2) exp-inh2)
+       (= (vector-at M lw-sfa-c-verified) (vector-at M lw-sfa-c-accepted))
+       (= (vector-at M lw-sfa-c-rejected) 0)
+       (= (vector-at M lw-sfa-c-ok) 1)
+       (= (lw-sfa-receipt-d1 M) exp-d1)
+       (= (lw-sfa-receipt-d2 M) exp-d2)))
+
+;; Build a synthetic single-function SIR in M for unit-level control tests.
+(defn- t-synth-start [] :vector-i64
+  (-> (mem-new)
+      (lw-put MM-FN-N 2)
+      (lw-put MM-SIR-N 1)
+      (lw-set-ff 1 FF-KIND FK-DEFN)
+      (lw-set-ff 1 FF-NPARAMS 0)
+      (lw-set-ff 1 FF-NSLOTS 2)
+      (lw-set-ff 1 FF-RTYPE TY-I64)
+      (lw-set-ff 1 FF-EXPORT 1)
+      (lw-set-ff 1 FF-DEPTH 4)
+      (lw-set-ff 1 FF-SIR 1)
+      (lw-emit OP-FN 1 0 2)))
+
+(defn- t-fail [msg :string] :i64
+  (let [z (io-err (string-concat "FAIL sir-i64-add-verify: " (string-concat msg "\n")))] 1))
+
+(defn- seed-main [] :i64
+  (let [src-pos "(ns pos (:export [main]))\n(defn main [] :i64 (let [w (+ -1 1) s (+ 9223372036854775807 1) c (+ 40 2)] (if (and (= w 0) (= s -9223372036854775808)) c 99)))\n"
+        m-raw (t-lower-raw src-pos)
+        f-pos (t-main-fn m-raw)
+        h-before (t-interp m-raw f-pos)
+        t0 (t-now-ns)
+        m-opt (lw-sfa-pass-opt m-raw 0)
+        t1 (t-now-ns)
+        dt-ns (- t1 t0)
+        h-after (t-interp m-opt f-pos)
+        pos-ok (and (= (vector-at m-opt MM-ERR) 0)
+                    (= (vector-at h-before 0) 0) (= (vector-at h-after 0) 0)
+                    (= (vector-at h-before 1) 42) (= (vector-at h-after 1) 42)
+                    (= (vector-at h-before 4) (vector-at h-after 4))
+                    (= (vector-at m-opt lw-sfa-c-accepted) 3)
+                    (= (vector-at m-opt lw-sfa-c-verified) 3)
+                    (= (vector-at m-opt lw-sfa-c-rejected) 0)
+                    (= (vector-at m-opt lw-sfa-c-ok) 1)
+                    (< (vector-at m-opt lw-sfa-c-outn) (vector-at m-opt lw-sfa-c-inn))
+                    (not (and (= (vector-at m-opt lw-sfa-c-inh1) (vector-at m-opt lw-sfa-c-outh1))
+                              (= (vector-at m-opt lw-sfa-c-inh2) (vector-at m-opt lw-sfa-c-outh2)))))]
+    (if (not pos-ok) (t-fail "T1 positive wrap/overflow fold or interp equivalence failed")
+      ;; T2: rhsLive = 1 (t+1 read by LSET after BIN ADD) -> must preserve [CONST 1 2, CONST 0 42]
+      (let [m-live0 (-> (t-synth-start)
+                        (lw-emit OP-CONST 0 40)
+                        (lw-emit OP-CONST 1 2)
+                        (lw-emit OP-BIN BOP-ADD 0)
+                        (lw-emit OP-LSET 1 1)
+                        (lw-emit OP-LGET 1 1)
+                        (lw-emit OP-BIN BOP-ADD 0)
+                        (lw-emit OP-RET 0)
+                        (lw-emit OP-END 1))
+            h-live-b (t-interp m-live0 1)
+            m-live1 (lw-sfa-pass-opt m-live0 0)
+            h-live-a (t-interp m-live1 1)
+            live-ok (and (= (vector-at m-live1 lw-sfa-c-accepted) 1)
+                         (= (vector-at m-live1 lw-sfa-c-verified) 1)
+                         (= (vector-at m-live1 lw-sfa-c-live) 1)
+                         (= (vector-at m-live1 lw-sfa-c-dead) 0)
+                         (= (vector-at m-live1 lw-sfa-c-ok) 1)
+                         (= (lw-sir m-live1 2 IF-OP) OP-CONST) (= (lw-sir m-live1 2 IF-A) 1) (= (lw-sir m-live1 2 IF-B) 2)
+                         (= (lw-sir m-live1 3 IF-OP) OP-CONST) (= (lw-sir m-live1 3 IF-A) 0) (= (lw-sir m-live1 3 IF-B) 42)
+                         (= (vector-at h-live-b 0) 0) (= (vector-at h-live-a 0) 0)
+                         (= (vector-at h-live-b 1) 44) (= (vector-at h-live-a 1) 44))]
+        (if (not live-ok) (t-fail "T2 rhsLive preservation failed")
+          ;; T3: negative - dropping live rhs must be rejected by lw-sfa-after-ok-at?
+          (let [m-drop (lw-sfa-write (t-synth-start) 2 OP-CONST 0 42 0)
+                drop-rejected (not (lw-sfa-after-ok-at? m-drop 2 1 0 40 2 1))]
+            (if (not drop-rejected) (t-fail "T3 dropped live rhs was not rejected")
+              ;; T4: not-applicable cases (non-const add, sub, mul, fuel/trap in slice) keep original SIR verbatim
+              (let [src-na "(ns na (:export [main]))\n(defn- f [x :i64] :i64 (+ (+ x 1) (- 40 2)))\n(defn main [] :i64 (f 3))\n"
+                    m-na0 (t-lower-raw src-na)
+                    m-na1 (lw-sfa-pass-opt m-na0 0)
+                    m-fuel0 (-> (t-synth-start)
+                                (lw-emit OP-CONST 0 40)
+                                (lw-emit OP-FUEL 0)
+                                (lw-emit OP-CONST 1 2)
+                                (lw-emit OP-BIN BOP-ADD 0)
+                                (lw-emit OP-RET 0)
+                                (lw-emit OP-END 1))
+                    m-fuel1 (lw-sfa-pass-opt m-fuel0 0)
+                    m-trap0 (-> (t-synth-start)
+                                (lw-emit OP-CONST 0 40)
+                                (lw-emit OP-TRAP 8)
+                                (lw-emit OP-CONST 1 2)
+                                (lw-emit OP-BIN BOP-ADD 0)
+                                (lw-emit OP-RET 0)
+                                (lw-emit OP-END 1))
+                    m-trap1 (lw-sfa-pass-opt m-trap0 0)
+                    na-ok (and (= (vector-at m-na1 lw-sfa-c-accepted) 0)
+                               (= (vector-at m-na1 lw-sfa-c-rejected) 0)
+                               (>= (vector-at m-na1 lw-sfa-c-skipped) 2)
+                               (= (vector-at m-na1 lw-sfa-c-ok) 1)
+                               (= (vector-at m-na1 lw-sfa-c-inh1) (vector-at m-na1 lw-sfa-c-outh1))
+                               (= (vector-at m-na1 lw-sfa-c-inh2) (vector-at m-na1 lw-sfa-c-outh2))
+                               (= (vector-at m-fuel1 lw-sfa-c-accepted) 0)
+                               (= (vector-at m-fuel1 lw-sfa-c-skipped) 1)
+                               (= (vector-at m-fuel1 lw-sfa-c-inh1) (vector-at m-fuel1 lw-sfa-c-outh1))
+                               (= (vector-at m-trap1 lw-sfa-c-accepted) 0)
+                               (= (vector-at m-trap1 lw-sfa-c-skipped) 1)
+                               (= (vector-at m-trap1 lw-sfa-c-inh1) (vector-at m-trap1 lw-sfa-c-outh1)))]
+                (if (not na-ok) (t-fail "T4 not-applicable / fuel / trap preservation failed")
+                  ;; T5: negative - mutated proposal (sum + 1) is REJECTED and original SIR is kept untouched
+                  (let [src-a "(ns prog-a (:export [main]))\n(defn main [] :i64 (+ 40 2))\n"
+                        m-mut0 (t-lower-raw src-a)
+                        m-mut1 (lw-sfa-pass-opt m-mut0 1)
+                        h-mut (t-interp m-mut1 (t-main-fn m-mut1))
+                        mut-ok (and (= (vector-at m-mut1 lw-sfa-c-accepted) 0)
+                                    (= (vector-at m-mut1 lw-sfa-c-verified) 0)
+                                    (= (vector-at m-mut1 lw-sfa-c-rejected) 1)
+                                    (= (vector-at m-mut1 lw-sfa-c-ok) 0)
+                                    (= (vector-at m-mut1 lw-sfa-c-inh1) (vector-at m-mut1 lw-sfa-c-outh1))
+                                    (= (vector-at m-mut1 lw-sfa-c-inh2) (vector-at m-mut1 lw-sfa-c-outh2))
+                                    (= (vector-at m-mut1 lw-sfa-c-inn) (vector-at m-mut1 lw-sfa-c-outn))
+                                    (= (vector-at h-mut 0) 0) (= (vector-at h-mut 1) 42))]
+                    (if (not mut-ok) (t-fail "T5 mutated proposal rejection or original SIR preservation failed")
+                      ;; T6: negative - mutated output opcode rejected by lw-sfa-after-ok-at?
+                      (let [m-badop (lw-sfa-write (t-synth-start) 2 OP-BIN 0 42 0)
+                            badop-rejected (not (lw-sfa-after-ok-at? m-badop 2 0 0 40 2 1))]
+                        (if (not badop-rejected) (t-fail "T6 mutated output opcode was not rejected")
+                          ;; T7: negative - receipt from different instruction sequence (prog B vs prog A) rejected
+                          (let [m-a (lw-sfa-pass-opt (t-lower-raw src-a) 0)
+                                src-b "(ns prog-b (:export [main]))\n(defn main [] :i64 (+ 41 1))\n"
+                                m-b (lw-sfa-pass-opt (t-lower-raw src-b) 0)
+                                a-d1 (lw-sfa-receipt-d1 m-a) a-d2 (lw-sfa-receipt-d2 m-a)
+                                b-d1 (lw-sfa-receipt-d1 m-b) b-d2 (lw-sfa-receipt-d2 m-b)
+                                seq-ok (and (t-receipt-valid? m-a (vector-at m-a lw-sfa-c-inh1) (vector-at m-a lw-sfa-c-inh2) a-d1 a-d2)
+                                            (not (t-receipt-valid? m-b (vector-at m-a lw-sfa-c-inh1) (vector-at m-a lw-sfa-c-inh2) b-d1 b-d2))
+                                            (not (t-receipt-valid? m-a (vector-at m-a lw-sfa-c-inh1) (vector-at m-a lw-sfa-c-inh2) b-d1 b-d2)))]
+                            (if (not seq-ok) (t-fail "T7 cross-sequence receipt mismatch was not rejected")
+                              ;; T8: negative - missing verification (verified != accepted or pass_ok = 0) rejected
+                              (let [m-miss1 (lw-put m-a lw-sfa-c-verified 0)
+                                    m-miss2 (lw-put m-a lw-sfa-c-ok 0)
+                                    miss-ok (and (not (t-receipt-valid? m-miss1 (vector-at m-a lw-sfa-c-inh1) (vector-at m-a lw-sfa-c-inh2) a-d1 a-d2))
+                                                 (not (t-receipt-valid? m-miss2 (vector-at m-a lw-sfa-c-inh1) (vector-at m-a lw-sfa-c-inh2) a-d1 a-d2)))]
+                                (if (not miss-ok) (t-fail "T8 missing verification was not rejected")
+                                  (let [out (string-concat "{\"status\":\"PASS_SIR_I64_ADD_NATIVE_VERIFY\",\"ruleId\":\"sir-i64-add\",\"ruleVersion\":"
+                                              (string-concat (mem-u2dec lw-sfa-rule-ver)
+                                                (string-concat ",\"specTag\":\""
+                                                  (string-concat (t-hex64 lw-sfa-spec-tag)
+                                                    (string-concat "\",\"inputSirId\":\""
+                                                      (string-concat (t-hex64 (vector-at m-opt lw-sfa-c-inh1))
+                                                        (string-concat (t-hex64 (vector-at m-opt lw-sfa-c-inh2))
+                                                          (string-concat "\",\"outputSirId\":\""
+                                                            (string-concat (t-hex64 (vector-at m-opt lw-sfa-c-outh1))
+                                                              (string-concat (t-hex64 (vector-at m-opt lw-sfa-c-outh2))
+                                                                (string-concat "\",\"accepted\":"
+                                                                  (string-concat (mem-u2dec (vector-at m-opt lw-sfa-c-accepted))
+                                                                    (string-concat ",\"verified\":"
+                                                                      (string-concat (mem-u2dec (vector-at m-opt lw-sfa-c-verified))
+                                                                        (string-concat ",\"rejected\":"
+                                                                          (string-concat (mem-u2dec (vector-at m-opt lw-sfa-c-rejected))
+                                                                            (string-concat ",\"notApplicable\":"
+                                                                              (string-concat (mem-u2dec (vector-at m-opt lw-sfa-c-skipped))
+                                                                                (string-concat ",\"checkDurationNs\":"
+                                                                                  (string-concat (mem-u2dec dt-ns)
+                                                                                    ",\"testsPassed\":8,\"testsTotal\":8,\"leanOrSatDependency\":false}\n"))))))))))))))))))))
+                                        w (io-out out)]
+                                    0))))))))))))))))))

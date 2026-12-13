@@ -217,12 +217,76 @@
     (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))
 ;; Fixed build-time profiles, never selected by a guest or a failed run.
 ;; base is the exact end of the existing format/payload command.
+(defn- xs-profile-val [s :string] :i64
+  (cond (string=? s "standard-v1") 0
+        (string=? s "large-vectors-v1") 1
+        :else -1))
 (defn- xs-runtime-profile [base :i64] :i64
   (cond (= (io-argc) base) 0
         (and (= (io-argc) (+ base 2)) (string=? (io-arg base) "--runtime-profile"))
-          (cond (string=? (io-arg (inc base)) "standard-v1") 0
-                (string=? (io-arg (inc base)) "large-vectors-v1") 1 :else -1)
+          (xs-profile-val (io-arg (inc base)))
         :else -1))
+(defn- xs-static-profile [base :i64] :i64
+  (let [n (io-argc)]
+    (cond (= n base) 0
+          (= n (+ base 2))
+            (cond (string=? (io-arg base) "--runtime-profile") (xs-profile-val (io-arg (inc base)))
+                  (string=? (io-arg base) "--sir-proof-receipt") 0
+                  :else -1)
+          (= n (+ base 4))
+            (cond (and (string=? (io-arg base) "--runtime-profile")
+                       (string=? (io-arg (+ base 2)) "--sir-proof-receipt"))
+                    (xs-profile-val (io-arg (inc base)))
+                  (and (string=? (io-arg base) "--sir-proof-receipt")
+                       (string=? (io-arg (+ base 2)) "--runtime-profile"))
+                    (xs-profile-val (io-arg (+ base 3)))
+                  :else -1)
+          :else -1)))
+(defn- xs-static-receipt [base :i64] :string
+  (let [n (io-argc)]
+    (cond (and (= n (+ base 2)) (string=? (io-arg base) "--sir-proof-receipt")) (io-arg (inc base))
+          (and (= n (+ base 4)) (string=? (io-arg base) "--sir-proof-receipt")) (io-arg (inc base))
+          (and (= n (+ base 4)) (string=? (io-arg (+ base 2)) "--sir-proof-receipt")) (io-arg (+ base 3))
+          :else "")))
+(defn- xs-hex64 [v :i64] :string
+  (loop [k 0 acc ""]
+    (if (= k 16) acc
+      (let [nib (bit-and (u64-shift-right v (* 4 (- 15 k))) 15)]
+        (recur (inc k) (string-concat acc (io-hexd nib)))))))
+(defn- xs-receipt-json [M :vector-i64] :string
+  (let [a (string-concat "{\"schema\":\"amu.sir-i64-add-receipt.v1\",\"ruleId\":\"sir-i64-add\",\"ruleVersion\":"
+            (string-concat (mem-u2dec (vector-at M lw-sfa-c-ver))
+              (string-concat ",\"specTag\":\"" (string-concat (xs-hex64 lw-sfa-spec-tag) "\""))))
+        b (string-concat a (string-concat ",\"inputSirId\":\""
+            (string-concat (xs-hex64 (vector-at M lw-sfa-c-inh1))
+              (string-concat (xs-hex64 (vector-at M lw-sfa-c-inh2)) "\""))))
+        c (string-concat b (string-concat ",\"outputSirId\":\""
+            (string-concat (xs-hex64 (vector-at M lw-sfa-c-outh1))
+              (string-concat (xs-hex64 (vector-at M lw-sfa-c-outh2)) "\""))))
+        d (string-concat c (string-concat ",\"inputInsnCount\":"
+            (string-concat (mem-u2dec (vector-at M lw-sfa-c-inn))
+              (string-concat ",\"outputInsnCount\":" (mem-u2dec (vector-at M lw-sfa-c-outn))))))
+        e (string-concat d (string-concat ",\"accepted\":"
+            (string-concat (mem-u2dec (vector-at M lw-sfa-c-accepted))
+              (string-concat ",\"verified\":"
+                (string-concat (mem-u2dec (vector-at M lw-sfa-c-verified))
+                  (string-concat ",\"rejected\":"
+                    (string-concat (mem-u2dec (vector-at M lw-sfa-c-rejected))
+                      (string-concat ",\"notApplicable\":" (mem-u2dec (vector-at M lw-sfa-c-skipped))))))))))
+        f (string-concat e (string-concat ",\"rhsLivePreserved\":"
+            (string-concat (mem-u2dec (vector-at M lw-sfa-c-live))
+              (string-concat ",\"rhsDeadFolded\":"
+                (string-concat (mem-u2dec (vector-at M lw-sfa-c-dead))
+                  (string-concat ",\"passVerified\":"
+                    (if (= (vector-at M lw-sfa-c-ok) 1) "true" "false")))))))
+        g (string-concat f (string-concat ",\"receiptDigest\":\""
+            (string-concat (xs-hex64 (lw-sfa-receipt-d1 M))
+              (string-concat (xs-hex64 (lw-sfa-receipt-d2 M)) "\"}\n"))))]
+    g))
+(defn- xs-write-receipt [M :vector-i64 path :string] :i64
+  (if (= (string-length path) 0) 0
+    (let [w (io-write-text path (xs-receipt-json M))]
+      (if (= (io-exists path) 1) 0 (drv-fail0 E-WRITE)))))
 (defn- xs-packed [src :string out :string kseed :string profile :i64] :i64
   (let [V (io-read-bytes kseed) H (out-load-hdr (mem-new) V (out-v-len V) "main") e (vector-at H MM-ERR)]
     (cond (= e 5002) (drv-fail0 E-NOSYM)
@@ -241,8 +305,11 @@
     (string-concat (mem-u2dec (if (= profile 1) 67108864 4194304)) ")\n")))
 (defn- xs-command [mode :i64] :i64
   (let [src (io-arg 1) out (io-arg 5) packed (= mode 2) base (if packed 10 8)
-        profile (xs-runtime-profile base) build (if (= mode 6) 0 mode)]
+        profile (if (= mode 0) (xs-static-profile base) (xs-runtime-profile base))
+        receipt (if (= mode 0) (xs-static-receipt base) "")
+        build (if (= mode 6) 0 mode)]
     (cond (or (< profile 0) (not (string=? (io-arg 4) "--output")) (= (string-length out) 0) (= (io-exists out) 1)
+              (and (> (string-length receipt) 0) (or (= (io-exists receipt) 1) (string=? receipt out)))
               (and packed (not (string=? (io-arg 8) "--payload"))))
             (drv-fail0 E-USAGE)
           (and packed (= (io-exists (io-arg 9)) 0)) (drv-fail0 E-READ)
@@ -255,5 +322,6 @@
                       s (string-concat guest rt)
                       m (xs-build (xg-front s) s (string-length guest) build)]
                   (cond (not= (vector-at m MM-ERR) 0) (xg-report m src out)
+                        (not= (xs-write-receipt m receipt) 0) 1
                         (= mode 6) (xs-write-named m out profile ":host-entry")
                         :else (xs-write-profile m out profile))))))

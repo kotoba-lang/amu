@@ -1658,7 +1658,7 @@
       (string-concat (string-concat (string-substring L 0 at) XO-F32-FROM-BITS)
                      (string-substring L (+ at (string-length XO-F32-FROM-BITS-LIB)) (string-length L))))))
 (defn- xo-source [S :string path :string out :string fuel :i64] :i64
-  (let [text (string-concat (string-concat S (xo-lib S)) (xk-lib-for S)) front (xg-front text)]
+  (let [text (string-concat (string-concat S (xo-lib S)) (xk-lib-for S)) front (xg-front-raw text)]
     (if (= (vector-at front MM-ERR) 0) (xo-report (xo-build front text fuel) path out) (drv-fail front path))))
 
 ;; JUN-31: the image packaging step, in the same adopted compiler lineage.
@@ -1744,7 +1744,7 @@
                     (xg-err generated 7104 data)
                     (xi-elf (xi-patch-shim (xg-fix generated 1) data XI-DATA-SIZE) data fuel 0 false))))))
 (defn- xi-source [S :string path :string out :string fuel :i64] :i64
-  (let [text (string-concat (string-concat S (ck-r6b-lib S)) (xk-lib-for S)) front (xg-front text)
+  (let [text (string-concat (string-concat S (ck-r6b-lib S)) (xk-lib-for S)) front (xg-front-raw text)
         image (if (= (vector-at front MM-ERR) 0) (xi-build front text fuel) front)
         e (vector-at image MM-ERR)]
     (cond (> e 0) (xo-report image path out)
@@ -2040,7 +2040,7 @@
           (= (io-exists src) 0) (drv-fail0 E-READ)
           :else (let [s (string-concat (drv-read src) (xpl-lib))
                       mask (xpl-caps-mask caps 0 0)
-                      front (xg-front s)
+                      front (xg-front-raw s)
                       image (if (= (vector-at front MM-ERR) 0) (xpl-build front s mask) front)]
                   (if (not= (vector-at image MM-ERR) 0)
                     (xpl-report image src out)
