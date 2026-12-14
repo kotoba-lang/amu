@@ -305,11 +305,18 @@ def build(compiler, output, previous, target="x86_64-linux"):
         code = b"E2178" if tag == "seventeen-parameters" else b"E7102"
         assert z.returncode != 0 and code in z.stderr and not (art / ("refuse-export-" + tag + ".elf")).exists(), (tag, z.stderr[-300:])
         rows["refusals"]["export-" + tag] = code.decode()
-    # a cx- function outside --format b2 is an ordinary function
+    # a cx- function outside --format b2 is an ordinary function: all loadable segments (RX code + RW context)
+    # must remain byte-identical; only the non-loadable .strtab symbol name differs.
     plain = f + "(defn- cx-thing-V [a :i64] :i64 (+ a 1))\n(defn main [] :i64 (cx-thing-V 6))\n"
     a, _ = compile_(producer, "cx-static", plain, fmt="static")
     b, _ = compile_(producer, "dx-static", plain.replace("cx-thing-V", "dx-thing-V"), fmt="static")
-    assert a.read_bytes() == b.read_bytes(), "a cx- name changes nothing outside --format b2"
+    da, ea = elf(a)
+    db, eb = elf(b)
+    assert ea["phdrs"] == eb["phdrs"], "a cx- name changes nothing in program headers outside --format b2"
+    for seg in ea["phdrs"]:
+        if seg["type"] == 1:
+            s0, s1 = seg["offset"], seg["offset"] + seg["filesz"]
+            assert da[s0:s1] == db[s0:s1], "a cx- name changes nothing in loadable segments outside --format b2"
     rows["cxOutsideB2"] = pin(a)
     if previous:
         old = art / "previous-compiler.elf"
