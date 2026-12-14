@@ -1,6 +1,8 @@
 name: SIR i64 add proof
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     paths:
       - 'proofs/sir-i64-add/**'
@@ -16,6 +18,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lean-proof:
