@@ -245,8 +245,14 @@
                  :expected 1 :diagnostic (b "EPATH module lib.leaf is found under more than one"))
             (run "source-path-compile-with-lock" ["compile" sp-app "--source-path" src-root "--source-lock" (.joinpath sp "x.ksl") "-o" "sp-mixed"]
                  :expected 2 :diagnostic (b "usage"))
-            (run "source-path-run-refused" ["run" sp-app "--source-path" src-root] :expected 2 :diagnostic (b "usage"))
-            (run "source-path-run-args-refused" ["run" sp-app "--source-path" src-root "--" "x"] :expected 2 :diagnostic (b "usage"))
+            ;; KOTOBA-1045 (AC7): `run ENTRY --source-path DIR... [-- ARG...]` synthesizes a deterministic verified
+            ;; KSL2 lock over the explicit roots and executes via the pinned compiler/packager without bypassing pins.
+            (run-ok "source-path-run" ["run" sp-app "--source-path" src-root "--source-path" other-root] (b "42\n"))
+            (run-ok "source-path-run-args" ["run" sp-app "--source-path" src-root "--source-path" other-root "--" "x"] (b "42\n"))
+            (run "source-path-run-missing-module" ["run" sp-app "--source-path" src-root]
+                 :expected 1 :diagnostic (b "E6002 required module lib.leaf is missing from the explicit source paths"))
+            (run "source-path-run-ambiguous-module" ["run" sp-app "--source-path" src-root "--source-path" other-root "--source-path" dup-root]
+                 :expected 1 :diagnostic (b "EPATH module lib.leaf is found under more than one"))
             (run "source-path-run-with-lock" ["run" sp-app "--source-path" src-root "--source-lock" (.joinpath sp "x.ksl")] :expected 2 :diagnostic (b "usage"))
             (run "source-path-compile-dangling-flag" ["compile" sp-app "--source-path" src-root "-o"] :expected 2 :diagnostic (b "usage"))
             (run "source-path-compile-no-root-value" ["compile" sp-app "--source-path"] :expected 2 :diagnostic (b "usage"))

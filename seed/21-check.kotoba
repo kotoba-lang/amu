@@ -6650,7 +6650,7 @@
 (defn- ck-r6b-t-doc-runtime42 [] :string
   (string-concat "              (__kr_dtraps)\n" (string-concat "              (recur (+ index 1)\n" (string-concat "                     (__kr_dvadd output (string-concat key (string-concat \" \" value)))\n" (string-concat "                     key))))))))\n" (string-concat "\n" "(defn- __kr_drwalk [text :string state :vector-i64 depth :i64 map-key :bool] :string\n"))))))
 (defn- ck-r6b-t-doc-runtime43 [] :string
-  (string-concat "  (let [tag (__kr_drtake text state)\n" (string-concat "        keyword-key (and map-key (= tag 107))]\n" (string-concat "    (if (and (not keyword-key) (> depth 8))\n" (string-concat "      (__kr_dtraps)\n" (string-concat "      (let [charged (if keyword-key 0 (__kr_drcharge state 1 1 4096))]\n" "        (cond\n"))))))
+  (string-concat "  (let [tag (__kr_drtake text state)\n" (string-concat "        keyword-key (and map-key (= tag 107))]\n" (string-concat "    (if (and (not keyword-key) (> depth 32))\n" (string-concat "      (__kr_dtraps)\n" (string-concat "      (let [charged (if keyword-key 0 (__kr_drcharge state 1 1 4096))]\n" "        (cond\n"))))))
 (defn- ck-r6b-t-doc-runtime44 [] :string
   (string-concat "          (= tag 110) \"nil\"\n" (string-concat "          (= tag 98) (let [value (__kr_drtake text state)]\n" (string-concat "                       (cond (= value 116) \"true\" (= value 102) \"false\"\n" (string-concat "                             :else (__kr_dtraps)))\n" (string-concat "          (= tag 105) (string-from-i64 (__kr_drdecimal text state 59))\n" "          (= tag 102) (__kr_df64text (__kr_drdecimal text state 59))\n"))))))
 (defn- ck-r6b-t-doc-runtime45 [] :string
@@ -6757,7 +6757,7 @@
   (string-concat "(defn- __kr_ddepthat [d :string i :i64] :i64 (let [k (__kr_dkindat d i (__kr_dend d i))] (if (< k 7) 1 (+ 1 (__kr_ddepthitems d (+ i (if (= k 9) 2 1)) 0 (= k 10) (= k 10))))))\n"
   (string-concat "(defn- __kr_dnodesitems [d :string i :i64 n :i64 mp :bool ky :bool] :i64 (let [c (string-code-point-at d i)] (cond (= c 32) (__kr_dnodesitems d (+ i 1) n mp ky) (__kr_dcloser c) n :else (let [here (if (and ky (__kr_dkwat d i)) 0 (__kr_dnodesat d i))] (__kr_dnodesitems d (__kr_dend d i) (+ n here) mp (and mp (not ky)))))))\n"
   (string-concat "(defn- __kr_dnodesat [d :string i :i64] :i64 (let [k (__kr_dkindat d i (__kr_dend d i))] (if (< k 7) 1 (+ 1 (__kr_dnodesitems d (+ i (if (= k 9) 2 1)) 0 (= k 10) (= k 10))))))\n"
-  (string-concat "(defn- __kr_dbounded [d :string] :string (let [k (__kr_dkindn d)] (cond (< k 7) d (> (if (= k 10) (quot (__kr_dforms d) 2) (__kr_dforms d)) 32) (__kr_dtraps) (> (__kr_ddepthat d 0) 9) (__kr_dtraps) (> (__kr_dnodesat d 0) 4096) (__kr_dtraps) :else d)))\n"
+  (string-concat "(defn- __kr_dbounded [d :string] :string (let [k (__kr_dkindn d)] (cond (< k 7) d (> (if (= k 10) (quot (__kr_dforms d) 2) (__kr_dforms d)) 32) (__kr_dtraps) (> (__kr_ddepthat d 0) 33) (__kr_dtraps) (> (__kr_dnodesat d 0) 4096) (__kr_dtraps) :else d)))\n"
   "(defn- __kr_dlentext [acc :string tag :string s :string] :string (string-concat (string-concat (string-concat (string-concat acc tag) (string-from-i64 (string-length s))) \":\") s))\n"))))))
 (defn- ck-r6b-t-doc8 [] :string
   (string-concat "(defn- __kr_dlenrange [acc :string tag :string d :string i :i64 e :i64] :string (string-concat (string-concat (string-concat (string-concat acc tag) (string-from-i64 (- e i))) \":\") (string-substring d i e)))\n"
@@ -6784,9 +6784,10 @@
   (string-concat "(defn- __kr_dnth [d :string i :i64] [:option :string] (if (< i 0) (option-none-of [:option :string]) (let [p (__kr_ditem d (__kr_dopen d) i)] (if (< p 0) (option-none-of [:option :string]) (option-some-of [:option :string] (string-substring d p (__kr_dend d p)))))))\n"
   (string-concat "(defn- __kr_dvat [d :string i :i64] [:option :string] (__kr_dnth (__kr_dreq d 7 7) i))\n"
   (string-concat "(defn- __kr_dlat [d :string i :i64] [:option :string] (__kr_dnth (__kr_dreq d 8 8) i))\n"
+  (string-concat "(defn- __kr_dsat [d :string i :i64] [:option :string] (__kr_dnth (__kr_dreq d 9 9) i))\n"
   (string-concat "(defn- __kr_dvadd [v :string x :string] :string (__kr_dinsert v (__kr_dclose v) x))\n"
   (string-concat "(defn- __kr_dconj [v0 :string x :string] :string (let [v (__kr_dreq v0 7 7)] (__kr_dbounded (__kr_dinsert v (__kr_dclose v) x))))\n"
-  "(defn- __kr_dvassoc [v0 :string i :i64 x :string] :string (let [v (__kr_dreq v0 7 7) p (if (< i 0) -1 (__kr_ditem v 1 i))] (if (< p 0) (__kr_dtraps) (__kr_dbounded (string-concat (string-substring v 0 p) (string-concat x (string-substring v (__kr_dend v p) (string-length v))))))))\n"))))))
+  "(defn- __kr_dvassoc [v0 :string i :i64 x :string] :string (let [v (__kr_dreq v0 7 7) p (if (< i 0) -1 (__kr_ditem v 1 i))] (if (< p 0) (__kr_dtraps) (__kr_dbounded (string-concat (string-substring v 0 p) (string-concat x (string-substring v (__kr_dend v p) (string-length v))))))))\n")))))))
 (defn- ck-r6b-t-doc12 [] :string
   (string-concat "(defn- __kr_dvremove [v0 :string i :i64] :string (let [v (__kr_dreq v0 7 7) p (if (< i 0) -1 (__kr_ditem v 1 i))] (if (< p 0) (__kr_dtraps) (__kr_dcut v p (__kr_dend v p)))))\n"
   (string-concat "(defn- __kr_dvdrop [v0 :string n :i64] :string (let [v (__kr_dreq v0 7 7)] (cond (< n 0) (__kr_dtraps) (> n (__kr_dforms v)) (__kr_dtraps) (= n 0) v :else (let [p (__kr_ditem v 1 n)] (if (< p 0) \"[]\" (string-concat \"[\" (string-substring v p (string-length v))))))))\n"
@@ -6852,11 +6853,12 @@
   "(defn- document-vector-at [d :document i :i64] [:option :document] (__r6-dopt (__kr_dvat (__r6-ds d) i)))\n"))))))
 (defn- ck-r6b-t-doc21 [] :string
   (string-concat "(defn- document-list-at [d :document i :i64] [:option :document] (__r6-dopt (__kr_dlat (__r6-ds d) i)))\n"
+  (string-concat "(defn- document-set-at [d :document i :i64] [:option :document] (__r6-dopt (__kr_dsat (__r6-ds d) i)))\n"
   (string-concat "(defn- document-map-entry-at [d :document i :i64] [:option :document] (__r6-dopt (__kr_dentry (__r6-ds d) i)))\n"
   (string-concat "(defn- document-vector-assoc [v :document i :i64 x :document] :document (__r6-dd (__kr_dvassoc (__r6-ds v) i (__r6-ds x))))\n"
   (string-concat "(defn- document-vector-conj [v :document x :document] :document (__r6-dd (__kr_dconj (__r6-ds v) (__r6-ds x))))\n"
   (string-concat "(defn- document-vector-drop [v :document n :i64] :document (__r6-dd (__kr_dvdrop (__r6-ds v) n)))\n"
-  "(defn- document-vector-remove [v :document i :i64] :document (__r6-dd (__kr_dvremove (__r6-ds v) i)))\n"))))))
+  "(defn- document-vector-remove [v :document i :i64] :document (__r6-dd (__kr_dvremove (__r6-ds v) i)))\n")))))))
 (defn- ck-r6b-t-doc22 [] :string
   (string-concat "(defn- document-vector-sort [v :document] :document (__r6-dd (__kr_dvsort (__r6-ds v))))\n"
   (string-concat "(defn- document-assoc [m :document k :document v :document] :document (__r6-dd (__kr_dassocop (__r6-ds m) (__r6-ds k) (__r6-ds v))))\n"
@@ -7299,6 +7301,8 @@
 ;; LET (r6i): `string-contains? s needle` (the grammar's string kit; kotoba-sema frontend.expand) = (>= (string-index-of s
 ;; needle) 0), the same refusal of an empty needle as string-index-of. Group bit 2^28 (the next free one after R6F's).
 (def ck-let-g-scont 268435456)
+;; KOTOBA-1045 (AC2): `string-byte-at s i` reads UTF-8 byte i without heap allocation; traps on i < 0 or i >= byte length.
+(def ck-r6f-g-sbat 17179869184)
 (defn- ck-r6f-name-bit [S :string a :i64 b :i64] :i64
   (cond (ck-r6b-is? S a b "string-fold-ascii") ck-r6f-g-fold
         (ck-r6b-is? S a b "string-find-blank") ck-r6f-g-fblank
@@ -7312,6 +7316,7 @@
         (ck-r6b-is? S a b "vector-get") ck-r6f-g-vget
         (ck-r6b-is? S a b "symbol?") ck-r6f-g-symp
         (ck-r6b-is? S a b "string-contains?") ck-let-g-scont   ; LET (r6i)
+        (ck-r6b-is? S a b "string-byte-at") ck-r6f-g-sbat      ; KOTOBA-1045 (AC2)
         (ck-r6b-is? S a b "fs/app-data-bytes") ck-r6b-g-utf8   ; the write spelling needs string-to-utf8 (ck-r6f-adb3)
         :else 0))
 (defn- ck-r6f-t-str [m :i64] :string
@@ -7327,6 +7332,7 @@
       (string-concat (ck-r6b-pick m ck-r6f-g-vget "(defn- vector-get [v :vector-i64 i :i64 d :i64] :i64 (if (and (>= i 0) (< i (vector-count v))) (vector-at v i) d))\n"))
       (string-concat (ck-r6b-pick m ck-r6b-g-exi "(defn- __r6-exc [d :document c :document] :document (document-assoc d :cause c))\n"))
       (string-concat (ck-r6b-pick m ck-let-g-scont "(defn- string-contains? [s :string needle :string] :bool (>= (string-index-of s needle) 0))\n"))   ; LET (r6i)
+      (string-concat (ck-r6b-pick m ck-r6f-g-sbat "(defn- string-byte-at [s :string i :i64] :i64 (let [n (string-byte-length s)] (if (or (< i 0) (>= i n)) (vector-at [0] 1) (loop [j 0] (let [c (string-code-point-at s j) w (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4)] (if (< i (+ j w)) (let [k (- i j)] (cond (= w 1) c (= w 2) (if (= k 0) (+ 192 (quot c 64)) (+ 128 (bit-and c 63))) (= w 3) (cond (= k 0) (+ 224 (quot c 4096)) (= k 1) (+ 128 (bit-and (quot c 64) 63)) :else (+ 128 (bit-and c 63))) :else (cond (= k 0) (+ 240 (quot c 262144)) (= k 1) (+ 128 (bit-and (quot c 4096) 63)) (= k 2) (+ 128 (bit-and (quot c 64) 63)) :else (+ 128 (bit-and c 63))))) (recur (+ j w))))))))\n"))
       (string-concat (ck-r6b-pick m ck-r6f-g-symp "(defn- symbol? [d :document] :bool (__r6-kind? d 6))\n"))
       (string-concat (ck-r6b-pick m ck-r6f-g-mod "(defn- mod [a :i64 b :i64] :i64 (let [r (- a (* b (quot a b)))] (if (and (not= r 0) (not= (< r 0) (< b 0))) (+ r b) r)))\n"))))
 ;; R6M (agent SEEDLANG, 2026-10-04): library defn-s for reference operations the 47 compile refusals of the corpus named
