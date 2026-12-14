@@ -800,6 +800,12 @@
                     x (io-out (string-concat (pj-p L P1 (pj-mf L m pj-mf-name)) (string-concat " " (string-concat (pj-p L P1 (pj-mf L m pj-mf-path)) "\n"))))]
                 (recur (+ i 1))))))))))
 
+(defn- drv-entry-lock? [source :string path :string] :bool
+  (let [argument (drv-pj-lock-arg 1 (io-argc) -1)]
+    (and (>= argument 0)
+         (let [text (drv-pj-lock-text (io-read-source-lock (io-arg argument)))]
+           (and (drv-pj-lock-digest? text) (ksl-valid? text) (string=? (ksl-entry text) path)
+                (string=? (ksl-hash text path) (sh-text source)))))))
 (defn- drv-single-lock? [source :string path :string] :bool
   (let [argument (drv-pj-lock-arg 1 (io-argc) -1)]
     (and (>= argument 0)
@@ -810,6 +816,9 @@
 ;; A pin alone must not change a plain unity into a project/interface build.
 ;; Verify the exact cached source, then use the same frontend/lowering path.
 ;; Imported modules and every declared source root retain the project route.
+;; When the entry itself fails lexing/reading under a valid lock pinning the
+;; entry (KOTOBA-1045 AC4), preserve the exact reader/lexer diagnostic instead
+;; of collapsing it into E6015.
 (defn- drv-pj-run [original :string path :string mode :i64 out :string] :i64
   (let [S (string-concat original (ck-r6b-lib original))
         M (lx-run (mem-set (mem-set (mem-new) MM-QUIET (if (= mode 3) 1 0)) MM-SRC-LEN (string-length S)) S)   ; R6L: mode 3 = 1, quiet
@@ -819,7 +828,10 @@
     (if (and (= (vector-at M1 MM-ERR) 0)
              (or (= (drv-pj-has 1 (io-argc) "--source-path") 1) (= (pj-needed M1 S) 1)))
       (if (drv-t2-factor? (io-argc)) (drv-usage) (drv-pj-compile M1 path mode out))
-      (if (and (= (drv-pj-has 1 (io-argc) "--source-lock") 1) (not (drv-single-lock? original path)))
+      (if (and (= (drv-pj-has 1 (io-argc) "--source-lock") 1)
+               (not (if (not= (vector-at M1 MM-ERR) 0)
+                      (drv-entry-lock? original path)
+                      (drv-single-lock? original path))))
         (drv-fail0 E-PROJ-UNPINNED) (drv-c2 M1 S path mode out (string-length original)))))))
 ;; ==== END R5A project route ===========================================================================================
 

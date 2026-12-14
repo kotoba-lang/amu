@@ -368,9 +368,9 @@
       (xg-out 2 2) (xg-out 183 2) (xg-out 1 4) (xg-out 0x401000 8)
       (xg-out 64 8) (xg-out 0 8) (xg-out 0 4) (xg-out 64 2) (xg-out 56 2)
       (xg-out 3 2) (xg-out 0 2) (xg-out 0 2) (xg-out 0 2)))
-(defn- xa-elf [M :vector-i64] :vector-i64
+(defn- xa-elf [M :vector-i64 S :string] :vector-i64
   (-> M (mem-set MM-OUT-N 1) (xa-elf-header) (xg-elf-rx) (xs-elf-rw) (xg-elf-stack)
-      (xg-pad 4096) (xg-out-code 1) (xg-pad (xg-get M 3)) (xs-out-ctx 0)))
+      (xg-pad 4096) (xg-out-code 1) (xg-pad (xg-get M 3)) (xs-out-ctx 0) (xs-elf-debug S)))
 ;; --format packed (mode 2): the code of a container's `main` (V = the .kseed bytes, [cs, cs+cl) its code, off its entry)
 ;; follows the image's code at a page boundary, as the runner would map it. Context words 416/424/432 = its address,
 ;; length and entry offset; they are cells 252..254 of M, the link table's cells of those (unlinked) slots.
@@ -407,7 +407,7 @@
                       g (if (= mode 2) (xa-payload g0 V cs cl off) g0)
                       data (bit-and (+ 8191 (xg-pos g)) -4096)]
                   (if (>= (+ data XS-CTX-BYTES 1) MM-OUT-CAP) (xg-err g 7104 data)
-                    (xa-elf (xa-fix (xg-set g 3 data) 1)))))))
+                    (xa-elf (xa-fix (xg-set g 3 data) 1) S))))))
 (defn- xa-write [M :vector-i64 out :string profile :i64] :i64
   (let [n (dec (vector-at M MM-OUT-N)) written (out-write-v M out (+ MM-OUT-BASE 1) n)
         format (cond (= (xg-get M 2) 1) ":runner" (= (xg-get M 2) 2) ":packed" (= (xg-get M 2) 4) ":launcher"

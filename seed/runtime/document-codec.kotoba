@@ -89,7 +89,7 @@
 (defn- __kr_drwalk [text :string state :vector-i64 depth :i64 map-key :bool] :string
   (let [tag (__kr_drtake text state)
         keyword-key (and map-key (= tag 107))]
-    (if (and (not keyword-key) (> depth 8))
+    (if (and (not keyword-key) (> depth 32))
       (__kr_dtraps)
       (let [charged (if keyword-key 0 (__kr_drcharge state 1 1 4096))]
         (cond

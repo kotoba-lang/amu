@@ -108,12 +108,32 @@
 ;; (stdout empty, a DSB:* line on stderr), 2 = usage. Identity: payload-v2, profile 6 / desugar 2.
 (defn- full-definition-cids [format :i64] :i64
   (if (= (dsr-source-report (io-fs2-text 65 (io-arg 1) "") 0 format) 0) 0 66))
+;; `definition-cache-build <cold|cached|reference> <kir> <cache-dir> <context-sha256> <out-elf> <fuel>` (KOTOBA-988)
+(defn- full-definition-cache-build [] :i64
+  (if (not= (io-argc) 7) (drv-usage)
+    (let [mode (io-arg 1) src (io-arg 2) dir (io-arg 3) ctx (io-arg 4) out (io-arg 5) fuel (xg-budget (io-arg 6))]
+      (if (or (not (or (string=? mode "cold") (string=? mode "cached") (string=? mode "reference")))
+              (not (dco-digest? ctx)) (< fuel 1) (= (string-length out) 0) (= (io-exists out) 1))
+        (drv-usage)
+        (if (= (io-exists src) 0) (drv-fail0 E-READ)
+          (let [S (drv-read src)
+                K (rd-run (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S) S)
+                root (vector-at K MM-ROOT)]
+            (if (or (not= (vector-at K MM-ERR) 0) (not= (kr-count K root) 1)) 1
+              (let [A (dcs-plan-resource K S (kr-first K root) 0)
+                    R (if (= (vector-at A 0) 0) (dcs-resolve K S A) (typed-list-new [:list :string]))]
+                (if (not= (vector-at A 0) 0)
+                  (let [error (io-err (string-concat "DCB:E_IDENTITY " (string-concat (mem-u2dec (vector-at A 0)) "\n")))] 1)
+                  (if (string=? mode "reference")
+                    (xg-report (xg-build (dcn-front S) S fuel) src out)
+                    (dcb-build K S A R dir ctx (string=? mode "cached") fuel src out)))))))))))
 (defn- seed-main [] :i64
   (cond (> (io-argc) 256) (drv-usage)
         (string=? (io-arg 0) "kototama-cache-host-build") (k3-host-command)
         (string=? (io-arg 0) "compile-kototama-cache") (k3-command)
         (string=? (io-arg 0) "compile-kototama")
           (if (string=? (io-arg 9) "kototama.pure-i64-receipt/v2") (k2-command) (kt-command))
+        (string=? (io-arg 0) "definition-cache-build") (full-definition-cache-build)
         (string=? (io-arg 0) "definition-cids")
           (cond (or (< (io-argc) 2) (not (dsr-source-input? (io-arg 1)))) (drv-usage)
                 (= (io-argc) 2) (full-definition-cids 1)

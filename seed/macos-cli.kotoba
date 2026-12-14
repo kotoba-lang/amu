@@ -621,7 +621,7 @@
                     :else (let [status (if (= mode 1)
                                          (mc-project-check dir compiler text)
                                          (mc-project-compile dir compiler packager text profile abs-output guest-start
-                                           false false []))
+                                           (= mode 3) false []))
                                 clean (mc-clean dir)] status))))))
 (defn- mc-sp-root [cwd :string path :string] :string
   (let [abs (if (string=? path ".") cwd (mc-absolute cwd path))
@@ -655,7 +655,7 @@
   (or (string=? command "measure-runtime") (string=? command "package-ios")
       (string=? command "package-macos") (string=? command "test")))
 (defn- mc-usage [] :i64
-  (mc-error "usage: amu check FILE.kotoba|FILE.cljk | check ENTRY.kotoba --source-lock FILE.ksl | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]" 2))
+  (mc-error "usage: amu check FILE.kotoba|FILE.cljk | check ENTRY.kotoba --source-lock FILE.ksl | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]" 2))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -676,14 +676,17 @@
         (and (mc-sp-tail-profile? at n) (= (+ at 2) n)) -1
         (and (mc-sp-tail-profile? at n) (mc-sp-tail-output? (+ at 2) n)) (+ at 2)
         :else -2))
-;; 0 not a source-path form, 1 check, 2 compile; 1..16 roots. `run` is not here:
-;; mc-main-abi? only validates one self-contained source, so a project run
-;; stays a usage refusal until a project-aware ABI check exists.
+(defn- mc-sp-run-tail? [at :i64 n :i64] :bool
+  (and (< n 64) (or (= at n) (and (< at n) (string=? (hc-arg at) "--")))))
+;; 0 not a source-path form, 1 check, 2 compile, 3 run; 1..16 roots (KOTOBA-1045 AC7).
+;; All three modes derive a deterministic KSL2 lock over the explicit roots and
+;; hand it to the pinned compiler root with --source-lock and --source-lock-sha256.
 (defn- mc-sp-mode [command :string n :i64] :i64
   (let [e (mc-sp-end 2 n)]
     (cond (or (< e 4) (> e 34)) 0
           (string=? command "check") (if (= e n) 1 0)
           (string=? command "compile") (if (>= (mc-sp-compile-tail e n) -1) 2 0)
+          (string=? command "run") (if (mc-sp-run-tail? e n) 3 0)
           :else 0)))
 (defn- seed-main [] :i64
   (let [command (hc-arg 0) source (hc-arg 1) n (hc-argc)
@@ -758,17 +761,18 @@
                   (ml-refuse "EHOST cannot resolve native host context" 70)))
               (ml-refuse "usage: amu run-llm PROGRAM --grant FILE" 2))
       (or (= n 0) (string=? command "--help") (string=? command "help"))
-            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk\n  amu check ENTRY.kotoba --source-lock FILE.ksl\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n")
+            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk\n  amu check ENTRY.kotoba --source-lock FILE.ksl\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n")
       (and (> (mc-sp-mode command n) 0) (mc-path? source) (mc-ends? source ".kotoba"))
         (let [info (hc-call 0 [])
               mode (mc-sp-mode command n)
               e (mc-sp-end 2 n)
               out-at (if (= mode 2) (mc-sp-compile-tail e n) -1)
-              prof (if (and (= mode 2) (mc-sp-tail-profile? e n)) (hc-arg (+ e 1)) "amu-program")]
+              prof (if (and (= mode 2) (mc-sp-tail-profile? e n)) (hc-arg (+ e 1)) "amu-program")
+              run-start (if (and (= mode 3) (< e n)) (+ e 1) n)]
           (if (hc-ok? info)
             (mc-source-path-work mode source (mc-sp-roots (hc-info-cwd info) 2 e "") prof
               (if (>= out-at 0) (hc-arg (+ out-at 1)) (mc-default-output source))
-              n info)
+              run-start info)
             (mc-error "EHOST cannot resolve native host context" 70)))
       (and (or project-check? project-compile? project-run?) (mc-path? source) (mc-path? (hc-arg 3))
            (or (not project-compile?) (mc-path? output)))
