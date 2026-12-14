@@ -1,0 +1,815 @@
+(ns amu.runtime.fast-sandbox-wire
+  (:export [])
+  (:schemas
+   {:kotoba.sandbox/krs1-frame
+    [:record :kotoba.sandbox/krs1-frame
+     [[:tag :i64]
+      [:safepoint-id :i64]
+      [:remaining-fuel :i64]
+      [:origin-isa :i64]
+      [:turn-seq :i64]
+      [:acc-value :i64]
+      [:step-index :i64]
+      [:program-digest :string]
+      [:journal-head-digest :string]
+      [:grant-digest :string]
+      [:extra :string]]]
+    :kotoba.sandbox/krs1-result
+    [:variant :kotoba.sandbox/krs1-result
+     [[:ok [:ref :kotoba.sandbox/krs1-frame]]
+      [:refuse :string]]]
+    :kotoba.sandbox/kht1-frame
+    [:record :kotoba.sandbox/kht1-frame
+     [[:method-code :i64]
+      [:host :string]
+      [:path :string]
+      [:body :string]]]
+    :kotoba.sandbox/kht1-result
+    [:variant :kotoba.sandbox/kht1-result
+     [[:ok [:ref :kotoba.sandbox/kht1-frame]]
+      [:refuse :string]]]
+    :kotoba.sandbox/kmc1-frame
+    [:record :kotoba.sandbox/kmc1-frame
+     [[:target-plane :i64]
+      [:tool-name :string]
+      [:args-json :string]]]
+    :kotoba.sandbox/kmc1-result
+    [:variant :kotoba.sandbox/kmc1-result
+     [[:ok [:ref :kotoba.sandbox/kmc1-frame]]
+      [:refuse :string]]]
+    :kotoba.sandbox/ksb1-frame
+    [:record :kotoba.sandbox/ksb1-frame
+     [[:target-plane :i64]
+      [:fuel-cap :i64]
+      [:program-digest :string]
+      [:task-payload :string]]]
+    :kotoba.sandbox/ksb1-result
+    [:variant :kotoba.sandbox/ksb1-result
+     [[:ok [:ref :kotoba.sandbox/ksb1-frame]]
+      [:refuse :string]]]
+    :kotoba.sandbox/klr1-completion
+    [:record :kotoba.sandbox/klr1-completion
+     [[:text :string]
+      [:finish-reason :string]
+      [:input-tokens :i64]
+      [:output-tokens :i64]]]
+    :kotoba.sandbox/krr1-record
+    [:record :kotoba.sandbox/krr1-record
+     [[:status :i64]
+      [:turn-seq :i64]
+      [:fuel-charged :i64]
+      [:turn-digest :string]
+      [:klr1-bytes :bytes]]]
+    :kotoba.sandbox/krr1-result
+    [:variant :kotoba.sandbox/krr1-result
+     [[:ok [:ref :kotoba.sandbox/krr1-record]]
+      [:refuse :string]]]
+    :kotoba.sandbox/klr1-result
+    [:variant :kotoba.sandbox/klr1-result
+     [[:ok [:ref :kotoba.sandbox/klr1-completion]]
+      [:refuse :string]]]}))
+
+;; Canonical Fast Sandbox wire codecs (KOTOBA-1043 / KOTOBA-1041):
+;;   KRS1 - Checkpoint / Pause / Resume Frame v1 (64-byte header + digests + extra)
+;;   KHT1 - Green-Cross Reviewed HTTP Egress Frame v1 (egress-off fail-closed)
+;;   KMC1 - MCP / OSDK Tool Call Frame v1 (mounts=0, egress-off default)
+;;   KSB1 - Bounded Sub-Sandbox Delegation Frame v1 (plane 0..2, mounts=0, egress-off)
+;;   KRR1 / KLR1 - Durable Journal Turn Record + Provider Result Frame (fail-closed :unknown)
+;;
+;; All integers are little-endian. Decode verifies exact byte lengths, reserved
+;; zeros, UTF-8 validity, hex digest syntax, budget bounds, raw-handle absence,
+;; and secret-marker absence before constructing any nominal record.
+
+(def fsw-header-size 64)
+(def fsw-version 1)
+(def fsw-digest-len 64)
+(def fsw-max-payload 65536)
+
+;; Little-endian ASCII 4-byte magics:
+(def fsw-krs1-magic 827544139)   ;; "KRS1" = 0x3153524B
+(def fsw-kht1-magic 827607115)   ;; "KHT1" = 0x3154484B
+(def fsw-kmc1-magic 826494283)   ;; "KMC1" = 0x31434D4B
+(def fsw-ksb1-magic 826430283)   ;; "KSB1" = 0x3142534B
+(def fsw-krr1-magic 827478603)   ;; "KRR1" = 0x3152524B
+(def fsw-klr1-magic 827477067)   ;; "KLR1" = 0x31524C4B
+(def fsw-klr1-wire 11)
+
+;; KRS1 tags: 1=pause-checkpoint, 2=resume-init, 3=fork-init, 4=refuse
+(def fsw-krs1-tag-pause 1)
+(def fsw-krs1-tag-resume 2)
+(def fsw-krs1-tag-fork 3)
+(def fsw-krs1-tag-refuse 4)
+
+;; Origin ISAs: 1=x86_64-linux, 2=aarch64-macos, 3=aarch64-linux
+(def fsw-isa-x86-64-linux 1)
+(def fsw-isa-aarch64-macos 2)
+(def fsw-isa-aarch64-linux 3)
+
+;; KRR1 journal statuses: 1=committed, 2=unknown (fail-closed), 3=refused
+(def fsw-krr1-committed 1)
+(def fsw-krr1-unknown 2)
+(def fsw-krr1-refused 3)
+
+;; ---- Little-endian byte & vector helpers ----
+
+(defn- fsw-in-range? [value :i64 low :i64 high :i64] :bool
+  (and (>= value low) (<= value high)))
+
+(defn- fsw-read-le [frame :bytes at :i64 count :i64] :i64
+  (loop [i 0 value 0]
+    (if (= i count) value
+      (recur (+ i 1)
+             (bit-or value (i64-shift-left (bytes-at frame (+ at i)) (* 8 i)))))))
+
+(defn- fsw-u32 [frame :bytes at :i64] :i64 (fsw-read-le frame at 4))
+(defn- fsw-u64 [frame :bytes at :i64] :i64 (fsw-read-le frame at 8))
+
+(defn- fsw-write-le [header :vector-i64 at :i64 count :i64 value :i64] :vector-i64
+  (loop [out header i 0]
+    (if (= i count) out
+      (recur (vector-assoc! out (+ at i) (bit-and (u64-shift-right value (* 8 i)) 255))
+             (+ i 1)))))
+
+(defn- fsw-put32 [header :vector-i64 at :i64 value :i64] :vector-i64
+  (fsw-write-le header at 4 value))
+
+(defn- fsw-put64 [header :vector-i64 at :i64 value :i64] :vector-i64
+  (fsw-write-le header at 8 value))
+
+(defn- fsw-empty [] :bytes (bytes-from-vector-i64 (vector-alloc 0)))
+
+(defn- fsw-header [magic :i64] :vector-i64
+  (-> (vector-alloc fsw-header-size) (fsw-put32 0 magic) (fsw-put32 4 fsw-version)))
+
+(defn- fsw-header? [frame :bytes magic :i64] :bool
+  (and (>= (bytes-count frame) fsw-header-size)
+       (= (fsw-u32 frame 0) magic)
+       (= (fsw-u32 frame 4) fsw-version)))
+
+(defn- fsw-zero-tail? [frame :bytes start :i64] :bool
+  (loop [at start]
+    (cond (= at fsw-header-size) true
+          (not= (fsw-u32 frame at) 0) false
+          :else (recur (+ at 4)))))
+
+;; ---- UTF-8, hex, digest, secret & raw-handle hygiene checks ----
+
+(defn- fsw-cont? [frame :bytes at :i64] :bool
+  (fsw-in-range? (bytes-at frame at) 128 191))
+
+(defn- fsw-utf8-next [frame :bytes at :i64 end :i64] :i64
+  (let [lead (bytes-at frame at) left (- end at)]
+    (cond
+      (< lead 128) (+ at 1)
+      (and (>= left 2) (fsw-in-range? lead 194 223)
+           (fsw-cont? frame (+ at 1))) (+ at 2)
+      (and (>= left 3) (fsw-in-range? lead 224 239)
+           (fsw-cont? frame (+ at 2))
+           (let [second (bytes-at frame (+ at 1))]
+             (cond (= lead 224) (fsw-in-range? second 160 191)
+                   (= lead 237) (fsw-in-range? second 128 159)
+                   :else (fsw-in-range? second 128 191)))) (+ at 3)
+      (and (>= left 4) (fsw-in-range? lead 240 244)
+           (fsw-cont? frame (+ at 2)) (fsw-cont? frame (+ at 3))
+           (let [second (bytes-at frame (+ at 1))]
+             (cond (= lead 240) (fsw-in-range? second 144 191)
+                   (= lead 244) (fsw-in-range? second 128 143)
+                   :else (fsw-in-range? second 128 191)))) (+ at 4)
+      :else -1)))
+
+(defn- fsw-utf8? [frame :bytes start :i64 length :i64] :bool
+  (let [end (+ start length)]
+    (loop [at start]
+      (if (= at end) true
+        (let [next (fsw-utf8-next frame at end)]
+          (if (< next 0) false (recur next)))))))
+
+(defn- fsw-text-at [frame :bytes at :i64 length :i64] :string
+  (string-from-utf8 (bytes-slice frame at (+ at length))))
+
+(defn- fsw-hex-digit? [b :i64] :bool
+  (or (fsw-in-range? b 48 57) (fsw-in-range? b 97 102)))
+
+(defn- fsw-hex-span? [frame :bytes start :i64 length :i64] :bool
+  (if (not= length fsw-digest-len) false
+    (loop [i 0]
+      (cond (= i length) true
+            (not (fsw-hex-digit? (bytes-at frame (+ start i)))) false
+            :else (recur (+ i 1))))))
+
+(defn- fsw-hex-string? [text :string] :bool
+  (let [raw (string-to-utf8 text)]
+    (fsw-hex-span? raw 0 (bytes-count raw))))
+
+(defn- fsw-hex-nibble [digit :i64] :string
+  (case digit 0 "0" 1 "1" 2 "2" 3 "3" 4 "4" 5 "5" 6 "6" 7 "7"
+              8 "8" 9 "9" 10 "a" 11 "b" 12 "c" 13 "d" 14 "e" "f"))
+
+(defn- fsw-nibble-val [ch :i64] :i64
+  (cond (fsw-in-range? ch 48 57) (- ch 48)
+        (fsw-in-range? ch 97 102) (+ 10 (- ch 97))
+        :else -1))
+
+(defn- fsw-hex-encode [data :bytes] :string
+  (let [n (bytes-count data)]
+    (loop [i 0 out ""]
+      (if (= i n) out
+        (let [b (bytes-at data i)
+              hi (u64-shift-right b 4)
+              lo (bit-and b 15)]
+          (recur (+ i 1) (string-concat out (string-concat (fsw-hex-nibble hi) (fsw-hex-nibble lo)))))))))
+
+(defn- fsw-hex-decode [text :string] [:option :bytes]
+  (let [raw (string-to-utf8 text) n (bytes-count raw)]
+    (if (not= (rem n 2) 0)
+      (option-none-of [:option :bytes])
+      (let [half (quot n 2)]
+        (loop [i 0 out (vector-alloc half)]
+          (if (= i half)
+            (option-some-of [:option :bytes] (bytes-from-vector-i64 out))
+            (let [hi (fsw-nibble-val (bytes-at raw (* i 2)))
+                  lo (fsw-nibble-val (bytes-at raw (+ (* i 2) 1)))]
+              (if (or (< hi 0) (< lo 0))
+                (option-none-of [:option :bytes])
+                (recur (+ i 1) (vector-assoc! out i (bit-or (i64-shift-left hi 4) lo)))))))))))
+
+(defn- fsw-has-sk-secret? [text :string] :bool
+  (let [raw (string-to-utf8 text) n (bytes-count raw)]
+    (loop [i 0]
+      (cond
+        (> (+ i 3) n) false
+        (and (= (bytes-at raw i) 115)
+             (= (bytes-at raw (+ i 1)) 107)
+             (= (bytes-at raw (+ i 2)) 45)
+             (or (= i 0) (not (fsw-in-range? (bytes-at raw (- i 1)) 97 122))))
+          true
+        :else (recur (+ i 1))))))
+
+(defn- fsw-has-secret-marker? [text :string] :bool
+  (or (fsw-has-sk-secret? text)
+      (>= (string-index-of text "AKIA") 0)
+      (>= (string-index-of text "ghp_") 0)
+      (>= (string-index-of text "Bearer ") 0)
+      (>= (string-index-of text "PRIVATE KEY") 0)
+      (>= (string-index-of text "SECRET=") 0)))
+
+(defn- fsw-has-raw-handle-marker? [text :string] :bool
+  (or (>= (string-index-of text "ptr:0x") 0)
+      (>= (string-index-of text "raw-handle:") 0)
+      (>= (string-index-of text "fd-leak:") 0)
+      (>= (string-index-of text "0x7fff") 0)))
+
+(defn- fsw-valid-host? [host :string] :bool
+  (let [raw (string-to-utf8 host) n (bytes-count raw)]
+    (if (or (< n 1) (> n 253) (= (bytes-at raw 0) 46) (= (bytes-at raw (- n 1)) 46))
+      false
+      (loop [i 0 has-dot false]
+        (if (= i n) has-dot
+          (let [b (bytes-at raw i)]
+            (cond (or (fsw-in-range? b 97 122) (fsw-in-range? b 48 57) (= b 45))
+                    (recur (+ i 1) has-dot)
+                  (= b 46)
+                    (if (and (> i 0) (= (bytes-at raw (- i 1)) 46)) false (recur (+ i 1) true))
+                  :else false)))))))
+
+(defn- fsw-valid-path? [path :string] :bool
+  (let [raw (string-to-utf8 path) n (bytes-count raw)]
+    (and (fsw-in-range? n 1 1024)
+         (= (bytes-at raw 0) 47)
+         (< (string-index-of path "..") 0)
+         (< (string-index-of path "\\") 0))))
+
+;; ---- Pure Kotoba FIPS 180-4 SHA-256 (cross-ISA deterministic) ----
+
+(defn- fsw-sh-mask [value :i64] :i64 (bit-and value 4294967295))
+
+(defn- fsw-sh-rot [value :i64 count :i64] :i64
+  (fsw-sh-mask (bit-or (u64-shift-right value count) (i64-shift-left value (- 32 count)))))
+
+(defn- fsw-sh-s0 [v :i64] :i64 (bit-xor (bit-xor (fsw-sh-rot v 7) (fsw-sh-rot v 18)) (u64-shift-right v 3)))
+(defn- fsw-sh-s1 [v :i64] :i64 (bit-xor (bit-xor (fsw-sh-rot v 17) (fsw-sh-rot v 19)) (u64-shift-right v 10)))
+(defn- fsw-sh-l0 [v :i64] :i64 (bit-xor (bit-xor (fsw-sh-rot v 2) (fsw-sh-rot v 13)) (fsw-sh-rot v 22)))
+(defn- fsw-sh-l1 [v :i64] :i64 (bit-xor (bit-xor (fsw-sh-rot v 6) (fsw-sh-rot v 11)) (fsw-sh-rot v 25)))
+
+(defn- fsw-sh-k [] :vector-i64
+  [1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221
+   3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580
+   3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986
+   2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895
+   666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037
+   2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344
+   430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779
+   1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298])
+
+(defn- fsw-sh-init [idx :i64] :i64
+  (case idx 0 1779033703 1 3144134277 2 1013904242 3 2773480762
+            4 1359893119 5 2600822924 6 528734635 1541459225))
+
+(defn- fsw-sh-new [] :vector-i64
+  (loop [i 0 out (vector-alloc 80)]
+    (if (= i 8) out (recur (+ i 1) (vector-assoc! out i (fsw-sh-init i))))))
+
+(defn- fsw-sh-byte [data :bytes idx :i64 total :i64] :i64
+  (let [n (bytes-count data)]
+    (cond (< idx n) (bytes-at data idx)
+          (= idx n) 128
+          (< idx (- total 8)) 0
+          :else (bit-and (u64-shift-right (* n 8) (* (- (- total 1) idx) 8)) 255))))
+
+(defn- fsw-sh-word [data :bytes start :i64 total :i64] :i64
+  (bit-or (bit-or (i64-shift-left (fsw-sh-byte data start total) 24)
+                  (i64-shift-left (fsw-sh-byte data (+ start 1) total) 16))
+          (bit-or (i64-shift-left (fsw-sh-byte data (+ start 2) total) 8)
+                  (fsw-sh-byte data (+ start 3) total))))
+
+(defn- fsw-sh-load [st :vector-i64 data :bytes start :i64 total :i64] :vector-i64
+  (loop [i 0 out st]
+    (if (= i 16) out (recur (+ i 1) (vector-assoc! out (+ 16 i) (fsw-sh-word data (+ start (* i 4)) total))))))
+
+(defn- fsw-sh-expand [st :vector-i64] :vector-i64
+  (loop [i 16 out st]
+    (if (= i 64) out
+      (let [sum (+ (+ (fsw-sh-s1 (vector-at out (+ 16 (- i 2)))) (vector-at out (+ 16 (- i 7))))
+                   (+ (fsw-sh-s0 (vector-at out (+ 16 (- i 15)))) (vector-at out (+ 16 (- i 16)))))]
+        (recur (+ i 1) (vector-assoc! out (+ 16 i) (fsw-sh-mask sum)))))))
+
+(defn- fsw-sh-work [st :vector-i64] :vector-i64
+  (loop [i 0 out st]
+    (if (= i 8) out (recur (+ i 1) (vector-assoc! out (+ 8 i) (vector-at out i))))))
+
+(defn- fsw-sh-rounds [st :vector-i64 ks :vector-i64] :vector-i64
+  (loop [i 0 out st]
+    (if (= i 64) out
+      (let [a (vector-at out 8) b (vector-at out 9) c (vector-at out 10) d (vector-at out 11)
+            e (vector-at out 12) f (vector-at out 13) g (vector-at out 14) h (vector-at out 15)
+            ch (bit-xor (bit-and e f) (bit-and (bit-not e) g))
+            maj (bit-xor (bit-xor (bit-and a b) (bit-and a c)) (bit-and b c))
+            t1 (fsw-sh-mask (+ (+ h (fsw-sh-l1 e)) (+ ch (+ (vector-at ks i) (vector-at out (+ 16 i))))))
+            t2 (fsw-sh-mask (+ (fsw-sh-l0 a) maj))
+            nxt (-> out (vector-assoc! 8 (fsw-sh-mask (+ t1 t2))) (vector-assoc! 9 a)
+                        (vector-assoc! 10 b) (vector-assoc! 11 c)
+                        (vector-assoc! 12 (fsw-sh-mask (+ d t1))) (vector-assoc! 13 e)
+                        (vector-assoc! 14 f) (vector-assoc! 15 g))]
+        (recur (+ i 1) nxt)))))
+
+(defn- fsw-sh-acc [st :vector-i64] :vector-i64
+  (loop [i 0 out st]
+    (if (= i 8) out (recur (+ i 1) (vector-assoc! out i (fsw-sh-mask (+ (vector-at out i) (vector-at out (+ i 8)))))))))
+
+(defn- fsw-sh-render [st :vector-i64] :string
+  (loop [i 0 out ""]
+    (if (= i 64) out
+      (let [w (vector-at st (quot i 8)) shift (* (- 7 (rem i 8)) 4)]
+        (recur (+ i 1) (string-concat out (fsw-hex-nibble (bit-and (u64-shift-right w shift) 15))))))))
+
+(defn- fsw-sha256-bytes [data :bytes] :string
+  (let [total (* (quot (+ (bytes-count data) 72) 64) 64) ks (fsw-sh-k)]
+    (loop [start 0 st (fsw-sh-new)]
+      (if (>= start total) (fsw-sh-render st)
+        (recur (+ start 64)
+               (fsw-sh-acc (fsw-sh-rounds (fsw-sh-work (fsw-sh-expand (fsw-sh-load st data start total))) ks)))))))
+
+(defn- fsw-sha256-text [text :string] :string
+  (fsw-sha256-bytes (string-to-utf8 text)))
+
+;; ---- KRS1: Checkpoint / Pause / Resume Frame v1 ----
+;; Header (64 bytes):
+;;   0..4   magic "KRS1" (827544139)
+;;   4..8   version = 1
+;;   8..12  tag (1=pause-checkpoint, 2=resume-init, 3=fork-init, 4=refuse)
+;;  12..16  safepoint_id (u32, 0..65535)
+;;  16..24  remaining_fuel (u64 LE)
+;;  24..28  origin_isa (1=x86_64-linux, 2=aarch64-macos, 3=aarch64-linux)
+;;  28..32  flags (u32, MUST be 0; bit0=raw-handle, bit1=secret-leak)
+;;  32..40  turn_seq (u64 LE)
+;;  40..48  acc_value (i64 LE)
+;;  48..52  step_index (u32 LE)
+;;  52..56  total_payload (u32 LE, = 192 + extra_len)
+;;  56..60  extra_len (u32 LE)
+;;  60..64  reserved (u32, MUST be 0)
+;; Payload (192 + extra_len bytes):
+;;   0..64    program_digest (64 lowercase hex)
+;;  64..128   journal_head_digest (64 lowercase hex)
+;; 128..192   grant_digest (64 lowercase hex)
+;; 192..end   extra (UTF-8, zero secret/raw-handle markers)
+
+(defn- krs1-encode [frame [:ref :kotoba.sandbox/krs1-frame] max-budget :i64] :bytes
+  (let [tag (:tag frame)
+        sp (:safepoint-id frame)
+        fuel (:remaining-fuel frame)
+        isa (:origin-isa frame)
+        tseq (:turn-seq frame)
+        acc (:acc-value frame)
+        step (:step-index frame)
+        prog (:program-digest frame)
+        jhead (:journal-head-digest frame)
+        grant (:grant-digest frame)
+        extra (:extra frame)
+        eb (string-to-utf8 extra)
+        elen (bytes-count eb)
+        total (+ 192 elen)]
+    (if (and (fsw-in-range? tag 1 4)
+             (fsw-in-range? sp 0 65535)
+             (fsw-in-range? fuel 0 max-budget)
+             (fsw-in-range? isa 1 3)
+             (>= tseq 0)
+             (fsw-in-range? step 0 1000000)
+             (<= total fsw-max-payload)
+             (fsw-hex-string? prog)
+             (fsw-hex-string? jhead)
+             (fsw-hex-string? grant)
+             (not (fsw-has-secret-marker? extra))
+             (not (fsw-has-raw-handle-marker? extra)))
+      (let [h (-> (fsw-header fsw-krs1-magic)
+                  (fsw-put32 8 tag)
+                  (fsw-put32 12 sp)
+                  (fsw-put64 16 fuel)
+                  (fsw-put32 24 isa)
+                  (fsw-put32 28 0)
+                  (fsw-put64 32 tseq)
+                  (fsw-put64 40 acc)
+                  (fsw-put32 48 step)
+                  (fsw-put32 52 total)
+                  (fsw-put32 56 elen)
+                  (fsw-put32 60 0))
+            p1 (bytes-concat (string-to-utf8 prog) (string-to-utf8 jhead))
+            p2 (bytes-concat (string-to-utf8 grant) eb)]
+        (bytes-concat (bytes-from-vector-i64 h) (bytes-concat p1 p2)))
+      (fsw-empty))))
+
+(defn- krs1-refuse [reason :string] [:ref :kotoba.sandbox/krs1-result]
+  (variant-new [:ref :kotoba.sandbox/krs1-result] :refuse reason))
+
+(defn- krs1-decode [input :bytes max-budget :i64] [:ref :kotoba.sandbox/krs1-result]
+  (cond
+    (not (fsw-header? input fsw-krs1-magic)) (krs1-refuse "refuse:bad-header")
+    (not= (fsw-u32 input 60) 0) (krs1-refuse "refuse:bad-reserved")
+    :else
+    (let [tag (fsw-u32 input 8)
+          sp (fsw-u32 input 12)
+          fuel (fsw-u64 input 16)
+          isa (fsw-u32 input 24)
+          flags (fsw-u32 input 28)
+          tseq (fsw-u64 input 32)
+          acc (fsw-u64 input 40)
+          step (fsw-u32 input 48)
+          total (fsw-u32 input 52)
+          elen (fsw-u32 input 56)]
+      (cond
+        (not= (bit-and flags 1) 0) (krs1-refuse "refuse:raw-handle")
+        (not= (bit-and flags 2) 0) (krs1-refuse "refuse:secret-leak")
+        (not= flags 0) (krs1-refuse "refuse:invalid-flags")
+        (not (fsw-in-range? tag 1 4)) (krs1-refuse "refuse:unknown-tag")
+        (not (fsw-in-range? isa 1 3)) (krs1-refuse "refuse:unknown-isa")
+        (not (fsw-in-range? sp 0 65535)) (krs1-refuse "refuse:bad-safepoint")
+        (or (< fuel 0) (> fuel max-budget)) (krs1-refuse "refuse:budget-inflation")
+        (< tseq 0) (krs1-refuse "refuse:bad-turn-seq")
+        (not (fsw-in-range? step 0 1000000)) (krs1-refuse "refuse:bad-step")
+        (or (not= total (+ 192 elen)) (> total fsw-max-payload)
+            (not= (bytes-count input) (+ fsw-header-size total)))
+          (krs1-refuse "refuse:bad-length")
+        (not (fsw-hex-span? input 64 64)) (krs1-refuse "refuse:bad-program-digest")
+        (not (fsw-hex-span? input 128 64)) (krs1-refuse "refuse:bad-journal-digest")
+        (not (fsw-hex-span? input 192 64)) (krs1-refuse "refuse:bad-grant-digest")
+        (not (fsw-utf8? input 256 elen)) (krs1-refuse "refuse:bad-utf8")
+        :else
+        (let [extra (fsw-text-at input 256 elen)]
+          (cond
+            (fsw-has-raw-handle-marker? extra) (krs1-refuse "refuse:raw-handle")
+            (fsw-has-secret-marker? extra) (krs1-refuse "refuse:secret-leak")
+            :else
+            (variant-new [:ref :kotoba.sandbox/krs1-result] :ok
+              (record-new [:ref :kotoba.sandbox/krs1-frame]
+                tag sp fuel isa tseq acc step
+                (fsw-text-at input 64 64)
+                (fsw-text-at input 128 64)
+                (fsw-text-at input 192 64)
+                extra))))))))
+
+;; ---- KHT1: Green-Cross Reviewed HTTP Egress Frame v1 ----
+;; Header (64 bytes):
+;;   0..4   magic "KHT1"
+;;   4..8   version = 1
+;;   8..12  egress_flag (0=egress-off refused, 1=reviewed-egress-requested)
+;;  12..16  method_code (1=GET, 2=POST)
+;;  16..20  host_len (1..253)
+;;  20..24  path_len (1..1024)
+;;  24..28  body_len (0..16384)
+;;  28..32  total_payload (= host_len + path_len + body_len)
+;;  32..64  reserved zeros
+
+(defn- kht1-encode [frame [:ref :kotoba.sandbox/kht1-frame] egress-flag :i64] :bytes
+  (let [mc (:method-code frame)
+        hb (string-to-utf8 (:host frame))
+        pb (string-to-utf8 (:path frame))
+        bb (string-to-utf8 (:body frame))
+        hl (bytes-count hb) pl (bytes-count pb) bl (bytes-count bb)
+        total (+ hl (+ pl bl))]
+    (if (and (fsw-in-range? egress-flag 0 1)
+             (fsw-in-range? mc 1 2)
+             (fsw-valid-host? (:host frame))
+             (fsw-valid-path? (:path frame))
+             (<= bl 16384)
+             (not (fsw-has-secret-marker? (:host frame)))
+             (not (fsw-has-secret-marker? (:path frame)))
+             (not (fsw-has-secret-marker? (:body frame))))
+      (let [h (-> (fsw-header fsw-kht1-magic)
+                  (fsw-put32 8 egress-flag)
+                  (fsw-put32 12 mc)
+                  (fsw-put32 16 hl)
+                  (fsw-put32 20 pl)
+                  (fsw-put32 24 bl)
+                  (fsw-put32 28 total))]
+        (bytes-concat (bytes-from-vector-i64 h) (bytes-concat hb (bytes-concat pb bb))))
+      (fsw-empty))))
+
+(defn- kht1-refuse [reason :string] [:ref :kotoba.sandbox/kht1-result]
+  (variant-new [:ref :kotoba.sandbox/kht1-result] :refuse reason))
+
+(defn- kht1-decode [input :bytes egress-allowed :bool] [:ref :kotoba.sandbox/kht1-result]
+  (cond
+    (not (fsw-header? input fsw-kht1-magic)) (kht1-refuse "refuse:bad-header")
+    (not (fsw-zero-tail? input 32)) (kht1-refuse "refuse:bad-reserved")
+    :else
+    (let [ef (fsw-u32 input 8)
+          mc (fsw-u32 input 12)
+          hl (fsw-u32 input 16)
+          pl (fsw-u32 input 20)
+          bl (fsw-u32 input 24)
+          total (fsw-u32 input 28)
+          p-off (+ fsw-header-size hl)
+          b-off (+ p-off pl)]
+      (cond
+        (or (not egress-allowed) (= ef 0)) (kht1-refuse "refuse:egress-off")
+        (not= ef 1) (kht1-refuse "refuse:invalid-flags")
+        (not (fsw-in-range? mc 1 2)) (kht1-refuse "refuse:bad-method")
+        (or (not= total (+ hl (+ pl bl))) (> bl 16384)
+            (not= (bytes-count input) (+ fsw-header-size total)))
+          (kht1-refuse "refuse:bad-length")
+        (not (and (fsw-utf8? input fsw-header-size hl)
+                  (fsw-utf8? input p-off pl)
+                  (fsw-utf8? input b-off bl)))
+          (kht1-refuse "refuse:bad-utf8")
+        :else
+        (let [host (fsw-text-at input fsw-header-size hl)
+              path (fsw-text-at input p-off pl)
+              body (fsw-text-at input b-off bl)]
+          (cond
+            (not (fsw-valid-host? host)) (kht1-refuse "refuse:unreviewed-host")
+            (not (fsw-valid-path? path)) (kht1-refuse "refuse:invalid-path")
+            (or (fsw-has-secret-marker? host)
+                (fsw-has-secret-marker? path)
+                (fsw-has-secret-marker? body))
+              (kht1-refuse "refuse:secret-leak")
+            :else
+            (variant-new [:ref :kotoba.sandbox/kht1-result] :ok
+              (record-new [:ref :kotoba.sandbox/kht1-frame] mc host path body))))))))
+
+;; ---- KMC1: MCP / OSDK Tool Call Frame v1 ----
+;; Header (64 bytes):
+;;   0..4   magic "KMC1"
+;;   4..8   version = 1
+;;   8..12  target_plane (0=tier0-amu, 1=tier1-awai-os-android, 2=tier2-aiueos)
+;;  12..16  mounts_count (MUST be 0)
+;;  16..20  egress_flag (0=egress-off default; nonzero refused)
+;;  20..24  tool_len (1..256)
+;;  24..28  args_len (0..32768)
+;;  28..32  total_payload (= tool_len + args_len)
+;;  32..64  reserved zeros
+
+(defn- kmc1-encode [frame [:ref :kotoba.sandbox/kmc1-frame]] :bytes
+  (let [plane (:target-plane frame)
+        tb (string-to-utf8 (:tool-name frame))
+        ab (string-to-utf8 (:args-json frame))
+        tl (bytes-count tb) al (bytes-count ab)]
+    (if (and (fsw-in-range? plane 0 2)
+             (fsw-in-range? tl 1 256)
+             (<= al 32768)
+             (not (fsw-has-secret-marker? (:tool-name frame)))
+             (not (fsw-has-secret-marker? (:args-json frame)))
+             (not (fsw-has-raw-handle-marker? (:args-json frame))))
+      (let [h (-> (fsw-header fsw-kmc1-magic)
+                  (fsw-put32 8 plane)
+                  (fsw-put32 12 0)
+                  (fsw-put32 16 0)
+                  (fsw-put32 20 tl)
+                  (fsw-put32 24 al)
+                  (fsw-put32 28 (+ tl al)))]
+        (bytes-concat (bytes-from-vector-i64 h) (bytes-concat tb ab)))
+      (fsw-empty))))
+
+(defn- kmc1-refuse [reason :string] [:ref :kotoba.sandbox/kmc1-result]
+  (variant-new [:ref :kotoba.sandbox/kmc1-result] :refuse reason))
+
+(defn- kmc1-decode [input :bytes] [:ref :kotoba.sandbox/kmc1-result]
+  (cond
+    (not (fsw-header? input fsw-kmc1-magic)) (kmc1-refuse "refuse:bad-header")
+    (not (fsw-zero-tail? input 32)) (kmc1-refuse "refuse:bad-reserved")
+    :else
+    (let [plane (fsw-u32 input 8)
+          mounts (fsw-u32 input 12)
+          ef (fsw-u32 input 16)
+          tl (fsw-u32 input 20)
+          al (fsw-u32 input 24)
+          total (fsw-u32 input 28)
+          a-off (+ fsw-header-size tl)]
+      (cond
+        (not (fsw-in-range? plane 0 2)) (kmc1-refuse "refuse:bad-plane")
+        (not= mounts 0) (kmc1-refuse "refuse:host-mounts-forbidden")
+        (not= ef 0) (kmc1-refuse "refuse:egress-off")
+        (or (not (fsw-in-range? tl 1 256)) (> al 32768)
+            (not= total (+ tl al)) (not= (bytes-count input) (+ fsw-header-size total)))
+          (kmc1-refuse "refuse:bad-length")
+        (not (and (fsw-utf8? input fsw-header-size tl) (fsw-utf8? input a-off al)))
+          (kmc1-refuse "refuse:bad-utf8")
+        :else
+        (let [tool (fsw-text-at input fsw-header-size tl)
+              args (fsw-text-at input a-off al)]
+          (cond
+            (or (fsw-has-secret-marker? tool) (fsw-has-secret-marker? args))
+              (kmc1-refuse "refuse:secret-leak")
+            (fsw-has-raw-handle-marker? args) (kmc1-refuse "refuse:raw-handle")
+            :else
+            (variant-new [:ref :kotoba.sandbox/kmc1-result] :ok
+              (record-new [:ref :kotoba.sandbox/kmc1-frame] plane tool args))))))))
+
+;; ---- KSB1: Bounded Sub-Sandbox Delegation Frame v1 ----
+;; Header (64 bytes):
+;;   0..4   magic "KSB1"
+;;   4..8   version = 1
+;;   8..12  target_plane (0=tier0-amu, 1=tier1-awai-os-android, 2=tier2-aiueos)
+;;  12..16  mounts_count (MUST be 0)
+;;  16..20  egress_flag (0=egress-off default; nonzero refused)
+;;  20..24  fuel_cap (1..10000000)
+;;  24..28  payload_len (0..16384)
+;;  28..32  total_payload (= 64 + payload_len)
+;;  32..64  reserved zeros
+;; Payload: program_digest (64 lowercase hex) + task_payload (UTF-8)
+
+(defn- ksb1-encode [frame [:ref :kotoba.sandbox/ksb1-frame]] :bytes
+  (let [plane (:target-plane frame)
+        fcap (:fuel-cap frame)
+        prog (:program-digest frame)
+        task (:task-payload frame)
+        tb (string-to-utf8 task)
+        tl (bytes-count tb)]
+    (if (and (fsw-in-range? plane 0 2)
+             (fsw-in-range? fcap 1 10000000)
+             (<= tl 16384)
+             (fsw-hex-string? prog)
+             (not (fsw-has-secret-marker? task))
+             (not (fsw-has-raw-handle-marker? task)))
+      (let [h (-> (fsw-header fsw-ksb1-magic)
+                  (fsw-put32 8 plane)
+                  (fsw-put32 12 0)
+                  (fsw-put32 16 0)
+                  (fsw-put32 20 fcap)
+                  (fsw-put32 24 tl)
+                  (fsw-put32 28 (+ 64 tl)))]
+        (bytes-concat (bytes-from-vector-i64 h) (bytes-concat (string-to-utf8 prog) tb)))
+      (fsw-empty))))
+
+(defn- ksb1-refuse [reason :string] [:ref :kotoba.sandbox/ksb1-result]
+  (variant-new [:ref :kotoba.sandbox/ksb1-result] :refuse reason))
+
+(defn- ksb1-decode [input :bytes] [:ref :kotoba.sandbox/ksb1-result]
+  (cond
+    (not (fsw-header? input fsw-ksb1-magic)) (ksb1-refuse "refuse:bad-header")
+    (not (fsw-zero-tail? input 32)) (ksb1-refuse "refuse:bad-reserved")
+    :else
+    (let [plane (fsw-u32 input 8)
+          mounts (fsw-u32 input 12)
+          ef (fsw-u32 input 16)
+          fcap (fsw-u32 input 20)
+          tl (fsw-u32 input 24)
+          total (fsw-u32 input 28)]
+      (cond
+        (not (fsw-in-range? plane 0 2)) (ksb1-refuse "refuse:bad-plane")
+        (not= mounts 0) (ksb1-refuse "refuse:host-mounts-forbidden")
+        (not= ef 0) (ksb1-refuse "refuse:egress-off")
+        (not (fsw-in-range? fcap 1 10000000)) (ksb1-refuse "refuse:bad-fuel-cap")
+        (or (> tl 16384) (not= total (+ 64 tl))
+            (not= (bytes-count input) (+ fsw-header-size total)))
+          (ksb1-refuse "refuse:bad-length")
+        (not (fsw-hex-span? input 64 64)) (ksb1-refuse "refuse:bad-program-digest")
+        (not (fsw-utf8? input 128 tl)) (ksb1-refuse "refuse:bad-utf8")
+        :else
+        (let [task (fsw-text-at input 128 tl)]
+          (cond
+            (fsw-has-secret-marker? task) (ksb1-refuse "refuse:secret-leak")
+            (fsw-has-raw-handle-marker? task) (ksb1-refuse "refuse:raw-handle")
+            :else
+            (variant-new [:ref :kotoba.sandbox/ksb1-result] :ok
+              (record-new [:ref :kotoba.sandbox/ksb1-frame]
+                plane fcap (fsw-text-at input 64 64) task))))))))
+
+;; ---- KLR1 / KRR1 Durable Journal Helpers ----
+;; KLR1 uses the exact 64-byte header layout from seed/runtime/llm-v1-wire.kotoba.
+
+(defn- klr1-encode-completion [text :string finish :string in-tok :i64 out-tok :i64] :bytes
+  (let [tb (string-to-utf8 text) fb (string-to-utf8 finish)
+        nt (bytes-count tb) nf (bytes-count fb)]
+    (if (and (<= nt 65536) (fsw-in-range? nf 2 512)
+             (= (bytes-at fb 0) 58)
+             (>= in-tok 0) (fsw-in-range? out-tok 0 4096))
+      (let [h (-> (fsw-header fsw-klr1-magic)
+                  (fsw-put32 8 fsw-klr1-wire)
+                  (fsw-put32 12 1)
+                  (fsw-put32 16 nt)
+                  (fsw-put32 20 nf)
+                  (fsw-put64 32 in-tok)
+                  (fsw-put64 40 out-tok)
+                  (fsw-put32 52 (+ nt nf)))]
+        (bytes-concat (bytes-from-vector-i64 h) (bytes-concat tb fb)))
+      (fsw-empty))))
+
+(defn- klr1-refuse [reason :string] [:ref :kotoba.sandbox/klr1-result]
+  (variant-new [:ref :kotoba.sandbox/klr1-result] :refuse reason))
+
+(defn- klr1-decode-completion [input :bytes] [:ref :kotoba.sandbox/klr1-result]
+  (cond
+    (not (and (fsw-header? input fsw-klr1-magic)
+              (= (fsw-u32 input 8) fsw-klr1-wire)
+              (fsw-zero-tail? input 56)))
+      (klr1-refuse "refuse:bad-klr1-header")
+    :else
+    (let [tag (fsw-u32 input 12) nt (fsw-u32 input 16) nf (fsw-u32 input 20)
+          nc (fsw-u32 input 24) nm (fsw-u32 input 28)
+          in-tok (fsw-u64 input 32) out-tok (fsw-u64 input 40)
+          retry (fsw-u32 input 48) payload (fsw-u32 input 52)]
+      (cond
+        (not= tag 1) (klr1-refuse "refuse:bad-klr1-tag")
+        (or (not= nc 0) (not= nm 0) (not= retry 0)
+            (not= payload (+ nt nf))
+            (not= (bytes-count input) (+ fsw-header-size payload))
+            (> nt 65536) (not (fsw-in-range? nf 2 512))
+            (< in-tok 0) (not (fsw-in-range? out-tok 0 4096)))
+          (klr1-refuse "refuse:bad-klr1-bounds")
+        (not (and (= (bytes-at input (+ fsw-header-size nt)) 58)
+                  (fsw-utf8? input fsw-header-size nt)
+                  (fsw-utf8? input (+ fsw-header-size nt) nf)))
+          (klr1-refuse "refuse:bad-klr1-utf8")
+        :else
+        (variant-new [:ref :kotoba.sandbox/klr1-result] :ok
+          (record-new [:ref :kotoba.sandbox/klr1-completion]
+            (fsw-text-at input fsw-header-size nt)
+            (fsw-text-at input (+ fsw-header-size nt) nf)
+            in-tok out-tok))))))
+
+;; KRR1 Journal Turn Record (64-byte header + 64-byte turn_digest + optional KLR1):
+;;   0..4   magic "KRR1"
+;;   4..8   version = 1
+;;   8..12  status (1=committed, 2=unknown, 3=refused)
+;;  12..16  turn_seq (u32)
+;;  16..24  fuel_charged (u64 LE)
+;;  24..28  klr1_len (u32; 0 unless status==1)
+;;  28..32  total_payload (= 64 + klr1_len)
+;;  32..64  reserved zeros
+
+(defn- krr1-encode [status :i64 turn-seq :i64 fuel-charged :i64 turn-digest :string klr1 :bytes] :bytes
+  (let [klen (bytes-count klr1)
+        valid-body (if (= status fsw-krr1-committed) (fsw-in-range? klen 64 66112) (= klen 0))]
+    (if (and (fsw-in-range? status 1 3)
+             (>= turn-seq 0)
+             (>= fuel-charged 0)
+             (fsw-hex-string? turn-digest)
+             valid-body)
+      (let [h (-> (fsw-header fsw-krr1-magic)
+                  (fsw-put32 8 status)
+                  (fsw-put32 12 turn-seq)
+                  (fsw-put64 16 fuel-charged)
+                  (fsw-put32 24 klen)
+                  (fsw-put32 28 (+ 64 klen)))]
+        (bytes-concat (bytes-from-vector-i64 h) (bytes-concat (string-to-utf8 turn-digest) klr1)))
+      (fsw-empty))))
+
+(defn- krr1-refuse [reason :string] [:ref :kotoba.sandbox/krr1-result]
+  (variant-new [:ref :kotoba.sandbox/krr1-result] :refuse reason))
+
+(defn- krr1-decode [input :bytes] [:ref :kotoba.sandbox/krr1-result]
+  (cond
+    (not (fsw-header? input fsw-krr1-magic)) (krr1-refuse "refuse:bad-krr1-header")
+    (not (fsw-zero-tail? input 32)) (krr1-refuse "refuse:bad-krr1-reserved")
+    :else
+    (let [status (fsw-u32 input 8)
+          tseq (fsw-u32 input 12)
+          fuel (fsw-u64 input 16)
+          klen (fsw-u32 input 24)
+          total (fsw-u32 input 28)]
+      (cond
+        (not (fsw-in-range? status 1 3)) (krr1-refuse "refuse:bad-krr1-status")
+        (or (< fuel 0) (not= total (+ 64 klen))
+            (not= (bytes-count input) (+ fsw-header-size total)))
+          (krr1-refuse "refuse:bad-krr1-length")
+        (not (fsw-hex-span? input 64 64)) (krr1-refuse "refuse:bad-turn-digest")
+        (= status fsw-krr1-unknown) (krr1-refuse "refuse:unknown-turn")
+        (= status fsw-krr1-refused) (krr1-refuse "refuse:turn-refused")
+        (not (fsw-in-range? klen 64 66112)) (krr1-refuse "refuse:bad-klr1-length")
+        :else
+        (let [klr1 (bytes-slice input 128 (+ 128 klen))]
+          (match-variant (klr1-decode-completion klr1) [:ref :kotoba.sandbox/klr1-result]
+            (:ok _
+              (variant-new [:ref :kotoba.sandbox/krr1-result] :ok
+                (record-new [:ref :kotoba.sandbox/krr1-record]
+                  status tseq fuel (fsw-text-at input 64 64) klr1)))
+            (:refuse reason (krr1-refuse reason))))))))

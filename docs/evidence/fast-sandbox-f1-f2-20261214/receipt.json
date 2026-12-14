@@ -1,0 +1,350 @@
+{
+  "schema": "amu.fast-sandbox-cross-isa.v1",
+  "ticket": "KOTOBA-1043",
+  "parent_ticket": "KOTOBA-1041",
+  "timestamp_utc": "2026-12-14T13:55:07Z",
+  "git_head": "773e3806ded2a1e85682bfc4d9c1fad096b1da64",
+  "hosts": {
+    "darwin": {
+      "platform": "macOS-26.4-arm64-arm-64bit-Mach-O",
+      "machine": "arm64"
+    },
+    "linux": {
+      "ssh_host": "gad",
+      "staging_tmpfs": "/dev/shm/amu-fs-2675654"
+    }
+  },
+  "sources": {
+    "wire_path": "seed/runtime/fast-sandbox-wire.kotoba",
+    "wire_sha256": "63043c67d4e8a2930b0b8bfc3b7322d1b7e4ac3bc64ca6a198dddf476b0d20f9",
+    "resident_path": "seed/tests/fast-sandbox-resident.kotoba",
+    "resident_sha256": "81c877b1fb1c92b2ccee798b3ba51625204c10b50a1101cc64f8b899f7c4fcc6",
+    "combined_sha256": "c0fd65c91d432e592b9864ca09b3299675648242fec9358caae39b76fa19015d"
+  },
+  "compilers_and_binaries": {
+    "aarch64_macos": {
+      "compiler": "seed/bootstrap/aarch64-macos/amu-cli.macho",
+      "compiler_sha256": "5f1a22d630832478bd9691fe940a39314f89de64a250ca5647cfeb53e381e012",
+      "runtime_profile": "amu-command-fs35",
+      "binary_sha256": "b631d0f212fcf93873d6c7eca30af485ffc7565112286bd9aac4138cef431701",
+      "binary_bytes": 149568,
+      "codesign_strict_verified": true,
+      "compile_ms": 255.222
+    },
+    "x86_64_linux": {
+      "compiler": "bin/amu-linux-x86_64",
+      "compiler_sha256": "75eba86b4293c4ed44e41fa36082161e3bcf1ed4ba77c552ec10e11bb441282c",
+      "target": "x86_64-linux",
+      "format": "static",
+      "binary_sha256": "e5905dc517347e0a3b6d9df8900bd4b6f0a60056b843d635219ac90703c8e144",
+      "binary_bytes": 553472,
+      "compile_ms": 526.922
+    }
+  },
+  "gate_g1_linux_resident_parity": {
+    "passed": true,
+    "positive": {
+      "passed": true,
+      "peer_identity_audit": {
+        "peer_pid": 2675688,
+        "peer_uid": 0,
+        "peer_gid": 0,
+        "peercred_ok": true,
+        "exe_sha256": "e5905dc517347e0a3b6d9df8900bd4b6f0a60056b843d635219ac90703c8e144",
+        "expected_sha256": "e5905dc517347e0a3b6d9df8900bd4b6f0a60056b843d635219ac90703c8e144",
+        "exe_sha256_match": true,
+        "open_fds": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "fds_0_to_4_only": true,
+        "proc_status": {
+          "Uid": "0\t0\t0\t0",
+          "Gid": "0\t0\t0\t0",
+          "NoNewPrivs": "1",
+          "Seccomp": "2",
+          "Seccomp_filters": "1"
+        },
+        "seccomp_active": true
+      },
+      "pong": "PONG|isa=1",
+      "selftest": "selftest:ok",
+      "fs35_escape_refused": "escape:refused",
+      "exit_code": 0
+    },
+    "negative_controls": {
+      "tampered_binary_sha256": {
+        "passed": true,
+        "refused_before_dispatch": true,
+        "turns_dispatched": 0,
+        "observed_sha256": "237349d9c44410d26c91f887e8cadcc7b8b0ba0c521076170f1fa0ef9de61f3a",
+        "expected_sha256": "e5905dc517347e0a3b6d9df8900bd4b6f0a60056b843d635219ac90703c8e144"
+      },
+      "extra_inherited_fd": {
+        "passed": true,
+        "refused_before_dispatch": true,
+        "turns_dispatched": 0,
+        "observed_fds": [
+          0,
+          1,
+          2,
+          3,
+          7
+        ]
+      },
+      "forbidden_syscall_seccomp": {
+        "passed": true,
+        "amu_sandbox_probe_exit": 120,
+        "amu_sandbox_probe_stderr": "KEXE_TRAP {:kind :signal :signal :SIGSYS}",
+        "bpf_socket_blocked_sigsys": true,
+        "bpf_socket_returncode": -31
+      },
+      "revoked_grant_and_unknown_turn": {
+        "passed": true,
+        "revoked_reply": "refuse:grant-revoked",
+        "unknown_turn_reply": "refuse:unknown-turn",
+        "provider_calls": 0
+      }
+    }
+  },
+  "gate_g2_cross_isa_resume": {
+    "passed": true,
+    "baseline_single_isa": {
+      "program_digest": "c0fd65c91d432e592b9864ca09b3299675648242fec9358caae39b76fa19015d",
+      "grant_digest": "321e6aa8042ea7a277ece328e6f5f0167cb150058e9998c5951ccdc6557230f5",
+      "value_cid": "b384339e85d6137fb977956fc972d365223c59a63be25926fea40e5ac31e73b2",
+      "acc": 2681791612323806,
+      "remaining_fuel": 400,
+      "journal_head": "a71fd6ef785a35f9989469938a0a4a9c28bf2d37f8dd6d0e283f5d18320f462c",
+      "macos_equals_linux_bit_for_bit": true
+    },
+    "direction_a_linux_to_macos": {
+      "passed": true,
+      "iterations": 5,
+      "origin_isa": "x86_64-linux",
+      "target_isa": "aarch64-macos",
+      "safepoint_id": 5,
+      "checkpoint_bytes": 268,
+      "checkpoint_sha256": "52799fa5c5c33b42349acb4ec2e45dd92f6083130db2af541f4daa23d5f94027",
+      "value_cid_matches_baseline": true,
+      "remaining_fuel_exact_match": true,
+      "provider_calls_on_resume": 0
+    },
+    "direction_b_macos_to_linux": {
+      "passed": true,
+      "iterations": 5,
+      "origin_isa": "aarch64-macos",
+      "target_isa": "x86_64-linux",
+      "safepoint_id": 5,
+      "checkpoint_bytes": 268,
+      "checkpoint_sha256": "0b2b3d32b57e7d9201d74b77f5d25d52631f0589b2f2015cd9e52c676618cfb5",
+      "value_cid_matches_baseline": true,
+      "remaining_fuel_exact_match": true,
+      "provider_calls_on_resume": 0
+    },
+    "negative_controls": {
+      "revoke_grant_between_pause_and_resume": {
+        "passed": true,
+        "macos_reply": "refuse:grant-revoked|provider_calls=0",
+        "linux_reply": "refuse:grant-revoked|provider_calls=0",
+        "provider_calls": 0
+      },
+      "tampered_budget_inflation": {
+        "passed": true,
+        "macos_reply": "refuse:budget-inflation|provider_calls=0",
+        "linux_reply": "refuse:budget-inflation|provider_calls=0",
+        "provider_calls": 0
+      },
+      "tampered_raw_handle_flag": {
+        "passed": true,
+        "macos_reply": "refuse:raw-handle|provider_calls=0",
+        "linux_reply": "refuse:raw-handle|provider_calls=0",
+        "provider_calls": 0
+      },
+      "tampered_secret_leak_flag": {
+        "passed": true,
+        "macos_reply": "refuse:secret-leak|provider_calls=0",
+        "linux_reply": "refuse:secret-leak|provider_calls=0",
+        "provider_calls": 0
+      },
+      "tampered_secret_leak_payload": {
+        "passed": true,
+        "macos_reply": "refuse:secret-leak|provider_calls=0",
+        "linux_reply": "refuse:secret-leak|provider_calls=0",
+        "provider_calls": 0
+      },
+      "tampered_raw_handle_payload": {
+        "passed": true,
+        "macos_reply": "refuse:raw-handle|provider_calls=0",
+        "linux_reply": "refuse:raw-handle|provider_calls=0",
+        "provider_calls": 0
+      },
+      "tampered_bad_program_digest": {
+        "passed": true,
+        "macos_reply": "refuse:program-mismatch|provider_calls=0",
+        "linux_reply": "refuse:program-mismatch|provider_calls=0",
+        "provider_calls": 0
+      },
+      "tampered_truncated_checkpoint": {
+        "passed": true,
+        "macos_reply": "refuse:bad-length|provider_calls=0",
+        "linux_reply": "refuse:bad-length|provider_calls=0",
+        "provider_calls": 0
+      },
+      "unknown_uncommitted_turn": {
+        "passed": true,
+        "macos_reply": "refuse:unknown-turn|provider_calls=0",
+        "linux_reply": "refuse:unknown-turn|provider_calls=0",
+        "provider_calls": 0
+      }
+    }
+  },
+  "latencies_ms": {
+    "compile_aarch64_macos_ms": 255.222,
+    "compile_x86_64_linux_ms": 526.922,
+    "cold_start_aarch64_macos": {
+      "n": 5,
+      "min_ms": 2.687,
+      "p50_ms": 2.97,
+      "p95_ms": 112.425,
+      "max_ms": 139.762,
+      "samples_ms": [
+        139.762,
+        2.867,
+        2.687,
+        2.97,
+        3.077
+      ]
+    },
+    "cold_start_x86_64_linux": {
+      "n": 5,
+      "min_ms": 1.177,
+      "p50_ms": 1.403,
+      "p95_ms": 2.154,
+      "max_ms": 2.296,
+      "samples_ms": [
+        1.403,
+        2.296,
+        1.177,
+        1.383,
+        1.589
+      ]
+    },
+    "warm_turn_x86_64_linux_resident": {
+      "n": 10,
+      "min_ms": 0.841,
+      "p50_ms": 0.872,
+      "p95_ms": 1.265,
+      "max_ms": 1.584,
+      "samples_ms": [
+        1.584,
+        0.876,
+        0.871,
+        0.874,
+        0.872,
+        0.875,
+        0.848,
+        0.841,
+        0.843,
+        0.844
+      ]
+    },
+    "krs1_pause_x86_64_linux": {
+      "n": 5,
+      "min_ms": 2.623,
+      "p50_ms": 3.316,
+      "p95_ms": 3.466,
+      "max_ms": 3.483,
+      "samples_ms": [
+        2.734,
+        3.396,
+        2.623,
+        3.483,
+        3.316
+      ]
+    },
+    "krs1_pause_aarch64_macos": {
+      "n": 5,
+      "min_ms": 3.391,
+      "p50_ms": 3.909,
+      "p95_ms": 4.639,
+      "max_ms": 4.819,
+      "samples_ms": [
+        3.812,
+        3.919,
+        4.819,
+        3.391,
+        3.909
+      ]
+    },
+    "cross_isa_resume_linux_to_macos_exec": {
+      "n": 5,
+      "min_ms": 3.278,
+      "p50_ms": 3.35,
+      "p95_ms": 6.699,
+      "max_ms": 7.457,
+      "samples_ms": [
+        7.457,
+        3.668,
+        3.337,
+        3.35,
+        3.278
+      ]
+    },
+    "cross_isa_resume_linux_to_macos_e2e_incl_ssh": {
+      "n": 5,
+      "min_ms": 13.749,
+      "p50_ms": 14.57,
+      "p95_ms": 19.178,
+      "max_ms": 19.231,
+      "samples_ms": [
+        18.966,
+        14.265,
+        13.749,
+        14.57,
+        19.231
+      ]
+    },
+    "cross_isa_resume_macos_to_linux_exec": {
+      "n": 5,
+      "min_ms": 1.375,
+      "p50_ms": 1.565,
+      "p95_ms": 2.42,
+      "max_ms": 2.505,
+      "samples_ms": [
+        1.565,
+        1.375,
+        2.505,
+        1.404,
+        2.078
+      ]
+    },
+    "cross_isa_resume_macos_to_linux_e2e_incl_ssh": {
+      "n": 5,
+      "min_ms": 12.212,
+      "p50_ms": 14.982,
+      "p95_ms": 15.376,
+      "max_ms": 15.444,
+      "samples_ms": [
+        14.982,
+        15.103,
+        15.444,
+        12.212,
+        12.919
+      ]
+    },
+    "checkpoint_payload_bytes": 268
+  },
+  "gad_disk_safety": {
+    "staging_dir_removed": true,
+    "leftover_amu_fs_dirs_after": [],
+    "harness_writes_to_gad_root_bytes": 0,
+    "root_used_bytes_before": 890710343680,
+    "root_used_bytes_after": 890710360064,
+    "root_delta_bytes_host_observed": 16384,
+    "df_h_before": "Filesystem                         Size  Used Avail Use% Mounted on\n/dev/mapper/ubuntu--vg-ubuntu--lv  914G  830G   61G  94% /\ntmpfs                               45G  6.9G   39G  16% /dev/shm\n",
+    "df_h_after": "Filesystem                         Size  Used Avail Use% Mounted on\n/dev/mapper/ubuntu--vg-ubuntu--lv  914G  830G   61G  94% /\ntmpfs                               45G  6.9G   39G  16% /dev/shm\n"
+  }
+}
