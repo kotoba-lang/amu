@@ -1,0 +1,62 @@
+(ns bench.sha256-mix (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: SHA-256 64-round compression chaining
+;; (Embench nettle-sha256 analog). Runs 12,000 chained 64-round SHA-256
+;; compression iterations over the standard 64 SHA-256 round constants K[0..63]
+;; with scalar register rounds (a..h).
+
+(defn- mask32 [n :i64] :i64 (bit-and n 4294967295))
+
+(defn- ror32 [x :i64 n :i64] :i64
+  (mask32 (bit-or (u64-shift-right x n)
+                  (i64-shift-left x (- 32 n)))))
+
+(defn- big0 [x :i64] :i64
+  (bit-xor (bit-xor (ror32 x 2) (ror32 x 13)) (ror32 x 22)))
+
+(defn- big1 [x :i64] :i64
+  (bit-xor (bit-xor (ror32 x 6) (ror32 x 11)) (ror32 x 25)))
+
+(defn- sha256-k [] :vector-i64
+  [1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221
+   3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580
+   3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986
+   2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895
+   666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037
+   2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344
+   430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779
+   1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298])
+
+(defn- compress-block [kvec :vector-i64 w0 :i64
+                       h0 :i64 h1 :i64 h2 :i64 h3 :i64
+                       h4 :i64 h5 :i64 h6 :i64 h7 :i64] :vector-i64
+  (loop [i 0 w w0 a h0 b h1 c h2 d h3 e h4 f h5 g h6 hh h7]
+    (if (= i 64)
+      [(mask32 (+ h0 a)) (mask32 (+ h1 b))
+       (mask32 (+ h2 c)) (mask32 (+ h3 d))
+       (mask32 (+ h4 e)) (mask32 (+ h5 f))
+       (mask32 (+ h6 g)) (mask32 (+ h7 hh))]
+      (let [ch (bit-xor (bit-and e f) (bit-and (bit-not e) g))
+            maj (bit-xor (bit-xor (bit-and a b) (bit-and a c)) (bit-and b c))
+            t1 (mask32 (+ (+ hh (big1 e)) (+ ch (+ (vector-at kvec i) w))))
+            t2 (mask32 (+ (big0 a) maj))
+            next-w (mask32 (+ (bit-xor (ror32 w 7) (ror32 w 18)) (+ w 1640531527)))]
+        (recur (+ i 1) next-w
+               (mask32 (+ t1 t2)) a b c
+               (mask32 (+ d t1)) e f g)))))
+
+(defn main [] :i64
+  (let [kvec (sha256-k)]
+    (loop [blk 0
+           h0 1779033703 h1 3144134277 h2 1013904242 h3 2773480762
+           h4 1359893119 h5 2600822924 h6 528734635 h7 1541459225]
+      (if (= blk 12000)
+        (bit-xor (i64-shift-left (bit-xor h0 h2) 32)
+                 (bit-xor (bit-xor h1 h3) (bit-xor h4 (bit-xor h5 (bit-xor h6 h7)))))
+        (let [w0 (mask32 (bit-xor h0 (* blk 2654435761)))
+              st (compress-block kvec w0 h0 h1 h2 h3 h4 h5 h6 h7)]
+          (recur (+ blk 1)
+                 (vector-at st 0) (vector-at st 1)
+                 (vector-at st 2) (vector-at st 3)
+                 (vector-at st 4) (vector-at st 5)
+                 (vector-at st 6) (vector-at st 7)))))))

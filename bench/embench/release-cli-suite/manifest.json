@@ -1,0 +1,69 @@
+{
+  "schemaVersion": "amu.release-cli-embench.manifest.v1",
+  "honestyNotice": "Current release-CLI (bin/amu) 7-kernel same-algorithm subset benchmark against clang -O2. Not an official Embench score and not the historical M104 61-module 19-workload observation (2026-10-15).",
+  "kernels": [
+    {
+      "id": "crc32",
+      "category": "crc",
+      "embenchAnalog": "crc32",
+      "kotobaFile": "crc32.kotoba",
+      "cFile": "crc32.c",
+      "expectedOutput": "-53766558331755655",
+      "algorithm": "IEEE 802.3 CRC-32 (poly 0xEDB88320) 256-entry table over 2,000 x 1,024 LCG bytes"
+    },
+    {
+      "id": "aha-mont64",
+      "category": "crypto",
+      "embenchAnalog": "aha-mont64",
+      "kotobaFile": "aha-mont64.kotoba",
+      "cFile": "aha-mont64.c",
+      "expectedOutput": "-7170683447360825387",
+      "algorithm": "64-bit Montgomery modular multiplication + extended binary GCD + repeated squaring (200,000 rounds)"
+    },
+    {
+      "id": "matmult-int",
+      "category": "matrix",
+      "embenchAnalog": "matmult-int",
+      "kotobaFile": "matmult-int.kotoba",
+      "cFile": "matmult-int.c",
+      "expectedOutput": "235033441035000",
+      "algorithm": "20x20 integer matrix multiplication checksum over 2,000 sweeps (16,000,000 MAC ops)"
+    },
+    {
+      "id": "sha256-mix",
+      "category": "hash",
+      "embenchAnalog": "nettle-sha256",
+      "kotobaFile": "sha256-mix.kotoba",
+      "cFile": "sha256-mix.c",
+      "expectedOutput": "-5234748818442461468",
+      "algorithm": "SHA-256 64-round compression chaining over standard K[0..63] constants (12,000 blocks)"
+    },
+    {
+      "id": "shellsort",
+      "category": "sort",
+      "embenchAnalog": "wikisort",
+      "kotobaFile": "shellsort.kotoba",
+      "cFile": "shellsort.c",
+      "expectedOutput": "-4781723057610312268",
+      "algorithm": "Shell sort on 32-element LCG-shuffled integer vectors across 120 rounds"
+    },
+    {
+      "id": "bitcount",
+      "category": "bitcount",
+      "embenchAnalog": "bitcount",
+      "kotobaFile": "bitcount.kotoba",
+      "cFile": "bitcount.c",
+      "expectedOutput": "2501526346050333662",
+      "algorithm": "Branchless SWAR 64-bit popcount + SplitMix64 stream mixing (8,000,000 iterations)"
+    },
+    {
+      "id": "primecount",
+      "category": "integer",
+      "embenchAnalog": "primecount",
+      "kotobaFile": "primecount.kotoba",
+      "cFile": "primecount.c",
+      "expectedOutput": "26000544901081",
+      "algorithm": "Integer trial-division prime count and checksum up to N = 300,000"
+    }
+  ]
+}

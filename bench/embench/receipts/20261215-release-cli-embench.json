@@ -1,0 +1,350 @@
+{
+  "schemaVersion": "amu.release-cli-embench.receipt.v1",
+  "generatedAt": "2026-12-14T17:11:08.358Z",
+  "gitSha": "a8cd7b6991211e000dbef98b064e389cc27c8753",
+  "gitBranch": "feat/amu-wave2-lean4-embench-90",
+  "honestyNotice": "ADR-0410 honesty notice: This receipt measures the current release-CLI (bin/amu) on a 7-kernel same-algorithm Embench-class subset against /usr/bin/clang -O2 on this host. It is NOT an official Embench score and MUST NOT be conflated with the historical M104 61-module 19-workload observation (2026-10-15, 0.80x C).",
+  "host": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "osRelease": "25.4.0",
+    "cpuModel": "Apple M1 Max",
+    "cpuCount": 10
+  },
+  "toolchains": {
+    "amuCliPath": "bin/amu",
+    "amuCliResolvedPath": "seed/bootstrap/aarch64-macos/amu-cli.macho",
+    "amuCliSha256": "0a7bd9b6aa3fd189c9a0b3d6850eb97883c3b7c20ad701938164d1151a482fa2",
+    "clangPath": "/usr/bin/clang",
+    "clangVersion": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+    "clangFlags": [
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror"
+    ],
+    "nodeVersion": "v26.0.0"
+  },
+  "config": {
+    "warmupIterations": 2,
+    "measuredIterations": 7,
+    "kernelCount": 7
+  },
+  "summary": {
+    "allParityPassed": true,
+    "parityFailures": 0,
+    "unweightedGeoMeanAmuOverC": 1.158285,
+    "weightedGeoMeanAmuOverC": 1.215187,
+    "unweightedGeoMeanSizeAmuOverC": 1.296038
+  },
+  "kernels": [
+    {
+      "id": "crc32",
+      "category": "crc",
+      "embenchAnalog": "crc32",
+      "algorithm": "IEEE 802.3 CRC-32 (poly 0xEDB88320) 256-entry table over 2,000 x 1,024 LCG bytes",
+      "stdoutExactMatch": true,
+      "stdoutValue": "-53766558331755655",
+      "stdoutSha256": "4fd9c70c8035ee617f0a04455b4bfb7d6372e910d230bbefa169f6fe6e8a9c1b",
+      "amuSourceSha256": "c20503c92dfe9ccd4b00655bb75dab9954c45f2bc27188344679914c0fb2c4cd",
+      "cSourceSha256": "02062d244d0289c577d4f2394e5436fbfe8effd1e670fc59ed462cf86cc989b7",
+      "amuBinaryBytes": 67488,
+      "cBinaryBytes": 50104,
+      "sizeRatioAmuOverC": 1.346958,
+      "amu": {
+        "samplesMs": [
+          9.584042,
+          9.803667,
+          9.238625,
+          8.3445,
+          7.764042,
+          7.26275,
+          7.015209
+        ],
+        "minMs": 7.015209,
+        "medianMs": 8.3445,
+        "p95Ms": 9.803667
+      },
+      "c": {
+        "samplesMs": [
+          11.575667,
+          9.516875,
+          8.688208,
+          8.178875,
+          7.718083,
+          7.8585,
+          7.964292
+        ],
+        "minMs": 7.718083,
+        "medianMs": 8.178875,
+        "p95Ms": 11.575667
+      },
+      "ratioAmuOverC": 1.02025,
+      "cOverAmuSpeedup": 0.980152
+    },
+    {
+      "id": "aha-mont64",
+      "category": "crypto",
+      "embenchAnalog": "aha-mont64",
+      "algorithm": "64-bit Montgomery modular multiplication + extended binary GCD + repeated squaring (200,000 rounds)",
+      "stdoutExactMatch": true,
+      "stdoutValue": "-7170683447360825387",
+      "stdoutSha256": "97b8f35b7df8f9d0b5d36dc4d1d06bc565d2d5ba6d4d9aaba634f5cf0e89fb9e",
+      "amuSourceSha256": "07d9469415057b1e4077e3cd8064d37936bc4743026d738ddddd4434ee798244",
+      "cSourceSha256": "dda4df32c44b59ac7fbbe2fa8456488da0192ec45e1075cc2fea417ec1241472",
+      "amuBinaryBytes": 67488,
+      "cBinaryBytes": 49968,
+      "sizeRatioAmuOverC": 1.350624,
+      "amu": {
+        "samplesMs": [
+          8.544542,
+          8.410208,
+          8.98625,
+          19.472916,
+          18.581,
+          15.626833,
+          9.733416
+        ],
+        "minMs": 8.410208,
+        "medianMs": 9.733416,
+        "p95Ms": 19.472916
+      },
+      "c": {
+        "samplesMs": [
+          7.200042,
+          7.447916,
+          7.966083,
+          7.421958,
+          7.6485,
+          8.042417,
+          7.808167
+        ],
+        "minMs": 7.200042,
+        "medianMs": 7.6485,
+        "p95Ms": 8.042417
+      },
+      "ratioAmuOverC": 1.272591,
+      "cOverAmuSpeedup": 0.785798
+    },
+    {
+      "id": "matmult-int",
+      "category": "matrix",
+      "embenchAnalog": "matmult-int",
+      "algorithm": "20x20 integer matrix multiplication checksum over 2,000 sweeps (16,000,000 MAC ops)",
+      "stdoutExactMatch": true,
+      "stdoutValue": "235033441035000",
+      "stdoutSha256": "5ef369cf5d6c39b098c3f0d9f0a97a1867726620a22c87bdae4a2eb264b1350b",
+      "amuSourceSha256": "142f48394e8bc21b0efa6f0b087c1b992796bec83c0e746ad15ef3a7ec2aed4f",
+      "cSourceSha256": "740f94e1b8ac6aa00961e5d6b9b815b9c6f81e430394053f5b2e6b1e2b525aa3",
+      "amuBinaryBytes": 67488,
+      "cBinaryBytes": 50160,
+      "sizeRatioAmuOverC": 1.345455,
+      "amu": {
+        "samplesMs": [
+          15.555917,
+          16.65925,
+          16.005208,
+          16.481417,
+          15.735209,
+          16.032292,
+          15.72475
+        ],
+        "minMs": 15.555917,
+        "medianMs": 16.005208,
+        "p95Ms": 16.65925
+      },
+      "c": {
+        "samplesMs": [
+          13.118834,
+          12.955041,
+          12.892667,
+          12.678708,
+          13.145917,
+          13.709792,
+          13.354291
+        ],
+        "minMs": 12.678708,
+        "medianMs": 13.118834,
+        "p95Ms": 13.709792
+      },
+      "ratioAmuOverC": 1.220018,
+      "cOverAmuSpeedup": 0.81966
+    },
+    {
+      "id": "sha256-mix",
+      "category": "hash",
+      "embenchAnalog": "nettle-sha256",
+      "algorithm": "SHA-256 64-round compression chaining over standard K[0..63] constants (12,000 blocks)",
+      "stdoutExactMatch": true,
+      "stdoutValue": "-5234748818442461468",
+      "stdoutSha256": "dbcb7c2a8ee4fd7dee6db69c3a51abc221f27cd50bfce9ac18746a207819deac",
+      "amuSourceSha256": "fffe9300f84ba2867211cceb501698bf352820eefa27bc49b68240c9a3d25e85",
+      "cSourceSha256": "49f15cb3863399e540912f9bfb11e068046b829746a78ad203d2f1bcbd7de4da",
+      "amuBinaryBytes": 67488,
+      "cBinaryBytes": 50000,
+      "sizeRatioAmuOverC": 1.34976,
+      "amu": {
+        "samplesMs": [
+          7.241417,
+          7.283167,
+          7.2095,
+          6.960875,
+          6.790333,
+          6.850333,
+          6.888458
+        ],
+        "minMs": 6.790333,
+        "medianMs": 6.960875,
+        "p95Ms": 7.283167
+      },
+      "c": {
+        "samplesMs": [
+          7.567375,
+          9.37375,
+          8.4175,
+          7.704542,
+          6.990625,
+          6.732417,
+          6.364125
+        ],
+        "minMs": 6.364125,
+        "medianMs": 7.567375,
+        "p95Ms": 9.37375
+      },
+      "ratioAmuOverC": 0.919853,
+      "cOverAmuSpeedup": 1.08713
+    },
+    {
+      "id": "shellsort",
+      "category": "sort",
+      "embenchAnalog": "wikisort",
+      "algorithm": "Shell sort on 32-element LCG-shuffled integer vectors across 120 rounds",
+      "stdoutExactMatch": true,
+      "stdoutValue": "-4781723057610312268",
+      "stdoutSha256": "92f6b7345e89b8238354e6423149973df2513c806d62eb228214d6a8dd8d333c",
+      "amuSourceSha256": "57f9d6e7160b6f997013f8c6f0070b727fa457c8cecea0f5adaee08077fb894c",
+      "cSourceSha256": "1d589dbc907440e0456ea52fbc3be17f0682d4a876a41a4f05b5a920c4d9e11b",
+      "amuBinaryBytes": 67488,
+      "cBinaryBytes": 50112,
+      "sizeRatioAmuOverC": 1.346743,
+      "amu": {
+        "samplesMs": [
+          3.367833,
+          3.467584,
+          3.457916,
+          3.384333,
+          3.401917,
+          3.683542,
+          3.548708
+        ],
+        "minMs": 3.367833,
+        "medianMs": 3.457916,
+        "p95Ms": 3.683542
+      },
+      "c": {
+        "samplesMs": [
+          5.53275,
+          2.731208,
+          3.36225,
+          3.65025,
+          3.034458,
+          2.519834,
+          2.174041
+        ],
+        "minMs": 2.174041,
+        "medianMs": 3.034458,
+        "p95Ms": 5.53275
+      },
+      "ratioAmuOverC": 1.13955,
+      "cOverAmuSpeedup": 0.87754
+    },
+    {
+      "id": "bitcount",
+      "category": "bitcount",
+      "embenchAnalog": "bitcount",
+      "algorithm": "Branchless SWAR 64-bit popcount + SplitMix64 stream mixing (8,000,000 iterations)",
+      "stdoutExactMatch": true,
+      "stdoutValue": "2501526346050333662",
+      "stdoutSha256": "e02ee6e5da0755237ea914a32e66204fece78edda52c04701047be5f893b891a",
+      "amuSourceSha256": "78c6383e104417d6baa573a811150578456b1c7441f3f8f40e508bab4fb3fa77",
+      "cSourceSha256": "8d8271f304014dc0d06e6d1742f3d23c2055fc7c8eba1ec20e0d71618e17d48a",
+      "amuBinaryBytes": 67488,
+      "cBinaryBytes": 49968,
+      "sizeRatioAmuOverC": 1.350624,
+      "amu": {
+        "samplesMs": [
+          29.97625,
+          30.178416,
+          30.306791,
+          30.459042,
+          29.949917,
+          29.791541,
+          29.87075
+        ],
+        "minMs": 29.791541,
+        "medianMs": 29.97625,
+        "p95Ms": 30.459042
+      },
+      "c": {
+        "samplesMs": [
+          21.227125,
+          20.843583,
+          20.497916,
+          20.31575,
+          20.261458,
+          20.269208,
+          20.563542
+        ],
+        "minMs": 20.261458,
+        "medianMs": 20.497916,
+        "p95Ms": 21.227125
+      },
+      "ratioAmuOverC": 1.462405,
+      "cOverAmuSpeedup": 0.683805
+    },
+    {
+      "id": "primecount",
+      "category": "integer",
+      "embenchAnalog": "primecount",
+      "algorithm": "Integer trial-division prime count and checksum up to N = 300,000",
+      "stdoutExactMatch": true,
+      "stdoutValue": "26000544901081",
+      "stdoutSha256": "41e86d1301b183fb5173810ce88bdb9934ae3d73714a2ac991d3fdc76d2676e5",
+      "amuSourceSha256": "3cd7a788dcd5be9be82878eb56dd689e94d2adca2b1c8d2890659f00823f36fe",
+      "cSourceSha256": "30ae44a8e255dcae835ad2634b6fe9751cbe6c6b0d039135dfb6e2ef66e7fba8",
+      "amuBinaryBytes": 51072,
+      "cBinaryBytes": 49968,
+      "sizeRatioAmuOverC": 1.022094,
+      "amu": {
+        "samplesMs": [
+          14.485875,
+          12.907708,
+          11.771875,
+          10.102583,
+          9.861458,
+          9.883666,
+          9.762917
+        ],
+        "minMs": 9.762917,
+        "medianMs": 10.102583,
+        "p95Ms": 14.485875
+      },
+      "c": {
+        "samplesMs": [
+          12.698,
+          11.2105,
+          9.8725,
+          8.770125,
+          8.32775,
+          8.446833,
+          8.512209
+        ],
+        "minMs": 8.32775,
+        "medianMs": 8.770125,
+        "p95Ms": 12.698
+      },
+      "ratioAmuOverC": 1.151931,
+      "cOverAmuSpeedup": 0.868107
+    }
+  ]
+}
