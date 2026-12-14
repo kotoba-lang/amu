@@ -10,6 +10,7 @@
 ;; checks every flag before dispatching to it or a native emitter.
 (defn- full-native? [] :bool
   (or (= (full-target? "aarch64-linux") 1) (= (full-target? "x86_64-linux") 1)
+      (= (full-target? "aarch64-aiueos-kernel-v1") 1)
       (= (full-target? "x86_64-aiueos-kernel-v1") 1)
       (= (full-target? "x86_64-aiueos-kernel-v2") 1)
       (= (full-target? "x86_64-aiueos-kernel-v3") 1)
@@ -30,7 +31,8 @@
               (and (= (full-target? "x86_64-linux") 1) (string=? flag "--project-capabilities"))
               ;; KOTOBA-175 (ADR 0402): the declared capability set of the PLC user target
               (and (= (full-target? "x86_64-aiueos-user-plc-v1") 1) (string=? flag "--capabilities"))
-              (and (or (= (full-target? "x86_64-aiueos-kernel-v1") 1)
+              (and (or (= (full-target? "aarch64-aiueos-kernel-v1") 1)
+                       (= (full-target? "x86_64-aiueos-kernel-v1") 1)
                        (= (full-target? "x86_64-aiueos-kernel-v2") 1)
                        (= (full-target? "x86_64-aiueos-kernel-v3") 1))
                    (string=? flag "--artifact"))
@@ -152,6 +154,7 @@
         (string=? (io-arg 0) "bench-build") (xb-command)
         (string=? (io-arg 0) "package-aiueos-boot") (eb-command)
         (string=? (io-arg 0) "package-aiueos-user-payload") (eu-command)
+        (= (full-target? "aarch64-aiueos-kernel-v1") 1) (ao-command)
         (= (full-target? "x86_64-aiueos-kernel-v1") 1)
           (if (or (= (drv-pj-has 1 (io-argc) "--source-path") 1)
                   (= (drv-pj-has 1 (io-argc) "--source-lock") 1)) (kp-command) (xo-command))

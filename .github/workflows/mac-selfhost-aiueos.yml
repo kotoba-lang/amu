@@ -38,6 +38,7 @@ on:
       - 'scripts/seed/aiueos_value_fixture.cljc'
       - 'scripts/seed/check-aiueos-object-windows4k.cljc'
       - 'scripts/seed/check-aiueos-object-fence.cljc'
+      - 'scripts/seed/check-aiueos-aarch64-object.py'
       - 'scripts/seed/check-aiueos-user-plc-native.cljc'
       - 'scripts/seed/check-aiueos-object-outport.cljc'
       - 'scripts/seed/check-macos-arena-scope.cljc'
@@ -374,6 +375,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-object-fence.cljc -- \
             --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
             --output "$RUNNER_TEMP/mac-object-fence"
+      - name: AIUEOS AArch64 kernel object route -- ELF64 EM_AARCH64, windows, barriers, x86 mfence (KOTOBA-1047)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/seed/check-aiueos-aarch64-object.py \
+            --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
+            --output "$RUNNER_TEMP/mac-object-aarch64"
       - name: AIUEOS user-plc-v1 -- cap-call against the declared set, PLC ELF layout (KOTOBA-175)
         if: steps.gate.outputs.skip != 'true'
         run: |

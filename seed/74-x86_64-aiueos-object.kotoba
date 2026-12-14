@@ -163,6 +163,10 @@
 ;; every earlier block only to a source that names one of them.
 (def XK-FENCE-FIRST 43)
 (def XK-INTR-FENCE 46)
+;; id 46 (KOTOBA-1047): kernel-mfence [] -- mfence (0f ae f0), returning 0 (xor eax,eax). Opt-in block after the
+;; fence block, appended only when the source calls `(kernel-mfence`, preserving byte identity for all other objects.
+(def XK-MFENCE-FIRST 46)
+(def XK-INTR-MFENCE 47)
 (def XK-XCR0-ADMITTED 7)
 (def XU-LOCAL-CALL-FLAG 211)
 ;; KOTOBA-175 (ADR 0402): the function index of the x86_64-aiueos-user-plc-v1 cap-call stub (0 = no such route). Only
@@ -245,7 +249,7 @@
           32 "kernel-read-msr" 33 "kernel-write-msr" 34 "kernel-in-u32"
           35 "kernel-load-u8-4k" 36 "kernel-store-u8-4k" 37 "kernel-load-u16-4k" 38 "kernel-store-u16-4k"
           39 "kernel-load-u32-4k" 40 "kernel-store-u32-4k" 41 "kernel-load-u64-4k" 42 "kernel-store-u64-4k"
-          43 "kernel-fence-load" 44 "kernel-fence-store" 45 "kernel-fence-full" ""))
+          43 "kernel-fence-load" 44 "kernel-fence-store" 45 "kernel-fence-full" 46 "kernel-mfence" ""))
 (defn- xk-memory-lib [] :string
   "\n(defn- kernel-load-u32 [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u32 [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-subregion [b :i64 n :i64 o :i64 l :i64] :i64 b)\n(defn- kernel-load-u32-16k [b :i64 n :i64 i :i64] :i64 0)\n")
 (defn- xk-lib [] :string
@@ -302,12 +306,14 @@
         "(defn- kernel-load-u64-4k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u64-4k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n"))))
 (defn- xk-fence-lib [] :string
   "(defn- kernel-fence-load [] :i64 0)\n(defn- kernel-fence-store [] :i64 0)\n(defn- kernel-fence-full [] :i64 0)\n")
+(defn- xk-mfence-lib [] :string "(defn- kernel-mfence [] :i64 0)\n")
 (defn- xk-uses-w4k? [S :string] :bool
   (or (or (>= (string-index-of S "(kernel-load-u8-4k") 0) (>= (string-index-of S "(kernel-store-u8-4k") 0))
       (or (or (>= (string-index-of S "(kernel-load-u16-4k") 0) (>= (string-index-of S "(kernel-store-u16-4k") 0))
           (or (or (>= (string-index-of S "(kernel-load-u32-4k") 0) (>= (string-index-of S "(kernel-store-u32-4k") 0))
               (or (>= (string-index-of S "(kernel-load-u64-4k") 0) (>= (string-index-of S "(kernel-store-u64-4k") 0))))))
 (defn- xk-uses-fence? [S :string] :bool (>= (string-index-of S "(kernel-fence-") 0))
+(defn- xk-uses-mfence? [S :string] :bool (>= (string-index-of S "(kernel-mfence") 0))
 ;; every block up to and including the port input (ids 0..34)
 (defn- xk-in-all-lib [] :string
   (string-concat (string-concat (string-concat (xk-simd-all-lib) (xk-rdmsr-lib)) (xk-wrmsr-lib)) (xk-in-lib)))
@@ -326,7 +332,8 @@
       (or (or (>= (string-index-of S "kernel-load-u16") 0) (>= (string-index-of S "kernel-store-u16") 0))
           (or (>= (string-index-of S "kernel-load-u64") 0) (>= (string-index-of S "kernel-store-u64") 0)))))
 (defn- xk-lib-for [S :string] :string
-  (cond (xk-uses-fence? S) (string-concat (string-concat (xk-in-all-lib) (xk-w4k-lib)) (xk-fence-lib))
+  (cond (xk-uses-mfence? S) (string-concat (string-concat (string-concat (xk-in-all-lib) (xk-w4k-lib)) (xk-fence-lib)) (xk-mfence-lib))
+        (xk-uses-fence? S) (string-concat (string-concat (xk-in-all-lib) (xk-w4k-lib)) (xk-fence-lib))
         (xk-uses-w4k? S) (string-concat (xk-in-all-lib) (xk-w4k-lib))
         (xk-uses-in? S) (xk-in-all-lib)
         (xk-uses-wrmsr? S) (string-concat (string-concat (xk-simd-all-lib) (xk-rdmsr-lib)) (xk-wrmsr-lib))
@@ -351,6 +358,8 @@
   (>= (string-index-of text "(defn- kernel-load-u8-4k [b :i64 n :i64 i :i64]") 0))
 (defn- xk-has-fence-block? [text :string] :bool
   (>= (string-index-of text "(defn- kernel-fence-load [] :i64") 0))
+(defn- xk-has-mfence-block? [text :string] :bool
+  (>= (string-index-of text "(defn- kernel-mfence [] :i64") 0))
 (defn- xk-has-in-block? [text :string] :bool
   (>= (string-index-of text "(defn- kernel-in-u32 [p :i64]") 0))
 (defn- xk-has-wrmsr-block? [text :string] :bool
@@ -381,7 +390,7 @@
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-CELL-ADDR-MARK) (< (xg-f M f FF-EXPORT) (+ FF-CELL-ADDR-MARK XO-MAX-CELLS))) (+ XK-CELL-ADDR f)
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-ARRAY-MARK) (< (xg-f M f FF-EXPORT) (+ FF-ARRAY-MARK XO-ARRAY-SPAN))) (+ XK-ARRAY-ADDR f)
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-REC-MARK) (< (xg-f M f FF-EXPORT) (+ FF-REC-MARK XO-REC-SPAN))) (+ XK-RECORD f)
-          (and (= (vector-at M 197) 0) (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N XK-INTR-FENCE))) k
+          (and (= (vector-at M 197) 0) (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N XK-INTR-MFENCE))) k
           :else -1)))
 ;; JUN-556 E (ADR 0383): arguments of an extern call follow the System V order, not the object route's
 ;; own five-register convention: rdi rsi rdx rcx r8, then r9, then the stack. The stack arguments are
@@ -623,6 +632,8 @@
         (>= k XK-EXTERN) (xk-extern-call M (- k XK-EXTERN) t)
         ;; KOTOBA-175 (ADR 0402): the user-plc-v1 capability call (before the fences: 47 is above their first id)
         (= k XK-CAP-CALL) (xpl-cap-call M t)
+        ;; KOTOBA-1047: kernel-mfence (id 46): mfence; xor eax,eax
+        (= k XK-MFENCE-FIRST) (-> M (xg-bytes 0xf0ae0f 3) (xg-bytes 0xc031 2) (xg-save t))
         ;; JUN-708 (ADR 0401): lfence / sfence / mfence; xor eax,eax
         (>= k XK-FENCE-FIRST)
           (-> M (xg-bytes (case (- k XK-FENCE-FIRST) 0 0xe8ae0f 1 0xf8ae0f 0xf0ae0f) 3) (xg-bytes 0xc031 2) (xg-save t))
@@ -840,7 +851,7 @@
                           (if (and local-call (= k 1)) "kernel-local-model-call" (xk-intr-name k)))
               (recur (inc k)) (xg-err M 7102 f))))))))
 (defn- xk-scan [M :vector-i64 S :string] :vector-i64
-  (xk-scan-count M S (cond (xk-has-fence-block? S) XK-INTR-FENCE (xk-has-w4k-block? S) XK-INTR-W4K (xk-has-in-block? S) XK-INTR-IN (xk-has-wrmsr-block? S) XK-INTR-WRMSR (xk-has-rdmsr-block? S) XK-INTR-RDMSR (xk-has-simd-block? S) XK-INTR-SIMD (xk-has-pause-block? S) XK-INTR-PAUSE (xk-has-halt-block? S) XK-INTR-HALT (xk-has-xstate-block? S) XK-INTR-XSTATE (xk-has-cpu-block? S) XK-INTR-CPU (xk-has-width16-block? S) XK-INTR-W16 (xk-has-width-block? S) XK-INTR-W :else XK-INTR-N) false))
+  (xk-scan-count M S (cond (xk-has-mfence-block? S) XK-INTR-MFENCE (xk-has-fence-block? S) XK-INTR-FENCE (xk-has-w4k-block? S) XK-INTR-W4K (xk-has-in-block? S) XK-INTR-IN (xk-has-wrmsr-block? S) XK-INTR-WRMSR (xk-has-rdmsr-block? S) XK-INTR-RDMSR (xk-has-simd-block? S) XK-INTR-SIMD (xk-has-pause-block? S) XK-INTR-PAUSE (xk-has-halt-block? S) XK-INTR-HALT (xk-has-xstate-block? S) XK-INTR-XSTATE (xk-has-cpu-block? S) XK-INTR-CPU (xk-has-width16-block? S) XK-INTR-W16 (xk-has-width-block? S) XK-INTR-W :else XK-INTR-N) false))
 
 ;; ROOTED BASES (ADR 0373, kotoba-native docs/threat-model.md). Narrowing a window with
 ;; (+ base offset), or taking a base out of memory, would conjure a window nothing
@@ -2049,3 +2060,259 @@
                           w (io-out (string-concat "{:ok true, :target :x86_64-aiueos-user-plc-v1, :format :elf64-exec, :bytes "
                                       (string-concat (mem-u2dec n) "}\n")))]
                       (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))))
+
+;; ==== KOTOBA-1047: aarch64-aiueos-kernel-v1 ELF64 ET_REL (EM_AARCH64 = 183) =============================================
+;;   compile SOURCE --target aarch64-aiueos-kernel-v1 [--artifact object] --output NEW.o [--fuel POSITIVE_BUDGET]
+;; Emits an AAPCS64-callable relocatable ELF64 object (e_type=1, e_machine=183) with the seven sections
+;; "" .text .data .rela.text .symtab .strtab .shstrtab, up to 8 public GLOBAL FUNC exports (E7102 above 8 or 0),
+;; one local 80-byte .data `context` symbol, two PC-relative relocations per export shim (R_AARCH64_ADR_PREL_PG_HI21
+;; type 275 and R_AARCH64_ADD_ABS_LO12_NC type 277 against `context`, addend 0), bounded u8/u16/u32/u64 window ops
+;; trapping on brk #0 before touching memory, and AArch64 SMP barriers (kernel-dmb-ish, kernel-dsb-sy, kernel-isb).
+(def AO-INTR-N 28)
+(defn- ao-intr-name [k :i64] :string
+  (case k 0 "kernel-load-u32" 1 "kernel-store-u32" 2 "kernel-subregion" 3 "kernel-load-u32-16k"
+          4 "kernel-load-u8" 5 "kernel-store-u8" 6 "kernel-load-u16" 7 "kernel-store-u16"
+          8 "kernel-load-u64" 9 "kernel-store-u64"
+          10 "kernel-load-u8-4k" 11 "kernel-store-u8-4k" 12 "kernel-load-u16-4k" 13 "kernel-store-u16-4k"
+          14 "kernel-load-u32-4k" 15 "kernel-store-u32-4k" 16 "kernel-load-u64-4k" 17 "kernel-store-u64-4k"
+          18 "kernel-load-u8-16k" 19 "kernel-store-u8-16k" 20 "kernel-load-u16-16k" 21 "kernel-store-u16-16k"
+          22 "kernel-store-u32-16k" 23 "kernel-load-u64-16k" 24 "kernel-store-u64-16k"
+          25 "kernel-dmb-ish" 26 "kernel-dsb-sy" 27 "kernel-isb" ""))
+(defn- ao-lib [] :string
+  (string-concat
+    (string-concat (xk-memory-lib) (xk-width-lib))
+    (string-concat
+      (string-concat (xk-w4k-lib)
+        "(defn- kernel-load-u8-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u8-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-load-u16-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u16-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-store-u32-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-load-u64-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u64-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n")
+      "(defn- kernel-dmb-ish [] :i64 0)\n(defn- kernel-dsb-sy [] :i64 0)\n(defn- kernel-isb [] :i64 0)\n")))
+(defn- ao-scan [M :vector-i64 S :string] :vector-i64
+  (let [n (vector-at M MM-FN-N) first (- n AO-INTR-N)]
+    (if (or (not= (vector-at M MM-ERR) 0) (<= first 1)) (xg-err M 7102 n)
+      (loop [k 0]
+        (if (= k AO-INTR-N) (mem-set M 200 first)
+          (let [f (+ first k) sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))
+                a (vector-at M (+ sb SF-START)) b (vector-at M (+ sb SF-END))]
+            (if (string=? (string-substring S a b) (ao-intr-name k))
+              (recur (inc k)) (xg-err M 7102 f))))))))
+(defn- ao-intr [M :vector-i64 f :i64] :i64
+  (let [first (vector-at M 200) k (- f first)]
+    (if (and (> first 0) (>= k 0) (< k AO-INTR-N)) k -1)))
+(defn- ao-window? [k :i64] :bool (and (>= k 0) (<= k 24)))
+(defn- ao-store? [k :i64] :bool
+  (case k (1 5 7 9 11 13 15 17 19 21 22 24) true false))
+(defn- ao-width [k :i64] :i64
+  (case k (4 5 10 11 18 19) 1 (6 7 12 13 20 21) 2 (0 1 3 14 15 22) 4 8))
+(defn- ao-bound [k :i64] :i64
+  (cond (or (= k 0) (= k 1) (and (>= k 4) (<= k 9))) 512
+        (and (>= k 10) (<= k 17)) 4096
+        :else 16384))
+(defn- ao-raw [k :i64] :i64
+  (let [s (if (ao-store? k) 1 0)
+        wi (case (ao-width k) 1 0 2 1 4 2 3)
+        ti (case (ao-bound k) 512 0 4096 1 2)]
+    (+ s (* 2 wi) (* 8 ti))))
+(defn- ao-check-at [M :vector-i64 i :i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (>= i (vector-at M MM-SIR-N))) M
+    (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B)
+          k (if (= op OP-CALL) (ao-intr M a) -1)]
+      (cond (and (= op OP-CALL) (ao-window? k) (not (xk-pair-ok? M i b))) (xg-err M 7106 i)
+            (and (= op OP-CALL) (> (xg-f M a FF-EXPORT) 0) (< (xg-f M a FF-EXPORT) FF-EXTERN-MARK)) (xg-err M 7106 i)
+            (and (ao-window? k) (not= k 2))
+              (let [size (xk-extent-constant M i (xk-src M i (inc b) 0))]
+                (if (and (>= size 4294967296) (> (- size 4294967296) (ao-bound k)))
+                  (xg-err M 7108 (+ (* (ao-raw k) 4294967296) (- size 4294967296)))
+                  (ao-check-at M (inc i))))
+            :else (ao-check-at M (inc i))))))
+(defn- ao-check [M :vector-i64 i :i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (xk-memo-on? M)) (ao-check-at M i)
+    (let [words (* (vector-at M MM-FN-N) XK-REGION-STRIDE) top (vector-at M MM-HEAP-TOP)
+          steps (vector-at M 198)]
+      (if (or (<= words 0) (> (+ top words) MM-HEAP-END) (< top 256)) (ao-check-at M i)
+        (let [saved (loop [k 0 V (vector-alloc words)]
+                      (if (>= k words) V
+                        (let [w (vector-assoc! V k (vector-at M (+ top k))) z (mem-set M (+ top k) 0)]
+                          (recur (inc k) w))))
+              table (-> M (mem-set MM-HEAP-TOP (+ top words)) (mem-set 198 0)
+                          (mem-set XK-REGION-BUDGET (+ 40000 (* 256 (vector-at M MM-SIR-N))))
+                          (mem-set XK-REGION-MEMO top))
+              checked (ao-check-at M i)
+              restored (loop [k 0]
+                         (if (>= k words) M
+                           (let [w (mem-set M (+ top k) (vector-at saved k))] (recur (inc k)))))]
+          (-> M (mem-set XK-REGION-MEMO 0) (mem-set XK-REGION-BUDGET 0)
+                (mem-set 198 steps) (mem-set MM-HEAP-TOP top)))))))
+
+;; Per-export AAPCS64 shim: saves x29/x30, spills x5..x(n-1) to [sp] when n > 5, loads local `context` into x7 via
+;; ADRP+ADD (R_AARCH64_ADR_PREL_PG_HI21 + R_AARCH64_ADD_ABS_LO12_NC), replenishes fuel at [x7, #8], calls entry, returns.
+(defn- ao-frame [n :i64] :i64 (+ 16 (bit-and (+ (* 8 (- n 5)) 15) -16)))
+(defn- ao-adrp-at [n :i64] :i64 (if (<= n 5) 8 (+ 12 (* 4 (- n 5)))))
+(defn- ao-shim-len [n :i64] :i64 (if (<= n 5) 48 (* 4 (+ 14 (- n 5)))))
+(defn- ao-shim [M :vector-i64 fuel :i64 entry :i64] :vector-i64
+  (let [n (xg-f M entry FF-NPARAMS)]
+    (if (<= n 5)
+      (-> M (xa-w 0xA9BF7BFD) (xa-w 0x910003FD)
+            (xa-w 0x90000007) (xa-w 0x910000E7)
+            (xa-mov64 16 fuel) (xa-w 0xF90004F0)
+            (xa-fixrec 11 entry) (xa-w 0x94000000)
+            (xa-w 0xA8C17BFD) (xa-w 0xD65F03C0))
+      (let [F (ao-frame n) fp (quot (- F 16) 8)]
+        (-> M (xa-w (bit-or 0xD10003FF (i64-shift-left F 10)))
+              (xa-w (bit-or 0xA9007BFD (i64-shift-left fp 15)))
+              (xa-w (bit-or 0x910003FD (i64-shift-left (- F 16) 10)))
+              (xa-b2-store-regs 5 n)
+              (xa-w 0x90000007) (xa-w 0x910000E7)
+              (xa-mov64 16 fuel) (xa-w 0xF90004F0)
+              (xa-fixrec 11 entry) (xa-w 0x94000000)
+              (xa-w (bit-or 0xA9407BFD (i64-shift-left fp 15)))
+              (xa-w (bit-or 0x910003FF (i64-shift-left F 10)))
+              (xa-w 0xD65F03C0))))))
+(defn- ao-shims [M :vector-i64 E :vector-i64 i :i64 fuel :i64] :vector-i64
+  (if (> i (vector-at E 0)) M (ao-shims (ao-shim M fuel (vector-at E i)) E (inc i) fuel)))
+(defn- ao-shim-table [M :vector-i64 E :vector-i64] :vector-i64
+  (let [cnt (vector-at E 0)]
+    (loop [i 1 at 0 SH (vector-alloc (+ (* 3 cnt) 1))]
+      (if (> i cnt) SH
+        (let [n (xg-f M (vector-at E i) FF-NPARAMS) len (ao-shim-len n)]
+          (recur (inc i) (+ at len)
+                 (vector-assoc! (vector-assoc! (vector-assoc! SH (- (* 2 i) 1) at) (* 2 i) len)
+                                (+ (* 2 cnt) i) (ao-adrp-at n))))))))
+
+;; Bounded AArch64 window access and SMP barriers. Every failed guard branches to `brk #0` before touching memory.
+(defn- ao-window [M :vector-i64 store :bool width :i64 bound :i64 t :i64] :vector-i64
+  (let [wide (> width 1)
+        v0 (-> M (xa-lt 9 t) (xa-lt 10 (+ t 1)) (xa-lt 11 (+ t 2)))
+        v1 (if store (xa-lt v0 12 (+ t 3)) v0)
+        v2 (-> v1 (xa-w (enc-cmp-i 10 bound)) (xa-w (enc-bcond 8 (if wide 11 6)))
+               (xa-w (enc-cbz 9 (if wide 10 5)))
+               (xa-w (enc-cmp-r 11 10)) (xa-w (enc-bcond 2 (if wide 8 3))))
+        v3 (if wide
+             (-> v2 (xa-w (enc-sub-r 13 10 11))
+                 (xa-w (enc-cmp-i 13 width)) (xa-w (enc-bcond 3 5))
+                 (xa-w (case width 2 0xF240017F 4 0xF240057F 0xF240097F))
+                 (xa-w (enc-bcond 1 3)))
+             v2)
+        op (if store
+             (case width 1 0x382B692C 2 0x782B692C 4 0xB82B692C 0xF82B692C)
+             (case width 1 0x386B6929 2 0x786B6929 4 0xB86B6929 0xF86B6929))]
+    (-> v3 (xa-w op) (xa-w (enc-b 2)) (xa-w 0xD4200000) (xa-st (if store 12 9) t))))
+(defn- ao-intrinsic [M :vector-i64 k :i64 t :i64] :vector-i64
+  (cond (= k 2)
+          (-> M (xa-lt 9 t) (xa-lt 10 (+ t 1)) (xa-lt 11 (+ t 2)) (xa-lt 12 (+ t 3))
+              (xa-w (enc-cbz 9 8))
+              (xa-w (enc-cmp-r 11 10)) (xa-w (enc-bcond 8 6))
+              (xa-w (enc-sub-r 13 10 11))
+              (xa-w (enc-cmp-r 12 13)) (xa-w (enc-bcond 8 3))
+              (xa-w (enc-add-r 9 9 11))
+              (xa-w (enc-b 2)) (xa-w 0xD4200000) (xa-st 9 t))
+        (ao-window? k) (ao-window M (ao-store? k) (ao-width k) (ao-bound k) t)
+        (= k 25) (-> M (xa-w 0xD5033BBF) (xa-w 0xD2800009) (xa-st 9 t))
+        (= k 26) (-> M (xa-w 0xD5033F9F) (xa-w 0xD2800009) (xa-st 9 t))
+        (= k 27) (-> M (xa-w 0xD5033FDF) (xa-w 0xD2800009) (xa-st 9 t))
+        :else (xg-err M 7101 OP-CALL)))
+(defn- ao-one [M :vector-i64 i :i64] :vector-i64
+  (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
+    (case op
+      2 M
+      3 (-> M (xa-mov64 9 b) (xa-st 9 a))
+      4 (-> M (xa-ldr 9 (xg-local b)) (xa-st 9 a))
+      5 (-> M (xa-lt 9 b) (xa-str 9 (xg-local a)))
+      6 (-> M (xa-lt 9 b) (xa-lt 10 (inc b)) (xa-bin-op a) (xa-st 9 b))
+      7 (xa-cmp M a b) 8 (xa-un M a b)
+      9 (xg-label M a)
+      10 (-> M (xa-fixrec 12 a) (xa-w 0x14000000))
+      11 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB4000009))
+      12 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB5000009))
+      13 (let [k (ao-intr M a)] (if (>= k 0) (ao-intrinsic M k b) (xa-call M i a b c)))
+      18 (xa-fuel M)
+      19 (-> M (xa-lt 0 a) (xa-epilogue) (xa-w 0xD65F03C0))
+      20 (xa-w M 0xD4200000)
+      (xg-err M 7101 op))))
+(defn- ao-code [M :vector-i64 i :i64 first-stub :i64 skip :bool] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
+    (let [op (xg-si M i IF-OP) a (xg-si M i IF-A)]
+      (cond (= op OP-FN)
+              (if (>= a first-stub) (ao-code M (inc i) first-stub true)
+                (ao-code (xa-fn M a (xg-si M i IF-B)) (inc i) first-stub false))
+            skip (ao-code M (inc i) first-stub (not= op OP-END))
+            :else (ao-code (ao-one M i) (inc i) first-stub false)))))
+(defn- ao-relas [M :vector-i64 i :i64 cnt :i64 SH :vector-i64] :vector-i64
+  (if (>= i cnt) M
+    (let [off (+ (vector-at SH (+ (* 2 i) 1)) (vector-at SH (+ (* 2 cnt) (inc i))))]
+      (ao-relas (-> M (xg-out off 8) (xg-out 4294967571 8) (xg-out 0 8)
+                      (xg-out (+ off 4) 8) (xg-out 4294967573 8) (xg-out 0 8))
+                (inc i) cnt SH))))
+(defn- ao-elf [M :vector-i64 S :string NS :vector-i64 cnt :i64 SH :vector-i64 fuel :i64] :vector-i64
+  (let [tlen (xg-pos M) tpad (if (= (bit-and tlen 7) 0) 0 4)
+        text-off 512 data-off (+ text-off tlen tpad) dsize 80
+        rela-off (+ data-off dsize) rela-size (* 48 cnt)
+        sym-off (+ rela-off rela-size) sym-size (* 24 (+ cnt 2))
+        str-off (+ sym-off sym-size) names (xo-names-len NS 1 cnt 0)
+        str-len (+ names 9) shstr-off (+ str-off str-len) shstr-len 50]
+    (-> M (mem-set MM-OUT-N 1)
+        (xg-out 0x00010102464c457f 8) (xg-out 0 8)
+        (xg-out 1 2) (xg-out 183 2) (xg-out 1 4) (xg-out 0 8) (xg-out 0 8) (xg-out 64 8)
+        (xg-out 0 4) (xg-out 64 2) (xg-out 0 2) (xg-out 0 2) (xg-out 64 2) (xg-out 7 2) (xg-out 6 2)
+        (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
+        (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
+        (xo-shdr 1 1 6 0 text-off tlen 0 0 16 0)
+        (xo-shdr 7 1 3 0 data-off dsize 0 0 8 0)
+        (xo-shdr 13 4 0x40 0 rela-off rela-size 4 1 8 24)
+        (xo-shdr 24 2 0 0 sym-off sym-size 5 2 8 24)
+        (xo-shdr 32 3 0 0 str-off str-len 0 0 1 0)
+        (xo-shdr 40 3 0 0 shstr-off shstr-len 0 0 1 0)
+        (xg-out-code 1)
+        (cond-> (= tpad 4) (xg-out 0 4))
+        (xg-out 0 8) (xg-out fuel 8) (xg-out 0 8) (xg-out 0 8)
+        (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
+        (xg-out 0 8) (xg-out 0 8)
+        (ao-relas 0 cnt SH)
+        (xo-sym 0 0 0 0 0)
+        (xo-sym (+ names 1) 0x01 2 0 80)
+        (xo-fsyms NS 1 cnt SH 1)
+        (xg-out 0 1) (xo-fnames S NS 1 cnt) (xg-out 0x747865746e6f63 8)
+        (xg-out 0x2e00747865742e00 8) (xg-out 0x65722e0061746164 8) (xg-out 0x00747865742e616c 8)
+        (xg-out 0x006261746d79732e 8) (xg-out 0x006261747274732e 8) (xg-out 0x617472747368732e 8)
+        (xg-out 0x0062 2))))
+(defn- ao-build [M :vector-i64 S :string fuel :i64] :vector-i64
+  (let [admitted (-> M (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XU-CAP-CALL-FN 0)
+                     (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
+                     (xo-check-fns-n S 1 true) (xo-refuse-externs S 1) (xo-check-sir 1) (ao-scan S) (ao-check 1))]
+    (cond (not= (vector-at admitted MM-ERR) 0) admitted
+          (= (xg-get admitted 1) 0) (xg-err admitted 7102 0)
+          (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
+          :else (let [E (xo-collect admitted 1 (vector-alloc (+ XO-MAX-EXPORTS 2))) cnt (vector-at E 0)]
+                  (if (> cnt XO-MAX-EXPORTS) (xg-err admitted 7102 (xg-get admitted 1))
+                    (let [NS (xo-spans admitted E 1 (vector-alloc (+ (* 2 XO-MAX-EXPORTS) 2)))
+                          first-stub (vector-at admitted 200)
+                          generated (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
+                                        (xg-index-labels 1) (ao-shims E 1 fuel) (ao-code 1 first-stub false))
+                          fixed (xa-fix generated 1)]
+                      (if (not= (vector-at fixed MM-ERR) 0) fixed
+                        (ao-elf fixed S NS cnt (ao-shim-table admitted E) fuel))))))))
+(defn- ao-report [M :vector-i64 path :string out :string] :i64
+  (let [e (vector-at M MM-ERR)]
+    (cond (and (> e 0) (< e 7100)) (drv-fail M path)
+          (= e 7108) (let [w (io-err (xo-tier-text (vector-at M MM-ERR-N)))] 1)
+          (> e 0) (let [w (io-err (string-concat "seed-aarch64-aiueos-object: E" (string-concat (mem-u2dec e)
+                            (string-concat " unsupported object profile or code limit; detail "
+                              (string-concat (mem-u2dec (vector-at M MM-ERR-N)) "\n")))))] 1)
+          :else (let [n (dec (vector-at M MM-OUT-N)) written (out-write-v M out (+ MM-OUT-BASE 1) n)
+                      w (io-out (string-concat "{:ok true, :target :aarch64-aiueos-kernel-v1, :format :elf64-rel, :text-bytes "
+                                (string-concat (mem-u2dec (xg-pos M))
+                                  (string-concat ", :bytes " (string-concat (mem-u2dec n) "}\n")))))]
+                  (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
+(defn- ao-source [S :string path :string out :string fuel :i64] :i64
+  (let [text (string-concat (string-concat S (xo-lib S)) (ao-lib)) front (xg-front-raw text)]
+    (if (= (vector-at front MM-ERR) 0) (ao-report (ao-build front text fuel) path out) (drv-fail front path))))
+(defn- ao-command [] :i64
+  (let [n (io-argc) src (io-arg 1) explicit (string=? (io-arg 4) "--artifact")
+        shift (if explicit 2 0) kind (if explicit (io-arg 5) "object") out (io-arg (+ 5 shift))
+        fuel (if (= n (+ 8 shift)) (xg-budget (io-arg (+ 7 shift))) 1000000)]
+    (cond (or (not (or (= n (+ 6 shift)) (= n (+ 8 shift))))
+              (not (string=? kind "object"))
+              (not (string=? (io-arg (+ 4 shift)) "--output"))
+              (and (= n (+ 8 shift)) (not (string=? (io-arg (+ 6 shift)) "--fuel"))) (< fuel 1)
+              (= (string-length out) 0) (= (io-exists out) 1))
+            (let [w (io-err "seed-aarch64-aiueos-object: E7100 expected compile SOURCE --target aarch64-aiueos-kernel-v1 [--artifact object] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
+          (= (io-exists src) 0) (drv-fail0 E-READ)
+          :else (ao-source (drv-read src) src out fuel))))
