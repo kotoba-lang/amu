@@ -1,0 +1,29 @@
+(ns bench.bitcount (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: SWAR 64-bit population count +
+;; SplitMix64 stream mixing (bitcount / popcount benchmark).
+;; Runs 8,000,000 iterations combining SplitMix64 mixing with branchless
+;; SWAR popcount and bit-parity accumulation.
+
+(defn- popcount64 [x :i64] :i64
+  (let [a (- x (bit-and (u64-shift-right x 1) 6148914691236517205))
+        b (+ (bit-and a 3689348814741910323)
+             (bit-and (u64-shift-right a 2) 3689348814741910323))
+        c (bit-and (+ b (u64-shift-right b 4)) 1085102592571150095)
+        d (+ c (u64-shift-right c 8))
+        e (+ d (u64-shift-right d 16))
+        f (+ e (u64-shift-right e 32))]
+    (bit-and f 127)))
+
+(defn- mix64 [z0 :i64] :i64
+  (let [z1 (* (bit-xor z0 (u64-shift-right z0 30)) -4658895280553007687)
+        z2 (* (bit-xor z1 (u64-shift-right z1 27)) -7723592293110705685)]
+    (bit-xor z2 (u64-shift-right z2 31))))
+
+(defn main [] :i64
+  (loop [i 0 state 81985529216486895 acc 0]
+    (if (= i 8000000) acc
+      (let [next-state (+ state -7046029254386353131)
+            mixed (mix64 next-state)
+            bits (popcount64 mixed)]
+        (recur (+ i 1) next-state (+ (* acc 3) bits))))))

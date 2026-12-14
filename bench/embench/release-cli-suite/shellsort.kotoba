@@ -1,0 +1,45 @@
+(ns bench.shellsort (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: Shell sort on LCG-shuffled 32-element
+;; integer vectors (Embench wikisort / sglib-combined sort analog).
+;; Uses persistent vector updates (`vector-assoc`) across 120 rounds and
+;; accumulates a weighted positional checksum of each sorted vector.
+
+(defn- build-array [seed :i64 n :i64] :vector-i64
+  (loop [i 0 s seed v []]
+    (if (= i n) v
+      (let [next (bit-and (+ (* s 1103515245) 12345) 2147483647)]
+        (recur (+ i 1) next (vector-conj v (bit-and (u64-shift-right next 11) 65535)))))))
+
+(defn- sift-gap [v :vector-i64 i :i64 gap :i64 key :i64] :vector-i64
+  (loop [j i arr v]
+    (if (< j gap)
+      (vector-assoc arr j key)
+      (let [prev (vector-at arr (- j gap))]
+        (if (> prev key)
+          (recur (- j gap) (vector-assoc arr j prev))
+          (vector-assoc arr j key))))))
+
+(defn- pass-gap [v :vector-i64 n :i64 gap :i64] :vector-i64
+  (loop [i gap arr v]
+    (if (= i n) arr
+      (let [key (vector-at arr i)]
+        (recur (+ i 1) (sift-gap arr i gap key))))))
+
+(defn- shell-sort [v :vector-i64 n :i64] :vector-i64
+  (loop [gap (u64-shift-right n 1) arr v]
+    (if (= gap 0) arr
+      (recur (u64-shift-right gap 1) (pass-gap arr n gap)))))
+
+(defn- vec-checksum [v :vector-i64 n :i64] :i64
+  (loop [i 0 acc 0]
+    (if (= i n) acc
+      (recur (+ i 1) (+ (* acc 131) (vector-at v i))))))
+
+(defn main [] :i64
+  (loop [r 0 acc 0]
+    (if (= r 120) acc
+      (let [arr (build-array (+ 101 (* r 7919)) 32)
+            sorted (shell-sort arr 32)
+            cs (vec-checksum sorted 32)]
+        (recur (+ r 1) (bit-xor (+ acc cs) (u64-shift-right cs 11)))))))
