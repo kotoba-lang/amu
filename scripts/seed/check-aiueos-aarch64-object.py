@@ -705,6 +705,74 @@ def run_all(compiler: pathlib.Path, outdir: pathlib.Path) -> dict:
         "x86OneSha256": x86_one_sha,
     }
 
+    # 5b. KOTOBA-1047 E7102 relief: 6..8-parameter private helpers, f32-min/f32-max, and bitwise shifts
+    priv_src = (
+        "(ns a64priv8 (:export [call_p6 call_p7 call_p8 win_p8 f32_priv8]))\n"
+        "(defn- h6 [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64] :i64 (+ a0 a5))\n"
+        "(defn- h7 [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64] :i64 (+ a0 (+ a5 a6)))\n"
+        "(defn- h8 [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64] :i64 (+ a0 (+ a5 (+ a6 a7))))\n"
+        "(defn- wh8 [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 idx :i64 b :i64 n :i64] :i64 (+ a0 (kernel-load-u32 b n idx)))\n"
+        "(defn- fh8 [a0 :f32 a1 :f32 a2 :f32 a3 :f32 a4 :f32 a5 :f32 a6 :f32 a7 :f32] :f32\n"
+        "  (f32-max (f32-min a0 a1) (f32-max (f32-min a2 a3) (f32-max (f32-min a4 a5) (f32-min a6 a7)))))\n"
+        "(defn call_p6 [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64] :i64 (h6 a0 a1 a2 a3 a4 a5))\n"
+        "(defn call_p7 [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64] :i64 (h7 a0 a1 a2 a3 a4 a5 a6))\n"
+        "(defn call_p8 [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64] :i64 (h8 a0 a1 a2 a3 a4 a5 a6 a7))\n"
+        "(defn win_p8 [b :i64 n :i64 idx :i64 k :i64] :i64 (wh8 k 1 2 3 4 idx b n))\n"
+        "(defn f32_priv8 [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64] :i64\n"
+        "  (f32-to-bits (fh8 (f32-from-bits a0) (f32-from-bits a1) (f32-from-bits a2) (f32-from-bits a3)\n"
+        "                    (f32-from-bits a4) (f32-from-bits a5) (f32-from-bits a6) (f32-from-bits a7))))\n"
+    )
+    _, priv_obj = compile_fixture(compiler, outdir, "priv678", priv_src)
+    priv_elf = parse_elf64_aarch64(priv_obj)
+    verify_exports_table(priv_elf, [("call_p6", 6), ("call_p7", 7), ("call_p8", 8), ("win_p8", 4), ("f32_priv8", 8)])
+    check_no_callee_saved_clobber(priv_elf["words"])
+    pws = priv_elf["words"]
+    # Verify exact ao-call 6..8-param sequences: sub sp,#32; str x14..x(8+c),[sp,#0..]; bl target; add sp,#32
+    ao_calls = []
+    for idx in range(len(pws) - 6):
+        if pws[idx] == 0xD10083FF and pws[idx + 1] == 0xF90003EE:
+            k = 1
+            if pws[idx + 2] == 0xF90007EF:
+                k = 2
+                if pws[idx + 3] == 0xF9000BF0:
+                    k = 3
+            if (pws[idx + 1 + k] & 0xFC000000) == 0x94000000 and pws[idx + 2 + k] == 0x910083FF:
+                ao_calls.append(5 + k)
+    if sorted(ao_calls) != [6, 7, 8, 8, 8]:
+        fail(f"priv678 ao-call arities={ao_calls}, want [6, 7, 8, 8, 8]")
+    # Verify fmin s0, s0, s1 (0x1E215800) and fmax s0, s0, s1 (0x1E214800) emitted for f32-min / f32-max
+    if pws.count(0x1E215800) != 4 or pws.count(0x1E214800) != 3:
+        fail(f"priv678 fmin/fmax counts mismatch: fmin={pws.count(0x1E215800)} fmax={pws.count(0x1E214800)}")
+    report["privateHelpers678AndF32MinMax"] = {
+        "sha256": sha256_file(priv_obj),
+        "callArities": ao_calls,
+        "fminS0": pws.count(0x1E215800),
+        "fmaxS0": pws.count(0x1E214800),
+    }
+
+    # Bitwise shifts on both AArch64 (lslv/lsrv/asrv) and x86_64 (shl/shr/sar)
+    shift_src = (
+        "(ns sh (:export [shl ushr sshr]))\n"
+        "(defn shl [x :i64 n :i64] :i64 (i64-shift-left x n))\n"
+        "(defn ushr [x :i64 n :i64] :i64 (u64-shift-right x n))\n"
+        "(defn sshr [x :i64 n :i64] :i64 (i64-shift-right x n))\n"
+    )
+    _, a64_sh_obj = compile_fixture(compiler, outdir, "a64-shifts", shift_src)
+    a64_sh = parse_elf64_aarch64(a64_sh_obj)
+    verify_exports_table(a64_sh, [("shl", 2), ("ushr", 2), ("sshr", 2)])
+    shws = a64_sh["words"]
+    if shws.count(0x9ACA2129) != 1 or shws.count(0x9ACA2529) != 1 or shws.count(0x9ACA2929) != 1:
+        fail(f"a64 shift insns mismatch: lslv={shws.count(0x9ACA2129)} lsrv={shws.count(0x9ACA2529)} asrv={shws.count(0x9ACA2929)}")
+    _, x86_sh_obj = compile_fixture(compiler, outdir, "x86-shifts", shift_src, target="x86_64-aiueos-kernel-v1")
+    x86_sh_bytes = x86_sh_obj.read_bytes()
+    for label, seq in [("shl", "48d3e0"), ("shr", "48d3e8"), ("sar", "48d3f8")]:
+        if bytes.fromhex(seq) not in x86_sh_bytes:
+            fail(f"x86_64 shifts missing {label} ({seq})")
+    report["bitwiseShifts"] = {
+        "a64Sha256": sha256_file(a64_sh_obj),
+        "x86Sha256": sha256_file(x86_sh_obj),
+    }
+
     # 6. Negative refusal checks
     nine_exports = (
         "(ns a64nine (:export [f0 f1 f2 f3 f4 f5 f6 f7 f8]))\n"
@@ -714,10 +782,25 @@ def run_all(compiler: pathlib.Path, outdir: pathlib.Path) -> dict:
         ("nine-exports", nine_exports, "E7102", 1),
         ("zero-exports", "(ns a64zero)\n(defn- f [x :i64] :i64 x)\n", "E7102", 1),
         (
-            "private-six-params",
-            "(ns p6 (:export [f]))\n(defn- g [a :i64 b :i64 c :i64 d :i64 e :i64 k :i64] :i64 (+ a k))\n"
-            "(defn f [x :i64] :i64 (g x x x x x x))\n",
+            "private-nine-params",
+            "(ns p9priv (:export [f]))\n"
+            "(defn- g [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64 a8 :i64] :i64 (+ a0 a8))\n"
+            "(defn f [x :i64] :i64 (g x x x x x x x x x))\n",
             "E7102",
+            1,
+        ),
+        (
+            "f64-min-refused",
+            "(ns badf64min (:export [f]))\n"
+            "(defn f [x :i64] :i64 (f64-to-bits (f64-min (f64-from-bits x) (f64-from-bits x))))\n",
+            "E7101",
+            1,
+        ),
+        (
+            "clojure-bit-shift-left-refused",
+            "(ns badsh (:export [f]))\n"
+            "(defn f [x :i64 n :i64] :i64 (bit-shift-left x n))\n",
+            "E2101",
             1,
         ),
         (
