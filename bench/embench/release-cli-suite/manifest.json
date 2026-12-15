@@ -1,6 +1,6 @@
 {
-  "schemaVersion": "amu.release-cli-embench.manifest.v1",
-  "honestyNotice": "Current release-CLI (bin/amu) 7-kernel same-algorithm subset benchmark against clang -O2. Not an official Embench score and not the historical M104 61-module 19-workload observation (2026-10-15).",
+  "schemaVersion": "amu.release-cli-embench.manifest.v2",
+  "honestyNotice": "Current release-CLI (bin/amu on aarch64-macos and bin/amu-linux-x86_64 --format static on x86_64-linux) 14-kernel same-algorithm subset benchmark against clang -O2. Not an official Embench score and not the historical M104 61-module 19-workload observation (2026-10-15).",
   "kernels": [
     {
       "id": "crc32",
@@ -64,6 +64,69 @@
       "cFile": "primecount.c",
       "expectedOutput": "26000544901081",
       "algorithm": "Integer trial-division prime count and checksum up to N = 300,000"
+    },
+    {
+      "id": "edn-fir",
+      "category": "dsp",
+      "embenchAnalog": "edn",
+      "kotobaFile": "edn-fir.kotoba",
+      "cFile": "edn-fir.c",
+      "expectedOutput": "-6862978348930222335",
+      "algorithm": "16-tap symmetric integer FIR filter + sliding-window DSP MAC pipeline over 4,000 x 112 samples"
+    },
+    {
+      "id": "ud-modinv",
+      "category": "linalg",
+      "embenchAnalog": "ud",
+      "kotobaFile": "ud-modinv.kotoba",
+      "cFile": "ud-modinv.c",
+      "expectedOutput": "-1040999934751622425",
+      "algorithm": "Extended Euclidean modular inverse + 4x4 integer triangular LU elimination (120,000 rounds)"
+    },
+    {
+      "id": "md5-mix",
+      "category": "hash",
+      "embenchAnalog": "md5sum",
+      "kotobaFile": "md5-mix.kotoba",
+      "cFile": "md5-mix.c",
+      "expectedOutput": "-6938162796695367714",
+      "algorithm": "RFC 1321 MD5 64-round compression chaining over standard T[0..63] and S[0..63] tables (20,000 blocks)"
+    },
+    {
+      "id": "huff-freq",
+      "category": "compression",
+      "embenchAnalog": "huffbench",
+      "kotobaFile": "huff-freq.kotoba",
+      "cFile": "huff-freq.c",
+      "expectedOutput": "-4950757409981594855",
+      "algorithm": "32-symbol skewed frequency histogram + greedy two-minimum Huffman tree merge cost (2,000 frames)"
+    },
+    {
+      "id": "tar-cksum",
+      "category": "archive",
+      "embenchAnalog": "tarfind",
+      "kotobaFile": "tar-cksum.kotoba",
+      "cFile": "tar-cksum.c",
+      "expectedOutput": "-407435366547407893",
+      "algorithm": "POSIX ustar 512-byte header checksum + 64-byte filename FNV-1a scan across 6,000 archive headers"
+    },
+    {
+      "id": "statemate-fsm",
+      "category": "control",
+      "embenchAnalog": "statemate",
+      "kotobaFile": "statemate-fsm.kotoba",
+      "cFile": "statemate-fsm.c",
+      "expectedOutput": "77745824988282821",
+      "algorithm": "8-state automotive hierarchical FSM with hysteresis timers and fault recovery (2,000,000 event ticks)"
+    },
+    {
+      "id": "sglib-hash",
+      "category": "search",
+      "embenchAnalog": "sglib-combined",
+      "kotobaFile": "sglib-hash.kotoba",
+      "cFile": "sglib-hash.c",
+      "expectedOutput": "3631527364111599415",
+      "algorithm": "256-slot open-addressing linear-probe hash table + 256-entry sorted binary search (3,000 x 256 queries)"
     }
   ]
 }

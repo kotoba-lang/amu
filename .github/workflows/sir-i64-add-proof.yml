@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - name: Install pinned Lean
         run: |
-          for pkg in proofs/sir-i64-add proofs/sir-i64-mul proofs/sir-const-fold; do
+          for pkg in proofs/sir-i64-add proofs/sir-i64-mul proofs/sir-const-fold proofs/sir-i64-sub proofs/sir-shift-bitwise proofs/sir-dce-cfg; do
             toolchain=$(cat "$pkg/lean-toolchain")
             [[ "$toolchain" == 'leanprover/lean4:v4.21.0' ]]
           done
@@ -55,10 +55,13 @@ jobs:
         run: |
           ! grep -rn --include='*.lean' '\bsorry\b' proofs/
           ! grep -rn --include='*.lean' '^[[:space:]]*axiom[[:space:]]' proofs/
-      - name: Build and verify all SIR Lean 4 proof packages
+      - name: Build and verify all 6 SIR Lean 4 proof packages
         run: |
           lean --version
           lake --version
           (cd proofs/sir-i64-add && lake build && lean -DwarningAsError=true Fold.lean)
           (cd proofs/sir-i64-mul && lake build && lean -DwarningAsError=true Mul.lean)
           (cd proofs/sir-const-fold && lake build && lean -DwarningAsError=true ConstFold.lean)
+          (cd proofs/sir-i64-sub && lake build && lean -DwarningAsError=true Sub.lean)
+          (cd proofs/sir-shift-bitwise && lake build && lean -DwarningAsError=true ShiftBitwise.lean)
+          (cd proofs/sir-dce-cfg && lake build && lean -DwarningAsError=true DceCfg.lean)
