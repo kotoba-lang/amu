@@ -55,7 +55,7 @@
 (defn cli-core-names []
   (let [names (u/manifest-paths mac/manifest)
         core (vec (take (inc (.index (python/list names) "seed/90-drv.kotoba")) names))]
-    (u/chk (and (= 18 (count core)) (= 18 (count (set core))) (contains? (set core) "seed/19-decimal.kotoba")))
+    (u/chk (and (= 19 (count core)) (= 19 (count (set core))) (contains? (set core) "seed/19-decimal.kotoba")))
     core))
 
 (defn cli-pins

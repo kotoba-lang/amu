@@ -1,0 +1,468 @@
+;; seed/74-x86_64-simd-crypto.kotoba -- x86-64 hardware SIMD SHA-256 (CPUID + SHA-NI + SSE4.1) &
+;; BLAKE3 (CPUID + XGETBV + AVX2 8-way + SSE4.1 1-chunk) + pure GPR scalar fallbacks. Prefix xc-.
+;; Used by 71-x86_64-runtime and 75-x86_64-static. SysV ABI: fn(rdi=ctx, rsi=bytes_handle) -> rax=32B :bytes.
+
+;; ---- Local byte buffer B[9216]: B[0]=nb B[1]=nf B[2..63]=labels B[64..319]=fixups(at,lbl) B[512..]=bytes ----
+(defn- xc-b [B :vector-i64 v :i64] :vector-i64
+  (let [n (vector-at B 0)] (-> B (vector-assoc! (+ 512 n) (bit-and v 255)) (vector-assoc! 0 (inc n)))))
+(defn- xc-u32 [B :vector-i64 v :i64] :vector-i64
+  (-> B (xc-b v) (xc-b (u64-shift-right v 8)) (xc-b (u64-shift-right v 16)) (xc-b (u64-shift-right v 24))))
+(defn- xc-rel [B :vector-i64 id :i64] :vector-i64
+  (let [nf (vector-at B 1) at (vector-at B 0) p (+ 64 (* 2 nf))]
+    (-> B (vector-assoc! p at) (vector-assoc! (+ p 1) id) (vector-assoc! 1 (inc nf)) (xc-u32 0))))
+(defn- xc-rex [B :vector-i64 w :i64 r :i64 x :i64 b :i64] :vector-i64
+  (let [v (bit-or 64 (bit-or (i64-shift-left (bit-and w 1) 3) (bit-or (i64-shift-left (u64-shift-right r 3) 2)
+           (bit-or (i64-shift-left (u64-shift-right x 3) 1) (u64-shift-right b 3)))))]
+    (if (and (= v 64) (< w 2)) B (xc-b B v))))
+(defn- xc-mr [B :vector-i64 m :i64 reg :i64 rm :i64] :vector-i64
+  (xc-b B (bit-or (i64-shift-left m 6) (bit-or (i64-shift-left (bit-and reg 7) 3) (bit-and rm 7)))))
+(defn- xc-md [B :vector-i64 reg :i64 base :i64 disp :i64] :vector-i64
+  (let [b3 (bit-and base 7)]
+    (cond (and (= disp 0) (not= b3 5)) (let [V (xc-mr B 0 reg base)] (if (= b3 4) (xc-b V 0x24) V))
+          (and (>= disp -128) (<= disp 127))
+            (let [V (xc-mr B 1 reg base) V1 (if (= b3 4) (xc-b V 0x24) V)] (xc-b V1 disp))
+          :else (let [V (xc-mr B 2 reg base) V1 (if (= b3 4) (xc-b V 0x24) V)] (xc-u32 V1 disp)))))
+(defn- xc-ms [B :vector-i64 reg :i64 base :i64 idx :i64 sc :i64 disp :i64] :vector-i64
+  (let [b3 (bit-and base 7) sib (bit-or (i64-shift-left sc 6) (bit-or (i64-shift-left (bit-and idx 7) 3) b3))]
+    (cond (and (= disp 0) (not= b3 5)) (-> B (xc-mr 0 reg 4) (xc-b sib))
+          (and (>= disp -128) (<= disp 127)) (-> B (xc-mr 1 reg 4) (xc-b sib) (xc-b disp))
+          :else (-> B (xc-mr 2 reg 4) (xc-b sib) (xc-u32 disp)))))
+(defn- xc-vex [B :vector-i64 r :i64 x :i64 b :i64 vvvv :i64 fl :i64] :vector-i64
+  (let [m (u64-shift-right fl 8) L (bit-and (u64-shift-right fl 4) 1) pp (bit-and fl 3)
+        b1 (bit-or (i64-shift-left (bit-xor (u64-shift-right r 3) 1) 7)
+             (bit-or (i64-shift-left (bit-xor (u64-shift-right x 3) 1) 6)
+               (bit-or (i64-shift-left (bit-xor (u64-shift-right b 3) 1) 5) m)))
+        b2 (bit-or (i64-shift-left (bit-and (bit-xor vvvv 15) 15) 3) (bit-or (i64-shift-left L 2) pp))]
+    (-> B (xc-b 0xC4) (xc-b b1) (xc-b b2))))
+
+;; ---- Unified GPR (xc-g) and SSE4.1/SHA-NI/AVX2 (xc-v) instruction dispatchers ----
+;; xc-g k: 0=push 1=pop 2=jmp 3=call 4=jcc 5=lear 6=lead 7=leas 8=m64 9=m32 10=mi 11=ld64 12=st64 13=ld32 14=st32
+;;         15=ld32s 16=st32s 17=ld8 18=st8s 19=alu64i 20=alu64r 21=alu32r 22=sh64 23=sh32 24=testi 25=cmov 26=b2 27=b3 28=align 29=lbl
+(defn- xc-g [B :vector-i64 k :i64 a :i64 b :i64 c :i64 d :i64] :vector-i64
+  (case k
+    0 (-> B (xc-rex 0 0 0 a) (xc-b (bit-or 0x50 (bit-and a 7))))
+    1 (-> B (xc-rex 0 0 0 a) (xc-b (bit-or 0x58 (bit-and a 7))))
+    2 (-> B (xc-b 0xE9) (xc-rel a))
+    3 (-> B (xc-b 0xE8) (xc-rel a))
+    4 (-> B (xc-b 0x0F) (xc-b (bit-or 0x80 a)) (xc-rel b))
+    5 (-> B (xc-rex 1 a 0 0) (xc-b 0x8D) (xc-mr 0 a 5) (xc-rel b))
+    6 (-> B (xc-rex 1 a 0 b) (xc-b 0x8D) (xc-md a b c))
+    7 (-> B (xc-rex 1 a c b) (xc-b 0x8D) (xc-ms a b c d 0))
+    8 (-> B (xc-rex 1 b 0 a) (xc-b 0x89) (xc-mr 3 b a))
+    9 (-> B (xc-rex 0 b 0 a) (xc-b 0x89) (xc-mr 3 b a))
+    10 (-> B (xc-rex 0 0 0 a) (xc-b (bit-or 0xB8 (bit-and a 7))) (xc-u32 b))
+    11 (-> B (xc-rex 1 a 0 b) (xc-b 0x8B) (xc-md a b c))
+    12 (-> B (xc-rex 1 c 0 a) (xc-b 0x89) (xc-md c a b))
+    13 (-> B (xc-rex 0 a 0 b) (xc-b 0x8B) (xc-md a b c))
+    14 (-> B (xc-rex 0 c 0 a) (xc-b 0x89) (xc-md c a b))
+    15 (-> B (xc-rex 0 a c b) (xc-b 0x8B) (xc-ms a b c 2 d))
+    16 (-> B (xc-rex 0 c b a) (xc-b 0x89) (xc-ms c a b 2 d))
+    17 (-> B (xc-rex 0 a 0 b) (xc-b 0x0F) (xc-b 0xB6) (xc-md a b c))
+    18 (-> B (xc-rex 2 c b a) (xc-b 0x88) (xc-ms c a b 0 0))
+    19 (let [V (xc-rex B 1 0 0 b)]
+         (if (and (>= c -128) (<= c 127)) (-> V (xc-b 0x83) (xc-mr 3 a b) (xc-b c))
+           (-> V (xc-b 0x81) (xc-mr 3 a b) (xc-u32 c))))
+    20 (-> B (xc-rex 1 c 0 b) (xc-b a) (xc-mr 3 c b))
+    21 (-> B (xc-rex 0 c 0 b) (xc-b a) (xc-mr 3 c b))
+    22 (-> B (xc-rex 1 0 0 b) (xc-b 0xC1) (xc-mr 3 a b) (xc-b c))
+    23 (-> B (xc-rex 0 0 0 b) (xc-b 0xC1) (xc-mr 3 a b) (xc-b c))
+    24 (-> B (xc-rex 0 0 0 a) (xc-b 0xF7) (xc-mr 3 0 a) (xc-u32 b))
+    25 (-> B (xc-rex 1 b 0 c) (xc-b 0x0F) (xc-b (bit-or 0x40 a)) (xc-mr 3 b c))
+    26 (-> B (xc-b a) (xc-b b))
+    27 (-> B (xc-b a) (xc-b b) (xc-b c))
+    28 (let [mask (dec a)] (loop [V B] (if (= (bit-and (vector-at V 0) mask) 0) V (recur (xc-b V b)))))
+    (vector-assoc! B (+ 2 a) (vector-at B 0))))
+
+;; xc-v k: 0=xld 1=xst 2=xrip 3=xrr 4=x38 5=sha 6=xshuf 7=xshi 8=pinsrd 9=yld 10=yst 11=yrr 12=yshi 13=ybcast 14=sse-ld16
+(defn- xc-v [B :vector-i64 k :i64 a :i64 b :i64 c :i64 d :i64] :vector-i64
+  (case k
+    0 (-> B (xc-b 0xF3) (xc-rex 0 a 0 b) (xc-b 0x0F) (xc-b 0x6F) (xc-md a b c))
+    1 (-> B (xc-b 0xF3) (xc-rex 0 c 0 a) (xc-b 0x0F) (xc-b 0x7F) (xc-md c a b))
+    2 (-> B (xc-b 0xF3) (xc-rex 0 a 0 0) (xc-b 0x0F) (xc-b 0x6F) (xc-mr 0 a 5) (xc-rel b))
+    3 (-> B (xc-b 0x66) (xc-rex 0 b 0 c) (xc-b 0x0F) (xc-b a) (xc-mr 3 b c))
+    4 (-> B (xc-b 0x66) (xc-rex 0 b 0 c) (xc-b 0x0F) (xc-b 0x38) (xc-b a) (xc-mr 3 b c))
+    5 (-> B (xc-rex 0 b 0 c) (xc-b 0x0F) (xc-b 0x38) (xc-b a) (xc-mr 3 b c))
+    6 (-> B (xc-b 0x66) (xc-rex 0 a 0 b) (xc-b 0x0F) (xc-b 0x70) (xc-mr 3 a b) (xc-b c))
+    7 (-> B (xc-b 0x66) (xc-rex 0 0 0 b) (xc-b 0x0F) (xc-b 0x72) (xc-mr 3 a b) (xc-b c))
+    8 (-> B (xc-b 0x66) (xc-rex 0 a 0 b) (xc-b 0x0F) (xc-b 0x3A) (xc-b 0x22) (xc-mr 3 a b) (xc-b c))
+    9 (-> B (xc-vex a 0 b 0 0x112) (xc-b 0x6F) (xc-md a b c))
+    10 (-> B (xc-vex c 0 a 0 0x112) (xc-b 0x7F) (xc-md c a b))
+    11 (-> B (xc-vex b 0 d c 0x111) (xc-b a) (xc-mr 3 b d))
+    12 (-> B (xc-vex 0 0 c b 0x111) (xc-b 0x72) (xc-mr 3 a c) (xc-b d))
+    13 (-> B (xc-vex a 0 b 0 0x211) (xc-b 0x58) (xc-md a b c))
+    (-> B (xc-v 0 a b 0 0) (xc-v 0 10 b 16 0) (xc-rex 0 a 0 10) (xc-g 26 0x0F 0xC6 0 0) (xc-mr 3 a 10) (xc-b 0x88)
+        (xc-v 0 11 b 32 0) (xc-v 0 10 b 48 0) (xc-rex 0 11 0 10) (xc-g 26 0x0F 0xC6 0 0) (xc-mr 3 11 10) (xc-b 0x88)
+        (xc-v 4 0x2B a 11 0)
+        (xc-v 0 12 b 64 0) (xc-v 0 10 b 80 0) (xc-rex 0 12 0 10) (xc-g 26 0x0F 0xC6 0 0) (xc-mr 3 12 10) (xc-b 0x88)
+        (xc-v 0 11 b 96 0) (xc-v 0 10 b 112 0) (xc-rex 0 11 0 10) (xc-g 26 0x0F 0xC6 0 0) (xc-mr 3 11 10) (xc-b 0x88)
+        (xc-v 4 0x2B 12 11 0) (xc-v 3 0x67 a 12 0) (xc-g 19 0 b 128 0))))
+
+;; ---- Shared prologue, epilogue, and small memory utilities ----
+(defn- xc-pro [B :vector-i64 frame :i64 ok-l :i64] :vector-i64
+  (-> B (xc-g 0 5 0 0 0) (xc-g 8 5 4 0 0) (xc-g 0 3 0 0 0) (xc-g 0 12 0 0 0) (xc-g 0 13 0 0 0) (xc-g 0 14 0 0 0) (xc-g 0 15 0 0 0)
+      (xc-g 19 4 4 -32 0) (xc-g 19 5 4 frame 0)
+      (xc-g 11 0 7 312 0) (xc-g 11 0 0 0 0) (xc-g 6 1 6 -1 0) (xc-g 20 0x39 1 0 0)
+      (xc-g 4 2 ok-l 0 0) (xc-g 26 0x0F 0x0B 0 0) (xc-g 29 ok-l 0 0 0)
+      (xc-g 11 0 7 320 0) (xc-g 22 4 1 4 0) (xc-g 20 0x01 0 1 0)
+      (xc-g 11 1 0 0 0) (xc-g 11 13 0 8 0) (xc-g 11 0 7 328 0) (xc-g 7 12 0 1 3) (xc-g 8 3 7 0 0)))
+(defn- xc-epi [B :vector-i64 lp-l :i64] :vector-i64
+  (-> B (xc-g 8 7 3 0 0) (xc-g 10 6 32 0 0) (xc-b 0xFF) (xc-md 2 7 200)
+      (xc-g 6 1 0 -1 0) (xc-g 11 2 3 320 0) (xc-g 22 4 1 4 0) (xc-g 20 0x01 2 1 0)
+      (xc-g 11 1 2 0 0) (xc-g 11 2 3 328 0) (xc-g 7 2 2 1 3) (xc-g 10 1 0 0 0)
+      (xc-g 29 lp-l 0 0 0)
+      (xc-rex 0 6 1 4) (xc-g 26 0x0F 0xB6 0 0) (xc-ms 6 4 1 0 0)
+      (xc-rex 1 6 1 2) (xc-b 0x89) (xc-ms 6 2 1 3 0)
+      (xc-g 19 0 1 1 0) (xc-g 19 7 1 32 0) (xc-g 4 2 lp-l 0 0)
+      (xc-g 6 4 5 -40 0) (xc-g 1 15 0 0 0) (xc-g 1 14 0 0 0) (xc-g 1 13 0 0 0) (xc-g 1 12 0 0 0) (xc-g 1 3 0 0 0) (xc-g 1 5 0 0 0) (xc-b 0xC3)))
+;; xc-util k: 0=zero-mem(base=a,n=b) 1=copy-str(dst=a,src=b,cnt=c,l0=d) 2=cp32(dst=a,doff=b,src=c,soff=d)
+(defn- xc-util [B :vector-i64 k :i64 a :i64 b :i64 c :i64 d :i64] :vector-i64
+  (case k
+    0 (loop [V (xc-g B 10 0 0 0 0) off 0] (if (>= off b) V (recur (xc-g V 12 a off 0 0) (+ off 8))))
+    1 (-> B (xc-g 10 1 0 0 0) (xc-g 29 d 0 0 0) (xc-g 20 0x39 1 c 0) (xc-g 4 3 (inc d) 0 0)
+          (xc-g 17 0 b 0 0) (xc-g 18 a 1 0 0) (xc-g 19 0 b 8 0) (xc-g 19 0 1 1 0) (xc-g 2 d 0 0 0) (xc-g 29 (inc d) 0 0 0))
+    (loop [V B o 0] (if (= o 32) V (recur (-> V (xc-g 11 0 c (+ d o) 0) (xc-g 12 a (+ b o) 0 0)) (+ o 8))))))
+
+;; ---- 1 & 2. x86-64 SHA-256 (CPUID -> SHA-NI + SSE4.1, fallback -> pure GPR scalar) ----
+(defn- xc-sha-shani-body [B :vector-i64] :vector-i64
+  (let [B0 (-> B (xc-pro 160 4) (xc-g 8 14 12 0 0) (xc-g 8 15 13 0 0)
+               (xc-v 2 1 41 0 0) (xc-v 2 2 42 0 0) (xc-v 2 9 43 0 0) (xc-g 5 8 44 0 0)
+               (xc-g 29 5 0 0 0) (xc-g 19 7 15 64 0) (xc-g 4 2 6 0 0)
+               (xc-v 14 3 14 0 0) (xc-v 4 0 3 9 0) (xc-v 14 4 14 0 0) (xc-v 4 0 4 9 0)
+               (xc-v 14 5 14 0 0) (xc-v 4 0 5 9 0) (xc-v 14 6 14 0 0) (xc-v 4 0 6 9 0)
+               (xc-g 3 12 0 0 0) (xc-g 19 5 15 64 0) (xc-g 2 5 0 0 0)
+               (xc-g 29 6 0 0 0) (xc-g 6 9 4 32 0) (xc-util 0 9 128 0 0) (xc-util 1 9 14 15 7)
+               (xc-g 10 0 128 0 0) (xc-g 18 9 15 0 0) (xc-g 8 0 13 0 0) (xc-g 22 4 0 3 0) (xc-rex 1 0 0 0) (xc-g 26 0x0F 0xC8 0 0)
+               (xc-g 19 7 15 56 0) (xc-g 4 3 9 0 0) (xc-g 12 9 56 0 0))
+        B1 (loop [V B0 i 0] (if (= i 4) V (recur (-> V (xc-v 0 (+ 3 i) 9 (* i 16) 0) (xc-v 4 0 (+ 3 i) 9 0)) (inc i))))
+        B2 (-> B1 (xc-g 3 12 0 0 0) (xc-g 2 10 0 0 0) (xc-g 29 9 0 0 0) (xc-g 12 9 120 0 0))
+        B3 (loop [V B2 i 0] (if (= i 4) V (recur (-> V (xc-v 0 (+ 3 i) 9 (* i 16) 0) (xc-v 4 0 (+ 3 i) 9 0)) (inc i))))
+        B4 (loop [V (xc-g B3 3 12 0 0 0) i 0] (if (= i 4) V (recur (-> V (xc-v 0 (+ 3 i) 9 (+ 64 (* i 16)) 0) (xc-v 4 0 (+ 3 i) 9 0)) (inc i))))
+        B5 (-> B4 (xc-g 3 12 0 0 0) (xc-g 29 10 0 0 0) (xc-v 6 1 1 0x1B 0) (xc-v 6 2 2 0x1B 0)
+               (xc-v 3 0x6F 3 1 0) (xc-g 26 0x0F 0xC6 0 0) (xc-mr 3 3 2) (xc-b 0x44) (xc-v 4 0 3 9 0)
+               (xc-v 3 0x6F 4 1 0) (xc-g 26 0x0F 0xC6 0 0) (xc-mr 3 4 2) (xc-b 0xEE) (xc-v 4 0 4 9 0)
+               (xc-v 1 4 0 3 0) (xc-v 1 4 16 4 0) (xc-epi 11)
+               ;; shani_compress (lbl 12)
+               (xc-g 29 12 0 0 0) (xc-v 3 0x6F 7 1 0) (xc-v 3 0x6F 8 2 0) (xc-g 8 6 8 0 0) (xc-g 10 1 3 0 0) (xc-g 29 13 0 0 0))
+        B6 (loop [V B5 p 0]
+             (if (= p 2) V
+               (let [V1 (loop [U V k 0]
+                          (if (= k 4) U
+                            (let [m0 (+ 3 (bit-and k 3)) m1 (+ 3 (bit-and (+ k 1) 3))
+                                  m2 (+ 3 (bit-and (+ k 2) 3)) m3 (+ 3 (bit-and (+ k 3) 3))
+                                  U1 (-> U (xc-v 3 0x6F 0 m0 0) (xc-b 0x66) (xc-g 26 0x0F 0xFE 0 0) (xc-md 0 6 0) (xc-g 19 0 6 16 0)
+                                         (xc-v 5 0xCB 2 1 0) (xc-v 6 0 0 0x0E 0) (xc-v 5 0xCB 1 2 0))]
+                              (recur (if (= p 0)
+                                       (-> U1 (xc-v 5 0xCC m0 m1 0) (xc-v 3 0x6F 10 m3 0)
+                                           (xc-b 0x66) (xc-rex 0 10 0 m2) (xc-g 27 0x0F 0x3A 0x0F 0) (xc-mr 3 10 m2) (xc-b 4)
+                                           (xc-v 3 0xFE m0 10 0) (xc-v 5 0xCD m0 m3 0)) U1) (inc k)))))]
+                 (recur (if (= p 0) (-> V1 (xc-g 19 5 1 1 0) (xc-g 4 5 13 0 0)) V1) (inc p)))))]
+    (-> B6 (xc-v 3 0xFE 1 7 0) (xc-v 3 0xFE 2 8 0) (xc-b 0xC3))))
+
+(defn- xc-sha-sc-body [B :vector-i64] :vector-i64
+  (let [B0 (-> B (xc-pro 416 20) (xc-g 5 8 40 0 0))
+        B1 (loop [V B0 i 0] (if (= i 8) V (recur (-> V (xc-g 13 0 8 (* i 4) 0) (xc-g 14 4 (* i 4) 0 0)) (inc i))))
+        B2 (-> B1 (xc-g 5 8 44 0 0) (xc-g 8 14 12 0 0) (xc-g 8 15 13 0 0)
+               (xc-g 29 21 0 0 0) (xc-g 19 7 15 64 0) (xc-g 4 2 22 0 0) (xc-g 10 1 0 0 0)
+               (xc-g 29 23 0 0 0) (xc-g 17 0 14 0 0) (xc-g 23 4 0 24 0)
+               (xc-g 17 2 14 8 0) (xc-g 23 4 2 16 0) (xc-g 21 0x09 0 2 0)
+               (xc-g 17 2 14 16 0) (xc-g 23 4 2 8 0) (xc-g 21 0x09 0 2 0)
+               (xc-g 17 2 14 24 0) (xc-g 21 0x09 0 2 0) (xc-g 16 4 1 0 160)
+               (xc-g 19 0 14 32 0) (xc-g 19 0 1 1 0) (xc-g 19 7 1 16 0) (xc-g 4 2 23 0 0)
+               (xc-g 3 30 0 0 0) (xc-g 19 5 15 64 0) (xc-g 2 21 0 0 0)
+               (xc-g 29 22 0 0 0) (xc-g 6 9 4 32 0) (xc-util 0 9 128 0 0) (xc-util 1 9 14 15 24)
+               (xc-g 10 0 128 0 0) (xc-g 18 9 15 0 0) (xc-g 8 0 13 0 0) (xc-g 22 4 0 3 0) (xc-rex 1 0 0 0) (xc-g 26 0x0F 0xC8 0 0)
+               (xc-g 19 7 15 56 0) (xc-g 4 3 26 0 0) (xc-g 12 9 56 0 0) (xc-g 3 29 0 0 0) (xc-g 2 27 0 0 0)
+               (xc-g 29 26 0 0 0) (xc-g 12 9 120 0 0) (xc-g 3 29 0 0 0) (xc-g 19 0 9 64 0) (xc-g 3 29 0 0 0) (xc-g 29 27 0 0 0))
+        B3 (loop [V B2 i 0]
+             (if (= i 8) V (recur (-> V (xc-g 13 0 4 (* i 4) 0) (xc-g 26 0x0F 0xC8 0 0) (xc-g 14 4 (* i 4) 0 0)) (inc i))))
+        B4 (-> B3 (xc-epi 28)
+               (xc-g 29 29 0 0 0) (xc-g 10 1 0 0 0) (xc-g 29 31 0 0 0)
+               (xc-g 15 0 9 1 0) (xc-g 26 0x0F 0xC8 0 0) (xc-g 16 4 1 0 168)
+               (xc-g 19 0 1 1 0) (xc-g 19 7 1 16 0) (xc-g 4 2 31 0 0)
+               (xc-g 29 30 0 0 0) (xc-g 0 9 0 0 0) (xc-g 0 12 0 0 0) (xc-g 0 13 0 0 0) (xc-g 0 14 0 0 0) (xc-g 0 15 0 0 0) (xc-g 10 1 16 0 0)
+               (xc-g 29 32 0 0 0) (xc-g 15 0 4 1 148) (xc-g 9 2 0 0 0) (xc-g 23 1 2 7 0)
+               (xc-g 9 6 0 0 0) (xc-g 23 1 6 18 0) (xc-g 21 0x31 2 6 0) (xc-g 23 5 0 3 0) (xc-g 21 0x31 2 0 0)
+               (xc-g 15 0 4 1 200) (xc-g 9 7 0 0 0) (xc-g 23 1 7 17 0)
+               (xc-g 9 6 0 0 0) (xc-g 23 1 6 19 0) (xc-g 21 0x31 7 6 0) (xc-g 23 5 0 10 0) (xc-g 21 0x31 7 0 0)
+               (xc-g 21 0x01 2 7 0) (xc-g 15 0 4 1 144) (xc-g 21 0x01 2 0 0)
+               (xc-g 15 0 4 1 180) (xc-g 21 0x01 2 0 0) (xc-g 16 4 1 2 208)
+               (xc-g 19 0 1 1 0) (xc-g 19 7 1 64 0) (xc-g 4 2 32 0 0))
+        B5 (loop [V B4 i 0]
+             (if (= i 8) V (recur (xc-g V 13 (if (= i 7) 6 (+ 9 i)) 4 (+ 48 (* i 4)) 0) (inc i))))
+        B6 (-> B5 (xc-g 10 1 0 0 0) (xc-g 29 33 0 0 0)
+               (xc-g 9 0 13 0 0) (xc-g 23 1 0 6 0) (xc-g 9 2 13 0 0) (xc-g 23 1 2 11 0) (xc-g 21 0x31 0 2 0)
+               (xc-g 9 2 13 0 0) (xc-g 23 1 2 25 0) (xc-g 21 0x31 0 2 0)
+               (xc-g 9 2 13 0 0) (xc-g 21 0x21 2 14 0) (xc-g 9 7 13 0 0) (xc-b 0xF7) (xc-mr 3 2 7)
+               (xc-g 21 0x21 7 15 0) (xc-g 21 0x31 2 7 0)
+               (xc-g 21 0x01 0 6 0) (xc-g 21 0x01 0 2 0)
+               (xc-g 15 2 8 1 0) (xc-g 21 0x01 0 2 0) (xc-g 15 2 4 1 208) (xc-g 21 0x01 0 2 0)
+               (xc-g 9 2 9 0 0) (xc-g 23 1 2 2 0) (xc-g 9 7 9 0 0) (xc-g 23 1 7 13 0) (xc-g 21 0x31 2 7 0)
+               (xc-g 9 7 9 0 0) (xc-g 23 1 7 22 0) (xc-g 21 0x31 2 7 0)
+               (xc-g 9 7 9 0 0) (xc-g 21 0x21 7 10 0) (xc-g 9 6 9 0 0) (xc-g 21 0x21 6 11 0) (xc-g 21 0x31 7 6 0)
+               (xc-g 9 6 10 0 0) (xc-g 21 0x21 6 11 0) (xc-g 21 0x31 7 6 0) (xc-g 21 0x01 2 7 0)
+               (xc-g 9 6 15 0 0) (xc-g 9 15 14 0 0) (xc-g 9 14 13 0 0) (xc-g 9 13 12 0 0) (xc-g 21 0x01 13 0 0)
+               (xc-g 9 12 11 0 0) (xc-g 9 11 10 0 0) (xc-g 9 10 9 0 0) (xc-g 9 9 0 0 0) (xc-g 21 0x01 9 2 0)
+               (xc-g 19 0 1 1 0) (xc-g 19 7 1 64 0) (xc-g 4 2 33 0 0))]
+    (-> (loop [V B6 i 0]
+          (if (= i 8) V
+            (recur (-> V (xc-g 13 0 4 (+ 48 (* i 4)) 0) (xc-g 21 0x01 0 (if (= i 7) 6 (+ 9 i)) 0)
+                       (xc-g 14 4 (+ 48 (* i 4)) 0 0)) (inc i))))
+        (xc-g 1 15 0 0 0) (xc-g 1 14 0 0 0) (xc-g 1 13 0 0 0) (xc-g 1 12 0 0 0) (xc-g 1 9 0 0 0) (xc-b 0xC3))))
+
+;; ---- 3 & 4. x86-64 BLAKE3 (CPUID+XGETBV -> AVX2 8-way + SSE4.1 1-chunk, fallback -> scalar) ----
+(defn- xc-b3-simd-body [B :vector-i64] :vector-i64
+  (let [B0 (-> B (xc-pro 2688 4) (xc-g 12 4 896 10 0) (xc-g 19 7 13 1024 0) (xc-g 4 7 5 0 0)
+               (xc-g 8 7 12 0 0) (xc-g 8 6 13 0 0) (xc-g 10 2 0 0 0) (xc-g 10 1 1 0 0) (xc-g 8 8 4 0 0) (xc-g 3 13 0 0 0) (xc-g 2 8 0 0 0)
+               (xc-g 29 5 0 0 0) (xc-g 8 14 12 0 0) (xc-g 8 15 13 0 0) (xc-g 10 0 0 0 0) (xc-g 12 4 904 0 0) (xc-g 12 4 912 0 0)
+               ;; 8-way AVX2 loop (lbl 6)
+               (xc-g 29 6 0 0 0) (xc-g 11 0 4 896 0) (xc-g 20 0x85 0 0 0) (xc-g 4 4 7 0 0)
+               (xc-g 19 7 15 8192 0) (xc-g 4 2 7 0 0)
+               (xc-g 8 7 14 0 0) (xc-g 11 6 4 904 0) (xc-g 6 2 4 608 0) (xc-g 6 1 4 96 0) (xc-g 6 8 4 864 0) (xc-g 3 19 0 0 0)
+               (xc-g 19 0 14 65536 0) (xc-g 19 5 15 8192 0))
+        B1 (loop [V B0 j 0]
+             (if (= j 8) V
+               (let [V1 (-> V (xc-g 6 7 4 (+ 608 (* j 32)) 0) (xc-g 11 0 4 904 0) (xc-g 19 0 0 1 0) (xc-g 12 4 904 0 0))
+                     V2 (if (< j 7) (xc-g V1 10 6 0 0 0)
+                          (-> V1 (xc-g 10 6 0 0 0) (xc-g 20 0x85 15 15 0) (xc-rex 2 0 0 6) (xc-g 26 0x0F 0x94 0 0) (xc-mr 3 0 6)))]
+                 (recur (-> V2 (xc-g 8 2 4 0 0) (xc-g 3 9 0 0 0)) (inc j)))))
+        B2 (-> B1 (xc-g 20 0x85 15 15 0) (xc-g 4 4 8 0 0) (xc-g 2 6 0 0 0)
+               ;; 1-way SSE4.1 tail loop (lbl 7)
+               (xc-g 29 7 0 0 0) (xc-g 20 0x85 15 15 0) (xc-g 4 4 8 0 0)
+               (xc-g 10 6 1024 0 0) (xc-g 20 0x39 15 6 0) (xc-g 25 2 6 15 0)
+               (xc-g 8 7 14 0 0) (xc-g 11 2 4 904 0) (xc-g 10 1 0 0 0) (xc-g 8 8 4 0 0)
+               (xc-g 7 14 14 6 3) (xc-g 20 0x29 15 6 0) (xc-g 3 13 0 0 0)
+               (xc-g 11 0 4 904 0) (xc-g 19 0 0 1 0) (xc-g 12 4 904 0 0)
+               (xc-g 8 7 4 0 0) (xc-g 10 6 0 0 0) (xc-g 20 0x85 15 15 0) (xc-rex 2 0 0 6) (xc-g 26 0x0F 0x94 0 0) (xc-mr 3 0 6)
+               (xc-g 8 2 4 0 0) (xc-g 3 9 0 0 0) (xc-g 2 7 0 0 0)
+               (xc-g 29 8 0 0 0) (xc-epi 24)
+               ;; b3_push_sse (lbl 9)
+               (xc-g 29 9 0 0 0) (xc-g 0 12 0 0 0) (xc-g 0 13 0 0 0) (xc-g 0 14 0 0 0) (xc-g 8 12 2 0 0)
+               (xc-v 0 0 7 0 0) (xc-v 0 1 7 16 0) (xc-g 20 0x85 6 6 0) (xc-g 4 5 12 0 0) (xc-g 11 13 12 904 0)
+               (xc-g 29 10 0 0 0) (xc-g 24 13 1 0 0) (xc-g 4 5 11 0 0)
+               (xc-g 11 0 12 912 0) (xc-g 19 5 0 1 0) (xc-g 12 12 912 0 0)
+               (xc-g 22 4 0 5 0) (xc-g 6 9 12 928 0) (xc-g 20 0x01 9 0 0) (xc-g 6 7 12 32 0)
+               (xc-v 0 2 9 0 0) (xc-v 0 3 9 16 0) (xc-v 1 7 0 2 0) (xc-v 1 7 16 3 0) (xc-v 1 7 32 0 0) (xc-v 1 7 48 1 0)
+               (xc-v 2 0 40 0 0) (xc-v 2 1 41 0 0) (xc-g 10 6 0 0 0) (xc-g 10 2 64 0 0) (xc-g 10 1 4 0 0) (xc-g 3 17 0 0 0)
+               (xc-g 22 5 13 1 0) (xc-g 2 10 0 0 0)
+               (xc-g 29 11 0 0 0) (xc-g 11 0 12 912 0) (xc-g 8 1 0 0 0) (xc-g 19 0 1 1 0) (xc-g 12 12 912 1 0)
+               (xc-g 22 4 0 5 0) (xc-g 6 9 12 928 0) (xc-g 20 0x01 9 0 0) (xc-v 1 9 0 0 0) (xc-v 1 9 16 1 0)
+               (xc-g 1 14 0 0 0) (xc-g 1 13 0 0 0) (xc-g 1 12 0 0 0) (xc-b 0xC3)
+               (xc-g 29 12 0 0 0) (xc-g 11 0 12 912 0) (xc-g 19 5 0 1 0) (xc-g 12 12 912 0 0) (xc-g 8 14 0 0 0)
+               (xc-g 22 4 0 5 0) (xc-g 6 9 12 928 0) (xc-g 20 0x01 9 0 0) (xc-g 6 7 12 32 0)
+               (xc-v 0 2 9 0 0) (xc-v 0 3 9 16 0) (xc-v 1 7 0 2 0) (xc-v 1 7 16 3 0) (xc-v 1 7 32 0 0) (xc-v 1 7 48 1 0)
+               (xc-v 2 0 40 0 0) (xc-v 2 1 41 0 0) (xc-g 10 6 0 0 0) (xc-g 10 2 64 0 0) (xc-g 10 1 4 0 0) (xc-g 10 8 12 0 0)
+               (xc-g 20 0x85 14 14 0) (xc-g 25 4 1 8 0) (xc-g 3 17 0 0 0) (xc-g 20 0x85 14 14 0) (xc-g 4 5 12 0 0)
+               (xc-v 1 12 0 0 0) (xc-v 1 12 16 1 0) (xc-g 1 14 0 0 0) (xc-g 1 13 0 0 0) (xc-g 1 12 0 0 0) (xc-b 0xC3)
+               ;; b3_chunk_sse (lbl 13)
+               (xc-g 29 13 0 0 0) (xc-g 0 3 0 0 0) (xc-g 0 12 0 0 0) (xc-g 0 13 0 0 0) (xc-g 0 14 0 0 0) (xc-g 0 15 0 0 0) (xc-g 19 5 4 72 0)
+               (xc-g 8 12 7 0 0) (xc-g 8 13 6 0 0) (xc-g 8 14 2 0 0) (xc-g 8 15 1 0 0) (xc-g 8 3 8 0 0)
+               (xc-g 10 0 1 0 0) (xc-g 12 4 64 0 0) (xc-v 2 0 40 0 0) (xc-v 2 1 41 0 0)
+               (xc-g 29 14 0 0 0) (xc-g 19 7 13 64 0) (xc-g 4 0xE 15 0 0)
+               (xc-v 14 4 12 0 0) (xc-v 1 4 0 4 0) (xc-v 14 4 12 0 0) (xc-v 1 4 16 4 0)
+               (xc-v 14 4 12 0 0) (xc-v 1 4 32 4 0) (xc-v 14 4 12 0 0) (xc-v 1 4 48 4 0)
+               (xc-g 8 7 4 0 0) (xc-g 8 6 14 0 0) (xc-g 10 2 64 0 0) (xc-g 11 1 4 64 0) (xc-g 3 17 0 0 0)
+               (xc-g 10 0 0 0 0) (xc-g 12 4 64 0 0) (xc-g 19 5 13 64 0) (xc-g 2 14 0 0 0)
+               (xc-g 29 15 0 0 0) (xc-util 0 4 64 0 0) (xc-util 1 4 12 13 48)
+               (xc-g 11 1 4 64 0) (xc-b 0x83) (xc-mr 3 1 1) (xc-b 2)
+               (xc-g 8 0 15 0 0) (xc-g 22 4 0 3 0) (xc-g 21 0x09 1 0 0)
+               (xc-g 8 7 4 0 0) (xc-g 8 6 14 0 0) (xc-g 8 2 13 0 0) (xc-g 3 17 0 0 0)
+               (xc-v 1 3 0 0 0) (xc-v 1 3 16 1 0) (xc-g 19 0 4 72 0)
+               (xc-g 1 15 0 0 0) (xc-g 1 14 0 0 0) (xc-g 1 13 0 0 0) (xc-g 1 12 0 0 0) (xc-g 1 3 0 0 0) (xc-b 0xC3)
+               ;; b3_compress_1x_sse (lbl 17)
+               (xc-g 29 17 0 0 0) (xc-v 2 2 40 0 0) (xc-g 9 0 6 0 0) (xc-v 8 3 0 0 0)
+               (xc-g 8 0 6 0 0) (xc-g 22 5 0 32 0) (xc-v 8 3 0 1 0) (xc-v 8 3 2 2 0) (xc-v 8 3 1 3 0)
+               (xc-v 2 6 42 0 0) (xc-v 2 7 43 0 0) (xc-g 5 8 46 0 0) (xc-g 10 9 7 0 0) (xc-g 29 18 0 0 0))
+        B3 (loop [V B2 h 0]
+             (if (= h 16) V
+               (let [V1 (loop [U V l 0]
+                          (if (= l 4) U
+                            (recur (-> U (xc-g 17 10 8 (+ h (* 2 l)) 0) (xc-g 15 0 7 10 0) (xc-v 8 4 0 l 0)
+                                       (xc-g 17 10 8 (+ h (* 2 l) 1) 0) (xc-g 15 0 7 10 0) (xc-v 8 5 0 l 0)) (inc l))))
+                     V2 (if (= h 8) (-> V1 (xc-v 6 1 1 0x39 0) (xc-v 6 2 2 0x4E 0) (xc-v 6 3 3 0x93 0)) V1)
+                     V3 (-> V2 (xc-v 3 0xFE 0 1 0) (xc-v 3 0xFE 0 4 0) (xc-v 3 0xEF 3 0 0) (xc-v 4 0 3 6 0)
+                            (xc-v 3 0xFE 2 3 0) (xc-v 3 0xEF 1 2 0) (xc-v 3 0x6F 8 1 0) (xc-v 7 2 8 12 0) (xc-v 7 6 1 20 0) (xc-v 3 0xEB 1 8 0)
+                            (xc-v 3 0xFE 0 1 0) (xc-v 3 0xFE 0 5 0) (xc-v 3 0xEF 3 0 0) (xc-v 4 0 3 7 0)
+                            (xc-v 3 0xFE 2 3 0) (xc-v 3 0xEF 1 2 0) (xc-v 3 0x6F 8 1 0) (xc-v 7 2 8 7 0) (xc-v 7 6 1 25 0) (xc-v 3 0xEB 1 8 0))]
+                 (recur (if (= h 8) (-> V3 (xc-v 6 1 1 0x93 0) (xc-v 6 2 2 0x4E 0) (xc-v 6 3 3 0x39 0)) V3) (+ h 8)))))
+        B4 (-> B3 (xc-g 19 0 8 16 0) (xc-g 19 5 9 1 0) (xc-g 4 5 18 0 0)
+               (xc-v 3 0xEF 0 2 0) (xc-v 3 0xEF 1 3 0) (xc-b 0xC3)
+               ;; b3_hash8_avx2 (lbl 19)
+               (xc-g 29 19 0 0 0) (xc-g 0 3 0 0 0) (xc-g 0 12 0 0 0) (xc-g 0 13 0 0 0) (xc-g 0 14 0 0 0) (xc-g 0 15 0 0 0) (xc-g 19 5 4 128 0)
+               (xc-g 12 4 64 2 0) (xc-g 12 4 72 1 0) (xc-g 12 4 80 8 0))
+        B5 (loop [V B4 l 0]
+             (if (= l 8) V
+               (recur (-> V (xc-g 6 0 6 l 0) (xc-g 14 4 (* l 4) 0 0) (xc-g 22 5 0 32 0) (xc-g 14 4 (+ 32 (* l 4)) 0 0)) (inc l))))
+        B6 (loop [V (-> B5 (xc-g 8 12 7 0 0) (xc-g 8 13 1 0 0) (xc-g 8 14 8 0 0) (xc-g 5 3 40 0 0)) i 0]
+             (if (= i 8) V (recur (xc-v V 13 i 3 (* i 4) 0) (inc i))))
+        B7 (-> B6 (xc-g 10 15 0 0 0) (xc-g 29 20 0 0 0)
+               (xc-g 8 7 15 0 0) (xc-g 22 4 7 9 0) (xc-g 20 0x01 7 12 0) (xc-g 10 1 0 0 0)
+               (xc-g 29 21 0 0 0) (xc-g 8 6 7 0 0) (xc-g 7 2 13 1 2) (xc-g 10 9 16 0 0)
+               (xc-g 29 22 0 0 0) (xc-g 17 0 6 24 0) (xc-g 23 4 0 8 0)
+               (xc-g 17 10 6 16 0) (xc-g 21 0x09 0 10 0) (xc-g 23 4 0 8 0)
+               (xc-g 17 10 6 8 0) (xc-g 21 0x09 0 10 0) (xc-g 23 4 0 8 0)
+               (xc-g 17 10 6 0 0) (xc-g 21 0x09 0 10 0) (xc-g 14 2 0 0 0)
+               (xc-g 19 0 6 32 0) (xc-g 19 0 2 32 0) (xc-g 19 5 9 1 0) (xc-g 4 5 22 0 0)
+               (xc-g 19 0 7 8192 0) (xc-g 19 0 1 1 0) (xc-g 19 7 1 8 0) (xc-g 4 2 21 0 0))
+        B8 (loop [V B7 i 0] (if (= i 4) V (recur (xc-v V 13 (+ 8 i) 3 (* i 4) 0) (inc i))))
+        B9 (-> B8 (xc-v 9 12 4 0 0) (xc-v 9 13 4 32 0) (xc-g 10 0 64 0 0) (xc-g 14 4 88 0 0) (xc-v 13 14 4 88 0)
+               (xc-g 10 0 0 0 0) (xc-g 10 2 1 0 0) (xc-g 19 7 15 0 0) (xc-g 25 4 0 2 0)
+               (xc-g 10 2 2 0 0) (xc-g 19 7 15 15 0) (xc-g 25 4 0 2 0)
+               (xc-g 14 4 88 0 0) (xc-v 13 15 4 88 0) (xc-v 10 14 0 15 0)
+               (xc-g 5 8 46 0 0) (xc-g 10 9 7 0 0) (xc-g 29 23 0 0 0))
+        B10 (loop [V B9 k 0]
+              (if (= k 8) V
+                (let [a (bit-and k 3)
+                      b (+ 4 (if (< k 4) k (bit-and (+ k 1) 3)))
+                      c (+ 8 (if (< k 4) k (bit-and (+ k 2) 3)))
+                      d0 (+ 12 (if (< k 4) k (bit-and (+ k 3) 3)))
+                      d (if (= d0 15) 14 d0)
+                      U1 (if (= d0 15) (-> V (xc-v 10 4 96 14 0) (xc-v 9 14 14 0 0)) V)
+                      U2 (-> U1 (xc-g 17 10 8 (* 2 k) 0) (xc-g 22 4 10 5 0)
+                             (xc-v 11 0xFE a a b) (xc-vex a 10 13 a 0x111) (xc-b 0xFE) (xc-ms a 13 10 0 0)
+                             (xc-v 11 0xEF d d a) (xc-vex d 0 0 d 0x211) (xc-b 0x00) (xc-mr 0 d 5) (xc-rel 44)
+                             (xc-v 11 0xFE c c d) (xc-v 11 0xEF b b c) (xc-v 12 2 15 b 12) (xc-v 12 6 b b 20) (xc-v 11 0xEB b b 15)
+                             (xc-g 17 10 8 (+ (* 2 k) 1) 0) (xc-g 22 4 10 5 0)
+                             (xc-v 11 0xFE a a b) (xc-vex a 10 13 a 0x111) (xc-b 0xFE) (xc-ms a 13 10 0 0)
+                             (xc-v 11 0xEF d d a) (xc-vex d 0 0 d 0x211) (xc-b 0x00) (xc-mr 0 d 5) (xc-rel 45)
+                             (xc-v 11 0xFE c c d) (xc-v 11 0xEF b b c) (xc-v 12 2 15 b 7) (xc-v 12 6 b b 25) (xc-v 11 0xEB b b 15))]
+                  (recur (if (= d0 15) (-> U2 (xc-v 10 14 0 14 0) (xc-v 9 14 4 96 0)) U2) (inc k)))))
+        B11 (loop [V (-> B10 (xc-g 19 0 8 16 0) (xc-g 19 5 9 1 0) (xc-g 4 5 23 0 0)) i 0]
+              (if (= i 7) V (recur (xc-v V 11 0xEF i i (+ 8 i)) (inc i))))
+        B12 (loop [V (-> B11 (xc-v 9 15 14 0 0) (xc-v 11 0xEF 7 7 15)
+                         (xc-g 19 0 15 1 0) (xc-g 19 7 15 16 0) (xc-g 4 2 20 0 0)) i 0]
+              (if (= i 8) V (recur (xc-v V 10 13 (* i 32) i 0) (inc i))))]
+    (-> (loop [V (-> B12 (xc-g 27 0xC5 0xF8 0x77 0) (xc-g 11 7 4 64 0)) l 0]
+          (if (= l 8) V
+            (recur (loop [U V w 0]
+                     (if (= w 8) U
+                       (recur (-> U (xc-g 13 0 13 (+ (* w 32) (* l 4)) 0) (xc-g 14 7 (+ (* l 32) (* w 4)) 0 0)) (inc w))))
+                   (inc l))))
+        (xc-g 19 0 4 128 0) (xc-g 1 15 0 0 0) (xc-g 1 14 0 0 0) (xc-g 1 13 0 0 0) (xc-g 1 12 0 0 0) (xc-g 1 3 0 0 0) (xc-b 0xC3))))
+
+(defn- xc-b3-sc-body [B :vector-i64] :vector-i64
+  (let [B0 (-> B (xc-pro 1856 25) (xc-g 19 7 13 1024 0) (xc-g 4 7 26 0 0)
+               (xc-g 8 7 12 0 0) (xc-g 8 6 13 0 0) (xc-g 10 2 0 0 0) (xc-g 10 1 1 0 0) (xc-g 8 8 4 0 0) (xc-g 3 33 0 0 0) (xc-g 2 31 0 0 0)
+               (xc-g 29 26 0 0 0) (xc-g 8 14 12 0 0) (xc-g 8 15 13 0 0) (xc-g 10 0 0 0 0) (xc-g 12 4 96 0 0) (xc-g 12 4 104 0 0)
+               (xc-g 29 27 0 0 0) (xc-g 20 0x85 15 15 0) (xc-g 4 4 31 0 0)
+               (xc-g 10 6 1024 0 0) (xc-g 20 0x39 15 6 0) (xc-g 25 2 6 15 0)
+               (xc-g 8 7 14 0 0) (xc-g 11 2 4 96 0) (xc-g 10 1 0 0 0) (xc-g 8 8 4 0 0)
+               (xc-g 7 14 14 6 3) (xc-g 20 0x29 15 6 0) (xc-g 3 33 0 0 0)
+               (xc-g 11 0 4 96 0) (xc-g 19 0 0 1 0) (xc-g 12 4 96 0 0)
+               (xc-g 20 0x85 15 15 0) (xc-g 4 4 30 0 0) (xc-g 8 12 0 0 0)
+               (xc-g 29 28 0 0 0) (xc-g 24 12 1 0 0) (xc-g 4 5 29 0 0)
+               (xc-g 11 0 4 104 0) (xc-g 19 5 0 1 0) (xc-g 12 4 104 0 0)
+               (xc-g 22 4 0 5 0) (xc-g 6 9 4 128 0) (xc-g 20 0x01 9 0 0)
+               (xc-util 2 4 32 9 0) (xc-util 2 4 64 4 0) (xc-g 5 9 40 0 0) (xc-util 2 4 0 9 0)
+               (xc-g 8 7 4 0 0) (xc-g 6 6 4 32 0) (xc-g 10 2 0 0 0) (xc-g 10 1 64 0 0) (xc-g 10 8 4 0 0) (xc-g 3 38 0 0 0)
+               (xc-g 22 5 12 1 0) (xc-g 2 28 0 0 0)
+               (xc-g 29 29 0 0 0) (xc-g 11 0 4 104 0) (xc-g 8 1 0 0 0) (xc-g 19 0 1 1 0) (xc-g 12 4 104 1 0)
+               (xc-g 22 4 0 5 0) (xc-g 6 9 4 128 0) (xc-g 20 0x01 9 0 0) (xc-util 2 9 0 4 0) (xc-g 2 27 0 0 0)
+               (xc-g 29 30 0 0 0) (xc-g 11 0 4 104 0) (xc-g 19 5 0 1 0) (xc-g 12 4 104 0 0) (xc-g 8 12 0 0 0)
+               (xc-g 22 4 0 5 0) (xc-g 6 9 4 128 0) (xc-g 20 0x01 9 0 0)
+               (xc-util 2 4 32 9 0) (xc-util 2 4 64 4 0) (xc-g 5 9 40 0 0) (xc-util 2 4 0 9 0)
+               (xc-g 8 7 4 0 0) (xc-g 6 6 4 32 0) (xc-g 10 2 0 0 0) (xc-g 10 1 64 0 0) (xc-g 10 8 4 0 0) (xc-g 10 9 12 0 0)
+               (xc-g 20 0x85 12 12 0) (xc-g 25 4 8 9 0) (xc-g 3 38 0 0 0) (xc-g 20 0x85 12 12 0) (xc-g 4 5 30 0 0)
+               (xc-g 29 31 0 0 0) (xc-epi 32)
+               ;; bs_chunk (lbl 33)
+               (xc-g 29 33 0 0 0) (xc-g 0 3 0 0 0) (xc-g 0 12 0 0 0) (xc-g 0 13 0 0 0) (xc-g 0 14 0 0 0) (xc-g 0 15 0 0 0) (xc-g 19 5 4 72 0)
+               (xc-g 8 12 7 0 0) (xc-g 8 13 6 0 0) (xc-g 8 14 2 0 0) (xc-g 8 15 1 0 0) (xc-g 8 3 8 0 0)
+               (xc-g 10 0 1 0 0) (xc-g 12 4 64 0 0) (xc-g 5 9 40 0 0) (xc-util 2 3 0 9 0)
+               (xc-g 29 34 0 0 0) (xc-util 0 4 64 0 0) (xc-g 10 10 64 0 0) (xc-g 20 0x39 13 10 0) (xc-g 25 2 10 13 0)
+               (xc-util 1 4 12 10 35) (xc-g 20 0x29 13 10 0) (xc-g 11 8 4 64 0)
+               (xc-g 20 0x85 13 13 0) (xc-g 4 5 37 0 0)
+               (xc-rex 0 0 0 8) (xc-b 0x83) (xc-mr 3 1 8) (xc-b 2)
+               (xc-g 8 0 15 0 0) (xc-g 22 4 0 3 0) (xc-g 21 0x09 8 0 0)
+               (xc-g 29 37 0 0 0) (xc-g 8 7 3 0 0) (xc-g 8 6 4 0 0) (xc-g 8 2 14 0 0) (xc-g 8 1 10 0 0) (xc-g 3 38 0 0 0)
+               (xc-g 10 0 0 0 0) (xc-g 12 4 64 0 0) (xc-g 20 0x85 13 13 0) (xc-g 4 5 34 0 0)
+               (xc-g 19 0 4 72 0) (xc-g 1 15 0 0 0) (xc-g 1 14 0 0 0) (xc-g 1 13 0 0 0) (xc-g 1 12 0 0 0) (xc-g 1 3 0 0 0) (xc-b 0xC3)
+               ;; bs_compress (lbl 38)
+               (xc-g 29 38 0 0 0) (xc-g 0 12 0 0 0) (xc-g 0 13 0 0 0) (xc-g 0 14 0 0 0) (xc-g 0 15 0 0 0) (xc-g 19 5 4 72 0)
+               (xc-util 2 4 0 7 0) (xc-g 5 9 40 0 0)
+               (xc-g 11 0 9 0 0) (xc-g 12 4 32 0 0) (xc-g 11 0 9 8 0) (xc-g 12 4 40 0 0)
+               (xc-g 14 4 48 2 0) (xc-g 22 5 2 32 0) (xc-g 14 4 52 2 0) (xc-g 14 4 56 1 0) (xc-g 14 4 60 8 0)
+               (xc-g 5 8 46 0 0) (xc-g 10 9 7 0 0) (xc-g 29 39 0 0 0))
+        B1 (loop [V B0 k 0]
+             (if (= k 8) V
+               (let [a (* 4 (bit-and k 3))
+                     b (* 4 (+ 4 (if (< k 4) k (bit-and (+ k 1) 3))))
+                     c (* 4 (+ 8 (if (< k 4) k (bit-and (+ k 2) 3))))
+                     d (* 4 (+ 12 (if (< k 4) k (bit-and (+ k 3) 3))))]
+                 (recur (-> V (xc-g 13 12 4 a 0) (xc-g 13 13 4 b 0) (xc-g 13 14 4 c 0) (xc-g 13 15 4 d 0)
+                            (xc-g 17 10 8 (* 2 k) 0) (xc-g 15 0 6 10 0) (xc-g 17 10 8 (+ (* 2 k) 1) 0) (xc-g 15 2 6 10 0)
+                            (xc-g 21 0x01 12 13 0) (xc-g 21 0x01 12 0 0) (xc-g 21 0x31 15 12 0) (xc-g 23 1 15 16 0)
+                            (xc-g 21 0x01 14 15 0) (xc-g 21 0x31 13 14 0) (xc-g 23 1 13 12 0)
+                            (xc-g 21 0x01 12 13 0) (xc-g 21 0x01 12 2 0) (xc-g 21 0x31 15 12 0) (xc-g 23 1 15 8 0)
+                            (xc-g 21 0x01 14 15 0) (xc-g 21 0x31 13 14 0) (xc-g 23 1 13 7 0)
+                            (xc-g 14 4 a 12 0) (xc-g 14 4 b 13 0) (xc-g 14 4 c 14 0) (xc-g 14 4 d 15 0)) (inc k)))))]
+    (-> (loop [V (-> B1 (xc-g 19 0 8 16 0) (xc-g 19 5 9 1 0) (xc-g 4 5 39 0 0)) i 0]
+          (if (= i 8) V
+            (recur (-> V (xc-g 13 0 4 (* i 4) 0) (xc-g 13 2 4 (* (+ i 8) 4) 0) (xc-g 21 0x31 0 2 0) (xc-g 14 7 (* i 4) 0 0)) (inc i))))
+        (xc-g 19 0 4 72 0) (xc-g 1 15 0 0 0) (xc-g 1 14 0 0 0) (xc-g 1 13 0 0 0) (xc-g 1 12 0 0 0) (xc-b 0xC3))))
+
+(defn- xc-build [k :i64] :vector-i64
+  (let [B0 (vector-alloc 9216) iv (ac-const 0)
+        B1 (if (or (= k 0) (= k 2))
+             (let [U (if (= k 0)
+                       (-> B0 (xc-g 0 3 0 0 0) (xc-g 0 7 0 0 0) (xc-g 0 6 0 0 0)
+                           (xc-g 10 0 0 0 0) (xc-g 26 0x0F 0xA2 0 0) (xc-g 19 7 0 7 0) (xc-g 4 2 1 0 0)
+                           (xc-g 10 0 1 0 0) (xc-g 26 0x0F 0xA2 0 0) (xc-g 24 1 524288 0 0) (xc-g 4 4 1 0 0)
+                           (xc-g 10 0 7 0 0) (xc-g 10 1 0 0 0) (xc-g 26 0x0F 0xA2 0 0) (xc-g 24 3 536870912 0 0) (xc-g 4 4 1 0 0)
+                           (xc-g 1 6 0 0 0) (xc-g 1 7 0 0 0) (xc-g 1 3 0 0 0) (xc-g 2 2 0 0 0)
+                           (xc-g 29 1 0 0 0) (xc-g 1 6 0 0 0) (xc-g 1 7 0 0 0) (xc-g 1 3 0 0 0) (xc-g 2 3 0 0 0)
+                           (xc-g 29 2 0 0 0) (xc-sha-shani-body) (xc-g 28 16 0x90 0 0) (xc-g 29 3 0 0 0) (xc-sha-sc-body))
+                       (xc-sha-sc-body B0))
+                   U1 (loop [V (-> U (xc-g 28 16 0 0 0) (xc-g 29 40 0 0 0)) i 0]
+                        (if (= i 8) V (recur (xc-u32 V (vector-at iv i)) (inc i))))
+                   U2 (-> U1 (xc-g 29 41 0 0 0) (xc-u32 (vector-at iv 5)) (xc-u32 (vector-at iv 4))
+                          (xc-u32 (vector-at iv 1)) (xc-u32 (vector-at iv 0))
+                          (xc-g 29 42 0 0 0) (xc-u32 (vector-at iv 7)) (xc-u32 (vector-at iv 6))
+                          (xc-u32 (vector-at iv 3)) (xc-u32 (vector-at iv 2))
+                          (xc-g 29 43 0 0 0) (xc-u32 0x00010203) (xc-u32 0x04050607) (xc-u32 0x08090A0B) (xc-u32 0x0C0D0E0F)
+                          (xc-g 29 44 0 0 0))
+                   sk (ac-const 1)]
+               (loop [V U2 i 0] (if (= i 64) V (recur (xc-u32 V (vector-at sk i)) (inc i)))))
+             (let [U (if (= k 1)
+                       (-> B0 (xc-g 0 3 0 0 0) (xc-g 0 7 0 0 0) (xc-g 0 6 0 0 0)
+                           (xc-g 10 0 1 0 0) (xc-g 26 0x0F 0xA2 0 0) (xc-g 24 1 524288 0 0) (xc-g 4 4 2 0 0)
+                           (xc-g 10 10 0 0 0) (xc-g 24 1 134217728 0 0) (xc-g 4 4 1 0 0)
+                           (xc-g 10 1 0 0 0) (xc-g 27 0x0F 0x01 0xD0 0) (xc-g 10 2 6 0 0) (xc-g 21 0x21 0 2 0) (xc-g 19 7 0 6 0) (xc-g 4 5 1 0 0)
+                           (xc-g 10 0 0 0 0) (xc-g 26 0x0F 0xA2 0 0) (xc-g 19 7 0 7 0) (xc-g 4 2 1 0 0)
+                           (xc-g 10 0 7 0 0) (xc-g 10 1 0 0 0) (xc-g 26 0x0F 0xA2 0 0) (xc-g 24 3 32 0 0) (xc-g 4 4 1 0 0) (xc-g 10 10 1 0 0)
+                           (xc-g 29 1 0 0 0) (xc-g 1 6 0 0 0) (xc-g 1 7 0 0 0) (xc-g 1 3 0 0 0) (xc-g 2 3 0 0 0)
+                           (xc-g 29 2 0 0 0) (xc-g 1 6 0 0 0) (xc-g 1 7 0 0 0) (xc-g 1 3 0 0 0) (xc-g 2 47 0 0 0)
+                           (xc-g 29 3 0 0 0) (xc-b3-simd-body) (xc-g 28 16 0x90 0 0) (xc-g 29 47 0 0 0) (xc-b3-sc-body))
+                       (xc-b3-sc-body B0))
+                   U1 (-> U (xc-g 28 32 0 0 0) (xc-g 29 40 0 0 0)
+                          (xc-u32 (vector-at iv 0)) (xc-u32 (vector-at iv 1)) (xc-u32 (vector-at iv 2)) (xc-u32 (vector-at iv 3))
+                          (xc-g 29 41 0 0 0)
+                          (xc-u32 (vector-at iv 4)) (xc-u32 (vector-at iv 5)) (xc-u32 (vector-at iv 6)) (xc-u32 (vector-at iv 7))
+                          (xc-g 29 42 0 0 0) (xc-u32 0x01000302) (xc-u32 0x05040706) (xc-u32 0x09080B0A) (xc-u32 0x0D0C0F0E)
+                          (xc-g 29 43 0 0 0) (xc-u32 0x00030201) (xc-u32 0x04070605) (xc-u32 0x080B0A09) (xc-u32 0x0C0F0E0D)
+                          (xc-g 28 32 0 0 0) (xc-g 29 44 0 0 0)
+                          (xc-u32 0x01000302) (xc-u32 0x05040706) (xc-u32 0x09080B0A) (xc-u32 0x0D0C0F0E)
+                          (xc-u32 0x01000302) (xc-u32 0x05040706) (xc-u32 0x09080B0A) (xc-u32 0x0D0C0F0E)
+                          (xc-g 29 45 0 0 0)
+                          (xc-u32 0x00030201) (xc-u32 0x04070605) (xc-u32 0x080B0A09) (xc-u32 0x0C0F0E0D)
+                          (xc-u32 0x00030201) (xc-u32 0x04070605) (xc-u32 0x080B0A09) (xc-u32 0x0C0F0E0D)
+                          (xc-g 29 46 0 0 0))
+                   sc (ac-const 2)]
+               (loop [V U1 i 0] (if (= i 28) V (recur (xc-u32 V (vector-at sc i)) (inc i))))))
+        nf (vector-at B1 1)]
+    (loop [V B1 i 0]
+      (if (>= i nf) V
+        (let [p (+ 64 (* 2 i)) at (vector-at V p) d (- (vector-at V (+ 2 (vector-at V (+ p 1)))) (+ at 4))]
+          (recur (-> V (vector-assoc! (+ 512 at) (bit-and d 255))
+                     (vector-assoc! (+ 513 at) (bit-and (i64-shift-right d 8) 255))
+                     (vector-assoc! (+ 514 at) (bit-and (i64-shift-right d 16) 255))
+                     (vector-assoc! (+ 515 at) (bit-and (i64-shift-right d 24) 255))) (inc i)))))))
+
+(defn- xc-emit-x64 [M :vector-i64] :vector-i64
+  (loop [V M k 0]
+    (if (or (= k 4) (not= (vector-at V MM-ERR) 0)) V
+      (let [l (vector-at V (+ 184 k))]
+        (if (= l 0) (recur V (inc k))
+          (let [V0 (loop [A V] (if (or (= (bit-and (xg-pos A) 31) 0) (not= (vector-at A MM-ERR) 0)) A (recur (xg-byte A 0x90))))
+                B (xc-build k) n (vector-at B 0)]
+            (recur (loop [U (xg-label V0 l) i 0]
+                     (if (or (>= i n) (not= (vector-at U MM-ERR) 0)) U
+                       (recur (xg-byte U (vector-at B (+ 512 i))) (inc i)))) (inc k))))))))
