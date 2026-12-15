@@ -1202,12 +1202,12 @@
   (or (xg-type M t) (and float (= (xg-get M 4) 0) (or (= t TY-F32) (= t TY-F64)))))
 (defn- xo-types [M :vector-i64 f :i64 i :i64 n :i64 float :bool] :bool
   (if (= i n) true (and (xo-type M (ck-pt M f i) float) (xo-types M f (inc i) n float))))
-;; The float SIR the object artifact admits (seed/70 xg-fbin / xg-fcmp / xg-fun): f64 and f32 add sub mul div, the six
+;; The float SIR the object artifact admits (seed/70 xg-fbin / xg-fcmp / xg-fun): f64 add sub mul div, f32 add sub mul
+;; div min max (KOTOBA-1047: IEEE 754-2019 minimum/maximum via xg-fl-minmax on x86_64 and fmin/fmax on aarch64), the six
 ;; compares, neg abs sqrt, i64 -> f64 / f32, f64 <-> f32 and (ADR 0395) f32 -> i64 truncation, whose NaN and
-;; out-of-range operands reach ud2. min / max (SSE's minss / maxss answer the second operand for a NaN or two zeros, the
-;; aarch64 route's fmin / fmax do not) and f64 -> i64 truncation stay refused (E7101).
+;; out-of-range operands reach ud2. f64 min / max and f64 -> i64 truncation stay refused (E7101).
 (defn- xo-float-sir? [op :i64 a :i64] :bool
-  (cond (= op OP-BIN) (or (and (>= a BOP-F64-ADD) (<= a BOP-F64-DIV)) (and (>= a BOP-F32-ADD) (<= a BOP-F32-DIV)))
+  (cond (= op OP-BIN) (or (and (>= a BOP-F64-ADD) (<= a BOP-F64-DIV)) (and (>= a BOP-F32-ADD) (<= a BOP-F32-MAX)))
         (= op OP-CMP) (or (and (>= a CC-F64-EQ) (<= a CC-F64-UN)) (and (>= a CC-F32-EQ) (<= a CC-F32-UN)))
         (= op OP-UN) (or (and (>= a UOP-F64-NEG) (<= a UOP-F64-SQRT)) (and (>= a UOP-F32-NEG) (<= a UOP-F32-SQRT))
                          (= a UOP-I64-TO-F64) (= a UOP-F64-TO-F32) (= a UOP-F32-TO-F64) (= a UOP-I64-TO-F32)
@@ -1222,16 +1222,17 @@
           (if (not= (vector-at one MM-ERR) 0) one (xo-check-sir M (inc i))))))))
 
 ;; Admission. The scalar profile is the x86_64-linux profile 0 subset with a
-;; different export rule: exactly one exported defn, any name, at most eight
-;; scalar parameters (five before JUN-556 raised R4B), scalar result. `main` carries no
-;; special meaning. A private function keeps at most five.
+;; different export rule: exported defns (up to 8 on object routes), any name,
+;; at most eight scalar parameters (ADR 0384), scalar result. `main` carries no
+;; special meaning. Object routes (multi = true) also allow private helpers up
+;; to eight parameters (KOTOBA-1047); image and user routes keep at most five.
 (defn- xo-check-fns-n [M :vector-i64 S :string f :i64 multi :bool] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= f (vector-at M MM-FN-N))) M
     (let [kind (xg-f M f FF-KIND) n (xg-f M f FF-NPARAMS) sym (xg-f M f FF-SYM)
           sb (+ MM-SYM-BASE (* sym MM-SYM-W)) a (vector-at M (+ sb SF-START)) b (vector-at M (+ sb SF-END))]
       (cond (= kind FK-DEF) (xo-check-fns-n M S (inc f) multi)
             (or (not (or (= kind FK-DEFN) (= kind FK-PRIV)))
-                (< n 0) (> n (if (= (xg-get M 4) 2) 16 (if (or (xo-ext-name? S a b) (= (xg-f M f FF-EXPORT) 1)) XO-EXT-MAX-ARGS 5)))
+                (< n 0) (> n (if (= (xg-get M 4) 2) 16 (if (or multi (xo-ext-name? S a b) (= (xg-f M f FF-EXPORT) 1)) XO-EXT-MAX-ARGS 5)))
                 (not (xo-types M f 0 n (and multi (not (xo-ext-name? S a b)) (not= (xg-f M f FF-EXPORT) 1))))
                 (not (xo-type M (xg-f M f FF-RTYPE) (and multi (not (xo-ext-name? S a b)) (not= (xg-f M f FF-EXPORT) 1))))
                 (<= (xg-f M f FF-SIR) 0) (> (xg-frame M f) 4096)) (xg-refuse-fn M S f a b)
@@ -2209,6 +2210,19 @@
         (= k 26) (-> M (xa-w 0xD5033F9F) (xa-w 0xD2800009) (xa-st 9 t))
         (= k 27) (-> M (xa-w 0xD5033FDF) (xa-w 0xD2800009) (xa-st 9 t))
         :else (xg-err M 7101 OP-CALL)))
+;; KOTOBA-1047: internal calls with 6..8 parameters allocate a 16-aligned 32-byte outgoing slot below sp
+;; after loading temps 0..4 into x0..x4, temps 5..c-1 into x14..x16, and context into x7 from the caller frame.
+(defn- ao-stack-loads [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
+  (if (= i n) M (ao-stack-loads (xa-lt M (+ 9 i) (+ t i)) t (inc i) n)))
+(defn- ao-stack-stores [M :vector-i64 i :i64 n :i64] :vector-i64
+  (if (= i n) M
+    (ao-stack-stores (xa-w M (bit-or 0xF90003E0 (bit-or (i64-shift-left (- i 5) 10) (+ 9 i)))) (inc i) n)))
+(defn- ao-call [M :vector-i64 i :i64 f :i64 t :i64 c :i64] :vector-i64
+  (if (<= c 5) (xa-call M i f t c)
+    (-> M (xa-args t 0 5) (ao-stack-loads t 5 c) (xa-x7)
+          (xa-w 0xD10083FF) (ao-stack-stores 5 c)
+          (xa-fixrec 11 f) (xa-w 0x94000000)
+          (xa-w 0x910083FF) (xa-x7) (xa-st 0 t))))
 (defn- ao-one [M :vector-i64 i :i64] :vector-i64
   (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
     (case op
@@ -2222,7 +2236,7 @@
       10 (-> M (xa-fixrec 12 a) (xa-w 0x14000000))
       11 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB4000009))
       12 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB5000009))
-      13 (let [k (ao-intr M a)] (if (>= k 0) (ao-intrinsic M k b) (xa-call M i a b c)))
+      13 (let [k (ao-intr M a)] (if (>= k 0) (ao-intrinsic M k b) (ao-call M i a b c)))
       18 (xa-fuel M)
       19 (-> M (xa-lt 0 a) (xa-epilogue) (xa-w 0xD65F03C0))
       20 (xa-w M 0xD4200000)
