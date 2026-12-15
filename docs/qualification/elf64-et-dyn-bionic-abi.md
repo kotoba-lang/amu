@@ -94,11 +94,49 @@ Emitted `.dynamic` tags (terminated by `DT_NULL`):
   - `0x2170` `R_X86_64_JUMP_SLOT` (`bionic_log`, `<bionic_log@plt>` at `0x1020`)
 - Exported `.dynsym` entries verified via both `DT_HASH` and `DT_GNU_HASH`: `entry_a@0x1030`, `entry_b@0x104d`, `amu_ticks@0x3050` (`STT_OBJECT`)
 
+## Wave 5B Extensions: `PT_TLS`, Symbol Versioning, DWARF v4 & `.eh_frame`
+
+### 1. Thread-Local Storage (`PT_TLS`, `.tdata`, `.tbss`)
+- When input `ET_REL` contains `SHF_TLS` sections (`.tdata` / `.tbss`) or `options.tls` is supplied, `emitElf64EtDyn` emits a non-executable `PT_TLS` (`0x7`, `PF_R`) program header (`phnum = 8`) with `.tdata` placed inside `PT_LOAD` #2 (`PF_R | PF_W`) after `.data` and `.tbss` accounted for in `p_memsz >= p_filesz`.
+- Enforced fail-closed invariants (`EELF_INVALID_TLS` / `EELF_WX_VIOLATION`):
+  - `p_memsz >= p_filesz`
+  - Power-of-two `p_align >= 1` and `p_offset % p_align === p_vaddr % p_align`
+  - `STT_TLS` dynamic symbols record exact offsets relative to the TLS template start
+  - Initial-Exec TLS relocations:
+    - `EM_X86_64`: `R_X86_64_GOTTPOFF` (`22`) -> RELRO `.got` slot + dynamic `R_X86_64_TPOFF64` (`18`) in `.rela.dyn`
+    - `EM_AARCH64`: `R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21` (`541`) / `R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC` (`542`) -> RELRO `.got` slot + dynamic `R_AARCH64_TLS_TPREL` (`1030`) in `.rela.dyn`
+
+### 2. ELF Symbol Versioning & Multi-Module `.so` Resolution
+- Optional `symbolVersioning` emits `.gnu.version` (`SHT_GNU_VERSYM` / `DT_VERSYM`), `.gnu.version_d` (`SHT_GNU_VERDEF` / `DT_VERDEF` / `DT_VERDEFNUM`), and `.gnu.version_r` (`SHT_GNU_VERNEED` / `DT_VERNEED` / `DT_VERNEEDNUM`) inside `PT_LOAD` #0 (`PF_R`), with `VER_FLG_BASE` on index `1` (`DT_SONAME`) and versioned export/import bindings verified against `sysvHash` (`EELF_INVALID_VERSIONING`).
+- `resolveMultiModuleEtDynGraph` verifies multi-`.so` dependency graphs fail-closed across `DT_NEEDED`, `.dynsym`, `.gnu.version_d`, and `.gnu.version_r`, refusing version mismatches and unresolved internal imports.
+
+### 3. DWARF v4 (`.debug_info` / `.debug_abbrev`) & `.eh_frame` Unwind Frames
+- `emitEhFrame: true` emits a PIC `.eh_frame` section in `PT_LOAD` #0 (`PF_R`) with CIE (`version=1`, augmentation `"zR"`, `DW_EH_PE_pcrel | DW_EH_PE_sdata4` = `0x1b`, zero relocations), per-function FDEs covering every exported `STT_FUNC`, and a 4-byte zero terminator.
+- `emitDwarf` emits DWARF v4 non-alloc `.debug_abbrev` and `.debug_info` sections (`DW_TAG_compile_unit`, `DW_TAG_subprogram`, `DW_TAG_variable`) for both `ET_DYN` and `ET_REL` (`attachDwarfAndEhFrameToEtRel`), independently verified with macOS `/usr/bin/objdump --dwarf=frames`, `/usr/bin/dwarfdump --verify` (`No errors`), and Linux GNU `readelf -W -S -l -V -d -r -wi -wf`.
+
+## Live Android 17 Bionic `/system/bin/linker64` Execution Receipt (`gad` Cuttlefish)
+
+- Verifier: `tools/verify-bionic-linker64-live.mts` (`--mode live-gad-cuttlefish`, offline CI mode `--mode dry-run`)
+- Sealed receipt: `docs/qualification/bionic-linker64-live-20261215.json` (`2026-12-15T05:37:14.566Z`)
+- Device identity guard (fail-closed): `gad` Cuttlefish serial `127.0.0.1:6520`, `ro.product.device = vsoc_x86_64_only`, `ro.build.version.release = 17`
+- Native compiler: `seed/bootstrap/aarch64-macos/amu-full-root.macho` (`sha256: febbf19f438ebde5800ef5e30ce0b4f6e5563fe1cd5c12f2525043990fc856b2`), target `x86_64-aiueos-kernel-v1`
+- Artifacts:
+  - Input `ET_REL`: `2,534` bytes (`sha256: 2ebac6a9524324b333ada744192bcbb2bd316338f44956e49c454b8716f1f78c`)
+  - Emitted `libamu_x64_bionic.so` (with `PT_TLS`, `AMU_BIONIC_1.0` versioning, `.eh_frame`, DWARF v4, `R_X86_64_JUMP_SLOT` to `libc.so` `llabs`): `14,168` bytes (`sha256: 252f952b2da0a45e8a04b523f1fee0092161b40b41093ea07f328661348b3e5a`)
+  - Android NDK 27 host probe (`x86_64-linux-android35-clang -ldl`): `8,600` bytes (`sha256: fcb7c2d41ddbded1734bd664a6bacf2231685cfb819a27ad9966d03a933e7216`)
+- Live `/system/bin/linker64` execution assertions (ALL PASS):
+  - `dlopen(".../libamu_x64_bionic.so", RTLD_NOW | RTLD_LOCAL)` succeeded with `dlerror() == null`
+  - `add1(41) == 42`, `mul2(6, 7) == 42`, `sum6(1, 2, 3, 4, 5, 6) == 21`
+  - Stateful writable `.data` outside `PT_GNU_RELRO`: `bump_ticks(10) == 10`, `bump_ticks(32) == 42`, `*amu_ticks == 42`
+  - Live PLT/GOT call into Android 17 Bionic `libc.so` `llabs`: `bionic_abs(-1337) == 1337`
+  - `/proc/self/maps` confirmed 4 segments (`r--p`, `r-xp`, RELRO `r--p`, `rw-p`), `rwxViolations = 0`, `linker64Mapped = true`
+  - `dlclose(handle) == 0`, GNU `readelf -W -S -l -V -d -r -wi -wf` verified on `gad`, `/data/local/tmp/amu-bionic-verify` cleaned up and confirmed removed.
+
 ## Verification Boundary & Remaining `ET_DYN` Runtime Loader Tasks
 
-- **Verified here**: host-side ELF64 `ET_DYN` emission from real native Amu `ET_REL` objects (both `EM_AARCH64` and `EM_X86_64`), independent TypeScript ELF64 fail-closed verification (15/15 passing tests including W^X, `DT_TEXTREL`, `DT_SONAME`, `PT_DYNAMIC`, `PT_GNU_RELRO`, malformed inputs, and relocation overflow refusals), and external `llvm-objdump` structural/disassembly confirmation.
-- **Remaining follow-up tasks (not claimed here)**:
-  1. **Live Android Bionic `linker64` execution (`Awai OS` Cuttlefish / Android 17 VM)**: `dlopen("libamu_a64_bionic.so", RTLD_NOW)` + `dlsym` invocation of `add1`/`mul2`/`sum6` and live PLT call into Bionic `libc.so` / `liblog.so` inside `awai-vm-android` on bare-metal KVM `gad`.
+- **Verified here**: host-side ELF64 `ET_DYN` emission from real native Amu `ET_REL` objects (both `EM_AARCH64` and `EM_X86_64`), `PT_TLS`, ELF symbol versioning + multi-module `.so` resolution, DWARF v4 + `.eh_frame`, independent fail-closed TypeScript verification (19/19 `elf64-et-dyn-emitter` tests + 4/4 `verify-bionic-linker64-live` tests), external `llvm-objdump` / `dwarfdump --verify` / Linux GNU `readelf -W` inspection, and **live Android 17 Bionic `/system/bin/linker64` `x86_64` execution on `gad` Cuttlefish** (`docs/qualification/bionic-linker64-live-20261215.json`).
+- **Remaining follow-up tasks (not claimed here; `native-product.json` and ADR-0410 M104 historical observations remain strictly uninflated)**:
+  1. **Live AArch64 Android Bionic `linker64` execution**: run equivalent `dlopen`/`dlsym` probe on an ARM64 Android 17 `Awai OS` Cuttlefish guest (once ARM64 KVM guest target is scheduled alongside `x86_64`).
   2. **Native AArch64 `extern-*` & `cell-name-*` support in `seed/74-x86_64-aiueos-object.kotoba`**: extend `aarch64-aiueos-kernel-v1` to emit `R_AARCH64_CALL26` for `extern-*` calls and `GLOBAL OBJECT` symbols for `cell-name-*` cells (matching `x86_64-aiueos-kernel-v1`).
   3. **Selfhost Kotoba `ET_DYN` emitter integration**: port the `ET_DYN` emitter algorithm from `tools/elf64-et-dyn-emitter.mts` into canonical `.kotoba` under `seed/` with full Mac/Linux selfhost fixed-point (`F1 == F2`) and derived pin regeneration.
-  4. **DT_INIT_ARRAY / DT_FINI_ARRAY / TLS (`PT_TLS`) / multi-`.o` linking**: add multi-object section merging, constructor arrays, and thread-local storage descriptors for full Android NDK / JNI shared-library workloads.
+  4. **`DT_INIT_ARRAY` / `DT_FINI_ARRAY` & multi-`.o` object merging**: add constructor/destructor arrays and multi-object static section merging into a single `.so` for full Android NDK / JNI shared-library workloads.
