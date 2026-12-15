@@ -29,6 +29,11 @@ import {
   DT_STRTAB,
   DT_SYMTAB,
   DT_TEXTREL,
+  DT_VERDEF,
+  DT_VERDEFNUM,
+  DT_VERNEED,
+  DT_VERNEEDNUM,
+  DT_VERSYM,
   ELFCLASS64,
   ELFDATA2LSB,
   ELF_MAGIC,
@@ -46,6 +51,7 @@ import {
   PT_GNU_RELRO,
   PT_GNU_STACK,
   PT_LOAD,
+  PT_TLS,
   R_AARCH64_ABS64,
   R_AARCH64_ADD_ABS_LO12_NC,
   R_AARCH64_ADR_GOT_PAGE,
@@ -55,16 +61,22 @@ import {
   R_AARCH64_JUMP_SLOT,
   R_AARCH64_LD64_GOT_LO12_NC,
   R_AARCH64_RELATIVE,
+  R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21,
+  R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC,
+  R_AARCH64_TLS_TPREL,
   R_X86_64_64,
   R_X86_64_GLOB_DAT,
   R_X86_64_GOTPCRELX,
+  R_X86_64_GOTTPOFF,
   R_X86_64_JUMP_SLOT,
   R_X86_64_PC32,
   R_X86_64_PLT32,
   R_X86_64_RELATIVE,
+  R_X86_64_TPOFF64,
   SHF_ALLOC,
   SHF_EXECINSTR,
   SHF_INFO_LINK,
+  SHF_TLS,
   SHF_WRITE,
   SHT_NOBITS,
   SHT_NULL,
@@ -77,8 +89,11 @@ import {
   STT_FUNC,
   STT_NOTYPE,
   STT_OBJECT,
+  STT_TLS,
+  attachDwarfAndEhFrameToEtRel,
   emitElf64EtDyn,
   parseElf64EtRel,
+  resolveMultiModuleEtDynGraph,
   verifyElf64EtDyn,
 } from "./elf64-et-dyn-emitter.mts";
 import type { Elf64ErrorCode, SupportedMachine } from "./elf64-et-dyn-emitter.mts";
@@ -209,11 +224,13 @@ interface SyntheticEtRelSpec {
   readonly rodata?: Buffer;
   readonly data?: Buffer;
   readonly bssSize?: number;
+  readonly tdata?: Buffer;
+  readonly tbssSize?: number;
   readonly symbols: readonly {
     readonly name: string;
     readonly bind: number;
     readonly type: number;
-    readonly section: "UNDEF" | ".text" | ".rodata" | ".data" | ".bss";
+    readonly section: "UNDEF" | ".text" | ".rodata" | ".data" | ".bss" | ".tdata" | ".tbss";
     readonly value: bigint;
     readonly size: bigint;
   }[];
@@ -275,6 +292,12 @@ function buildSyntheticEtRel(spec: SyntheticEtRelSpec): Buffer {
   }
   if (spec.bssSize && spec.bssSize > 0) {
     secs.push({ name: ".bss", type: SHT_NOBITS, flags: SHF_ALLOC | SHF_WRITE, align: 8n, entsize: 0n, data: Buffer.alloc(0), nobitsSize: spec.bssSize });
+  }
+  if (spec.tdata && spec.tdata.length > 0) {
+    secs.push({ name: ".tdata", type: SHT_PROGBITS, flags: SHF_ALLOC | SHF_WRITE | SHF_TLS, align: 16n, entsize: 0n, data: spec.tdata });
+  }
+  if (spec.tbssSize && spec.tbssSize > 0) {
+    secs.push({ name: ".tbss", type: SHT_NOBITS, flags: SHF_ALLOC | SHF_WRITE | SHF_TLS, align: 16n, entsize: 0n, data: Buffer.alloc(0), nobitsSize: spec.tbssSize });
   }
 
   const secIdx = new Map<string, number>();
@@ -1052,6 +1075,380 @@ describe("ELF64 ET_DYN / PIC / PLT / GOT emitter (Android Bionic linker64)", () 
         textRelas: [{ offset: 3n, symIndex: 2, type: R_X86_64_PC32, addend: 0x1_0000_0000n }],
       });
       expectValidationError(() => emitElf64EtDyn(pc32Overflow, { soname: "libx.so" }), "EELF_RELOC_OVERFLOW");
+    });
+
+    it("refuses invalid PT_TLS (p_memsz < p_filesz, bad align, PF_X), corrupt symbol versioning, and corrupt DWARF/.eh_frame", () => {
+      const fullSo = emitElf64EtDyn(validBaseObj, {
+        soname: "libfullcheck.so",
+        needed: ["libc.so"],
+        tls: {
+          tdata: Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]),
+          tbssSize: 32,
+          align: 16,
+          symbols: [{ name: "tls_seed", offset: 0n, size: 8n }],
+        },
+        symbolVersioning: { versionName: "AMU_1.0" },
+        emitEhFrame: true,
+        emitDwarf: { sourceFile: "fullcheck.kotoba" },
+      }).bytes;
+      const rep = verifyElf64EtDyn(fullSo, {
+        requireTls: true,
+        requireVersioning: true,
+        requireEhFrame: true,
+        requireDwarf: true,
+      });
+      assert.ok(rep.tlsSegment !== null);
+      assert.ok(rep.versioning !== null);
+      assert.ok(rep.ehFrame !== null);
+      assert.ok(rep.dwarf !== null);
+
+      const phoff = Number(fullSo.readBigUInt64LE(32));
+      const phnum = fullSo.readUInt16LE(56);
+      const findTlsPhdrBase = (b: Buffer): number => {
+        for (let i = 0; i < phnum; i++) {
+          const base = phoff + i * 56;
+          if (b.readUInt32LE(base) === PT_TLS) return base;
+        }
+        throw new Error("PT_TLS not found");
+      };
+
+      // PT_TLS p_memsz < p_filesz -> EELF_INVALID_TLS
+      const badTlsSize = Buffer.from(fullSo);
+      badTlsSize.writeBigUInt64LE(4n, findTlsPhdrBase(badTlsSize) + 40);
+      expectValidationError(() => verifyElf64EtDyn(badTlsSize), "EELF_INVALID_TLS");
+
+      // PT_TLS non-power-of-two alignment -> EELF_INVALID_TLS
+      const badTlsAlign = Buffer.from(fullSo);
+      badTlsAlign.writeBigUInt64LE(12n, findTlsPhdrBase(badTlsAlign) + 48);
+      expectValidationError(() => verifyElf64EtDyn(badTlsAlign), "EELF_INVALID_TLS");
+
+      // PT_TLS executable PF_X -> EELF_WX_VIOLATION
+      const badTlsWx = Buffer.from(fullSo);
+      badTlsWx.writeUInt32LE(PF_R | PF_X, findTlsPhdrBase(badTlsWx) + 4);
+      expectValidationError(() => verifyElf64EtDyn(badTlsWx), "EELF_WX_VIOLATION");
+
+      // Corrupt .gnu.version_d vd_hash -> EELF_INVALID_VERSIONING
+      const badVerHash = Buffer.from(fullSo);
+      const verdefSec = rep.sections.get(".gnu.version_d")!;
+      badVerHash.writeUInt32LE(0xdeadbeef, Number(verdefSec.offset) + 8);
+      expectValidationError(() => verifyElf64EtDyn(badVerHash), "EELF_INVALID_VERSIONING");
+
+      // Corrupt .gnu.version unknown version index -> EELF_INVALID_VERSIONING
+      const badVerNdx = Buffer.from(fullSo);
+      const versymSec = rep.sections.get(".gnu.version")!;
+      badVerNdx.writeUInt16LE(99, Number(versymSec.offset) + 2);
+      expectValidationError(() => verifyElf64EtDyn(badVerNdx), "EELF_INVALID_VERSIONING");
+
+      // Corrupt .eh_frame FDE CIE_pointer -> EELF_INVALID_UNWIND_DWARF
+      const badEhFrame = Buffer.from(fullSo);
+      const ehSec = rep.sections.get(".eh_frame")!;
+      badEhFrame.writeUInt32LE(0x1234, Number(ehSec.offset) + 24 + 4);
+      expectValidationError(() => verifyElf64EtDyn(badEhFrame), "EELF_INVALID_UNWIND_DWARF");
+
+      // Corrupt .debug_info DWARF version -> EELF_INVALID_UNWIND_DWARF
+      const badDwarf = Buffer.from(fullSo);
+      const dbgSec = rep.sections.get(".debug_info")!;
+      badDwarf.writeUInt16LE(99, Number(dbgSec.offset) + 4);
+      expectValidationError(() => verifyElf64EtDyn(badDwarf), "EELF_INVALID_UNWIND_DWARF");
+    });
+  });
+
+  describe("Wave 5B: PT_TLS, ELF Symbol Versioning, Multi-Module Resolution, DWARF v4 & .eh_frame", () => {
+    it("emits and verifies PT_TLS (.tdata/.tbss) with R_X86_64_TPOFF64 and R_AARCH64_TLS_TPREL relocations", () => {
+      // x86_64 Initial-Exec TLS: movq tls_counter@GOTTPOFF(%rip), %rax; movq %fs:(%rax), %rax; ret
+      const x64Text = Buffer.from([0x48, 0x8b, 0x05, 0, 0, 0, 0, 0x64, 0x48, 0x8b, 0x00, 0xc3]);
+      const x64Tdata = Buffer.alloc(16);
+      x64Tdata.writeBigInt64LE(42n, 0);
+      x64Tdata.writeBigInt64LE(99n, 8);
+      const x64Obj = buildSyntheticEtRel({
+        machine: EM_X86_64,
+        text: x64Text,
+        data: Buffer.alloc(16),
+        tdata: x64Tdata,
+        tbssSize: 48,
+        symbols: [
+          { name: "read_tls", bind: STB_GLOBAL, type: STT_FUNC, section: ".text", value: 0n, size: BigInt(x64Text.length) },
+          { name: "tls_counter", bind: STB_GLOBAL, type: STT_TLS, section: ".tdata", value: 0n, size: 8n },
+          { name: "tls_scratch", bind: STB_GLOBAL, type: STT_TLS, section: ".tbss", value: 0n, size: 16n },
+        ],
+        textRelas: [
+          { offset: 3n, symIndex: 2, type: R_X86_64_GOTTPOFF, addend: -4n },
+        ],
+      });
+
+      const x64Emitted = emitElf64EtDyn(x64Obj, {
+        soname: "libamu_x64_tls.so",
+        needed: ["libc.so"],
+        tls: { align: 32 },
+      });
+      const x64Rep = verifyElf64EtDyn(x64Emitted.bytes, {
+        expectedMachine: EM_X86_64,
+        expectedSoname: "libamu_x64_tls.so",
+        requireTls: true,
+      });
+
+      assert.ok(x64Rep.tlsSegment !== null);
+      assert.equal(x64Rep.tlsSegment.filesz, 16n);
+      assert.equal(x64Rep.tlsSegment.memsz, 64n);
+      assert.ok(x64Rep.tlsSegment.memsz >= x64Rep.tlsSegment.filesz);
+      assert.equal(x64Rep.tlsSegment.align, 32n);
+      assert.equal(x64Rep.sections.has(".tdata"), true);
+      assert.equal(x64Rep.sections.has(".tbss"), true);
+      assert.equal(x64Rep.exportedSymbols.find((s) => s.name === "tls_counter")!.value, 0n);
+      assert.equal(x64Rep.exportedSymbols.find((s) => s.name === "tls_scratch")!.value, 16n);
+      assert.equal(
+        x64Rep.relaDyn.some((r) => r.type === R_X86_64_TPOFF64 && r.symName === "tls_counter"),
+        true,
+      );
+      // Confirm patched GOTTPOFF disp32 in .text points to exact TLS GOT slot
+      const x64TextSec = x64Rep.sections.get(".text")!;
+      const x64Disp = x64Emitted.bytes.readInt32LE(Number(x64TextSec.offset) + 3);
+      assert.equal(x64TextSec.addr + 7n + BigInt(x64Disp), x64Emitted.tlsGotSlots.get("tls_counter")!);
+
+      // AArch64 Initial-Exec TLS: adrp x0, :gottprel:tls_val; ldr x0, [x0, #:gottprel_lo12:tls_val]; ret
+      const a64Text = Buffer.alloc(12);
+      a64Text.writeUInt32LE(0x90000000, 0);
+      a64Text.writeUInt32LE(0xf9400000, 4);
+      a64Text.writeUInt32LE(0xd65f03c0, 8);
+      const a64Obj = buildSyntheticEtRel({
+        machine: EM_AARCH64,
+        text: a64Text,
+        data: Buffer.alloc(16),
+        tdata: Buffer.from([7, 0, 0, 0, 0, 0, 0, 0]),
+        tbssSize: 24,
+        symbols: [
+          { name: "read_tls_a64", bind: STB_GLOBAL, type: STT_FUNC, section: ".text", value: 0n, size: 12n },
+          { name: "tls_val", bind: STB_GLOBAL, type: STT_TLS, section: ".tdata", value: 0n, size: 8n },
+        ],
+        textRelas: [
+          { offset: 0n, symIndex: 2, type: R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21, addend: 0n },
+          { offset: 4n, symIndex: 2, type: R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, addend: 0n },
+        ],
+      });
+      const a64Emitted = emitElf64EtDyn(a64Obj, {
+        soname: "libamu_a64_tls.so",
+        needed: ["libc.so"],
+      });
+      const a64Rep = verifyElf64EtDyn(a64Emitted.bytes, {
+        expectedMachine: EM_AARCH64,
+        expectedSoname: "libamu_a64_tls.so",
+        requireTls: true,
+      });
+      assert.ok(a64Rep.tlsSegment !== null);
+      assert.equal(a64Rep.tlsSegment.filesz, 8n);
+      assert.equal(a64Rep.tlsSegment.memsz, 40n); // 8 tdata aligned up to 16 tbss align + 24 tbss
+      assert.equal(
+        a64Rep.relaDyn.some((r) => r.type === R_AARCH64_TLS_TPREL && r.symName === "tls_val"),
+        true,
+      );
+    });
+
+    it("emits ELF Symbol Versioning (DT_VERSYM/DT_VERDEF/DT_VERNEED) and resolves multi-module .so graphs fail-closed", () => {
+      withTempDir("amu-etdyn-ver-", (dir) => {
+        const mathSrc = [
+          "(ns mathlib (:export [add1 mul2]))",
+          "(defn add1 [x :i64] :i64 (+ x 1))",
+          "(defn mul2 [x :i64 y :i64] :i64 (* x y))",
+          "",
+        ].join("\n");
+        const appSrc = [
+          "(ns appmod (:export [compute]))",
+          "(defn- extern-add1 [x :i64] :i64 0)",
+          "(defn- extern-mul2 [x :i64 y :i64] :i64 0)",
+          "(defn compute [x :i64] :i64 (extern-mul2 (extern-add1 x) 3))",
+          "",
+        ].join("\n");
+
+        const mathObj = compileKotobaToEtRel(dir, "mathlib", mathSrc, "x86_64-aiueos-kernel-v1");
+        const appObj = compileKotobaToEtRel(dir, "appmod", appSrc, "x86_64-aiueos-kernel-v1");
+
+        const mathSo = emitElf64EtDyn(mathObj.objectBytes, {
+          soname: "libamu_math.so",
+          needed: ["libc.so"],
+          symbolVersioning: {
+            versionName: "AMU_MATH_1.0",
+            extraVersions: [{ name: "AMU_MATH_1.1", parent: "AMU_MATH_1.0" }],
+            symbolVersions: { add1: "AMU_MATH_1.0", mul2: "AMU_MATH_1.1" },
+          },
+        });
+        const appSo = emitElf64EtDyn(appObj.objectBytes, {
+          soname: "libamu_app.so",
+          needed: ["libamu_math.so", "libc.so"],
+          symbolVersioning: {
+            versionName: "AMU_APP_1.0",
+            neededVersions: [
+              {
+                library: "libamu_math.so",
+                versions: ["AMU_MATH_1.0", "AMU_MATH_1.1"],
+                symbols: { add1: "AMU_MATH_1.0", mul2: "AMU_MATH_1.1" },
+              },
+            ],
+          },
+        });
+
+        const mathRep = verifyElf64EtDyn(mathSo.bytes, { requireVersioning: true });
+        assert.equal(mathRep.dynamicTags.has(DT_VERSYM), true);
+        assert.equal(mathRep.dynamicTags.has(DT_VERDEF), true);
+        assert.equal(mathRep.dynamicTags.get(DT_VERDEFNUM)?.[0], 3n); // base + 1.0 + 1.1
+        assert.equal(mathRep.versioning?.symbolVersions.get("add1")?.versionName, "AMU_MATH_1.0");
+        assert.equal(mathRep.versioning?.symbolVersions.get("mul2")?.versionName, "AMU_MATH_1.1");
+
+        const appRep = verifyElf64EtDyn(appSo.bytes, { requireVersioning: true });
+        assert.equal(appRep.dynamicTags.has(DT_VERNEED), true);
+        assert.equal(appRep.dynamicTags.get(DT_VERNEEDNUM)?.[0], 1n);
+
+        // Multi-module resolution succeeds when versions match
+        const graph = resolveMultiModuleEtDynGraph([mathSo.bytes, appSo.bytes]);
+        assert.equal(graph.ok, true);
+        assert.equal(graph.bindings.length, 2);
+        const add1Bind = graph.bindings.find((b) => b.symbol === "add1")!;
+        assert.equal(add1Bind.providerSoname, "libamu_math.so");
+        assert.equal(add1Bind.requiredVersion, "AMU_MATH_1.0");
+        assert.equal(add1Bind.providerVersion, "AMU_MATH_1.0");
+        const mul2Bind = graph.bindings.find((b) => b.symbol === "mul2")!;
+        assert.equal(mul2Bind.requiredVersion, "AMU_MATH_1.1");
+        assert.equal(mul2Bind.providerVersion, "AMU_MATH_1.1");
+
+        // Fail-closed refusal on version mismatch!
+        const mismatchedApp = emitElf64EtDyn(appObj.objectBytes, {
+          soname: "libamu_app_bad.so",
+          needed: ["libamu_math.so", "libc.so"],
+          symbolVersioning: {
+            versionName: "AMU_APP_1.0",
+            neededVersions: [
+              {
+                library: "libamu_math.so",
+                versions: ["AMU_MATH_2.0"],
+                symbols: { add1: "AMU_MATH_2.0" },
+              },
+            ],
+          },
+        });
+        expectValidationError(
+          () => resolveMultiModuleEtDynGraph([mathSo.bytes, mismatchedApp.bytes]),
+          "EELF_INVALID_VERSIONING",
+        );
+
+        // Fail-closed refusal on missing provider module!
+        expectValidationError(
+          () => resolveMultiModuleEtDynGraph([appSo.bytes]),
+          "EELF_INVALID_DYNAMIC",
+        );
+      });
+    });
+
+    it("emits DWARF v4 (.debug_info/.debug_abbrev) and .eh_frame (CIE+FDE) into ET_DYN and ET_REL and verifies with external tool", () => {
+      withTempDir("amu-etdyn-dwarf-", (dir) => {
+        const src = [
+          "(ns dwarfprobe (:export [inc_x mul_xy]))",
+          "(defn inc_x [x :i64] :i64 (+ x 1))",
+          "(defn mul_xy [x :i64 y :i64] :i64 (* x y))",
+          "",
+        ].join("\n");
+
+        const x64Obj = compileKotobaToEtRel(dir, "dwarfprobe_x64", src, "x86_64-aiueos-kernel-v1");
+        const a64Obj = compileKotobaToEtRel(dir, "dwarfprobe_a64", src, "aarch64-aiueos-kernel-v1");
+
+        // 1. ET_DYN with PT_TLS + Versioning + DWARF v4 + .eh_frame on x86_64
+        const x64So = emitElf64EtDyn(x64Obj.objectBytes, {
+          soname: "libamu_dwarf_x64.so",
+          needed: ["libc.so"],
+          tls: {
+            tdata: Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]),
+            tbssSize: 16,
+            align: 16,
+            symbols: [{ name: "amu_tls_slot", offset: 0n, size: 8n }],
+          },
+          symbolVersioning: { versionName: "AMU_1.0" },
+          emitEhFrame: true,
+          emitDwarf: { sourceFile: "dwarfprobe.kotoba" },
+        });
+        const x64Rep = verifyElf64EtDyn(x64So.bytes, {
+          expectedMachine: EM_X86_64,
+          requireTls: true,
+          requireVersioning: true,
+          requireEhFrame: true,
+          requireDwarf: true,
+        });
+        assert.equal(x64Rep.ehFrame!.cieCount, 1);
+        assert.equal(x64Rep.ehFrame!.fdeCount, 2);
+        assert.equal(x64Rep.dwarf!.version, 4);
+        assert.equal(x64Rep.dwarf!.compileUnitName, "dwarfprobe.kotoba");
+        assert.deepEqual(x64Rep.dwarf!.subprograms.map((s) => s.name).sort(), ["inc_x", "mul_xy"]);
+        assert.deepEqual(x64Rep.dwarf!.variables, ["amu_tls_slot"]);
+
+        // 2. ET_DYN with DWARF v4 + .eh_frame on AArch64
+        const a64So = emitElf64EtDyn(a64Obj.objectBytes, {
+          soname: "libamu_dwarf_a64.so",
+          needed: ["libc.so"],
+          emitEhFrame: true,
+          emitDwarf: { sourceFile: "dwarfprobe_a64.kotoba" },
+        });
+        const a64Rep = verifyElf64EtDyn(a64So.bytes, {
+          expectedMachine: EM_AARCH64,
+          requireEhFrame: true,
+          requireDwarf: true,
+        });
+        assert.equal(a64Rep.ehFrame!.fdeCount, 2);
+        assert.deepEqual(a64Rep.dwarf!.subprograms.map((s) => s.name).sort(), ["inc_x", "mul_xy"]);
+
+        // 3. ET_REL enriched with DWARF v4 + .eh_frame
+        const x64ObjWithDwarf = attachDwarfAndEhFrameToEtRel(x64Obj.objectBytes, {
+          sourceFile: "dwarfprobe_rel.kotoba",
+        });
+        const relParsed = parseElf64EtRel(x64ObjWithDwarf);
+        assert.equal(relParsed.sectionsByName.has(".eh_frame"), true);
+        assert.equal(relParsed.sectionsByName.has(".debug_abbrev"), true);
+        assert.equal(relParsed.sectionsByName.has(".debug_info"), true);
+
+        // 4. External tool inspection (readelf / objdump) on BOTH ET_DYN and ET_REL
+        const soPath = path.join(dir, "libamu_dwarf_x64.so");
+        const relPath = path.join(dir, "dwarfprobe_with_dwarf.o");
+        writeFileSync(soPath, x64So.bytes);
+        writeFileSync(relPath, x64ObjWithDwarf);
+
+        const inspector = findExternalElfInspector();
+        if (inspector) {
+          if (inspector.kind === "readelf") {
+            const out = execFileSync(inspector.bin, ["-S", "-l", "-V", "-wi", "-wf", soPath], { encoding: "utf8" });
+            assert.match(out, /TLS/);
+            assert.match(out, /AMU_1\.0/);
+            assert.match(out, /DW_TAG_compile_unit/);
+            assert.match(out, /inc_x/);
+            assert.match(out, /mul_xy/);
+            assert.match(out, /CIE/);
+            assert.match(out, /FDE/);
+          } else {
+            const hdrOut = execFileSync(inspector.bin, ["-p", "-h", "-T", soPath], { encoding: "utf8" });
+            assert.match(hdrOut, /TLS/);
+            assert.match(hdrOut, /\.eh_frame/);
+            assert.match(hdrOut, /\.debug_info/);
+            assert.match(hdrOut, /\.debug_abbrev/);
+            assert.match(hdrOut, /\.gnu\.version_d/);
+            const framesOut = execFileSync(inspector.bin, ["--dwarf=frames", soPath], { encoding: "utf8" });
+            assert.match(framesOut, /CIE/);
+            assert.match(framesOut, /FDE/);
+            assert.match(framesOut, /ZERO terminator/);
+            const relFramesOut = execFileSync(inspector.bin, ["--dwarf=frames", relPath], { encoding: "utf8" });
+            assert.match(relFramesOut, /CIE/);
+            assert.match(relFramesOut, /FDE/);
+            if (existsSync("/usr/bin/dwarfdump")) {
+              const dbgOut = execFileSync("/usr/bin/dwarfdump", ["--debug-info", "--debug-abbrev", soPath], { encoding: "utf8" });
+              assert.match(dbgOut, /DW_TAG_compile_unit/);
+              assert.match(dbgOut, /dwarfprobe\.kotoba/);
+              assert.match(dbgOut, /DW_TAG_subprogram/);
+              assert.match(dbgOut, /inc_x/);
+              assert.match(dbgOut, /mul_xy/);
+              assert.match(dbgOut, /amu_tls_slot/);
+              const verifyOut = execFileSync("/usr/bin/dwarfdump", ["--verify", soPath], { encoding: "utf8" });
+              assert.match(verifyOut, /No errors/);
+              const relDbgOut = execFileSync("/usr/bin/dwarfdump", ["--debug-info", relPath], { encoding: "utf8" });
+              assert.match(relDbgOut, /dwarfprobe_rel\.kotoba/);
+              assert.match(relDbgOut, /DW_TAG_subprogram/);
+            }
+          }
+        }
+      });
     });
   });
 });
