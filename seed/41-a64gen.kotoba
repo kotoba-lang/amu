@@ -2873,12 +2873,18 @@
   (if (<= n 0) M (gn-args (gn-into M r t) (inc t) (inc r) (dec n))))
 ;; x0 := ctx ; x16 := [x0, #slot] ; blr x16 (x7 is then unknown)
 (defn- gn-rtcall [M :vector-i64 slot :i64] :vector-i64
-  (-> M
-      (cond-> (= (gn-g M gn-f-ctx) 1) (gn-mov 0 7)
-              (= (gn-g M gn-f-ctx) 0) (gn-ld 0 0))
-      (gn-emit (enc-ldr 16 0 slot))
-      (gn-emit (enc-blr 16)) (gn-vclear)
-      (gn-gs gn-f-ctx 0)))
+  (if (ac-slot? slot)
+    (let [M1 (ac-ensure-lbl M slot) l (vector-at M1 MM-R0)]
+      (-> M1
+          (cond-> (= (gn-g M1 gn-f-ctx) 1) (gn-mov 0 7)
+                  (= (gn-g M1 gn-f-ctx) 0) (gn-ld 0 0))
+          (gn-fix FX-B26 l) (gn-emit (enc-bl 0)) (gn-vclear) (gn-gs gn-f-ctx 0)))
+    (-> M
+        (cond-> (= (gn-g M gn-f-ctx) 1) (gn-mov 0 7)
+                (= (gn-g M gn-f-ctx) 0) (gn-ld 0 0))
+        (gn-emit (enc-ldr 16 0 slot))
+        (gn-emit (enc-blr 16)) (gn-vclear)
+        (gn-gs gn-f-ctx 0))))
 ;; R4B: arguments k >= 7 of a call go to the outgoing area [sp, #8*(k-7)]
 (defn- gn-stack-args [M :vector-i64 t :i64 k :i64 n :i64] :vector-i64
   (if (>= k n)
@@ -13777,6 +13783,7 @@
         M0 (if (< top MM-HEAP-BASE) (gn-put M MM-HEAP-TOP MM-HEAP-BASE) M)
         M1 (mem-alloc M0 (+ gn-a-lp MM-LABEL-CAP 91))
         M2 (-> (gn-put M1 gn-cell (vector-at M1 MM-R0))
+               (ac-clear)
                (gn-gs gn-g-open first) (gn-gs gn-g-open-n count)
                (gn-gs di-used 0) (gn-gs di-sites 0) (gn-gs alen-state 0) (gn-gs cpp-state 0))
         M3 (if (= (vector-at M2 MM-ERR) 0) (t2-patch-handoffs (glx-release (gn-loop (glx-prepare (cpp-prepare (alen-prepare (trg-prepare (clw-prepare M2))))) 1))) M2)
@@ -18811,7 +18818,18 @@
       (recur (if (= (vector-at P at) 1)
        (-> V (gn-put (+ MM-CODE-BASE at) 0xd503201f)
         (gn-put (+ MM-CODE-BASE (inc at)) 0xd503201f)) V) (inc at)))))))))
-(defn- gn-run [M :vector-i64] :vector-i64 (owj-run (afr-run (blt-run (uqd-run (blt-old-run M))))))
+(defn- gn-emit-ac [M :vector-i64] :vector-i64
+  (let [M1 (loop [V M k 0]
+             (if (or (= k 4) (not= (vector-at V MM-ERR) 0)) V
+               (let [l (vector-at V (+ 184 k))]
+                 (if (= l 0) (recur V (inc k))
+                   (let [B (ac-build k false) n (vector-at B 0)
+                         V1 (gn-put V (+ MM-LABEL-BASE l) (vector-at V MM-CODE-N))]
+                     (recur (loop [U V1 i 0]
+                              (if (or (>= i n) (not= (vector-at U MM-ERR) 0)) U
+                                (recur (gn-emit U (vector-at B (+ 256 i))) (inc i)))) (inc k)))))))]
+    (gn-put M1 MM-R0 (- (vector-at M1 MM-CODE-N) 1))))
+(defn- gn-run [M :vector-i64] :vector-i64 (gn-emit-ac (owj-run (afr-run (blt-run (uqd-run (blt-old-run M)))))))
 ;; >>> kc-sm
 ;; ---- sm: a loop of single-vector state functions as one kernel (statemate's FH_DU loop) -------------------------------
 ;; A region function takes and returns one vector (the state); its body reads and writes constant items of it (vector-at,

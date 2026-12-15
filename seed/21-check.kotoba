@@ -2109,8 +2109,10 @@
 ;; ---------------------------------------------------------------------------------------------------------
 ;; minimum (variadic) or exact argument count
 (defn- ck-r4b-op? [hd :i64] :bool (and (>= hd HD-BYTES-EMPTY) (<= hd HD-STRING-FROM-UTF8)))
+(defn- ck-crypto-op? [hd :i64] :bool (and (>= hd HD-BYTES-SHA256) (<= hd HD-BYTES-BLAKE3-SCALAR)))
 (defn- ck-op-arity [hd :i64] :i64
   (cond (ck-fl? hd) (ck-fl-arity hd)   ; FLOAT
+        (ck-crypto-op? hd) 1
         (= hd HD-NOT) 1
         (= hd HD-BYTES-EMPTY) 0 (= hd HD-BYTES-COUNT) 1 (= hd HD-BYTES-SLICE) 3 (= hd HD-STRING-FROM-UTF8) 1
         (= hd HD-STRING-SUBSTRING) 3
@@ -2141,7 +2143,7 @@
   (cond (ck-fl? hd) (ck-fl-arg hd)   ; FLOAT
         (= hd HD-NOT) TY-BOOL
         (or (= hd HD-BYTES-AT) (= hd HD-BYTES-SLICE)) (if (= k 0) TY-BYTES TY-I64)
-        (ck-r4b-op? hd) TY-BYTES
+        (or (ck-r4b-op? hd) (ck-crypto-op? hd)) TY-BYTES
         (= hd HD-STRING-SUBSTRING) (if (= k 0) TY-STR TY-I64)
         (= hd HD-STRING-EQ) TY-STR (= hd HD-STRING-COMPARE) TY-STR (= hd HD-STRING-INDEX-OF) TY-STR
         (= hd HD-STRING-BYTE-LENGTH) TY-STR
@@ -2160,7 +2162,7 @@
 (defn- ck-op-res [hd :i64] :i64
   (cond (ck-fl? hd) (ck-fl-res hd)   ; FLOAT
         (= hd HD-NOT) TY-BOOL
-        (or (= hd HD-BYTES-EMPTY) (= hd HD-BYTES-CONCAT) (= hd HD-BYTES-SLICE)) TY-BYTES
+        (or (= hd HD-BYTES-EMPTY) (= hd HD-BYTES-CONCAT) (= hd HD-BYTES-SLICE) (ck-crypto-op? hd)) TY-BYTES
         (= hd HD-STRING-FROM-UTF8) TY-STR
         (= hd HD-STRING-EQ) TY-BOOL
         (= hd HD-STRING-SUBSTRING) TY-STR
@@ -2180,7 +2182,7 @@
 ;; 1 when the head lowers to a runtime call (RT), which makes the function charge fuel on entry
 (defn- ck-op-rt [hd :i64] :i64
   (cond (= hd HD-BYTES-FROM-VECTOR-I64) 1
-        (ck-r4b-op? hd) 1
+        (or (ck-r4b-op? hd) (ck-crypto-op? hd)) 1
         (ck-r3-op? hd) 1
         (= hd HD-VECTOR-COUNT) 1
         (= hd HD-VECTOR-I64-FROM-BYTES) 1
@@ -2192,7 +2194,7 @@
 ;; 1 for the heads ck-op handles (fixed signatures from the tables above)
 (defn- ck-op-known [hd :i64] :i64
   (cond (= hd HD-BYTES-FROM-VECTOR-I64) 1
-        (ck-r4b-op? hd) 1
+        (or (ck-r4b-op? hd) (ck-crypto-op? hd)) 1
         (ck-r3-op? hd) 1
         (= hd HD-VECTOR-COUNT) 1
         (= hd HD-VECTOR-I64-FROM-BYTES) 1

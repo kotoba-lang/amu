@@ -120,6 +120,10 @@
                                kexe-benchmark: only string-from-i64 uses it)"]
   [:c RT-CAP-CALL 48 "R5B: cap_call(ctx, wire, request) -- the untyped i64 capability call; (perform :clock/now x) = wire 7 (stage-0's
                      lowering, measured 2026-10-03: mov x1,#7 ; mov x2,x ; blr [ctx,#48])"]
+  [:c RT-BYTES-SHA256 448 "compiler-emitted hardware SIMD SHA-256(ctx, bytes) -> 32-byte :bytes"]
+  [:c RT-BYTES-BLAKE3 456 "compiler-emitted hardware SIMD BLAKE3(ctx, bytes) -> 32-byte :bytes"]
+  [:c RT-BYTES-SHA256-SCALAR 464 "compiler-emitted scalar fallback SHA-256(ctx, bytes) -> 32-byte :bytes"]
+  [:c RT-BYTES-BLAKE3-SCALAR 472 "compiler-emitted scalar fallback BLAKE3(ctx, bytes) -> 32-byte :bytes"]
   [:c CTX-FUEL 8 "byte offset of the fuel counter in the context"]
   [:c CTX-CODE-BASE 384 "byte offset of code_base"]]
  ;; string-length: 30-lower emits RT RT-STRING-LENGTH-VIA t 1 (docs/selfhost-seed-t2-t3-20261002.md: pair_second).

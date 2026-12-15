@@ -57,7 +57,7 @@
       (doseq [role ["packager" "packagerSource"]]
         (u/chk (u/deq (id-of (r (u/geti (u/geti mac role) "path"))) (subset (u/geti mac role) bytes-sha))))
       (let [core (vec (take (inc (.index (python/list paths) "seed/90-drv.kotoba")) paths))
-            _ (u/chk (and (= 18 (count core)) (= 18 (count (set core))) (contains? (set core) "seed/19-decimal.kotoba")))
+            _ (u/chk (and (= 19 (count core)) (= 19 (count (set core))) (contains? (set core) "seed/19-decimal.kotoba")))
             source-names (into core cli-build/cli-sources)
             _ (u/chk (= (set (python/list (u/geti cli "sources"))) (set source-names)) "public Mac source recipe mismatch")]
         (doseq [name source-names]
