@@ -1,0 +1,43 @@
+(ns bench.huff-freq (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: 32-symbol Huffman frequency histogram
+;; + greedy two-minimum tree merge weighted path length (Embench huffbench analog).
+;; Runs 2,000 frames: each frame builds a skewed 32-symbol frequency table
+;; and computes the exact optimal Huffman encoded bit-length via 31 merges.
+
+(defn- zero-vec [n :i64] :vector-i64
+  (loop [i 0 v []]
+    (if (= i n) v (recur (+ i 1) (vector-conj v 0)))))
+
+(defn- build-freq [seed :i64] :vector-i64
+  (loop [i 0 s seed v (zero-vec 32)]
+    (if (= i 32) v
+      (let [ns (bit-and (+ (* s 1103515245) 12345) 2147483647)
+            w (+ 1 (bit-and (u64-shift-right ns 13) 255))
+            skew (+ w (* i 7))]
+        (recur (+ i 1) ns (vector-assoc v i skew))))))
+
+(defn- find-min-idx [v :vector-i64 n :i64 skip :i64] :i64
+  (loop [i 0 best-i -1 best-v 9223372036854775807]
+    (if (= i n) best-i
+      (let [val (vector-at v i)]
+        (if (and (not= i skip) (> val 0) (< val best-v))
+          (recur (+ i 1) i val)
+          (recur (+ i 1) best-i best-v))))))
+
+(defn- huffman-cost [freq :vector-i64] :i64
+  (loop [step 0 v freq total 0]
+    (if (= step 31) total
+      (let [i1 (find-min-idx v 32 -1)
+            i2 (find-min-idx v 32 i1)
+            merged (+ (vector-at v i1) (vector-at v i2))
+            v1 (vector-assoc v i1 merged)
+            v2 (vector-assoc v1 i2 0)]
+        (recur (+ step 1) v2 (+ total merged))))))
+
+(defn main [] :i64
+  (loop [f 0 acc 0]
+    (if (= f 2000) acc
+      (let [freq (build-freq (+ 997 (* f 7919)))
+            cost (huffman-cost freq)]
+        (recur (+ f 1) (bit-xor (+ (* acc 31) cost) (u64-shift-right cost 5)))))))

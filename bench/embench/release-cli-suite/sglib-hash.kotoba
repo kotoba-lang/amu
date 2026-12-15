@@ -1,0 +1,64 @@
+(ns bench.sglib-hash (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: Open-addressing hash-table lookup +
+;; sorted-table binary search (Embench sglib-combined analog).
+;; Builds a 256-slot open-addressing linear-probe hash table and a 256-entry
+;; sorted key table once, then executes 3,000 sweeps x 256 mixed hit/miss
+;; lookups (768,000 hash probes + 768,000 binary searches).
+
+(defn- zero-vec [n :i64] :vector-i64
+  (loop [i 0 v []]
+    (if (= i n) v (recur (+ i 1) (vector-conj v 0)))))
+
+(defn- hash-key [k :i64] :i64
+  (bit-and (u64-shift-right (* k 2654435761) 24) 255))
+
+(defn- hash-insert [tbl :vector-i64 key :i64] :vector-i64
+  (loop [slot (hash-key key) steps 0]
+    (if (= steps 256) tbl
+      (if (= (vector-at tbl slot) 0)
+        (vector-assoc tbl slot key)
+        (recur (bit-and (+ slot 1) 255) (+ steps 1))))))
+
+(defn- build-sorted [] :vector-i64
+  (loop [i 0 val 17 v []]
+    (if (= i 256) v
+      (let [nv (+ val (+ 3 (bit-and (* i 13) 15)))]
+        (recur (+ i 1) nv (vector-conj v nv))))))
+
+(defn- build-htable [sorted :vector-i64] :vector-i64
+  (loop [i 0 tbl (zero-vec 256)]
+    (if (= i 192) tbl
+      (recur (+ i 1) (hash-insert tbl (vector-at sorted i))))))
+
+(defn- hash-find [tbl :vector-i64 key :i64] :i64
+  (loop [slot (hash-key key) steps 0]
+    (if (= steps 256) -1
+      (let [cur (vector-at tbl slot)]
+        (if (= cur 0) -1
+          (if (= cur key) slot
+            (recur (bit-and (+ slot 1) 255) (+ steps 1))))))))
+
+(defn- bsearch [sorted :vector-i64 key :i64] :i64
+  (loop [lo 0 hi 255]
+    (if (> lo hi) -1
+      (let [mid (u64-shift-right (+ lo hi) 1)
+            cur (vector-at sorted mid)]
+        (if (= cur key) mid
+          (if (< cur key)
+            (recur (+ mid 1) hi)
+            (recur lo (- mid 1))))))))
+
+(defn main [] :i64
+  (let [sorted (build-sorted)
+        htbl (build-htable sorted)]
+    (loop [r 0 acc 0]
+      (if (= r 3000) acc
+        (let [sweep (loop [q 0 s 0]
+                      (if (= q 256) s
+                        (let [idx (bit-and (+ (* q 7) r) 255)
+                              key (+ (vector-at sorted idx) (bit-and (+ r q) 1))
+                              hf (hash-find htbl key)
+                              bf (bsearch sorted key)]
+                          (recur (+ q 1) (+ (* s 13) (+ hf (* bf 3)))))))]
+          (recur (+ r 1) (bit-xor (+ (* acc 31) sweep) (u64-shift-right sweep 9))))))))

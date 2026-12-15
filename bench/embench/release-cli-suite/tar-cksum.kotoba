@@ -1,0 +1,28 @@
+(ns bench.tar-cksum (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: POSIX ustar 512-byte header checksum
+;; + 64-byte filename FNV-1a scan/match (Embench tarfind analog).
+;; Scans 6,000 synthetic 512-byte tar headers (3,072,000 bytes), computing
+;; standard ustar header checksums (bytes 148..155 treated as ASCII space 32)
+;; and FNV-1a hashes of the 64-byte filename field.
+
+(defn- step-lcg [s :i64] :i64
+  (bit-and (+ (* s 1103515245) 12345) 2147483647))
+
+(defn- scan-header [init-seed :i64] :i64
+  (loop [i 0 s init-seed cksum 0 fnv -3750763034362895579]
+    (if (= i 512)
+      (bit-xor (+ (* cksum 65537) fnv) (u64-shift-right fnv 17))
+      (let [ns (step-lcg s)
+            raw-byte (bit-and (u64-shift-right ns 16) 255)
+            eff-byte (if (and (>= i 148) (< i 156)) 32 raw-byte)
+            next-fnv (if (< i 64)
+                       (* (bit-xor fnv (+ 48 (bit-and raw-byte 63))) 1099511628211)
+                       fnv)]
+        (recur (+ i 1) ns (+ cksum eff-byte) next-fnv)))))
+
+(defn main [] :i64
+  (loop [hdr 0 acc 0]
+    (if (= hdr 6000) acc
+      (let [h (scan-header (+ 4099 (* hdr 104729)))]
+        (recur (+ hdr 1) (bit-xor (+ (* acc 17) h) (u64-shift-right h 13)))))))

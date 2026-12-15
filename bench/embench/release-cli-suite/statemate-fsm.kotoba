@@ -1,0 +1,37 @@
+(ns bench.statemate-fsm (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: 8-state automotive hierarchical FSM
+;; with timers, hysteresis guards, and fault recovery (Embench statemate analog).
+;; Executes 2,000,000 event ticks with branch-heavy guard evaluation and
+;; state/timer transition tracking.
+
+(defn- next-state [st :i64 ev :i64 timer :i64 fault :i64] :i64
+  (if (= st 0)
+    (if (= ev 1) 1 (if (= ev 7) 6 0))
+    (if (= st 1)
+      (if (> timer 8) 2 (if (= ev 0) 0 1))
+      (if (= st 2)
+        (if (= ev 3) 3 (if (= ev 6) 5 (if (= ev 0) 1 2)))
+        (if (= st 3)
+          (if (or (> fault 4) (= ev 7)) 6 (if (= ev 2) 4 3))
+          (if (= st 4)
+            (if (> timer 12) 2 (if (= ev 5) 5 4))
+            (if (= st 5)
+              (if (= ev 1) 2 (if (= ev 0) 0 5))
+              (if (= st 6)
+                (if (= ev 4) 7 6)
+                (if (> timer 5) 0 7)))))))))
+
+(defn main [] :i64
+  (loop [tick 0 seed 2463534242 st 0 timer 0 fault 0 acc 0]
+    (if (= tick 2000000) acc
+      (let [s1 (bit-xor seed (i64-shift-left seed 13))
+            s2 (bit-xor s1 (u64-shift-right s1 17))
+            ns (bit-and (bit-xor s2 (i64-shift-left s2 5)) 4294967295)
+            ev (bit-and ns 7)
+            nst (next-state st ev timer fault)
+            ntimer (if (= nst st) (bit-and (+ timer 1) 31) 0)
+            nfault (if (= nst 6) (+ fault 1) (if (= nst 0) 0 fault))
+            obs (+ (* nst 97) (+ (* ntimer 13) nfault))]
+        (recur (+ tick 1) ns nst ntimer nfault
+               (bit-xor (+ (* acc 7) obs) (u64-shift-right acc 29)))))))
