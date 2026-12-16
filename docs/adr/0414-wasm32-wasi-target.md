@@ -1,6 +1,6 @@
 # ADR-0414 -- `--target wasm32-wasi`: the wasm32 runtime over wasi_snapshot_preview1
 
-- Status: **implemented** (seed/81 `xw-command`, `xw-special`, `xw-check-api-w`, `xw-sections`; seed/82 `xw-rt-head`;
+- Status: **implemented** (seed/81 `xw-command`, `xw-special`, `xw-build`, `xw-sections`; seed/82 `xw-rt-head`;
   seed/78 dispatch; `scripts/seed/wasm32-wasi.test.mts`).
 - Date: 2026-12-16
 - Requested by: kotoba-lang/kusanagi step `amu-wasm-wasi` (fact `f-amu-wasm-host`): the CPU inference engine's
@@ -58,7 +58,7 @@ wasm32-browser` links the seed/82 runtime, which reaches the outside only throug
    - The module exports `memory` and `_start`. `_start` calls `kxrt-start(0)` (no fuel limit), which ends the run
      with `proc_exit`.
    - A guest may call the runtime's `kxrt-w-` functions, and no other runtime function. seed/81 sets mode 5 so
-     that xs-check admits such calls, and `xw-check-api-w` refuses every other runtime callee with E7101, as
+     that xs-check admits such calls, and a loop in `xw-build` refuses every other runtime callee with E7101, as
      seed/98's `xb-check-api` does for `kxrt-b-`. The API:
      - `kxrt-w-load64` / `store64` / `load8` / `store8`: raw memory.
      - `kxrt-w-state`: a zeroed 32 KiB state page.
@@ -79,13 +79,14 @@ with E7107, as on wasm32-browser.
 
 ## The compiler's function table
 
-The x86_64-linux static self-build of the full compiler (the repin's cross step) counts the compiler's functions and
-its x86_64 runtime's in one table (`MM-FN-CAP` 8192, E101 region 6). Before this change it had 12 to 15 free entries.
-The source-vectors check builds the full compiler with 8 more test functions. A first version of this route added
-21 functions and overflowed both. This version adds 3 (`xw-nimp`, `xw-wasi-field`, `xw-check-api-w`): the WASI
-signatures are a vector literal (`arity * 1024 + i32 mask`), the stubs are named after their fields, the type, import
-and `_start` emitters are loops inside `xw-sections`, and the WASI runtime text is a branch of `xw-rt-head`.
-The next growth of the full compiler needs a larger `MM-FN-CAP`.
+Several builds count the full compiler's functions and its runtime's in one table (`MM-FN-CAP` 8192, E101
+region 6). The tightest is the source-vectors check on aarch64-linux: the full compiler with 8 test functions,
+built static for aarch64-linux, had one free entry before this change (x86_64-linux had 12 to 15). A first
+version of this route added 21 functions and overflowed. This version adds none: the WASI signatures are a vector
+literal (`arity * 1024 + i32 mask`), the field names a `case` at their two uses, the stubs are named after their
+fields, the WASI flag is read from M cell 204 where it is used, the type, import and `_start` emitters are loops
+inside `xw-sections`, the API check is a loop inside `xw-build`, and the WASI runtime text is a branch of
+`xw-rt-head`. The next growth of the full compiler needs a larger `MM-FN-CAP`.
 
 ## Also fixed
 
