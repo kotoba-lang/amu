@@ -258,6 +258,15 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-macos-core-adoption.cljc -- \
             --mac-build "$RUNNER_TEMP/mac-root" \
             --output "$RUNNER_TEMP/mac-core"
+      - name: Native safety-claim evidence (T1/T2/T3/T4/T5 slices, KOTOBA-179)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          compiler=seed/bootstrap/aarch64-macos/amu-full-root.macho
+          packager=seed/bootstrap/aarch64-macos/kotoba-packager-root.macho
+          for check in boundaries cross-module determinism omitted vector-bounds vector-write-bounds; do
+            PYTHONDONTWRITEBYTECODE=1 python3 -I "scripts/seed/check-safety-$check-macos.py" \
+              --compiler "$compiler" --packager "$packager" --output "$RUNNER_TEMP/safety-$check"
+          done
       - name: Native Darwin bounded I/O and error refusal probe
         if: steps.gate.outputs.skip != 'true'
         run: |

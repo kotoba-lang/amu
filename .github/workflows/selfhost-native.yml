@@ -1406,6 +1406,17 @@ jobs:
         run: |
           compiler_sha=$(python3 -c 'import json; print(json.load(open("native-product.json"))["image"]["sha256"])')
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-x86-project-effects-native.cljc -- --compiler "$PWD/bin/amu-linux-x86_64" --compiler-sha256 "$compiler_sha" --runner "$RUNNER_TEMP/x86-project/runner.elf" --output "$RUNNER_TEMP/x86-project-effects"
+      - name: Native safety-claim evidence on x86 Linux (T1/T4/T7 slices, KOTOBA-179)
+        if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
+        run: |
+          compiler="$PWD/bin/amu-linux-x86_64"
+          runner="$RUNNER_TEMP/x86-project/runner.elf"
+          compiler_sha=$(python3 -c 'import json; print(json.load(open("native-product.json"))["image"]["sha256"])')
+          runner_sha=$(sha256sum "$runner" | cut -d' ' -f1)
+          PYTHONDONTWRITEBYTECODE=1 python3 -I scripts/seed/check-safety-require-linux.py --compiler "$compiler" --compiler-sha256 "$compiler_sha" --output "$RUNNER_TEMP/safety-require"
+          for check in determinism vector-bounds; do
+            PYTHONDONTWRITEBYTECODE=1 python3 -I "scripts/seed/check-safety-$check-linux.py" --compiler "$compiler" --compiler-sha256 "$compiler_sha" --runner "$runner" --runner-sha256 "$runner_sha" --output "$RUNNER_TEMP/safety-$check"
+          done
       - name: Execute actual shared modules (ARM)
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'arm64')
         run: |
