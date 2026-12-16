@@ -87,6 +87,7 @@
 (def ST-TLSDESC 18472)    ;; the TLSDESC function for static TLS (tlsdesc-code, 01-arch-*.kotoba)
 (def ST-NLIBS 18480)
 (def ST-JMP 18488)       ;; the setjmp page (jmp-code, 01-arch-*.kotoba): _setjmp at +0, longjmp at +64
+(def ST-MATH 18512)      ;; the libm page (math-code, 01-arch-*.kotoba): fmin +0, fmax +32, fminf +64, fmaxf +96
 (def TLS-MAX-MODS 255)
 
 (def ELF-PAGE 4096)
@@ -407,9 +408,21 @@
     (let [m (sys6 SYS-MMAP 0 4096 3 34 -1 0)]
       (if (< m 0) (refuse "setjmp" "mmap failed")
         (let [z (jmp-code m) x (sys3 SYS-MPROTECT m 4096 5) y (code-sync m 128)] (st! ST-JMP m))))))
+;; the libm functions whose arguments are in floating-point registers (an export's thunk takes integer ones only):
+;; machine code on a page of their own; 0 where 01-arch-* has none
+(defn- math-page [] :i64
+  (if (not= (st ST-MATH) 0) (st ST-MATH)
+    (let [m (sys6 SYS-MMAP 0 4096 3 34 -1 0)]
+      (if (< m 0) (refuse "libm" "mmap failed")
+        (let [z (math-code m) x (sys3 SYS-MPROTECT m 4096 5) y (code-sync m 128)] (st! ST-MATH m))))))
+(defn- math-sym [k :i64] :i64 (if (math-supported?) (+ (math-page) (* 32 k)) 0))
 (defn- code-sym [name :i64] :i64
   (cond (c-eq? name "_setjmp") (jmp-page)
         (or (c-eq? name "__longjmp_chk") (c-eq? name "longjmp") (c-eq? name "_longjmp")) (+ (jmp-page) 64)
+        (c-eq? name "fmin") (math-sym 0)
+        (c-eq? name "fmax") (math-sym 1)
+        (c-eq? name "fminf") (math-sym 2)
+        (c-eq? name "fmaxf") (math-sym 3)
         :else 0))
 
 ;; ---- relocation -----------------------------------------------------------------------------------------------

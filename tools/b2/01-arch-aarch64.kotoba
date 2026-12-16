@@ -142,3 +142,6 @@
   (let [i (sys4 SYS-SIGACTION 11 act 0 8) j (sys4 SYS-SIGACTION 7 act 0 8)
         k (sys4 SYS-SIGACTION 4 act 0 8) l (sys4 SYS-SIGACTION 8 act 0 8) m (sys4 SYS-SIGACTION 5 act 0 8)]
     0))
+;; no libm page on aarch64 yet: fmin and its kin stay unresolved (their stubs refuse by name)
+(defn- math-supported? [] :bool false)
+(defn- math-code [m :i64] :i64 m)

@@ -23,8 +23,12 @@ Two plans, each one command buffer of dispatches with compute-to-compute barrier
   rms1, attn_qkv (Q5_K), attn_gate (Q4_K), ssm_alpha and ssm_beta (Q8_0), ssm_out (Q5_K, adding into a copy of the
   embedding), post_attention_norm rms1, ffn_gate and ffn_up (Q4_K), swiglu, ffn_down (Q6_K, adding into another
   copy), output_norm rms1, the tied output matvec over all 248320 rows of token_embd (Q6_K) and argmax. This is a
-  slice of kernels on the model's tensors with the model's shapes, not the model's forward pass (the DeltaNet mixer
-  is not run: ssm_out's input is the first 4096 values of attn_qkv's output).
+  slice of kernels on the model's tensors with the model's shapes; blk.0 (a Gated DeltaNet layer) is run as the engine
+  runs it at position 0 (dnf with zero recurrent and conv state, its output into ssm_out), the FFN and the head follow
+  it, but layers 1 .. 31 are not run (the full model is kusanagi's s-vulkan check).
+* qkr, attd and dnf (synthetic, in the kernels plan): two tokens at positions 5 and 6 (qkr: q/k norm, RoPE, the cache
+  rows), two tokens seeing 38 and 39 cached positions (attd), and one DeltaNet step of 32 value heads with random
+  state (dnf: y, the state written and the conv state written).
 
 Oracle: an f64 reference here (GGUF's dequantization of each dtype, then the kernel's arithmetic) on the same inputs
 the GPU read; every stage is checked against the GPU's own input to it (the arena after the run), all rows where a
@@ -56,7 +60,7 @@ LIBVULKAN = ["/usr/lib/x86_64-linux-gnu/libvulkan.so.1", "/lib/x86_64-linux-gnu/
 MV = {8: 0, 12: 1, 13: 2, 14: 3, 30: 18}
 MV2 = {8: 14, 12: 15, 13: 16, 14: 17, 30: 19}
 EMB = {8: 4, 12: 5, 13: 6, 14: 7}
-RMS1, SWIGLU, ARGMAX = 8, 9, 13
+RMS1, SWIGLU, DNF, QKR, ATTD, ARGMAX = 8, 9, 10, 11, 12, 13
 SPAN = {8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210), 30: (1, 2)}  # values, bytes per block
 EPS = struct.unpack("<I", struct.pack("<f", 1e-6))[0]
 
@@ -73,6 +77,9 @@ MODULES = {
     7: dict(bytes=95056, sha256="ec9340cf3b551931984fa95f68b6dc03b9aff7cc627b959312c8a6f4260c19a9"),  # emb Q6_K
     8: dict(bytes=3520, sha256="7bd7538228eff7ebddcb9a7428cf8404b8d3329c8abe5dd86f4ea3da55f0a8b7"),  # rms1
     9: dict(bytes=2116, sha256="83990d51f46caf8b75ba6d6a8ecff2301e7ef9b7c5f8aa097db496ac74fdbc73"),  # swiglu
+    10: dict(bytes=10468, sha256="fb3573e9e932cefae00dda1284e9f12ddf39f9b4baf1f9a9c5b418b453cad60c"),  # dnf
+    11: dict(bytes=4452, sha256="386ff22a8218b397af5e4f67b931f052a8c0e0e79b5ea6c6d5d930f39a5e5e57"),  # qkr
+    12: dict(bytes=5528, sha256="39797dabfe8d9b6bbe09b0ffbf2b8c56845788904481107c7a9fcdb98df00655"),  # attd
     13: dict(bytes=3908, sha256="8420a720945fdb1e3e4ada2112706a5e34622fcbf7d13b01fd1a90b1a929e53e"),  # argmax
     18: dict(bytes=27528, sha256="92de6cc7b8ecf6da1ccedbfb6cd407b87efacad4092f6d6f7210885d2b05419a"),  # mv BF16
 }
@@ -219,9 +226,9 @@ class Plan:
         self.size += (n + 63) // 64 * 64
         return o
 
-    def add(self, k, gx, gy, **p):
+    def add(self, kid, gx, gy, **p):
         f = [p.get(c, 0) for c in "abcdefghijklmnoq"]
-        self.recs.append([k, gx, gy, 1] + f)
+        self.recs.append([kid, gx, gy, 1] + f)
 
     def bytes(self):
         return struct.pack("<I", len(self.recs)) + b"".join(struct.pack("<20I", *r) for r in self.recs)
@@ -253,10 +260,11 @@ class Checks:
             worst = max(worst, e)
         self.stages[name] = dict(rows_checked=len(rs), of=rows, cols=cols, dtype=tt, worst_ratio_to_bound=round(worst, 6))
 
-    def ew(self, name, got, ref, rel):
+    def ew(self, name, got, ref, rel, ab=None):
         worst = 0.0
+        ab = (1e-7 if rel < 1e-5 else 1e-6) if ab is None else ab
         for g, r in zip(got, ref):
-            e = abs(g - r) / (rel * abs(r) + (1e-7 if rel < 1e-5 else 1e-6))
+            e = abs(g - r) / (rel * abs(r) + ab)
             assert e <= 1.0, (name, g, r)
             worst = max(worst, e)
         self.stages[name] = dict(values_checked=len(ref), worst_ratio_to_bound=round(worst, 6))
@@ -270,6 +278,101 @@ def rms_ref(x, w):
 def silu_mul(g, u):
     import math
     return [a / (1.0 + math.exp(-a)) * b for a, b in zip(g, u)]
+
+
+def sigm(x):
+    import math
+    return 1.0 / (1.0 + math.exp(-x))
+
+
+def qkr_ref(A, W, p, ty):
+    """the q heads after qkr, and the k and v cache rows it stores: (q {head: 256}, k {head: 256}, v {head: 256})"""
+    import math
+    a, b, c, d, e, f = p["a"], p["b"], p["c"], p["d"], p["e"], p["f"]
+    base, eps = struct.unpack("<f", struct.pack("<I", p["i"]))[0], struct.unpack("<f", struct.pack("<I", p["j"]))[0]
+    pos, to = c + ty, ty * p["k"]
+    q, k, v = {}, {}, {}
+    for hd in range(20):
+        isk = hd >= 16
+        h = hd - 16 if isk else hd
+        xo = e + to + h * 256 if isk else d + to + h * 512
+        x = f32s(A, xo, 256)
+        w = list(struct.unpack_from("<256f", W, b if isk else a))
+        r = 1.0 / math.sqrt(sum(t * t for t in x) / 256 + eps)
+        y = [t * r * u for t, u in zip(x, w)]
+        for l in range(32):
+            ang = pos * base ** (-(2 * l) / 64)
+            cs, sn = math.cos(ang), math.sin(ang)
+            u0, u1 = y[l], y[l + 32]
+            y[l], y[l + 32] = u0 * cs - u1 * sn, u0 * sn + u1 * cs
+        if isk:
+            k[h], v[h] = y, f32s(A, f + to + h * 256, 256)
+        else:
+            q[h] = y
+    return q, k, v
+
+
+def attd_ref(A, p, ty):
+    """the 16 heads' outputs of attd for token ty"""
+    import math
+    to, n = ty * p["b"], p["c"] + ty
+    out = {}
+    for h in range(16):
+        kh, qo = h // 4, p["d"] + to + h * 512
+        q = f32s(A, qo, 256)
+        sc = [sum(x * y for x, y in zip(q, f32s(A, p["g"] + s * 1024 + kh * 256, 256))) / 16 for s in range(n)]
+        m = max(sc)
+        e = [math.exp(x - m) for x in sc]
+        z = sum(e)
+        V = [f32s(A, p["h"] + s * 1024 + kh * 256, 256) for s in range(n)]
+        gate = f32s(A, qo + 256, 256)
+        out[h] = [sum(e[s] * V[s][t] for s in range(n)) / z * sigm(gate[t]) for t in range(256)]
+    return out
+
+
+def dnf_ref(A, W, p):
+    """dnf: (y [32 x 128], the state written [32 x 128 x 128], the conv state written {channel: 3 values})"""
+    import math
+    eps = struct.unpack("<f", struct.pack("<I", p["k"]))[0]
+    wf = lambda off, n: list(struct.unpack_from(f"<{n}f", W, off))
+    ssa, dtb, nw = wf(p["a"], 32), wf(p["b"], 32), wf(p["i"], 128)
+    y_all, st_all, conv = [], [], {}
+    for hv in range(32):
+        hk = hv % 16
+        vals = []
+        for part in range(3):
+            row = []
+            for i in range(128):
+                ch = hk * 128 + i if part == 0 else (2048 + hk * 128 + i if part == 1 else 4096 + hv * 128 + i)
+                w = wf(p["c"] + 16 * ch, 4)
+                s0, s1, s2 = f32s(A, p["g"] + 3 * ch, 3)
+                x = f32s(A, p["l"] + ch, 1)[0]
+                o = w[0] * s0 + w[1] * s1 + w[2] * s2 + w[3] * x
+                if part == 2 or hv < 16:
+                    conv[ch] = [s1, s2, x]
+                row.append(o * sigm(o))
+            vals.append(row)
+        tq, tk, tv = vals
+        rq = 1.0 / math.sqrt(sum(t * t for t in tq) / 128 + 1e-6) / 128
+        rk = 1.0 / math.sqrt(sum(t * t for t in tk) / 128 + 1e-6) / math.sqrt(128)
+        q, k = [t * rq for t in tq], [t * rk for t in tk]
+        al = f32s(A, p["d"] + hv, 1)[0] + dtb[hv]
+        sp = al if al > 20 else math.log(1 + math.exp(al))
+        g = math.exp(ssa[hv] * sp)
+        beta = sigm(f32s(A, p["d"] + 32 + hv, 1)[0])
+        S = f32s(A, p["e"] + hv * 16384, 16384)
+        y = []
+        for dv in range(128):
+            srow = [S[dv * 128 + i] * g for i in range(128)]
+            kvm = sum(a * b for a, b in zip(srow, k))
+            delta = (tv[dv] - kvm) * beta
+            srow = [a + b * delta for a, b in zip(srow, k)]
+            st_all += srow
+            y.append(sum(a * b for a, b in zip(srow, q)))
+        r = 1.0 / math.sqrt(sum(t * t for t in y) / 128 + eps)
+        z = f32s(A, p["j"] + hv * 128, 128)
+        y_all += [y[t] * r * nw[t] * z[t] * sigm(z[t]) for t in range(128)]
+    return y_all, st_all, conv
 
 
 def argmax_ref(v, i=0, j=0):
@@ -327,11 +430,47 @@ def kernels_plan(rng):
     l1[45678] = 30.0
     A0[lg], A0[lg + 50000] = l0, l1
     P.add(ARGMAX, 1, 2, b=50000, c=50000, e=3, f=lg, g=lo, h=ll, i=40000, j=7)
+    # qkr: two tokens (stride 16384) at positions 5 and 6; q heads 16 x 512, k and v 4 x 256; caches 8 x 1024
+    TS = 16384
+    qn, kn = len(W), len(W) + 1024
+    W += struct.pack("<256f", *[rng.uniform(0.5, 1.5) for _ in range(256)]) + struct.pack("<256f", *[rng.uniform(0.5, 1.5) for _ in range(256)])
+    qq, qkc, qvc = P.alloc(2 * TS), P.alloc(8 * 1024), P.alloc(8 * 1024)
+    qk_in = {}
+    for t in range(2):
+        A0[qq + t * TS] = [rng.uniform(-3, 3) for _ in range(8192)]
+        A0[qq + t * TS + 8192] = [rng.uniform(-3, 3) for _ in range(1024)]
+        A0[qq + t * TS + 9216] = [rng.uniform(-3, 3) for _ in range(1024)]
+    BASE = struct.unpack("<I", struct.pack("<f", 1e7))[0]
+    qkp = dict(a=qn, b=kn, c=5, d=qq, e=qq + 8192, f=qq + 9216, g=qkc, h=qvc, i=BASE, j=EPS, k=TS)
+    P.add(QKR, 20, 2, **qkp)
+    # attd: two tokens (stride 16384) seeing 38 and 39 positions of a 40-row cache
+    aq, ao, akc, avc = P.alloc(2 * TS), P.alloc(2 * TS), P.alloc(40 * 1024), P.alloc(40 * 1024)
+    for t in range(2):
+        A0[aq + t * TS] = [rng.uniform(-1, 1) for _ in range(8192)]
+    A0[akc] = [rng.uniform(-1, 1) for _ in range(40 * 1024)]
+    A0[avc] = [rng.uniform(-1, 1) for _ in range(40 * 1024)]
+    atp = dict(b=TS, c=38, d=aq, f=ao, g=akc, h=avc)
+    P.add(ATTD, 16, 2, **atp)
+    # dnf: one token, 32 value heads
+    dsa, ddt, dcw, dnw = len(W), len(W) + 128, len(W) + 256, len(W) + 256 + 131072
+    W += struct.pack("<32f", *[-__import__("math").exp(rng.uniform(-1, 1)) for _ in range(32)])
+    W += struct.pack("<32f", *[rng.uniform(-1, 1) for _ in range(32)])
+    W += struct.pack("<32768f", *[rng.uniform(-0.5, 0.5) for _ in range(32768)])
+    W += struct.pack("<128f", *[rng.uniform(0.5, 1.5) for _ in range(128)])
+    dab, dst, dy, dcr, dcw2, dz, dl, dsw = (P.alloc(64), P.alloc(524288), P.alloc(4096), P.alloc(8192 * 3), P.alloc(8192 * 3),
+                                            P.alloc(4096), P.alloc(8192), P.alloc(524288))
+    A0[dab] = [rng.uniform(-2, 2) for _ in range(64)]
+    A0[dst] = [rng.uniform(-0.1, 0.1) for _ in range(524288)]
+    A0[dcr] = [rng.uniform(-1, 1) for _ in range(8192 * 3)]
+    A0[dz] = [rng.uniform(-2, 2) for _ in range(4096)]
+    A0[dl] = [rng.uniform(-1, 1) for _ in range(8192)]
+    dnp = dict(a=dsa, b=ddt, c=dcw, d=dab, e=dst, f=dy, g=dcr, h=dcw2, i=dnw, j=dz, k=EPS, l=dl, m=dsw)
+    P.add(DNF, 32, 1, **dnp)
     A = bytearray(4 * P.size)
     for o, v in A0.items():
         struct.pack_into(f"<{len(v)}f", A, 4 * o, *v)
     return bytes(W), P, bytes(A), dict(R=R, C=C, H=H, wofs=wofs, wn=wn, regions=regions, rms=(rx, ry), swiglu=(sf, se, sg),
-                                       argmax=(lg, lo, ll, l0, l1))
+                                       argmax=(lg, lo, ll, l0, l1), qkr=qkp, attd=atp, dnf=dnp)
 
 
 def kernels_check(W, A0, A, m):
@@ -360,7 +499,33 @@ def kernels_check(W, A0, A, m):
     assert got == want == [777, 45678 - 40000 + 7], (got, want)
     assert [u32(A, ll + 3), u32(A, ll + 4)] == got, "argmax's second word"
     ck.stages["argmax"] = dict(tokens=2, got=got, tie_first_index=777, remapped=got[1])
+    check_qkr(ck, "qkr", W, A0, A, m["qkr"], 2)
+    check_attd(ck, "attd", A, m["attd"], 2)
+    check_dnf(ck, "dnf", W, A0, A, m["dnf"])
     return ck.stages
+
+
+def check_qkr(ck, name, W, A0, A, p, tokens):
+    for t in range(tokens):
+        q, k, v = qkr_ref(A0, W, p, t)
+        pos, to = p["c"] + t, t * p["k"]
+        ck.ew(f"{name}/q/token{t}", sum((f32s(A, p["d"] + to + h * 512, 256) for h in range(16)), []), sum((q[h] for h in range(16)), []), 1e-4, 1e-5)
+        ck.ew(f"{name}/k-cache/token{t}", f32s(A, p["g"] + pos * 1024, 1024), sum((k[h] for h in range(4)), []), 1e-4, 1e-5)
+        ck.ew(f"{name}/v-cache/token{t}", f32s(A, p["h"] + pos * 1024, 1024), sum((v[h] for h in range(4)), []), 0.0, 1e-30)
+
+
+def check_attd(ck, name, A, p, tokens):
+    for t in range(tokens):
+        ref = attd_ref(A, p, t)
+        ck.ew(f"{name}/token{t}", f32s(A, p["f"] + t * p["b"], 4096), sum((ref[h] for h in range(16)), []), 1e-4, 1e-6)
+
+
+def check_dnf(ck, name, W, A0, A, p):
+    y, st, conv = dnf_ref(A0, W, p)
+    ck.ew(f"{name}/y", f32s(A, p["f"], 4096), y, 1e-3, 1e-5)
+    ck.ew(f"{name}/state", f32s(A, p["m"], 524288), st, 1e-4, 1e-6)
+    got = [v for ch in sorted(conv) for v in f32s(A, p["h"] + 3 * ch, 3)]
+    ck.ew(f"{name}/conv-state", got, [v for ch in sorted(conv) for v in conv[ch]], 0.0, 1e-30)
 
 
 # ---- the model plan (real tensors) ----
@@ -373,11 +538,13 @@ def model_plan(ts, logits_only=False):
     D, FF, V, QKV, GATE, SSI = 2560, 9216, ts["token_embd.weight"]["dims"][1], 8192, 4096, 4096
     tw = P.alloc(1)
     X0, X1, X2 = P.alloc(D), P.alloc(D), P.alloc(D)
-    XN, Q, G, AL, BE = P.alloc(D), P.alloc(QKV), P.alloc(GATE), P.alloc(32), P.alloc(32)
+    XN, Q, G, AL = P.alloc(D), P.alloc(QKV), P.alloc(GATE), P.alloc(64)
+    BE = AL + 32
     XN2, FG, FU, S, XO = P.alloc(D), P.alloc(FF), P.alloc(FF), P.alloc(FF), P.alloc(D)
     LOG, OW, LW = P.alloc(V), P.alloc(1), P.alloc(1)
+    Y, S0, S1, C0, C1 = P.alloc(4096), P.alloc(524288), P.alloc(524288), P.alloc(8192 * 3), P.alloc(8192 * 3)
     L = dict(D=D, FF=FF, V=V, tw=tw, X0=X0, X1=X1, X2=X2, XN=XN, Q=Q, G=G, AL=AL, BE=BE, XN2=XN2, FG=FG, FU=FU, S=S, XO=XO,
-             LOG=LOG, OW=OW, LW=LW)
+             LOG=LOG, OW=OW, LW=LW, Y=Y, S0=S0, S1=S1, C0=C0, C1=C1)
     if logits_only:
         P.add(MV[14], V, 1, a=t("token_embd.weight"), b=V, c=D, f=XO, g=LOG)
         return P, L
@@ -388,7 +555,10 @@ def model_plan(ts, logits_only=False):
     P.add(MV[12], GATE, 1, a=t("blk.0.attn_gate.weight"), b=GATE, c=D, f=XN, g=G)
     P.add(MV[8], 32, 1, a=t("blk.0.ssm_alpha.weight"), b=32, c=D, f=XN, g=AL)
     P.add(MV[8], 32, 1, a=t("blk.0.ssm_beta.weight"), b=32, c=D, f=XN, g=BE)
-    P.add(MV[13], D, 1, a=t("blk.0.ssm_out.weight"), b=D, c=SSI, e=2, f=Q, g=X1)
+    # the layer's Gated DeltaNet at position 0 (zero recurrent and conv state), as the engine's qwen35 encodes it
+    P.add(DNF, 32, 1, a=t("blk.0.ssm_a"), b=t("blk.0.ssm_dt.bias"), c=t("blk.0.ssm_conv1d.weight"), d=AL, e=S0, f=Y, g=C0, h=C1,
+          i=t("blk.0.ssm_norm.weight"), j=G, k=EPS, l=Q, m=S1)
+    P.add(MV[13], D, 1, a=t("blk.0.ssm_out.weight"), b=D, c=SSI, e=2, f=Y, g=X1)
     P.add(RMS1, 1, 1, a=t("blk.0.post_attention_norm.weight"), c=D, f=X1, g=XN2, h=EPS)
     P.add(MV[12], FF, 1, a=t("blk.0.ffn_gate.weight"), b=FF, c=D, f=XN2, g=FG)
     P.add(MV[12], FF, 1, a=t("blk.0.ffn_up.weight"), b=FF, c=D, f=XN2, g=FU)
@@ -415,7 +585,10 @@ def model_check(W, ts, A, L):
     ck.mv("mv/attn_gate", W, t("blk.0.attn_gate.weight"), 12, 4096, D, xn, f32s(A, L["G"], 4096), sample=rng)
     ck.mv("mv/ssm_alpha", W, t("blk.0.ssm_alpha.weight"), 8, 32, D, xn, f32s(A, L["AL"], 32), sample=rng)
     ck.mv("mv/ssm_beta", W, t("blk.0.ssm_beta.weight"), 8, 32, D, xn, f32s(A, L["BE"], 32), sample=rng)
-    ck.mv("mv-add/ssm_out", W, t("blk.0.ssm_out.weight"), 13, D, 4096, f32s(A, L["Q"], 4096), f32s(A, L["X1"], D), base=x0, sample=rng)
+    pd = dict(a=t("blk.0.ssm_a"), b=t("blk.0.ssm_dt.bias"), c=t("blk.0.ssm_conv1d.weight"), d=L["AL"], e=L["S0"], f=L["Y"], g=L["C0"],
+              h=L["C1"], i=t("blk.0.ssm_norm.weight"), j=L["G"], k=EPS, l=L["Q"], m=L["S1"])
+    check_dnf(ck, "dnf/blk.0", W, A, A, pd)
+    ck.mv("mv-add/ssm_out", W, t("blk.0.ssm_out.weight"), 13, D, 4096, f32s(A, L["Y"], 4096), f32s(A, L["X1"], D), base=x0, sample=rng)
     x1 = f32s(A, L["X1"], D)
     ck.ew("rms1/post_attention_norm", f32s(A, L["XN2"], D), rms_ref(x1, w("blk.0.post_attention_norm.weight", D)), 2e-5)
     xn2 = f32s(A, L["XN2"], D)
