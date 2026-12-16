@@ -818,3 +818,97 @@
                     (let [guest (string-concat original (ck-r6b-lib original))
                           s (string-concat guest (xw-rt-src))]
                       (xw-report (xw-build (xg-front s) s (string-length guest)) src out)))))))
+
+;; ---- Standalone --target wasm32 (0 imports, multi-export, Node WebAssembly.instantiate) ----
+(defn- xw-sa-command [] :i64
+  (let [n (io-argc) src (io-arg 1) out (io-arg 5)
+        fuel (if (= n 8) (xg-budget (io-arg 7)) 1000000000)]
+    (cond (or (not (or (= n 6) (= n 8))) (not (string=? (io-arg 4) "--output"))
+              (and (= n 8) (not (string=? (io-arg 6) "--fuel"))) (< fuel 1)
+              (= (string-length out) 0) (= (io-exists out) 1))
+            (let [w (io-err "seed-wasm32: E7100 expected compile SOURCE --target wasm32 --output NEW_WASM [--fuel POSITIVE_BUDGET]\n")] 2)
+          (= (io-exists src) 0) (drv-fail0 E-READ)
+          :else
+            (let [S (drv-read src)
+                  m0 (-> (xg-front S) (xs-clear 197) (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 3 0) (xg-set 4 3))
+                  m1 (loop [f 1 nex 0 cur m0]
+                       (cond (not= (vector-at cur MM-ERR) 0) cur
+                             (= f (vector-at cur MM-FN-N)) (if (> nex 0) (xg-set cur 1 nex) (xg-err cur 7102 0))
+                             :else
+                               (let [kind (xg-f cur f FF-KIND) np (xg-f cur f FF-NPARAMS) ex (= (xg-f cur f FF-EXPORT) 1)]
+                                 (cond (= kind FK-DEF) (recur (inc f) nex cur)
+                                       (or (not (or (= kind FK-DEFN) (= kind FK-PRIV))) (< np 0) (> np 16)
+                                           (not (loop [j 0] (if (= j np) true (and (xg-scalar (ck-pt cur f j)) (recur (inc j))))))
+                                           (not (xg-scalar (xg-f cur f FF-RTYPE)))
+                                           (<= (xg-f cur f FF-SIR) 0))
+                                         (xg-err cur 7102 f)
+                                       :else (recur (inc f) (if ex (inc nex) nex) cur)))))
+                  m2 (loop [i 1 cur m1]
+                       (if (or (not= (vector-at cur MM-ERR) 0) (= i (vector-at cur MM-SIR-N))) cur
+                         (let [op (xg-si cur i IF-OP) a (xg-si cur i IF-A) c (xg-si cur i IF-C)
+                               ok (or (and (>= op OP-FN) (<= op OP-CALL)) (= op OP-FUEL) (= op OP-RET) (= op OP-TRAP))]
+                           (cond (or (not ok) (xg-fl-sir? op a)) (xg-err cur 7101 op)
+                                 (and (= op OP-BIN) (or (< a 1) (> a 10))) (xg-err cur 7101 a)
+                                 (and (= op OP-CMP) (or (< a 1) (> a 5))) (xg-err cur 7101 a)
+                                 (and (= op OP-UN) (not= a UOP-NOT) (not= a UOP-BITNOT)) (xg-err cur 7101 a)
+                                 (and (= op OP-CALL) (or (<= a 0) (>= a (vector-at cur MM-FN-N)) (< c 0) (> c 16)
+                                                         (not= c (xg-f cur a FF-NPARAMS)) (<= (xg-f cur a FF-SIR) 0)))
+                                   (xg-err cur 7101 op)
+                                 :else (recur (inc i) cur)))))
+                  built (if (not= (vector-at m2 MM-ERR) 0) m2
+                          (if (not= (vector-at m2 MM-CAPS) 0) (xg-err m2 7101 OP-CAP)
+                            (let [m3 (loop [i 1 nxt 0 cur (-> m2 (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1))]
+                                       (cond (or (not= (vector-at cur MM-ERR) 0) (= i (vector-at cur MM-SIR-N))) (xg-set cur 3 nxt)
+                                             (= (xg-si cur i IF-OP) OP-FN) (recur (inc i) (inc nxt) (xw-set-code cur (xg-si cur i IF-A) nxt))
+                                             :else (recur (inc i) nxt cur)))
+                                  g (loop [i 1 cur m3]
+                                      (if (or (not= (vector-at cur MM-ERR) 0) (>= i (vector-at cur MM-SIR-N))) cur
+                                        (recur (inc i) (xw-one cur i))))]
+                              (if (not= (vector-at g MM-ERR) 0) g
+                                (let [nf (xg-get g 3) nex (xg-get g 1)
+                                      a1 (xg-pos g) s1 (xw-section (xw-types (xw-uleb g 17) 0) 1 a1)
+                                      nrec (vector-at s1 MM-FIX-N)
+                                      a3 (xg-pos s1) s3 (xw-section (xw-ftypes (xw-uleb s1 nf) 1 nrec) 3 a3)
+                                      a5 (xg-pos s3) s5 (xw-section (-> s3 (xw-uleb 1) (xg-byte 0) (xw-uleb 1)) 5 a5)
+                                      a6 (xg-pos s5) s6 (xw-section (-> s5 (xw-uleb 1) (xg-byte 0x7e) (xg-byte 1) (xw-i64 0) (xg-byte 0x0b)) 6 a6)
+                                      a7 (xg-pos s6)
+                                      exp-pre (-> s6 (xw-uleb (inc nex)) (xw-uleb 6) (xg-bytes 0x79726f6d656d 6) (xg-byte 2) (xw-uleb 0))
+                                      exp-body (loop [f 1 cur exp-pre]
+                                                 (if (or (>= f (vector-at cur MM-FN-N)) (not= (vector-at cur MM-ERR) 0)) cur
+                                                   (if (= (xg-f cur f FF-EXPORT) 1)
+                                                     (let [sb (+ MM-SYM-BASE (* (xg-f cur f FF-SYM) MM-SYM-W))
+                                                           sa (vector-at cur (+ sb SF-START)) sb2 (vector-at cur (+ sb SF-END))
+                                                           blen (loop [k sa cnt 0]
+                                                                  (if (>= k sb2) cnt
+                                                                    (let [cp (string-code-point-at S k)]
+                                                                      (recur (+ k (mem-cpw cp)) (+ cnt (cond (< cp 128) 1 (< cp 2048) 2 (< cp 65536) 3 :else 4))))))
+                                                           cur1 (xw-uleb cur blen)
+                                                           cur2 (loop [k sa st cur1]
+                                                                  (if (or (>= k sb2) (not= (vector-at st MM-ERR) 0)) st
+                                                                    (let [cp (string-code-point-at S k)
+                                                                          nxt (cond (< cp 128) (xg-byte st cp)
+                                                                                    (< cp 2048) (-> st (xg-byte (+ 192 (quot cp 64))) (xg-byte (+ 128 (bit-and cp 63))))
+                                                                                    (< cp 65536) (-> st (xg-byte (+ 224 (quot cp 4096))) (xg-byte (+ 128 (bit-and (quot cp 64) 63)))
+                                                                                                    (xg-byte (+ 128 (bit-and cp 63))))
+                                                                                    :else (-> st (xg-byte (+ 240 (quot cp 262144))) (xg-byte (+ 128 (bit-and (quot cp 4096) 63)))
+                                                                                              (xg-byte (+ 128 (bit-and (quot cp 64) 63))) (xg-byte (+ 128 (bit-and cp 63)))))]
+                                                                      (recur (+ k (mem-cpw cp)) nxt))))]
+                                                       (recur (inc f) (-> cur2 (xg-byte 0) (xw-uleb (xw-idx cur2 f)))))
+                                                     (recur (inc f) cur))))
+                                      s7 (xw-section exp-body 7 a7)
+                                      a10 (xg-pos s7) s10 (xw-section (xw-bodies (xw-uleb s7 nf) 1 nrec) 10 a10)
+                                      a11 (xg-pos s10)
+                                      s11 (xw-section (-> s10 (xw-uleb 1) (xg-byte 0) (xw-i32 (+ XW-CTX 8)) (xg-byte 0x0b)
+                                                          (xw-uleb 8) (xg-bytes fuel 8)) 11 a11)]
+                                  (xw-module s11))))))
+                  e (vector-at built MM-ERR)]
+              (cond (and (> e 0) (< e 7100)) (drv-fail built src)
+                    (> e 0) (let [w (io-err (string-concat "seed-wasm32: E" (string-concat (mem-u2dec e)
+                                      (string-concat " unsupported scalar wasm32 profile or code limit; detail "
+                                        (string-concat (mem-u2dec (vector-at built MM-ERR-N)) "\n")))))] 1)
+                    :else (let [sz (dec (vector-at built MM-OUT-N)) written (out-write-v built out (+ MM-OUT-BASE 1) sz)
+                                w (io-out (string-concat "{:ok true, :target :wasm32, :format :wasm, :functions "
+                                            (string-concat (mem-u2dec (xg-get built 3))
+                                              (string-concat ", :exports " (string-concat (mem-u2dec (xg-get built 1))
+                                                (string-concat ", :bytes " (string-concat (mem-u2dec sz) "}\n")))))))]
+                            (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))))

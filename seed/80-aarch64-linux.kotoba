@@ -352,7 +352,8 @@
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-FIX-N))) M
     (let [b (+ MM-FIX-BASE (* i MM-FIX-W)) at (vector-at M b) kind (vector-at M (+ b 1))
           target (xa-fix-target M kind (vector-at M (+ b 2))) d (quot (- target at) 4)]
-      (cond (or (< target 0) (< at 0) (> (+ at 4) (xg-pos M))) (xg-err M 7103 i)
+      (cond (or (= kind 18) (= kind 19) (= kind 20)) (xa-fix M (inc i))
+            (or (< target 0) (< at 0) (> (+ at 4) (xg-pos M))) (xg-err M 7103 i)
             (or (= kind 11) (= kind 12))
               (if (or (< d -33554432) (> d 33554431)) (xg-err M 7103 i)
                 (xa-fix (xa-patch-word M at (bit-or (xa-code-word M at) (bit-and d 67108863))) (inc i)))

@@ -105,11 +105,11 @@
               (let [r (hc-path-call 4 (mc-join dir (mc-project-name i)))] (recur (+ i 1)))))
         subdir (hc-path-call 5 (mc-join dir "project"))
         w (loop [i 0]
-            (if (= i 12) 0
+            (if (= i 13) 0
               (let [r (hc-path-call 4 (mc-join dir (case i
                 0 "source.kotoba" 1 "source.ksl" 2 "program.kseed" 3 "program.raw"
                 4 "extract.log" 5 "compile.log" 6 "check.log" 7 "program.macho" 8 "run.out"
-                9 "sign.log" 10 "package.log" "source.bundle")))]
+                9 "sign.log" 10 "package.log" 11 "source.bundle" "program.wasm")))]
                 (recur (+ i 1)))))
         r (hc-path-call 5 dir)] 0))
 ;; Exact adopted lexer/reader/namer/checker and its refinement rounds. This
@@ -688,6 +688,32 @@
           (string=? command "compile") (if (>= (mc-sp-compile-tail e n) -1) 2 0)
           (string=? command "run") (if (mc-sp-run-tail? e n) 3 0)
           :else 0)))
+(defn- mc-wasm32-work [source-path :string output :string info :vector-i64] :i64
+  (let [root (mc-parent (hc-info-exe info)) compiler (mc-join root "amu-full-root.macho")
+        input-reply (hc-read (mc-absolute (hc-info-cwd info) source-path))
+        abs-out (mc-absolute (hc-info-cwd info) output)]
+    (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
+          (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
+          :else (let [src (mc-read-data input-reply) dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
+                  (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
+                          (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
+                        (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
+                        :else (let [wrote (hc-write (mc-join dir "source.kotoba") src)
+                                    st (if (not (hc-ok? wrote))
+                                         (mc-error "EHOST cannot stage source snapshot" 70)
+                                         (let [c (hc-spawn 1 dir (mc-join dir "compile.log") compiler 7
+                                                   (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
+                                                   (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--target")
+                                                   (string-concat (mc-argv "wasm32") (string-concat (mc-argv "--output")
+                                                   (mc-argv "program.wasm"))))))))
+                                               rc (mc-exit c)]
+                                           (if (not= rc 0) (let [l (mc-log-error (mc-join dir "compile.log"))] rc)
+                                             (let [w (hc-read (mc-join dir "program.wasm"))]
+                                               (if (and (hc-ok? w) (hc-ok? (hc-write abs-out (mc-read-data w))))
+                                                 (hc-out (string-concat "compiled " (string-concat output "\n")))
+                                                 (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))
+                                    clean (mc-clean dir)]
+                                st))))))
 (defn- seed-main [] :i64
   (let [command (hc-arg 0) source (hc-arg 1) n (hc-argc)
         project-check? (and (string=? command "check") (= n 4) (string=? (hc-arg 2) "--source-lock"))
@@ -784,6 +810,12 @@
               profile (if project-run? project-run-start 0) info)
             (mc-error "EHOST cannot resolve native host context" 70)))
       (not (mc-path? source)) (mc-usage)
+      (and (string=? command "compile") (= n 6) (string=? (hc-arg 2) "--target") (string=? (hc-arg 3) "wasm32")
+           (or (string=? (hc-arg 4) "-o") (string=? (hc-arg 4) "--output"))
+           (mc-path? source) (mc-ends? source ".kotoba") (mc-path? (hc-arg 5)))
+        (let [info (hc-call 0 [])]
+          (if (hc-ok? info) (mc-wasm32-work source (hc-arg 5) info)
+            (mc-error "EHOST cannot resolve native host context" 70)))
       (or (and (string=? command "check") (= n 2) (or (mc-ends? source ".kotoba") (mc-ends? source ".cljk")))
           (and (string=? command "compile") (or (= n 2) output-flag simple-profile? simple-profile-output?)
                (mc-ends? source ".kotoba") (mc-path? output))

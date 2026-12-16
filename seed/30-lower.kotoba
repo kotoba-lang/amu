@@ -494,6 +494,40 @@
                           (-> M3 (lw-emit OP-LGET (+ t j) (inc s)) (lw-seconds (+ t j) ic)))
                         (inc j)))))]
     (-> M2 (lw-emit OP-CONST (+ t nb)) (lw-pairs t (dec nb)))))
+;; (merge-with f m1 m2): records or [:map K V] (21-check ck-merge-with, NF-RES 3004)
+(defn- lw-merge-with [M :vector-i64 n :i64 t :i64] :vector-i64
+  (let [h (lw-first M n) cb (lw-next M h) x (lw-next M cb) y (lw-next M x)
+        s (lw-nf M h NF-TYPE) a (lw-nf M x NF-TYPE) c (lw-nf M y NF-TYPE) b (lw-nf M n NF-TYPE)
+        valcb (= (lw-cbkind M cb) 3)]
+    (if (lw-rec? b)
+      (let [nb (lw-nfields M b)
+            M1 (-> M (cond-> valcb (-> (lw-expr cb t 0) (lw-emit OP-LSET (+ s 2) t)))
+                     (lw-expr x t 0) (lw-emit OP-LSET s t) (lw-expr y t 0) (lw-emit OP-LSET (inc s) t))
+            M2 (loop [M3 M1 j 0]
+                 (if (>= j nb) M3
+                   (let [ia (lw-src M3 a b j) ic (lw-src M3 c b j)]
+                     (recur (cond (neg? ic) (-> M3 (lw-emit OP-LGET (+ t j) s) (lw-seconds (+ t j) ia))
+                                  (neg? ia) (-> M3 (lw-emit OP-LGET (+ t j) (inc s)) (lw-seconds (+ t j) ic))
+                                  :else (-> M3 (lw-emit OP-LGET (+ t j) s) (lw-seconds (+ t j) ia)
+                                               (lw-emit OP-LGET (+ t j 1) (inc s)) (lw-seconds (+ t j 1) ic)
+                                               (lw-cbcall cb 2 (+ t j) (+ s 2))))
+                            (inc j)))))]
+        (-> M2 (lw-emit OP-CONST (+ t nb)) (lw-pairs t (dec nb))))
+      (let [md (lw-md M b) l (vector-at M MM-LABEL-N)]
+        (-> M (lw-labels 3)
+            (cond-> valcb (-> (lw-expr cb t 0) (lw-emit OP-LSET (+ s 10) t)))
+            (lw-expr x t 0) (lw-emit OP-LSET s t)
+            (lw-expr y t 0) (lw-emit OP-LSET (+ s 7) t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET (+ s 8) t)
+            (lw-emit OP-CONST t) (lw-emit OP-LSET (+ s 9) t)
+            (lw-emit OP-LABEL l)
+            (lw-emit OP-LGET t (+ s 9)) (lw-emit OP-LGET (inc t) (+ s 8)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 2))
+            (lw-item (+ s 7) (+ s 9) t) (lw-emit OP-LSET (inc s) t)
+            (lw-emit OP-LGET t (+ s 7)) (lw-emit OP-LGET (inc t) (+ s 9)) (lw-emit OP-CONST (+ t 2) 1)
+            (lw-emit OP-BIN BOP-ADD (inc t)) (lw-emit OP-RT RT-VECTOR-AT t 2) (lw-emit OP-LSET (+ s 4) t)
+            (lw-scan (lw-p3 s (+ s 1) (+ s 2)) md t) (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRNZ t (inc l))
+            (lw-mval s t) (lw-emit OP-LGET (inc t) (+ s 4)) (lw-cbcall cb 2 t (+ s 10)) (lw-emit OP-LSET (+ s 4) t)
+            (lw-emit OP-LABEL (inc l)) (lw-ins s md t) (lw-step (+ s 9) 2 t) (lw-emit OP-BR l)
+            (lw-emit OP-LABEL (+ l 2)) (lw-emit OP-LGET t s))))))
 (defn- lw-assoc-fields [M :vector-i64 i :i64 n :i64 q [:ref :seed/lw-asf] t :i64]
   :vector-i64
   (cond (>= i n) M
@@ -569,6 +603,7 @@
       (cond (and (>= hd HD-OPTION-SOME) (<= hd HD-POP)) (lw-r3 M n hd t k)
             (= hd lw-r6m-hd-vnew) (lw-r6m-vnew M n t)   ; R6M
             (= hd lw-r6m-hd-vmatch) (lw-r6m-vmatch M n t k)   ; R6M
+            (= hd 3004) (lw-merge-with M n t)   ; KOTOBA-1045: merge-with
             :else (lw-fail M E-LOWER-NODE (lw-pos M n) hd)))))
 
 ;; R6M (agent SEEDLANG, 2026-10-04): variants (21-check ck-r6m-*: NF-RES codes 3001 / 3002; a variant is pair(tag index,
