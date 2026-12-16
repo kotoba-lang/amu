@@ -7,8 +7,10 @@ libc is part of the route. The vendor driver's code still runs in the process, a
 
 The unit is one `(ns g (:export [main]))` line and the files of `MANIFEST` in order, each followed by a newline.
 `90-vk-probe.kotoba` is the program of slice 1 (it loads `libvulkan.so.1`); `91-icd-probe.kotoba` is slice 2's (an ICD
-and its closure from disk, then an instance and the physical devices; it takes 90's place in the unit). A later slice
-replaces them with the provider.
+and its closure from disk, then an instance and the physical devices; it takes 90's place in the unit), and
+`92-dispatch.kotoba` slice 3's (one compute dispatch of a KIR v2 module built in the same process: its unit adds
+`tools/spirv_encode.kotoba`, `tools/gpu_kernel_kir2.kotoba` and `tools/gpu_kernels_v2.kotoba` without their ns
+lines). A later slice replaces them with the provider.
 
 | File | What it holds |
 |---|---|
@@ -23,7 +25,8 @@ replaces them with the provider.
 | `70-init.kotoba` | `b2-init`: argc/argv/envp, the standard streams, the TCB, the fault reporter |
 | `80-libc-icd-x86_64.kotoba` | slice 2: what a Vulkan ICD's closure (RADV, libLLVM, libstdc++, libdrm, ...) calls on the way to a physical device: errno, one-thread pthread, the C locale, files and memory, `sysconf`, `strtoul`, `realpath`, `scandir`, a POSIX ERE subset, `asprintf`, `fscanf`, signal sets, `dl_iterate_phdr`, `dladdr`; `80-libc-icd-aarch64.kotoba` is empty for now |
 | `90-vk-probe.kotoba` | slice 1: load libvulkan, run its initializers, call `vkEnumerateInstanceVersion` and `vkEnumerateInstanceExtensionProperties` |
-| `91-icd-probe.kotoba` | slice 2: `closure`/`init` of an ICD, or `instance` through libvulkan: `vkCreateInstance`, `vkEnumeratePhysicalDevices`, `vkGetPhysicalDeviceProperties` |
+| `91-icd-probe.kotoba` | slice 2: `closure`/`init` of an ICD, or `instance` through libvulkan: `vkCreateInstance`, `vkEnumeratePhysicalDevices`, `vkGetPhysicalDeviceProperties`; `dispatch` is slice 3's |
+| `92-dispatch.kotoba` | slice 3: a logical device, four host-visible storage buffers, the KIR v2 module `dot_rows` built in this process, a compute pipeline, one `vkCmdDispatch` and the read-back |
 
 ## Conventions
 
@@ -53,7 +56,9 @@ replaces them with the provider.
   oracle (the same calls through the system's own loader, drivers hidden). GPU hosts only: gad or the B70 (x86_64),
   Xavier (aarch64, `docs/evidence/b2-aarch64-libvulkan-20261031/`).
 * `scripts/seed/check-b2-icd.py`: slice 2, an ICD's closure, its initializers, an instance and the physical devices
-  against the same calls through the system loader (GPU hosts only: gad, RADV; `docs/evidence/b2-slice2-radv-20261216/`).
+  against the same calls through the system loader (GPU hosts only: gad, RADV; `docs/evidence/b2-slice2-radv-20261216/`),
+  and slice 3, one dispatch of KIR v2 `dot_rows` whose module and output bytes equal the provider route's receipt
+  (`docs/evidence/b2-slice3-radv-20261216/`).
 * `.awai/ci.json` job `b2-route` runs `check-b2-image.py all` and `check-b2-libc.py` on the Awai CI plane (gad).
 * `scripts/seed/check-b2-libc.py` runs the x86_64 units only: its tests hold x86_64 machine code and system call
   numbers. aarch64 has the image checks and the libvulkan run.

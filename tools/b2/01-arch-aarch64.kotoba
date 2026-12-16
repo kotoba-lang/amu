@@ -57,6 +57,7 @@
 (defn- tls-block-addr [tp :i64 off :i64] :i64 0)
 (defn- tls-tpoff [off :i64 v :i64] :i64 0)
 (defn- tlsdesc-code [m :i64] :i64 (refuse "tlsdesc" "TLS on aarch64 is not supported yet"))
+(defn- jmp-code [m :i64] :i64 (refuse "setjmp" "setjmp and longjmp on aarch64 are not supported yet"))
 (defn- arch-ld-so? [n :i64] :bool (c-eq? n "ld-linux-aarch64.so.1"))
 ;; glibc's oldest symbol version on aarch64 is GLIBC_2.17: every symbol older than it carries GLIBC_2.17 there.
 ;; So an import at GLIBC_2.17 binds to an export whose (x86_64) version is GLIBC_2.17 or older; an import at a

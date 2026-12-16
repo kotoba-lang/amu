@@ -86,6 +86,7 @@
 (def ST-LIBS-TAIL 18464)  ;; the last loaded record (ST-LIBS is the first)
 (def ST-TLSDESC 18472)    ;; the TLSDESC function for static TLS (tlsdesc-code, 01-arch-*.kotoba)
 (def ST-NLIBS 18480)
+(def ST-JMP 18488)       ;; the setjmp page (jmp-code, 01-arch-*.kotoba): _setjmp at +0, longjmp at +64
 (def TLS-MAX-MODS 255)
 
 (def ELF-PAGE 4096)
@@ -367,8 +368,8 @@
         z (st! ST-DEF-LIB 0) y (st! ST-DEF-SYM 0)]
     (if (and (not= (l16 (+ s 6)) 0) (own-first? lib s))
       (let [a (st! ST-DEF-LIB lib) b (st! ST-DEF-SYM s)] (sym-value lib s))
-      (let [d (data-sym name)]
-        (if (not= d 0) d
+      (let [d (data-sym name) j (if (= d 0) (code-sym name) 0)]
+        (cond (not= d 0) d (not= j 0) j :else
           (let [t (exp-find name ver) o (if (< t 0) (lib-def-v 0 name ver) 0)]
             (cond (> t 0) t
                   ;; the image has the name at another version only: a loaded object may define the version asked for
@@ -397,6 +398,19 @@
     (let [m (sys6 SYS-MMAP 0 4096 3 34 -1 0)]
       (if (< m 0) (refuse "tlsdesc" "mmap failed")
         (let [z (tlsdesc-code m) x (sys3 SYS-MPROTECT m 4096 5) y (code-sync m 64)] (st! ST-TLSDESC m))))))
+
+;; setjmp and longjmp are the two imports only instructions can be (they save and restore the caller's
+;; registers and stack): machine code on a page of their own, written while read-write and then made
+;; read-execute. _setjmp saves no signal mask, so longjmp restores none; one thread, no shadow stack.
+(defn- jmp-page [] :i64
+  (if (not= (st ST-JMP) 0) (st ST-JMP)
+    (let [m (sys6 SYS-MMAP 0 4096 3 34 -1 0)]
+      (if (< m 0) (refuse "setjmp" "mmap failed")
+        (let [z (jmp-code m) x (sys3 SYS-MPROTECT m 4096 5) y (code-sync m 128)] (st! ST-JMP m))))))
+(defn- code-sym [name :i64] :i64
+  (cond (c-eq? name "_setjmp") (jmp-page)
+        (or (c-eq? name "__longjmp_chk") (c-eq? name "longjmp") (c-eq? name "_longjmp")) (+ (jmp-page) 64)
+        :else 0))
 
 ;; ---- relocation -----------------------------------------------------------------------------------------------
 ;; RELATIVE, GLOB_DAT, JUMP_SLOT and 64 (R-*, 01-arch-*.kotoba). R-SLOT-ADDEND says whether GLOB_DAT and JUMP_SLOT
