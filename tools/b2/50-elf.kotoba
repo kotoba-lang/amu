@@ -1,6 +1,6 @@
 ;; tools/b2/50-elf.kotoba -- the Kotoba ELF loader of route B2 (ADR 0375, JUN-377): maps a shared object,
 ;; applies its relocations, binds its imports to the libc subset of this unit, runs its initializers, and
-;; serves dlopen, dlsym, dlerror and dlclose. Slice 1 loads libvulkan.so.1 alone.
+;; serves dlopen, dlsym, dlerror and dlclose. Slice 1 loaded libvulkan.so.1 alone; slice 2 loads an ICD and its closure.
 ;;
 ;; What it does, for an ET_DYN object of the target (x86_64 or aarch64; the numbers are in 01-arch-*.kotoba):
 ;;  * maps every PT_LOAD segment from the file at a base the kernel chooses (MAP_PRIVATE, file-backed, so
@@ -16,9 +16,19 @@
 ;;    reference as 0. Anything else binds to a stub that refuses by name when it is called, never to a
 ;;    fallback;
 ;;  * DT_NEEDED names that are the C library's (libc, libm, libdl, libpthread, ld.so) are this image;
-;;    any other is looked up among the loaded objects and refuses when it is not there.
-;; Not in slice 1 (each refuses by name): PT_TLS and the TLS relocations, IRELATIVE, DT_RELR,
-;; loading a dependency from disk, dlopen of a file.
+;;    any other is loaded from disk (slice 2): the needing object's DT_RUNPATH/DT_RPATH without $ORIGIN, then the
+;;    target's library directories (lib-dir-1..4, 01-arch-*.kotoba). A whole tree is mapped first, breadth-first,
+;;    then relocated (last loaded first), then initialized dependencies first, as ld.so does;
+;;  * the scope is the load order (the first object loaded first): a definition in the object itself is used
+;;    first only when it is DT_SYMBOLIC or not of default visibility, otherwise the scope decides, as with ld.so's
+;;    global scope; a definition whose version is hidden (versym bit 15) binds only to the version it defines;
+;;  * thread-local storage (slice 2) is static, in the target's layout (tls-*, 01-arch-*.kotoba): every PT_TLS gets
+;;    a module id and a block in the static TLS area next to the thread pointer, with its initialization image
+;;    copied after relocation; DTPMOD64, DTPOFF64, TPOFF64 and TLSDESC are applied at load, and __tls_get_addr
+;;    answers from the static blocks. IRELATIVE calls the resolver after the other relocations of the object.
+;; Not yet (each refuses by name): DT_RELR, COPY relocations, a run path with $ other than a leading $ORIGIN, TLS on
+;; aarch64, a second
+;; thread (ADR 0375 E3).
 ;;
 ;; A library record is 256 bytes (malloc'd); the ELF- constants are its word offsets. Handles are record
 ;; addresses.
@@ -50,7 +60,33 @@
 (def ELF-INITED 192)
 (def ELF-NEEDED 200)      ;; how many DT_NEEDED entries (the first one's offset is found by walking DT_NEEDED)
 (def ELF-TEXTREL 208)     ;; 1 when the object relocates its read-only segments (DT_TEXTREL, DF_TEXTREL)
-(def ELF-RECORD 256)
+(def ELF-TLS-IMAGE 216)   ;; PT_TLS: the address of the initialization image (tdata), its size, the block size, alignment
+(def ELF-TLS-FILESZ 224)
+(def ELF-TLS-MEMSZ 232)
+(def ELF-TLS-ALIGN 240)
+(def ELF-TLS-MOD 248)     ;; the module id (1..), 0 when the object has no PT_TLS
+(def ELF-TLS-OFF 256)     ;; the block's offset from the thread pointer (tls-block, 01-arch-*.kotoba)
+(def ELF-RUNPATH 264)     ;; DT_RUNPATH or DT_RPATH: a string table offset, or 0
+(def ELF-VERDEF 272)
+(def ELF-VERDEFNUM 280)
+(def ELF-SYMBOLIC 288)    ;; 1 for DT_SYMBOLIC or DF_SYMBOLIC
+(def ELF-RELOCATED 296)
+(def ELF-IREL 304)        ;; how many IRELATIVE relocations wait for the end of the object's relocation
+(def ELF-HDR 312)         ;; the first page of the file, kept from mapping until relocation
+(def ELF-PHDR 320)        ;; the program headers in memory (dl_iterate_phdr), and how many
+(def ELF-PHNUM 328)
+(def ELF-RECORD 512)
+
+;; loader tables in the state (00-base gives 16384..20479 to this file)
+(def ST-TLS-MODS 16384)   ;; the library record of TLS module i at 16384 + 8 i (i = 1..255)
+(def ST-TLS-NMOD 18432)   ;; how many TLS modules
+(def ST-TLS-USED 18440)   ;; bytes of the static TLS area in use
+(def ST-DEF-LIB 18448)    ;; the result of elf-find-def: the defining record (0: the image or none) and symbol
+(def ST-DEF-SYM 18456)
+(def ST-LIBS-TAIL 18464)  ;; the last loaded record (ST-LIBS is the first)
+(def ST-TLSDESC 18472)    ;; the TLSDESC function for static TLS (tlsdesc-code, 01-arch-*.kotoba)
+(def ST-NLIBS 18480)
+(def TLS-MAX-MODS 255)
 
 (def ELF-PAGE 4096)
 (defn- page-down [n :i64] :i64 (bit-and n -4096))
@@ -119,11 +155,48 @@
   (if (= i n) 0
     (let [p (ph hdr i)
           z (cond (= (l32 p) 1) (elf-map-seg path fd bias p)
-                  (= (l32 p) 7) (refuse path "PT_TLS: thread-local storage is slice 2")
                   :else 0)]
       (elf-map-segs path fd bias hdr (inc i) n))))
+;; PT_TLS: a module id and a block in the static TLS area (the image is copied after relocation, tls-copy)
+(defn- elf-tls-register [path :string lib :i64 p :i64] :i64
+  (let [bias (l64 (+ lib ELF-BASE)) memsz (l64 (+ p 40)) al (max2 (l64 (+ p 48)) 1) n (inc (st ST-TLS-NMOD))]
+    (cond (not (tls-supported?)) (refuse path (string-concat "PT_TLS: thread-local storage on " (string-concat (elf-machine-name) " is not supported yet")))
+          (> n TLS-MAX-MODS) (refuse path "PT_TLS: too many TLS modules")
+          (> al 4096) (refuse path "PT_TLS: alignment above a page")
+          :else
+            (let [off (tls-block (st ST-TLS-USED) memsz al)
+                  z (if (> (tls-used-after off memsz) TLS-STATIC-BYTES) (refuse path "PT_TLS: the static TLS area is full") 0)
+                  a (s64 (+ lib ELF-TLS-IMAGE) (+ bias (l64 (+ p 16)))) b (s64 (+ lib ELF-TLS-FILESZ) (l64 (+ p 32)))
+                  c (s64 (+ lib ELF-TLS-MEMSZ) memsz) d (s64 (+ lib ELF-TLS-ALIGN) al)
+                  e (s64 (+ lib ELF-TLS-MOD) n) f (s64 (+ lib ELF-TLS-OFF) off)
+                  g (st! (+ ST-TLS-MODS (* 8 n)) lib) h (st! ST-TLS-NMOD n) k (st! ST-TLS-USED (tls-used-after off memsz))]
+              n))))
+;; the address of a module's block for the current (only) thread
+(defn- tls-addr [lib :i64] :i64 (tls-block-addr (st ST-TCB) (l64 (+ lib ELF-TLS-OFF))))
+;; the block gets the initialization image, and zeros after it
+(defn- tls-copy [lib :i64] :i64
+  (if (= (l64 (+ lib ELF-TLS-MOD)) 0) 0
+    (let [a (tls-addr lib) fs (l64 (+ lib ELF-TLS-FILESZ))
+          z (c-copy a (l64 (+ lib ELF-TLS-IMAGE)) fs)]
+      (c-zero (+ a fs) (- (l64 (+ lib ELF-TLS-MEMSZ)) fs)))))
+;; __tls_get_addr({module, offset})
+(defn- cx-__tls_get_addr-GLIBC_2.3 [ti :i64] :i64
+  (let [m (l64 ti) lib (if (and (> m 0) (<= m (st ST-TLS-NMOD))) (st (+ ST-TLS-MODS (* 8 m))) 0)]
+    (if (= lib 0) (refuse "__tls_get_addr" (string-concat "no TLS module " (dec-str m)))
+      (+ (tls-addr lib) (l64 (+ ti 8))))))
 (defn- elf-find-ph [hdr :i64 i :i64 n :i64 type :i64] :i64
   (cond (= i n) 0 (= (l32 (ph hdr i)) type) (ph hdr i) :else (elf-find-ph hdr (inc i) n type)))
+
+;; the address of the program headers in memory: PT_PHDR, or the PT_LOAD that holds them in the file; 0 when none
+(defn- elf-phdr-addr [hdr :i64 bias :i64 n :i64] :i64
+  (let [pp (elf-find-ph hdr 0 n 6) off (l64 (+ hdr 32))]
+    (if (not= pp 0) (+ bias (l64 (+ pp 16)))
+      (loop [i 0]
+        (if (= i n) 0
+          (let [p (ph hdr i)]
+            (if (and (= (l32 p) 1) (<= (l64 (+ p 8)) off) (< off (+ (l64 (+ p 8)) (l64 (+ p 32)))))
+              (+ bias (+ (l64 (+ p 16)) (- off (l64 (+ p 8)))))
+              (recur (inc i)))))))))
 
 ;; ---- the dynamic section --------------------------------------------------------------------------------------
 (defn- dyn-set [lib :i64 tag :i64 val :i64] :i64
@@ -145,19 +218,26 @@
       0x6ffffff0 (s64 (+ lib ELF-VERSYM) val)
       0x6ffffffe (s64 (+ lib ELF-VERNEED) val)
       0x6fffffff (s64 (+ lib ELF-VERNEEDNUM) val)
+      0x6ffffffc (s64 (+ lib ELF-VERDEF) val)
+      0x6ffffffd (s64 (+ lib ELF-VERDEFNUM) val)
+      15 (if (= (l64 (+ lib ELF-RUNPATH)) 0) (s64 (+ lib ELF-RUNPATH) val) 0)
+      29 (s64 (+ lib ELF-RUNPATH) val)
+      16 (s64 (+ lib ELF-SYMBOLIC) 1)
       1 (s64 (+ lib ELF-NEEDED) (inc (l64 (+ lib ELF-NEEDED))))
       0)))
 ;; tags whose value is an address in the object (they get the base added)
 (defn- dyn-addr? [tag :i64] :bool
   (or (= tag 5) (= tag 6) (= tag 7) (= tag 12) (= tag 13) (= tag 23) (= tag 25) (= tag 26)
-      (= tag 0x6ffffef5) (= tag 0x6ffffff0) (= tag 0x6ffffffe)))
+      (= tag 0x6ffffef5) (= tag 0x6ffffff0) (= tag 0x6ffffffe) (= tag 0x6ffffffc)))
 (defn- elf-dynamic [path :string lib :i64] :i64
   (let [base (l64 (+ lib ELF-BASE)) dyn (l64 (+ lib ELF-DYN))]
     (loop [p dyn]
       (let [tag (l64 p) val (l64 (+ p 8))]
         (cond (= tag 0) 0
               (= tag 22) (let [z (s64 (+ lib ELF-TEXTREL) 1)] (recur (+ p 16)))
-              (and (= tag 30) (not= (bit-and val 4) 0)) (let [z (s64 (+ lib ELF-TEXTREL) 1)] (recur (+ p 16)))
+              (= tag 30) (let [z (if (= (bit-and val 4) 0) 0 (s64 (+ lib ELF-TEXTREL) 1))
+                               y (if (= (bit-and val 2) 0) 0 (s64 (+ lib ELF-SYMBOLIC) 1))]
+                           (recur (+ p 16)))
               (= tag 36) (refuse path "DT_RELR (packed relative relocations) is not supported yet")
               (= tag 14) (let [z (s64 (+ lib ELF-SONAME) val)] (recur (+ p 16)))
               :else (let [z (dyn-set lib tag (if (dyn-addr? tag) (+ base val) val))] (recur (+ p 16))))))))
@@ -169,8 +249,25 @@
   (loop [i 0 h 5381]
     (let [c (l8 (+ name i))]
       (if (= c 0) h (recur (inc i) (bit-and (+ (* h 33) c) 4294967295))))))
-;; a definition of name in lib by its GNU hash table: the symbol address, or 0
-(defn- elf-lookup [lib :i64 name :i64] :i64
+;; the version name a definition carries: index i of lib's versym, looked up in its verdef; 0 when none
+(defn- def-ver-name [lib :i64 i :i64] :i64
+  (let [vs (l64 (+ lib ELF-VERSYM)) vd (l64 (+ lib ELF-VERDEF))]
+    (if (or (= vs 0) (= vd 0)) 0
+      (let [idx (bit-and (l16 (+ vs (* 2 i))) 32767)]
+        (loop [d vd k (l64 (+ lib ELF-VERDEFNUM))]
+          (cond (= k 0) 0
+                (= (l16 (+ d 4)) idx) (+ (l64 (+ lib ELF-STRTAB)) (l32 (+ d (l32 (+ d 12)))))
+                (= (l32 (+ d 16)) 0) 0
+                :else (recur (+ d (l32 (+ d 16))) (dec k))))))))
+;; a definition of index i may bind a request for version ver (0: any): a hidden version (versym bit 15) only to
+;; exactly its own version
+(defn- def-ver-ok? [lib :i64 i :i64 ver :i64] :bool
+  (let [vs (l64 (+ lib ELF-VERSYM))]
+    (if (= vs 0) true
+      (if (= (bit-and (l16 (+ vs (* 2 i))) 32768) 0) true
+        (and (not= ver 0) (let [d (def-ver-name lib i)] (and (not= d 0) (c-same? d ver))))))))
+;; a definition of name (version ver, 0: any) in lib by its GNU hash table: the symbol address, or 0
+(defn- elf-lookup-v [lib :i64 name :i64 ver :i64] :i64
   (let [t (l64 (+ lib ELF-GNUHASH))]
     (if (= t 0) 0
       (let [nb (l32 t) symoff (l32 (+ t 4)) bloom (l32 (+ t 8)) buckets (+ t (+ 16 (* 8 bloom)))
@@ -178,9 +275,10 @@
         (if (= first 0) 0
           (loop [i first]
             (let [hv (l32 (+ chain (* 4 (- i symoff)))) s (sym-addr lib i)]
-              (cond (and (= (bit-or hv 1) (bit-or h 1)) (not= (l16 (+ s 6)) 0) (c-same? (sym-name lib i) name)) s
+              (cond (and (= (bit-or hv 1) (bit-or h 1)) (not= (l16 (+ s 6)) 0) (c-same? (sym-name lib i) name) (def-ver-ok? lib i ver)) s
                     (not= (bit-and hv 1) 0) 0
                     :else (recur (inc i))))))))))
+(defn- elf-lookup [lib :i64 name :i64] :i64 (elf-lookup-v lib name 0))
 (defn- sym-value [lib :i64 s :i64] :i64 (+ (l64 (+ lib ELF-BASE)) (l64 (+ s 8))))
 ;; the version name (a C string) the symbol index i of lib requires, or 0 (unversioned or local)
 (defn- ver-name [lib :i64 i :i64] :i64
@@ -217,7 +315,8 @@
     (loop [i 0] (cond (= i n) 0 (c-eq? (l64 (+ (exp-rec i) 8)) s) (l64 (exp-rec i)) :else (recur (inc i))))))
 ;; the data objects of the libc subset
 (defn- data-sym [name :i64] :i64
-  (if (c-eq? name "stderr") (st ST-STDERR-CELL) (arch-data-sym name)))
+  (if (c-eq? name "stderr") (st ST-STDERR-CELL)
+    (let [d (libc-data-sym name)] (if (not= d 0) d (arch-data-sym name)))))
 
 ;; refusing stubs: slot i of the page calls b2_unresolved(i) (stub-write, 01-arch-*.kotoba); the name and the
 ;; library of slot i are in the table after the code slots. The code slots are read-execute except while a stub is
@@ -247,26 +346,57 @@
             h (s64 rec name) i (s64 (+ rec 8) (l64 (+ lib ELF-PATH)))
             j (st! ST-NSTUBS (inc n))]
         slot))))
-;; the other loaded objects' definition of name, or 0
-(defn- lib-def [skip :i64 name :i64] :i64
+;; the first definition of name (version ver) in the scope (load order), skipping the record skip: the defining
+;; record and symbol go to ST-DEF-LIB and ST-DEF-SYM; the value, or 0
+(defn- lib-def-v [skip :i64 name :i64 ver :i64] :i64
   (loop [l (st ST-LIBS)]
     (cond (= l 0) 0
           (= l skip) (recur (l64 (+ l ELF-NEXT)))
-          :else (let [s (elf-lookup l name)] (if (not= s 0) (sym-value l s) (recur (l64 (+ l ELF-NEXT))))))))
-;; the value to store for the undefined symbol i of lib
+          :else (let [s (elf-lookup-v l name ver)]
+                  (if (not= s 0) (let [a (st! ST-DEF-LIB l) b (st! ST-DEF-SYM s)] (sym-value l s)) (recur (l64 (+ l ELF-NEXT))))))))
+(defn- lib-def [skip :i64 name :i64] :i64 (lib-def-v skip name 0))
+;; a defined symbol of lib is used before the scope when lib is symbolic, or the symbol is not default visibility
+;; or is local
+(defn- own-first? [lib :i64 s :i64] :bool
+  (or (not= (l64 (+ lib ELF-SYMBOLIC)) 0) (not= (bit-and (l8 (+ s 5)) 3) 0) (= (i64-shift-right (l8 (+ s 4)) 4) 0)))
+;; the value to store for symbol i of lib; ST-DEF-LIB and ST-DEF-SYM name the definition (ST-DEF-LIB 0: the image,
+;; a weak 0 or a stub)
 (defn- elf-resolve [lib :i64 i :i64] :i64
-  (let [s (sym-addr lib i) name (sym-name lib i) bind (i64-shift-right (l8 (+ s 4)) 4)]
-    (if (not= (l16 (+ s 6)) 0) (sym-value lib s)
+  (let [s (sym-addr lib i) name (sym-name lib i) bind (i64-shift-right (l8 (+ s 4)) 4)
+        ver (if (= (l16 (+ s 6)) 0) (ver-name lib i) (def-ver-name lib i))
+        z (st! ST-DEF-LIB 0) y (st! ST-DEF-SYM 0)]
+    (if (and (not= (l16 (+ s 6)) 0) (own-first? lib s))
+      (let [a (st! ST-DEF-LIB lib) b (st! ST-DEF-SYM s)] (sym-value lib s))
       (let [d (data-sym name)]
         (if (not= d 0) d
-          (let [t (exp-find name (ver-name lib i))]
+          (let [t (exp-find name ver) o (if (< t 0) (lib-def-v 0 name ver) 0)]
             (cond (> t 0) t
+                  ;; the image has the name at another version only: a loaded object may define the version asked for
+                  ;; (libbsd's arc4random_buf@LIBBSD_0.2 beside glibc's)
+                  (and (< t 0) (not= (st ST-DEF-LIB) 0)) o
                   (< t 0) (refuse (string-concat "import " (c-str name))
-                                  (string-concat "this image has it at another symbol version than " (string-concat (c-str (ver-name lib i)) (string-concat " (needed by " (string-concat (c-str (l64 (+ lib ELF-PATH))) ")")))))
-                  :else (let [o (lib-def lib name)]
-                          (cond (not= o 0) o
+                                  (string-concat "this image has it at another symbol version than " (string-concat (c-str ver) (string-concat " (needed by " (string-concat (c-str (l64 (+ lib ELF-PATH))) ")")))))
+                  :else (let [o (lib-def-v 0 name ver)]
+                          (cond (not= (st ST-DEF-LIB) 0) o
                                 (= bind 2) 0
+                                (= (bit-and (l8 (+ s 4)) 15) 1)
+                                  (refuse (string-concat "data import " (c-str name))
+                                          (string-concat "nothing defines this object (needed by " (string-concat (c-str (l64 (+ lib ELF-PATH))) ")")))
                                 :else (make-stub name lib))))))))))
+;; the defining record of a TLS symbol i of lib (lib itself for the symbol index 0)
+(defn- tls-def-lib [lib :i64 i :i64] :i64
+  (if (= i 0) lib
+    (let [v (elf-resolve lib i) d (st ST-DEF-LIB)]
+      (cond (= d 0) (refuse (c-str (l64 (+ lib ELF-PATH))) (string-concat "TLS symbol not defined by a loaded object: " (c-str (sym-name lib i))))
+            (= (l64 (+ d ELF-TLS-MOD)) 0) (refuse (c-str (l64 (+ lib ELF-PATH))) (string-concat "TLS symbol in an object without PT_TLS: " (c-str (sym-name lib i))))
+            :else d))))
+;; the TLS symbol's offset in its module's block
+(defn- tls-sym-off [lib :i64 i :i64] :i64 (if (= i 0) 0 (l64 (+ (st ST-DEF-SYM) 8))))
+(defn- tlsdesc-fn [] :i64
+  (if (not= (st ST-TLSDESC) 0) (st ST-TLSDESC)
+    (let [m (sys6 SYS-MMAP 0 4096 3 34 -1 0)]
+      (if (< m 0) (refuse "tlsdesc" "mmap failed")
+        (let [z (tlsdesc-code m) x (sys3 SYS-MPROTECT m 4096 5) y (code-sync m 64)] (st! ST-TLSDESC m))))))
 
 ;; ---- relocation -----------------------------------------------------------------------------------------------
 ;; RELATIVE, GLOB_DAT, JUMP_SLOT and 64 (R-*, 01-arch-*.kotoba). R-SLOT-ADDEND says whether GLOB_DAT and JUMP_SLOT
@@ -278,9 +408,25 @@
           (or (= type R-GLOB-DAT) (= type R-JUMP-SLOT))
             (s64 where (+ (elf-resolve lib sym) (* R-SLOT-ADDEND addend)))
           (= type R-ABS64) (s64 where (+ (elf-resolve lib sym) addend))
+          (= type R-DTPMOD64) (s64 where (l64 (+ (tls-def-lib lib sym) ELF-TLS-MOD)))
+          (= type R-DTPOFF64) (let [d (tls-def-lib lib sym)] (s64 where (+ (tls-sym-off lib sym) addend)))
+          (= type R-TPOFF64) (let [d (tls-def-lib lib sym)] (s64 where (tls-tpoff (l64 (+ d ELF-TLS-OFF)) (+ (tls-sym-off lib sym) addend))))
+          (= type R-TLSDESC)
+            (let [d (tls-def-lib lib sym) v (tls-tpoff (l64 (+ d ELF-TLS-OFF)) (+ (tls-sym-off lib sym) addend))
+                  z (s64 (+ where 8) v)]
+              (s64 where (tlsdesc-fn)))
+          (= type R-IRELATIVE) (s64 (+ lib ELF-IREL) (inc (l64 (+ lib ELF-IREL))))
           :else (refuse (c-str (l64 (+ lib ELF-PATH))) (string-concat "relocation type " (dec-str type))))))
 (defn- elf-reloc-table [lib :i64 tbl :i64 size :i64] :i64
   (loop [k 0] (if (>= k size) k (let [z (elf-reloc lib (+ tbl k))] (recur (+ k 24))))))
+;; IRELATIVE: the resolver runs once the object's other relocations are in place, as ld.so does
+(defn- elf-irel-table [lib :i64 tbl :i64 size :i64] :i64
+  (let [base (l64 (+ lib ELF-BASE))]
+    (loop [k 0]
+      (if (>= k size) k
+        (let [r (+ tbl k)
+              z (if (= (bit-and (l64 (+ r 8)) 4294967295) R-IRELATIVE) (s64 (+ base (l64 r)) (call-c (+ base (l64 (+ r 16))) 0 0 0 0 0 0)) 0)]
+          (recur (+ k 24)))))))
 ;; the read-only PT_LOAD segments of hdr: writable (on), or back to their own protection and synchronized with the
 ;; instruction cache when executable (off)
 (defn- elf-text-prot [path :string bias :i64 hdr :i64 on :bool] :i64
@@ -297,6 +443,11 @@
 (defn- elf-relocate [lib :i64] :i64
   (let [a (elf-reloc-table lib (l64 (+ lib ELF-RELA)) (l64 (+ lib ELF-RELASZ)))
         b (elf-reloc-table lib (l64 (+ lib ELF-JMPREL)) (l64 (+ lib ELF-PLTRELSZ)))
+        c (if (= (l64 (+ lib ELF-IREL)) 0) 0
+            (let [x (elf-irel-table lib (l64 (+ lib ELF-RELA)) (l64 (+ lib ELF-RELASZ)))]
+              (elf-irel-table lib (l64 (+ lib ELF-JMPREL)) (l64 (+ lib ELF-PLTRELSZ)))))
+        t (tls-copy lib)
+        m (s64 (+ lib ELF-RELOCATED) 1)
         rs (l64 (+ lib ELF-RELROSZ))]
     (if (> rs 0) (sys3 SYS-MPROTECT (l64 (+ lib ELF-RELRO)) rs 1) 0)))
 
@@ -311,21 +462,75 @@
     (cond (= l 0) false
           (and (not= (soname-of l) 0) (c-same? (soname-of l) name)) true
           :else (recur (l64 (+ l ELF-NEXT))))))
+;; the record loaded from a file whose name ends in the C string name, by soname or path; 0
+(defn- lib-by-name [name :i64] :i64
+  (loop [l (st ST-LIBS)]
+    (cond (= l 0) 0
+          (and (not= (soname-of l) 0) (c-same? (soname-of l) name)) l
+          (c-same? (l64 (+ l ELF-PATH)) name) l
+          (c-same? (path-base (l64 (+ l ELF-PATH))) name) l
+          :else (recur (l64 (+ l ELF-NEXT))))))
+;; the C string dir + "/" + name in a malloc'd buffer (n bytes of dir)
+(defn- path-join [dir :i64 n :i64 name :i64] :i64
+  (let [k (c-strlen name) b (malloc-alloc (+ n (+ k 2)))
+        z (c-copy b dir n) y (s8 (+ b n) 47) x (c-copy (+ b (inc n)) name (inc k))]
+    b))
+(defn- file-exists? [p :i64] :bool (= (sys-access p 4) 0))
+;; the file of name in the colon-separated list at dirs, or 0; an entry that starts with $ORIGIN has it replaced by
+;; the directory of the file at origin (a C string; 0: none, and $ORIGIN refuses)
+(defn- search-dirs [dirs :i64 name :i64 origin :i64] :i64
+  (loop [i 0 start 0]
+    (let [c (l8 (+ dirs i))]
+      (if (or (= c 0) (= c 58))
+        (let [n (- i start)
+              f (cond (= n 0) 0
+                      (= (l8 (+ dirs start)) 36)
+                        (if (or (= origin 0) (< n 7) (not (c-starts? (+ dirs start) "$ORIGIN")))
+                          (refuse (c-str name) "a run path entry with $ other than a leading $ORIGIN is not supported")
+                          (let [od (- (path-base origin) origin) k (- n 7)
+                                d (malloc-alloc (+ od (+ k 2)))
+                                z (c-copy d origin (max2 0 (dec od))) y (c-copy (+ d (max2 0 (dec od))) (+ dirs (+ start 7)) k)
+                                q (path-join d (+ (max2 0 (dec od)) k) name) w (malloc-free d)]
+                            (if (file-exists? q) q (let [z (malloc-free q)] 0))))
+                      :else (let [p (path-join (+ dirs start) n name)] (if (file-exists? p) p (let [z (malloc-free p)] 0))))]
+          (cond (not= f 0) f (= c 0) 0 :else (recur (inc i) (inc i))))
+        (recur (inc i) start)))))
+;; the C string at p starts with s
+(defn- c-starts? [p :i64 s :string] :bool
+  (let [n (string-length s)]
+    (loop [i 0] (cond (= i n) true (= (l8 (+ p i)) (string-code-point-at s i)) (recur (inc i)) :else false))))
+(defn- search-one [dir :string name :i64] :i64
+  (let [d (malloc-alloc (+ 1 (string-length dir))) z (put-str d dir) f (search-dirs d name 0) y (malloc-free d)] f))
+;; the file for a DT_NEEDED name of lib (a C string), or 0
+(defn- find-needed [lib :i64 name :i64] :i64
+  (if (c-has? name 47) (if (file-exists? name) (c-dup name) 0)
+    (let [rp (l64 (+ lib ELF-RUNPATH))
+          a (if (= rp 0) 0 (search-dirs (+ (l64 (+ lib ELF-STRTAB)) rp) name (l64 (+ lib ELF-PATH))))]
+      (cond (not= a 0) a
+            :else (let [b (search-one (lib-dir-1) name)]
+                    (if (not= b 0) b
+                      (let [c (search-one (lib-dir-2) name)]
+                        (if (not= c 0) c
+                          (let [d (search-one (lib-dir-3) name)]
+                            (if (not= d 0) d (search-one (lib-dir-4) name)))))))))))
+;; map every DT_NEEDED object of lib that is not the C library or already loaded
 (defn- elf-needed [path :string lib :i64] :i64
   (loop [p (l64 (+ lib ELF-DYN))]
     (let [tag (l64 p)]
       (cond (= tag 0) 0
             (= tag 1) (let [n (+ (l64 (+ lib ELF-STRTAB)) (l64 (+ p 8)))]
-                        (if (or (c-lib? n) (lib-loaded? n)) (recur (+ p 16))
-                          (refuse path (string-concat "needed library not available in slice 1: " (c-str n)))))
+                        (if (or (c-lib? n) (not= (lib-by-name n) 0)) (recur (+ p 16))
+                          (let [f (find-needed lib n)]
+                            (if (= f 0) (refuse path (string-concat "needed library not found: " (c-str n)))
+                              (let [z (elf-map-obj (c-str f) f)] (recur (+ p 16)))))))
             :else (recur (+ p 16))))))
 
 ;; ---- the public entry points ----
 ;; a malloc'd copy of the C string p
 (defn- c-dup [p :i64] :i64
   (let [n (c-strlen p) q (malloc-alloc (inc n))] (c-copy q p (inc n))))
-;; map, relocate and register the object at path; the record
-(defn- elf-open [path :string cpath :i64] :i64
+;; map and register the object at path (appended to the load order); not relocated; the record
+(defn- elf-map-obj [path :string cpath :i64] :i64
   (let [fd (sys4 SYS-OPENAT AT-FDCWD cpath 524288 0)]
     (if (< fd 0) (refuse path (string-concat "cannot open: " (dec-str fd)))
       (let [hdr (malloc-alloc 4096) got (elf-pread fd hdr 4096 0)
@@ -336,22 +541,48 @@
           (let [bias (- res lo) lib (malloc-alloc ELF-RECORD) z (c-zero lib ELF-RECORD)
                 a (s64 (+ lib ELF-BASE) bias) b (s64 (+ lib ELF-PATH) (c-dup cpath)) c (s64 (+ lib ELF-SPAN) (- hi lo))
                 m (elf-map-segs path fd bias hdr 0 n)
-                dp (elf-find-ph hdr 0 n 2) rp (elf-find-ph hdr 0 n 0x6474e552)
+                dp (elf-find-ph hdr 0 n 2) rp (elf-find-ph hdr 0 n 0x6474e552) tp (elf-find-ph hdr 0 n 7)
                 d (if (= dp 0) (refuse path "no PT_DYNAMIC") (s64 (+ lib ELF-DYN) (+ bias (l64 (+ dp 16)))))
                 e (if (= rp 0) 0 (let [x (s64 (+ lib ELF-RELRO) (+ bias (page-down (l64 (+ rp 16))))) y (s64 (+ lib ELF-RELROSZ) (- (page-up (+ (l64 (+ rp 16)) (l64 (+ rp 40)))) (page-down (l64 (+ rp 16)))))] 0))
                 f (elf-dynamic path lib)
-                g (elf-needed path lib)
-                h (s64 (+ lib ELF-NEXT) (st ST-LIBS))
-                k (st! ST-LIBS lib)
+                g (if (= tp 0) 0 (elf-tls-register path lib tp))
+                ;; text relocations need the header again: keep the segments writable until relocation (elf-relocate-one)
                 t (if (= (l64 (+ lib ELF-TEXTREL)) 0) 0 (elf-text-prot path bias hdr true))
-                r (elf-relocate lib)
-                u (if (= (l64 (+ lib ELF-TEXTREL)) 0) 0 (elf-text-prot path bias hdr false))
-                cl (sys1 SYS-CLOSE fd) fr (malloc-free hdr)]
+                h (if (= (st ST-LIBS) 0) (st! ST-LIBS lib) (s64 (+ (st ST-LIBS-TAIL) ELF-NEXT) lib))
+                k (st! ST-LIBS-TAIL lib) j (st! ST-NLIBS (inc (st ST-NLIBS)))
+                hs (s64 (+ lib ELF-HDR) hdr)
+                ph1 (s64 (+ lib ELF-PHNUM) n)
+                ph2 (s64 (+ lib ELF-PHDR) (elf-phdr-addr hdr bias n))
+                cl (sys1 SYS-CLOSE fd)]
             lib))))))
-;; run DT_INIT and DT_INIT_ARRAY with (argc, argv, envp), as the dynamic linker does
+(defn- elf-relocate-one [lib :i64] :i64
+  (let [hdr (l64 (+ lib ELF-HDR)) path (c-str (l64 (+ lib ELF-PATH))) bias (l64 (+ lib ELF-BASE))
+        r (elf-relocate lib)
+        u (if (= (l64 (+ lib ELF-TEXTREL)) 0) 0 (elf-text-prot path bias hdr false))
+        fr (malloc-free hdr) z (s64 (+ lib ELF-HDR) 0)]
+    lib))
+;; map the object at path and, breadth-first, every object it needs that is not loaded; then relocate them, the last
+;; loaded first; the record of path
+(defn- elf-open [path :string cpath :i64] :i64
+  (let [lib (elf-map-obj path cpath)
+        m (loop [l lib] (if (= l 0) 0 (let [z (elf-needed (c-str (l64 (+ l ELF-PATH))) l)] (recur (l64 (+ l ELF-NEXT))))))
+        n (loop [l lib k 0] (if (= l 0) k (recur (l64 (+ l ELF-NEXT)) (inc k))))
+        v (malloc-alloc (* 8 (inc n)))
+        w (loop [l lib k 0] (if (= l 0) k (let [z (s64 (+ v (* 8 k)) l)] (recur (l64 (+ l ELF-NEXT)) (inc k)))))
+        r (loop [k (dec n)] (if (< k 0) 0 (let [z (elf-relocate-one (l64 (+ v (* 8 k))))] (recur (dec k)))))
+        f (malloc-free v)]
+    lib))
+;; run DT_INIT and DT_INIT_ARRAY with (argc, argv, envp), as the dynamic linker does, after those of the objects
+;; lib needs (dependencies first; each object once, so a cycle stops at the object already started)
 (defn- elf-init [lib :i64] :i64
   (if (not= (l64 (+ lib ELF-INITED)) 0) 0
-    (let [flag (s64 (+ lib ELF-INITED) 1) argc (st ST-ARGC) argv (st ST-ARGV) envp (st ST-ENVP)
+    (let [flag (s64 (+ lib ELF-INITED) 1)
+          deps (loop [p (l64 (+ lib ELF-DYN))]
+                 (let [tag (l64 p)]
+                   (cond (= tag 0) 0
+                         (= tag 1) (let [d (lib-by-name (+ (l64 (+ lib ELF-STRTAB)) (l64 (+ p 8)))) z (if (= d 0) 0 (elf-init d))] (recur (+ p 16)))
+                         :else (recur (+ p 16)))))
+          argc (st ST-ARGC) argv (st ST-ARGV) envp (st ST-ENVP)
           i (l64 (+ lib ELF-INIT))
           a (if (= i 0) 0 (call-c i argc argv envp 0 0 0))
           arr (l64 (+ lib ELF-INITARR)) sz (l64 (+ lib ELF-INITARRSZ))]
@@ -363,8 +594,9 @@
   (let [s (elf-lookup lib name)] (if (= s 0) 0 (sym-value lib s))))
 
 ;; ---- dlopen, dlsym, dlerror, dlclose ---------------------------------------------------------------------------
-;; Slice 1 loads no ICD: dlopen answers only for an object already loaded (by its path or its soname), and
-;; reports everything else through dlerror as glibc does.
+;; dlopen answers an object already loaded (by its path or its soname); otherwise it loads the file (a path with a
+;; slash, or a name searched in the target's library directories) with what it needs, and initializes it. A file that
+;; is not there is reported through dlerror as glibc does.
 (defn- path-base [p :i64] :i64
   (loop [i 0 b 0] (let [c (l8 (+ p i))] (cond (= c 0) (+ p b) (= c 47) (recur (inc i) (inc i)) :else (recur (inc i) b)))))
 (defn- lib-find [name :i64] :i64
@@ -377,8 +609,16 @@
   (if (= path 0) (let [z (dl-fail "dlopen(NULL): the main program has no handle in this loader")] 0)
     (let [l (lib-find path)]
       (if (not= l 0) l
-        (let [z (dl-fail (string-concat (c-str path) ": cannot open shared object file: not loaded by this loader (route B2 slice 1 loads no ICD)"))]
-          0)))))
+        (let [f (if (c-has? path 47) (if (file-exists? path) (c-dup path) 0)
+                  (let [a (search-one (lib-dir-1) path)]
+                    (if (not= a 0) a
+                      (let [b (search-one (lib-dir-2) path)]
+                        (if (not= b 0) b (let [c (search-one (lib-dir-3) path)] (if (not= c 0) c (search-one (lib-dir-4) path))))))))]
+          (if (= f 0)
+            (let [z (dl-fail (string-concat (c-str path) ": cannot open shared object file: No such file or directory"))] 0)
+            (let [g (lib-by-name f)]
+              (if (not= g 0) g
+                (let [n (elf-open (c-str f) f) i (elf-init n)] n)))))))))
 (defn- cx-dlsym-GLIBC_2.34 [handle :i64 name :i64] :i64
   (let [s (if (or (= handle 0) (= handle -1))
             (loop [l (st ST-LIBS)]

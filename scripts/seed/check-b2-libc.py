@@ -158,6 +158,14 @@ def main(compiler, output):
             assert z2.returncode == 0 and not [l for l in tl if "FAIL" in l] and sum(l.endswith(" ok") for l in tl) == 20, (z2.returncode, z2.stderr[-300:])
             assert re.findall(r"^maps \S+ (\S+) ([0-9a-f]+) ", z2.stdout.decode(), re.M)[0] == ("r-xp", "00000000"), "the text is read-execute again"
             refusals["textrel-loads"] = dict(exit=0, checks=20)
+            # PT_TLS and IRELATIVE load (ADR 0375 slice 2)
+            for variant, n_ok in (("tls", 4), ("irelative", 1)):
+                z2 = subprocess.run([str(img), str(fixtures[variant]), variant], env=env, capture_output=True, timeout=600)
+                (output / ("elf-" + variant + ".stdout")).write_bytes(z2.stdout)
+                (output / ("elf-" + variant + ".stderr")).write_bytes(z2.stderr)
+                vl = z2.stdout.decode().splitlines()
+                assert z2.returncode == 0 and not [l for l in vl if "FAIL" in l] and sum(l.endswith(" ok") for l in vl) == n_ok, (variant, z2.returncode, vl, z2.stderr[-300:])
+                refusals[variant + "-loads"] = dict(exit=0, checks=n_ok)
             z2 = subprocess.run([str(img), str(scratch / "libfixture.so.1"), "call-missing"], env=env, capture_output=True, timeout=600)
             (output / "elf-call-missing.stdout").write_bytes(z2.stdout)
             (output / "elf-call-missing.stderr").write_bytes(z2.stderr)

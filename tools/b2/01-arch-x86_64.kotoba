@@ -40,6 +40,16 @@
 (def R-JUMP-SLOT 7)
 (def R-ABS64 1)
 (def R-SLOT-ADDEND 0)
+(def R-DTPMOD64 16)
+(def R-DTPOFF64 17)
+(def R-TPOFF64 18)
+(def R-TLSDESC 36)
+(def R-IRELATIVE 37)
+;; the library directories searched for a DT_NEEDED name or a dlopen of a name without a slash (after DT_RUNPATH)
+(defn- lib-dir-1 [] :string "/lib/x86_64-linux-gnu")
+(defn- lib-dir-2 [] :string "/usr/lib/x86_64-linux-gnu")
+(defn- lib-dir-3 [] :string "/lib64")
+(defn- lib-dir-4 [] :string "/usr/lib64")
 ;; the dynamic linker's name, which a DT_NEEDED entry names as part of the C library
 (defn- arch-ld-so? [n :i64] :bool (c-eq? n "ld-linux-x86-64.so.2"))
 ;; glibc's oldest symbol version on this target is GLIBC_2.2.5, the version of every export below that
@@ -52,12 +62,26 @@
 (defn- vk-path-2 [] :string "/lib/x86_64-linux-gnu/libvulkan.so.1")
 (defn- vk-path-3 [] :string "/usr/lib64/libvulkan.so.1")
 
+;; ---- thread-local storage (E4, slice 2) --------------------------------------------------------------------
+;; x86_64 is TLS variant II: the static blocks lie below the thread pointer. A block of memsz bytes aligned to al
+;; starts at tp - off with off = the bytes in use + memsz, rounded up to al; TPOFF is the symbol's offset - off.
+(def TLS-STATIC-BYTES 65536)
+(defn- tls-supported? [] :bool true)
+(defn- tls-block [used :i64 memsz :i64 al :i64] :i64 (align-up (+ used memsz) al))
+(defn- tls-used-after [off :i64 memsz :i64] :i64 off)
+(defn- tls-block-addr [tp :i64 off :i64] :i64 (- tp off))
+(defn- tls-tpoff [off :i64 v :i64] :i64 (- v off))
+;; the TLSDESC function for a static block: the descriptor's second word is the TP offset (mov rax, [rax+8] ; ret)
+(defn- tlsdesc-code [m :i64] :i64
+  (let [a (s8 m 0x48) b (s8 (+ m 1) 0x8b) c (s8 (+ m 2) 0x40) d (s8 (+ m 3) 0x08) e (s8 (+ m 4) 0xc3)] m))
+
 ;; ---- the thread control block (E4) -------------------------------------------------------------------------
 ;; glibc's tcbhead_t: fs:0 holds the thread pointer itself, fs:8 the dtv, fs:0x10 the thread pointer again,
-;; fs:0x28 the stack protector canary. A random canary with a zero low byte, as glibc makes it.
+;; fs:0x28 the stack protector canary. A random canary with a zero low byte, as glibc makes it. The static TLS
+;; area (TLS-STATIC-BYTES) is the mapping below it.
 (defn- tcb-init [] :i64
-  (let [m (sys6 SYS-MMAP 0 4096 3 34 -1 0)]
-    (if (< m 0) (refuse "tcb" "mmap failed")
+  (let [r (sys6 SYS-MMAP 0 (+ TLS-STATIC-BYTES 4096) 3 34 -1 0) m (+ r TLS-STATIC-BYTES)]
+    (if (< r 0) (refuse "tcb" "mmap failed")
       (let [a (s64 m m) b (s64 (+ m 16) m) c (sys3 SYS-GETRANDOM (+ m 40) 8 0)
             d (s8 (+ m 40) 0) e (st! ST-TCB m)
             r (sys2 SYS-ARCH-PRCTL 4098 m)]

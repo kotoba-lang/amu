@@ -6,8 +6,9 @@ the functions of this directory, and calls into it. No C source, no C compiler, 
 libc is part of the route. The vendor driver's code still runs in the process, as under any loader.
 
 The unit is one `(ns g (:export [main]))` line and the files of `MANIFEST` in order, each followed by a newline.
-`90-vk-probe.kotoba` is the program of slice 1 (it loads `libvulkan.so.1`); a later slice replaces it with the
-provider.
+`90-vk-probe.kotoba` is the program of slice 1 (it loads `libvulkan.so.1`); `91-icd-probe.kotoba` is slice 2's (an ICD
+and its closure from disk, then an instance and the physical devices; it takes 90's place in the unit). A later slice
+replaces them with the provider.
 
 | File | What it holds |
 |---|---|
@@ -17,10 +18,12 @@ provider.
 | `20-printf.kotoba` | `snprintf`, `__snprintf_chk`, `__vsnprintf_chk`, `sscanf` |
 | `30-malloc.kotoba` | `malloc`, `calloc`, `realloc`, `free` |
 | `40-stdio.kotoba` | read-only `FILE`, `stderr`, directories, `access`, `readlink`, `getenv`, `qsort`, mutexes, `abort` |
-| `50-elf.kotoba` | the ELF loader: mapping, relocation, versioned symbol resolution, refusing stubs, `init_array`, `dlopen`/`dlsym`/`dlerror`/`dlclose`, the thread control block |
+| `50-elf.kotoba` | the ELF loader: mapping, dependencies from disk (DT_NEEDED, DT_RUNPATH with `$ORIGIN`), relocation in load order, versioned symbol resolution (verneed, verdef, hidden versions), static TLS and the TLS relocations, IRELATIVE, refusing stubs, initializers dependencies first, `dlopen`/`dlsym`/`dlerror`/`dlclose`, `__tls_get_addr` |
 | `60-fault.kotoba` | the fatal-signal report (signal, fault address, the object and offset of the instruction pointer) |
 | `70-init.kotoba` | `b2-init`: argc/argv/envp, the standard streams, the TCB, the fault reporter |
+| `80-libc-icd-x86_64.kotoba` | slice 2: what a Vulkan ICD's closure (RADV, libLLVM, libstdc++, libdrm, ...) calls on the way to a physical device: errno, one-thread pthread, the C locale, files and memory, `sysconf`, `strtoul`, `realpath`, `scandir`, a POSIX ERE subset, `asprintf`, `fscanf`, signal sets, `dl_iterate_phdr`, `dladdr`; `80-libc-icd-aarch64.kotoba` is empty for now |
 | `90-vk-probe.kotoba` | slice 1: load libvulkan, run its initializers, call `vkEnumerateInstanceVersion` and `vkEnumerateInstanceExtensionProperties` |
+| `91-icd-probe.kotoba` | slice 2: `closure`/`init` of an ICD, or `instance` through libvulkan: `vkCreateInstance`, `vkEnumeratePhysicalDevices`, `vkGetPhysicalDeviceProperties` |
 
 ## Conventions
 
@@ -33,7 +36,9 @@ provider.
   (`b2: refused: unimplemented import NAME ...`, exit 127). A libc function that is asked for something it does not do
   (`fopen` for writing, a floating-point `printf`, a mutex that is already held) refuses by name too.
 * **State.** The program's own 32 KiB (`kxrt-b-state`); `00-base.kotoba` has the map of which file owns which range.
-* **One thread.** One context and one fuel word (ADR 0375 E3 adds threads).
+* **One thread.** One context and one fuel word (ADR 0375 E3 adds threads): `pthread_create` refuses by name, and so do
+  a lock taken twice (a recursive mutex counts) and a condition wait.
+* **TLS** is static, x86_64 variant II: a 64 KiB area below the thread control block; on aarch64 PT_TLS refuses by name.
 
 ## Checks
 
@@ -47,5 +52,8 @@ provider.
 * `scripts/seed/check-b2-libvulkan.py`: the system `libvulkan.so.1` through the loader, against an independent
   oracle (the same calls through the system's own loader, drivers hidden). GPU hosts only: gad or the B70 (x86_64),
   Xavier (aarch64, `docs/evidence/b2-aarch64-libvulkan-20261031/`).
+* `scripts/seed/check-b2-icd.py`: slice 2, an ICD's closure, its initializers, an instance and the physical devices
+  against the same calls through the system loader (GPU hosts only: gad, RADV; `docs/evidence/b2-slice2-radv-20261216/`).
+* `.awai/ci.json` job `b2-route` runs `check-b2-image.py all` and `check-b2-libc.py` on the Awai CI plane (gad).
 * `scripts/seed/check-b2-libc.py` runs the x86_64 units only: its tests hold x86_64 machine code and system call
   numbers. aarch64 has the image checks and the libvulkan run.

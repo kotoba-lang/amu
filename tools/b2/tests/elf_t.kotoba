@@ -2,7 +2,8 @@
 ;; writes by hand: segments, bss, relocations of four kinds, versioned imports, the GNU hash, init functions, dlopen/dlsym.
 ;; Argument 1 is the fixture's path, argument 2 an optional mode: a variant name (the loader must refuse it by name and
 ;; exit 127), call-missing (calls the import nothing implements), relro-write (writes into the RELRO page) or textrel (the
-;; textrel fixture loads: every check, then its RELATIVE relocation into the text).
+;; textrel fixture loads: every check, then its RELATIVE relocation into the text), tls (the tls fixture loads: its TLS
+;; module, the TPOFF64 word and __tls_get_addr) or irelative (the IRELATIVE word holds the resolver's result).
 ;; Run by scripts/seed/check-b2-libc.py with tools/b2/00..70 before it.
 
 (defn- expect [name :string got :i64 want :i64] :i64
@@ -49,5 +50,14 @@
                   t (expect "a RELATIVE relocation in the read-execute segment (DT_TEXTREL)"
                             (if (and (not= p 0) (c-eq? p "hello from fixture")) 1 0) 1)]
               (if (= (+ c t) 0) 0 1))
+          (and (not= mode 0) (c-eq? mode "tls"))
+            (let [m (l64 (+ lib ELF-TLS-MOD)) off (l64 (+ lib ELF-TLS-OFF)) ti (malloc-alloc 16) a (s64 ti m) b (s64 (+ ti 8) 4)
+                  t1 (expect "the PT_TLS object is TLS module 1" m 1)
+                  t2 (expect "TPOFF64 is the module's offset 4 from the thread pointer" (call0 (sym lib "fx_tpcell")) (tls-tpoff off 4))
+                  t3 (expect "__tls_get_addr of offset 4" (cx-__tls_get_addr-GLIBC_2.3 ti) (+ (tls-block-addr (st ST-TCB) off) 4))
+                  t4 (expect "the block lies in the static TLS area below the thread pointer" (if (and (> off 0) (<= off TLS-STATIC-BYTES)) 1 0) 1)]
+              (if (= (+ t1 (+ t2 (+ t3 t4))) 0) 0 1))
+          (and (not= mode 0) (c-eq? mode "irelative"))
+            (if (= (expect "the IRELATIVE resolver ran after the RELATIVE relocation of the same word" (call0 (sym lib "fx_ptr")) 0) 0) 0 1)
           (not= mode 0) 0
           :else (if (= (checks lib path) 0) 0 1))))

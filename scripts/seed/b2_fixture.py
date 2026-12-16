@@ -9,21 +9,24 @@ anything: it is machine code assembled by hand below). It has what the loader mu
 * imports: strlen at GLIBC_2.2.5 (JUMP_SLOT), stderr at GLIBC_2.2.5 (GLOB_DAT, a data object), a weak reference
   (GLOB_DAT, bound to 0) and an import nothing implements (JUMP_SLOT, bound to a refusing stub);
 * RELATIVE (also the init_array entry, as in a real object) and R_X86_64_64 (symbol plus addend) relocations in .rela.dyn.
-Variants add one thing the loader must refuse by name: see VARIANTS. One variant must load instead: textrel (DT_TEXTREL
-and a RELATIVE relocation into a word of the read-execute segment, which fx_textcell reads; JUN-701).
+Variants add one thing the loader must refuse by name: see VARIANTS. Three variants must load instead: textrel (DT_TEXTREL
+and a RELATIVE relocation into a word of the read-execute segment, which fx_textcell reads; JUN-701); tls (PT_TLS over
+8 bytes and an R_X86_64_TPOFF64 of the module's offset 4 into the word fx_tpcell reads; ADR 0375 slice 2); irelative (an
+R_X86_64_IRELATIVE into the word fx_ptr reads, whose resolver is fx_add: the loader calls it with zero arguments after
+the object's other relocations, so the word ends 0 although a RELATIVE relocation also writes it).
 """
 import struct
 
 BASE_FUNCS = ["fx_add", "fx_strlen", "fx_stderr", "fx_weak", "fx_flag", "fx_flag2", "fx_ptr", "fx_ref64", "fx_bss", "fx_missing",
-              "fx_textcell"]
+              "fx_textcell", "fx_tpcell"]
 VARIANTS = {
     "base": None,
     "zero-file-bss": None,
     "etexec": "not ET_DYN (a shared object)",
-    "tls": "PT_TLS: thread-local storage is slice 2",
-    "irelative": "relocation type 37",
+    "tls": None,
+    "irelative": None,
     "unknown-reloc": "relocation type 99",
-    "needed": "needed library not available in slice 1: libnot-there.so.9",
+    "needed": "needed library not found: libnot-there.so.9",
     "textrel": None,
     "relr": "DT_RELR",
     "version": "this image has it at another symbol version than GLIBC_2.99999",
@@ -59,6 +62,7 @@ def build(variant="base"):
     text = 0x600
     got_stderr, got_weak, gotplt_strlen, gotplt_missing = 0x1200, 0x1208, 0x1210, 0x1218
     flag, flag2, ptrcell, ref64, string, bss = 0x2000, 0x2008, 0x2010, 0x2018, 0x2020, 0x2800
+    tpcell = 0x2038  # relocated only by the tls variant (TPOFF64)
     if variant == "zero-file-bss":
         bss = 0x4008  # valid p_filesz=0 segment, not page-aligned
     init_array, dynamic = 0x1000, 0x1008
@@ -93,6 +97,7 @@ def build(variant="base"):
     func("fx_bss", load(bss))
     func("fx_missing", jump(gotplt_missing))
     func("fx_textcell", load(textcell))
+    func("fx_tpcell", load(tpcell))
     text_end = text + len(code)
     assert text_end < 0x1000
     # --- symbols: null, imports, then the definitions ordered by hash bucket
@@ -134,7 +139,9 @@ def build(variant="base"):
     rela = [(ptrcell, 8, 0, string), (init_array, 8, 0, addr_of["fx_init"]), (ref64, 1, sym_index["fx_add"], 0x10),
             (got_stderr, 6, sym_index["stderr"], 0), (got_weak, 6, sym_index["weak_thing"], 0)]
     if variant == "irelative":
-        rela.insert(0, (ptrcell, 37, 0, text))
+        rela.insert(0, (ptrcell, 37, 0, addr_of["fx_add"]))
+    if variant == "tls":
+        rela.append((tpcell, 18, 0, 4))
     if variant == "unknown-reloc":
         rela.insert(0, (ptrcell, 99, 0, 0))
     if variant == "textrel":
@@ -188,7 +195,7 @@ def build(variant="base"):
     img[got_stderr:got_stderr + 32] = b"\0" * 32
     img[flag:string] = b"\0" * (string - flag)
     img[string:string + 19] = b"hello from fixture\0"
-    img[string + 19:0x2040] = b"\0" * (0x2040 - string - 19)
+    img[string + 19:0x2040] = b"\0" * (0x2040 - string - 19)  # tpcell (0x2038) is zero in the file
     out = bytes(img)
     if variant == "not-elf":
         out = b"\x7fELG" + out[4:]
