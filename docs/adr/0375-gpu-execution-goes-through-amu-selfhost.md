@@ -2,7 +2,7 @@
 
 - Status: **accepted direction** (the owner, 2026-10-24). The owner set the
   order the same day: B, then W, then C. Route B2's slice 1 is implemented
-  (JUN-377, below), and slice 2 on RADV (2026-12-16, below); nothing else here is.
+  (JUN-377, below), and slices 2 and 3 on RADV (2026-12-16, below); nothing else here is.
 - Date: 2026-10-24
 - Amends: ADR 0374 (where GPU execution lives) and ADR 0371 (the provider
   route).
@@ -254,6 +254,32 @@ comparison only). With `VK_LOADER_DEBUG`, the loader is seen reading eight manif
 TPOFF/DTPMOD/DTPOFF), the C++ runtime's initialization and GNU_UNIQUE symbols, floating-point arguments (E5), loading
 a dependency from disk, and threads (E3: a context and a fuel word per thread). Everything that is not there refuses
 by name.
+
+### Slice 3 on RADV: one dispatch (2026-12-16, kusanagi s-vulkan)
+
+Receipt: `docs/evidence/b2-slice3-radv-20261216/` (`scripts/seed/check-b2-icd.py`, GPU hosts only; the same check
+as slice 2, with a dispatch step).
+
+**What was built (tools/b2, no seed change).** `92-dispatch.kotoba`: through the system libvulkan mapped by the
+Kotoba loader, a logical device on the first compute queue family, four storage buffers with host-visible coherent
+memory of their own, a descriptor set layout of four storage-buffer bindings, a compute pipeline, one command buffer
+(bind, `vkCmdDispatch`, a shader-write to host-read barrier), `vkQueueSubmit`, `vkQueueWaitIdle`, the read-back and
+the teardown. The SPIR-V module is built **in the same process** by the KIR v2 builder (`tools/gpu_kernels_v2.kotoba`
+`kir2-dot-rows`, with `tools/gpu_kernel_kir2.kotoba` and `tools/spirv_encode.kotoba` in the unit), so nothing but
+Kotoba lies between the kernel's source and `vkCreateShaderModule`. Calls with more than six arguments
+(`vkCmdBindDescriptorSets`, `vkCmdPipelineBarrier`) pass their stack words through `kxrt-b-ccall`. The loader adds
+`_setjmp` and `longjmp`/`__longjmp_chk` (RADV calls them on pipeline creation) as machine code on a page of their own
+(`jmp-code`, 01-arch-x86_64; aarch64 refuses by name).
+
+**Measured on gad** (Mesa 25.2.8, loader 1.3.275, Radeon 8060S, RADV GFX1151): `dot_rows` on 64 rows of 1000 (W and
+x from check-gpu-kernel-spirv.py's LCG, seeds 52 and 53; 66 workgroups, two past the rows). The module is 2448 bytes,
+SHA-256 `8d932ea4...`, and the 256 output bytes have SHA-256 `e4aec1b6...`: both equal the values the ADR 0371
+provider route recorded on the same GPU (`docs/evidence/gpu-kernel-kir2-kdot-20261023/gad-radv.json`), and the
+output is within 2.4e-6 of an f64 reference. Threads were not needed for this path (the shader disk cache stays
+disabled, as in slice 2).
+
+**Next:** the kernels the engine runs (the decode set of kusanagi s-vulkan, with the provider's argmax chain) through
+this route, a persistent device and pipelines across dispatches, and E3 where a driver path needs a second thread.
 
 ### Slice 2 on RADV: done (2026-12-16, kusanagi s-vulkan)
 
