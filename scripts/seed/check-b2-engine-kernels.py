@@ -29,6 +29,12 @@ Two plans, each one command buffer of dispatches with compute-to-compute barrier
 * qkr, attd and dnf (synthetic, in the kernels plan): two tokens at positions 5 and 6 (qkr: q/k norm, RoPE, the cache
   rows), two tokens seeing 38 and 39 cached positions (attd), and one DeltaNet step of 32 value heads with random
   state (dnf: y, the state written and the conv state written).
+* mm and dnfn (synthetic, in the kernels plan): the batched prompt kernels. mm (ids 21 .. 24, Q8_0 / Q4_K / Q5_K /
+  Q6_K) is mv for up to 16 tokens in one dispatch (field d the token count, x and y of token j at j times field h; a
+  workgroup per 16 rows, each weight block decoded once for every token): 16 tokens, and 5 tokens with e = 2 (adds
+  into y). dnfn (id 26) is dnf for field o tokens in one dispatch (token stride field n, the recurrent state in
+  registers across the tokens): 3 tokens against the f64 reference, and bitwise against the same 3 tokens through dnf
+  one dispatch per token.
 
 Oracle: an f64 reference here (GGUF's dequantization of each dtype, then the kernel's arithmetic) on the same inputs
 the GPU read; every stage is checked against the GPU's own input to it (the arena after the run), all rows where a
@@ -36,7 +42,9 @@ stage has at most 130, else 128 rows from a fixed seed plus the first and last; 
 Bounds: matvec |gpu - ref| <= 1e-4 sum|w x| + 1e-6, emb 1e-6 |ref| + 1e-7, rms1 and swiglu 2e-5 |ref| + 1e-6.
 
 Bench: the model plan is submitted --reps more times (CLOCK_MONOTONIC in the image around vkQueueSubmit ..
-vkQueueWaitIdle), and a plan of the output matvec alone; the raw per-run nanoseconds go to OUT/bench.json.
+vkQueueWaitIdle), and a plan of the output matvec alone; plans "batched" time mv for 1 and 16 tokens against mm for
+16 (ffn_gate's shape, Q4_K, and ffn_down's, Q6_K) and dnf for 16 tokens against dnfn and attd; the raw per-run
+nanoseconds go to OUT/bench.json.
 """
 import argparse
 import hashlib
@@ -60,7 +68,8 @@ LIBVULKAN = ["/usr/lib/x86_64-linux-gnu/libvulkan.so.1", "/lib/x86_64-linux-gnu/
 MV = {8: 0, 12: 1, 13: 2, 14: 3, 30: 18}
 MV2 = {8: 14, 12: 15, 13: 16, 14: 17, 30: 19}
 EMB = {8: 4, 12: 5, 13: 6, 14: 7}
-RMS1, SWIGLU, DNF, QKR, ATTD, ARGMAX = 8, 9, 10, 11, 12, 13
+MM = {8: 21, 12: 22, 13: 23, 14: 24}
+RMS1, SWIGLU, DNF, QKR, ATTD, ARGMAX, DNFN = 8, 9, 10, 11, 12, 13, 26
 SPAN = {8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210), 30: (1, 2)}  # values, bytes per block
 EPS = struct.unpack("<I", struct.pack("<f", 1e-6))[0]
 
@@ -82,6 +91,11 @@ MODULES = {
     12: dict(bytes=5528, sha256="39797dabfe8d9b6bbe09b0ffbf2b8c56845788904481107c7a9fcdb98df00655"),  # attd
     13: dict(bytes=3908, sha256="8420a720945fdb1e3e4ada2112706a5e34622fcbf7d13b01fd1a90b1a929e53e"),  # argmax
     18: dict(bytes=27528, sha256="92de6cc7b8ecf6da1ccedbfb6cd407b87efacad4092f6d6f7210885d2b05419a"),  # mv BF16
+    21: dict(bytes=32608, sha256="70c71f432ce43aeef10c4fa647827b420c7d9055152c3aa4bdf73c4ea812fc06"),  # mm Q8_0
+    22: dict(bytes=39728, sha256="ff09000419b2665054732e808b86709d5a7fe40b55e3e53d9801c0aa6157e1a2"),  # mm Q4_K
+    23: dict(bytes=41904, sha256="867b7ab057f31943deb4c03a299f70308f4e960eb3a46d4fd15f4a6f686157f5"),  # mm Q5_K
+    24: dict(bytes=38928, sha256="a3c7e1ee93c4e086efeecf7aa286bb1ed5878dcbd5e906afa649272ab9c10f02"),  # mm Q6_K
+    26: dict(bytes=87960, sha256="362c9363bed69537bff8d94f4d07d94caab68b613252927b3690e106f1037d8f"),  # dnfn
 }
 
 
@@ -330,8 +344,9 @@ def attd_ref(A, p, ty):
     return out
 
 
-def dnf_ref(A, W, p):
-    """dnf: (y [32 x 128], the state written [32 x 128 x 128], the conv state written {channel: 3 values})"""
+def dnf_ref(A, W, p, S0=None, C0=None, to=0):
+    """dnf: (y [32 x 128], the state written [32 x 128 x 128], the conv state written {channel: 3 values}); S0 / C0 the
+    state and the conv state to start from (else read at e and g), to the token's offset in the d, j and l regions"""
     import math
     eps = struct.unpack("<f", struct.pack("<I", p["k"]))[0]
     wf = lambda off, n: list(struct.unpack_from(f"<{n}f", W, off))
@@ -345,22 +360,21 @@ def dnf_ref(A, W, p):
             for i in range(128):
                 ch = hk * 128 + i if part == 0 else (2048 + hk * 128 + i if part == 1 else 4096 + hv * 128 + i)
                 w = wf(p["c"] + 16 * ch, 4)
-                s0, s1, s2 = f32s(A, p["g"] + 3 * ch, 3)
-                x = f32s(A, p["l"] + ch, 1)[0]
+                s0, s1, s2 = C0[ch] if C0 is not None else f32s(A, p["g"] + 3 * ch, 3)
+                x = f32s(A, p["l"] + to + ch, 1)[0]
                 o = w[0] * s0 + w[1] * s1 + w[2] * s2 + w[3] * x
-                if part == 2 or hv < 16:
-                    conv[ch] = [s1, s2, x]
+                conv[ch] = [s1, s2, x]
                 row.append(o * sigm(o))
             vals.append(row)
         tq, tk, tv = vals
         rq = 1.0 / math.sqrt(sum(t * t for t in tq) / 128 + 1e-6) / 128
         rk = 1.0 / math.sqrt(sum(t * t for t in tk) / 128 + 1e-6) / math.sqrt(128)
         q, k = [t * rq for t in tq], [t * rk for t in tk]
-        al = f32s(A, p["d"] + hv, 1)[0] + dtb[hv]
+        al = f32s(A, p["d"] + to + hv, 1)[0] + dtb[hv]
         sp = al if al > 20 else math.log(1 + math.exp(al))
         g = math.exp(ssa[hv] * sp)
-        beta = sigm(f32s(A, p["d"] + 32 + hv, 1)[0])
-        S = f32s(A, p["e"] + hv * 16384, 16384)
+        beta = sigm(f32s(A, p["d"] + to + 32 + hv, 1)[0])
+        S = S0[hv * 16384:(hv + 1) * 16384] if S0 is not None else f32s(A, p["e"] + hv * 16384, 16384)
         y = []
         for dv in range(128):
             srow = [S[dv * 128 + i] * g for i in range(128)]
@@ -370,7 +384,7 @@ def dnf_ref(A, W, p):
             st_all += srow
             y.append(sum(a * b for a, b in zip(srow, q)))
         r = 1.0 / math.sqrt(sum(t * t for t in y) / 128 + eps)
-        z = f32s(A, p["j"] + hv * 128, 128)
+        z = f32s(A, p["j"] + to + hv * 128, 128)
         y_all += [y[t] * r * nw[t] * z[t] * sigm(z[t]) for t in range(128)]
     return y_all, st_all, conv
 
@@ -466,11 +480,46 @@ def kernels_plan(rng):
     A0[dl] = [rng.uniform(-1, 1) for _ in range(8192)]
     dnp = dict(a=dsa, b=ddt, c=dcw, d=dab, e=dst, f=dy, g=dcr, h=dcw2, i=dnw, j=dz, k=EPS, l=dl, m=dsw)
     P.add(DNF, 32, 1, **dnp)
+    # mm: 16 tokens (stride H), token 0's x mv's x0; then 5 tokens adding into y (flag e = 2)
+    for tt in (8, 12, 13, 14):
+        g = regions[tt]
+        xm, ym, ya = P.alloc(16 * H), P.alloc(16 * H), P.alloc(5 * H)
+        A0[xm] = list(A0[g["x0"]])
+        for t in range(1, 16):
+            A0[xm + t * H] = [rng.uniform(-1, 1) for _ in range(C)]
+        for t in range(5):
+            A0[ya + t * H] = [rng.uniform(-1, 1) for _ in range(R)]
+        P.add(MM[tt], (R + 15) // 16, 1, a=wofs[tt], b=R, c=C, d=16, f=xm, g=ym, h=H)
+        P.add(MM[tt], (R + 15) // 16, 1, a=wofs[tt], b=R, c=C, d=5, e=2, f=xm, g=ya, h=H)
+        g.update(xm=xm, ym=ym, ya=ya)
+    # dnfn: 3 tokens (stride DS) from dnf's weights and a fresh state, and the same 3 tokens through dnf one after
+    # another (state and conv state carried through regions s0 .. s3, c0 .. c3), for a bit-for-bit comparison
+    DS, NT = 20480, 3
+    nb = P.alloc(NT * DS)
+    for t in range(NT):
+        A0[nb + t * DS] = [rng.uniform(-2, 2) for _ in range(64)]
+        A0[nb + t * DS + 4160] = [rng.uniform(-2, 2) for _ in range(4096)]
+        A0[nb + t * DS + 8256] = [rng.uniform(-1, 1) for _ in range(8192)]
+    ns = [P.alloc(524288) for _ in range(NT + 1)]
+    nc = [P.alloc(8192 * 3) for _ in range(NT + 1)]
+    A0[ns[0]] = [rng.uniform(-0.1, 0.1) for _ in range(524288)]
+    A0[nc[0]] = [rng.uniform(-1, 1) for _ in range(8192 * 3)]
+    nsw, ncw = P.alloc(524288), P.alloc(8192 * 3)
+    ny_seq = P.alloc(NT * DS)
+    dnnp = dict(a=dsa, b=ddt, c=dcw, d=nb, e=ns[0], f=nb + 64, g=nc[0], h=ncw, i=dnw, j=nb + 4160, k=EPS, l=nb + 8256, m=nsw, n=DS, o=NT)
+    P.add(DNFN, 32, 1, **dnnp)
+    seqp = []
+    for t in range(NT):
+        q = dict(a=dsa, b=ddt, c=dcw, d=nb + t * DS, e=ns[t], f=ny_seq + t * DS, g=nc[t], h=nc[t + 1], i=dnw, j=nb + 4160 + t * DS, k=EPS,
+                 l=nb + 8256 + t * DS, m=ns[t + 1])
+        P.add(DNF, 32, 1, **q)
+        seqp.append(q)
     A = bytearray(4 * P.size)
     for o, v in A0.items():
         struct.pack_into(f"<{len(v)}f", A, 4 * o, *v)
     return bytes(W), P, bytes(A), dict(R=R, C=C, H=H, wofs=wofs, wn=wn, regions=regions, rms=(rx, ry), swiglu=(sf, se, sg),
-                                       argmax=(lg, lo, ll, l0, l1), qkr=qkp, attd=atp, dnf=dnp)
+                                       argmax=(lg, lo, ll, l0, l1), qkr=qkp, attd=atp, dnf=dnp,
+                                       dnfn=dict(p=dnnp, seq=seqp, ns=ns, nc=nc, ny_seq=ny_seq, DS=DS, NT=NT))
 
 
 def kernels_check(W, A0, A, m):
@@ -502,6 +551,15 @@ def kernels_check(W, A0, A, m):
     check_qkr(ck, "qkr", W, A0, A, m["qkr"], 2)
     check_attd(ck, "attd", A, m["attd"], 2)
     check_dnf(ck, "dnf", W, A0, A, m["dnf"])
+    for tt, g in m["regions"].items():
+        if tt not in MM:
+            continue
+        wo = m["wofs"][tt]
+        for t in range(16):
+            ck.mv(f"mm/{tt}/token{t}", W, wo, tt, R, C, f32s(A, g["xm"] + t * H, C), f32s(A, g["ym"] + t * H, R), sample=rng)
+        for t in range(5):
+            ck.mv(f"mm-add/{tt}/token{t}", W, wo, tt, R, C, f32s(A, g["xm"] + t * H, C), f32s(A, g["ya"] + t * H, R), base=f32s(A0, g["ya"] + t * H, R), sample=rng)
+    check_dnfn(ck, "dnfn", W, A0, A, m["dnfn"])
     return ck.stages
 
 
@@ -526,6 +584,24 @@ def check_dnf(ck, name, W, A0, A, p):
     ck.ew(f"{name}/state", f32s(A, p["m"], 524288), st, 1e-4, 1e-6)
     got = [v for ch in sorted(conv) for v in f32s(A, p["h"] + 3 * ch, 3)]
     ck.ew(f"{name}/conv-state", got, [v for ch in sorted(conv) for v in conv[ch]], 0.0, 1e-30)
+
+
+def check_dnfn(ck, name, W, A0, A, d):
+    """dnfn against the f64 dnf reference carried through its tokens, and bit for bit against dnf run token by token"""
+    p, DS, NT = d["p"], d["DS"], d["NT"]
+    S, C = f32s(A0, p["e"], 524288), {ch: f32s(A0, p["g"] + 3 * ch, 3) for ch in range(8192)}
+    for t in range(NT):
+        y, S, conv = dnf_ref(A0, W, p, S, C, t * DS)
+        C = {**C, **conv}
+        ck.ew(f"{name}/y/token{t}", f32s(A, p["f"] + t * DS, 4096), y, 1e-3, 1e-5)
+    ck.ew(f"{name}/state", f32s(A, p["m"], 524288), S, 1e-4, 1e-6)
+    # the conv state written: q and k channels by value heads below 16 (all of them), v channels
+    ck.ew(f"{name}/conv-state", f32s(A, p["h"], 8192 * 3), [v for ch in range(8192) for v in C[ch]], 0.0, 1e-30)
+    bits = lambda o, n: A[4 * o: 4 * (o + n)]
+    eq = dict(y=all(bits(p["f"] + t * DS, 4096) == bits(d["ny_seq"] + t * DS, 4096) for t in range(NT)),
+              state=bits(p["m"], 524288) == bits(d["ns"][NT], 524288), conv=bits(p["h"], 8192 * 3) == bits(d["nc"][NT], 8192 * 3))
+    assert all(eq.values()), (name, "differs from dnf token by token", eq)
+    ck.stages[f"{name}/equals-dnf-token-by-token-bits"] = dict(tokens=NT, **eq)
 
 
 # ---- the model plan (real tensors) ----
@@ -568,6 +644,43 @@ def model_plan(ts, logits_only=False):
     P.add(MV[14], V, 1, a=t("token_embd.weight"), b=V, c=D, f=XO, g=LOG)
     P.add(ARGMAX, 1, 1, c=V, f=LOG, g=OW, h=LW)
     return P, L
+
+
+def batched_plans(ts):
+    """timing plans of one prompt pass's kernels on blk.0's tensors (shapes of the model; the arena is zero): the
+    16 tokens of a pass through ffn_gate (Q4_K 9216 x 2560) as mv over 16 workgroups y (the weights read per token)
+    and as mm (read once), one token's mv, the Gated DeltaNet of 16 tokens as 16 dnf dispatches and as one dnfn, and
+    attd of 16 tokens at positions 32 .. 47"""
+    t = lambda n: ts[n]["offset"]
+    D, FF, N, H = 2560, 9216, 16, 9216
+    plans = {}
+    for name in ("mv-1", "mv-16", "mm-16", "mm-16-down", "dnf-16", "dnfn-16", "attd-16"):
+        P = Plan()
+        X, Y = P.alloc(N * H), P.alloc(N * H)
+        if name == "mv-1":
+            P.add(MV[12], FF, 1, a=t("blk.0.ffn_gate.weight"), b=FF, c=D, f=X, g=Y, h=H)
+        elif name == "mv-16":
+            P.add(MV[12], FF, N, a=t("blk.0.ffn_gate.weight"), b=FF, c=D, f=X, g=Y, h=H)
+        elif name == "mm-16":
+            P.add(MM[12], FF // 16, 1, a=t("blk.0.ffn_gate.weight"), b=FF, c=D, d=N, f=X, g=Y, h=H)
+        elif name == "mm-16-down":
+            P.add(MM[14], D // 16, 1, a=t("blk.0.ffn_down.weight"), b=D, c=FF, d=N, e=2, f=X, g=Y, h=H)
+        elif name.startswith("dnf"):
+            DS = 20480
+            nb, S0, S1, C0, C1 = P.alloc(N * DS), P.alloc(524288), P.alloc(524288), P.alloc(8192 * 3), P.alloc(8192 * 3)
+            q = dict(a=t("blk.0.ssm_a"), b=t("blk.0.ssm_dt.bias"), c=t("blk.0.ssm_conv1d.weight"), i=t("blk.0.ssm_norm.weight"), k=EPS)
+            if name == "dnfn-16":
+                P.add(DNFN, 32, 1, d=nb, e=S0, f=nb + 64, g=C0, h=C1, j=nb + 4160, l=nb + 8256, m=S1, n=DS, o=N, **q)
+            else:
+                for j in range(N):
+                    o = j * DS
+                    P.add(DNF, 32, 1, d=nb + o, e=S0 if j % 2 == 0 else S1, f=nb + 64 + o, g=C0 if j % 2 == 0 else C1, h=C1 if j % 2 == 0 else C0,
+                          j=nb + 4160 + o, l=nb + 8256 + o, m=S1 if j % 2 == 0 else S0, **q)
+        else:
+            Qr, O, KC, VC = P.alloc(N * 16384), P.alloc(N * 16384), P.alloc(64 * 1024), P.alloc(64 * 1024)
+            P.add(ATTD, 16, N, b=16384, c=33, d=Qr, f=O, g=KC, h=VC)
+        plans[name] = P
+    return plans
 
 
 def model_check(W, ts, A, L):
@@ -714,12 +827,19 @@ def main(a):
                  model_plan=dict(dispatches=len(Pm.recs), weight_bytes_bound=w_len, **summary(runs[1:]), raw_ns=runs),
                  output_mv=dict(dispatches=1, rows=Lo["V"], cols=2560, dtype="Q6_K", weight_bytes_read=out_bytes, **summary(runs_o[1:]),
                                 weight_gb_per_s_at_median=round(out_bytes / statistics.median(runs_o[1:]), 3), raw_ns=runs_o))
+    # the batched prompt pass's kernels, timed alone
+    bb = {}
+    for name, Pb in batched_plans(ts).items():
+        _, rb, _ = run(img, libvulkan, out / f"batched-{name}", Pb, a.model, data, w_len, bytes(4 * Pb.size), a.reps, env)
+        bb[name] = dict(dispatches=len(Pb.recs), **summary(rb[1:]), raw_ns=rb)
+    bench["batched"] = dict(note="one command buffer per plan; ffn_gate is blk.0.ffn_gate.weight (Q4_K, 9216 x 2560); the arena is zero", **bb)
     (out / "bench.json").write_text(json.dumps(bench, indent=1) + "\n")
     report = dict(status="PASS_B2_ENGINE_KERNELS", device=dev, compiler=pin(a.compiler), image=pin(img), sources=sources, modules=mods, spirv_val=val,
                   model=dict(name=a.model.name, **model_pin, data_offset=data, w_bytes=w_len, token_in=TOKEN),
                   kernels=kst, model_slice=mst, bench=dict(model_plan_median_ns=bench["model_plan"]["median_ns"],
                                                            output_mv_median_ns=bench["output_mv"]["median_ns"]))
     (out / "b2-engine-kernels.json").write_text(json.dumps(report, indent=1) + "\n")
+    print("batched:", {k: v["median_ns"] for k, v in bb.items()})
     print(report["status"], dev, "model plan median", bench["model_plan"]["median_ns"], "ns; output mv median", bench["output_mv"]["median_ns"], "ns")
 
 
