@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
       - name: Install pinned Lean
         run: |
-          for pkg in proofs/sir-i64-add proofs/sir-i64-mul proofs/sir-const-fold proofs/sir-i64-sub proofs/sir-shift-bitwise proofs/sir-dce-cfg proofs/sir-x86-peephole proofs/sir-regalloc-liveness; do
+          for pkg in proofs/sir-i64-add proofs/sir-i64-mul proofs/sir-const-fold proofs/sir-i64-sub proofs/sir-shift-bitwise proofs/sir-dce-cfg proofs/sir-x86-peephole proofs/sir-regalloc-liveness proofs/sir-fuel-vcache proofs/sir-inline-copy; do
             toolchain=$(cat "$pkg/lean-toolchain")
             [[ "$toolchain" == 'leanprover/lean4:v4.21.0' ]]
           done
@@ -55,7 +55,7 @@ jobs:
         run: |
           ! grep -rn --include='*.lean' '\bsorry\b' proofs/
           ! grep -rn --include='*.lean' '^[[:space:]]*axiom[[:space:]]' proofs/
-      - name: Build and verify all 8 SIR Lean 4 proof packages
+      - name: Build and verify all 10 SIR Lean 4 proof packages
         run: |
           lean --version
           lake --version
@@ -67,3 +67,5 @@ jobs:
           (cd proofs/sir-dce-cfg && lake build && lean -DwarningAsError=true DceCfg.lean)
           (cd proofs/sir-x86-peephole && lake build && lean -DwarningAsError=true SirX86Peephole.lean)
           (cd proofs/sir-regalloc-liveness && lake build && lean -DwarningAsError=true SirRegallocLiveness.lean)
+          (cd proofs/sir-fuel-vcache && lake build && lean -DwarningAsError=true SirFuelVcache.lean)
+          (cd proofs/sir-inline-copy && lake build && lean -DwarningAsError=true SirInlineCopy.lean)

@@ -249,7 +249,8 @@
           32 "kernel-read-msr" 33 "kernel-write-msr" 34 "kernel-in-u32"
           35 "kernel-load-u8-4k" 36 "kernel-store-u8-4k" 37 "kernel-load-u16-4k" 38 "kernel-store-u16-4k"
           39 "kernel-load-u32-4k" 40 "kernel-store-u32-4k" 41 "kernel-load-u64-4k" 42 "kernel-store-u64-4k"
-          43 "kernel-fence-load" 44 "kernel-fence-store" 45 "kernel-fence-full" 46 "kernel-mfence" ""))
+          43 "kernel-fence-load" 44 "kernel-fence-store" 45 "kernel-fence-full" 46 "kernel-mfence"
+          47 "kernel-atomic-load-acq" 48 "kernel-atomic-store-rel" 49 "kernel-atomic-fetch-add64" 50 "kernel-atomic-cas64" ""))
 (defn- xk-memory-lib [] :string
   "\n(defn- kernel-load-u32 [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u32 [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-subregion [b :i64 n :i64 o :i64 l :i64] :i64 b)\n(defn- kernel-load-u32-16k [b :i64 n :i64 i :i64] :i64 0)\n")
 (defn- xk-lib [] :string
@@ -307,6 +308,9 @@
 (defn- xk-fence-lib [] :string
   "(defn- kernel-fence-load [] :i64 0)\n(defn- kernel-fence-store [] :i64 0)\n(defn- kernel-fence-full [] :i64 0)\n")
 (defn- xk-mfence-lib [] :string "(defn- kernel-mfence [] :i64 0)\n")
+(defn- xk-atomic-lib [] :string
+  (string-concat "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n"
+    "(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n"))
 (defn- xk-uses-w4k? [S :string] :bool
   (or (or (>= (string-index-of S "(kernel-load-u8-4k") 0) (>= (string-index-of S "(kernel-store-u8-4k") 0))
       (or (or (>= (string-index-of S "(kernel-load-u16-4k") 0) (>= (string-index-of S "(kernel-store-u16-4k") 0))
@@ -314,6 +318,7 @@
               (or (>= (string-index-of S "(kernel-load-u64-4k") 0) (>= (string-index-of S "(kernel-store-u64-4k") 0))))))
 (defn- xk-uses-fence? [S :string] :bool (>= (string-index-of S "(kernel-fence-") 0))
 (defn- xk-uses-mfence? [S :string] :bool (>= (string-index-of S "(kernel-mfence") 0))
+(defn- xk-uses-atomic? [S :string] :bool (>= (string-index-of S "(kernel-atomic-") 0))
 ;; every block up to and including the port input (ids 0..34)
 (defn- xk-in-all-lib [] :string
   (string-concat (string-concat (string-concat (xk-simd-all-lib) (xk-rdmsr-lib)) (xk-wrmsr-lib)) (xk-in-lib)))
@@ -332,7 +337,9 @@
       (or (or (>= (string-index-of S "kernel-load-u16") 0) (>= (string-index-of S "kernel-store-u16") 0))
           (or (>= (string-index-of S "kernel-load-u64") 0) (>= (string-index-of S "kernel-store-u64") 0)))))
 (defn- xk-lib-for [S :string] :string
-  (cond (xk-uses-mfence? S) (string-concat (string-concat (string-concat (xk-in-all-lib) (xk-w4k-lib)) (xk-fence-lib)) (xk-mfence-lib))
+  (cond (xk-uses-atomic? S)
+          (string-concat (string-concat (string-concat (string-concat (xk-in-all-lib) (xk-w4k-lib)) (xk-fence-lib)) (xk-mfence-lib)) (xk-atomic-lib))
+        (xk-uses-mfence? S) (string-concat (string-concat (string-concat (xk-in-all-lib) (xk-w4k-lib)) (xk-fence-lib)) (xk-mfence-lib))
         (xk-uses-fence? S) (string-concat (string-concat (xk-in-all-lib) (xk-w4k-lib)) (xk-fence-lib))
         (xk-uses-w4k? S) (string-concat (xk-in-all-lib) (xk-w4k-lib))
         (xk-uses-in? S) (xk-in-all-lib)
@@ -390,7 +397,7 @@
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-CELL-ADDR-MARK) (< (xg-f M f FF-EXPORT) (+ FF-CELL-ADDR-MARK XO-MAX-CELLS))) (+ XK-CELL-ADDR f)
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-ARRAY-MARK) (< (xg-f M f FF-EXPORT) (+ FF-ARRAY-MARK XO-ARRAY-SPAN))) (+ XK-ARRAY-ADDR f)
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-REC-MARK) (< (xg-f M f FF-EXPORT) (+ FF-REC-MARK XO-REC-SPAN))) (+ XK-RECORD f)
-          (and (= (vector-at M 197) 0) (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N XK-INTR-MFENCE))) k
+          (and (= (vector-at M 197) 0) (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N 51))) k
           :else -1)))
 ;; JUN-556 E (ADR 0383): arguments of an extern call follow the System V order, not the object route's
 ;; own five-register convention: rdi rsi rdx rcx r8, then r9, then the stack. The stack arguments are
@@ -630,8 +637,13 @@
           (-> M (xg-load t 0x858b48) (xg-rel 0x058948 3 1 (- k XK-CELL-STORE)) (xg-save t))
         (>= k XK-CELL-LOAD) (-> M (xg-rel 0x058b48 3 1 (- k XK-CELL-LOAD)) (xg-save t))
         (>= k XK-EXTERN) (xk-extern-call M (- k XK-EXTERN) t)
-        ;; KOTOBA-175 (ADR 0402): the user-plc-v1 capability call (before the fences: 47 is above their first id)
-        (= k XK-CAP-CALL) (xpl-cap-call M t)
+        ;; KOTOBA-175 (ADR 0402): the user-plc-v1 capability call
+        (and (= k XK-CAP-CALL) (> (vector-at M XU-CAP-CALL-FN) 0)) (xpl-cap-call M t)
+        ;; ADR-0410 L1 SMP atomics (x86_64, ids 47..50; null-guarded, TSO/LOCK)
+        (= k 47) (-> M (xg-load t 0xbd8b48) (xg-bytes 0x0b0f0275ff8548 7) (xg-bytes 0x078b48 3) (xg-save t))
+        (= k 48) (-> M (xg-load t 0xbd8b48) (xg-load (inc t) 0x858b48) (xg-bytes 0x0b0f0275ff8548 7) (xg-bytes 0x078748 3) (xg-bytes 0xc031 2) (xg-save t))
+        (= k 49) (-> M (xg-load t 0xbd8b48) (xg-load (inc t) 0x858b48) (xg-bytes 0x0b0f0275ff8548 7) (xg-bytes 0x07c10f48f0 5) (xg-save t))
+        (= k 50) (-> M (xg-load t 0xbd8b48) (xg-load (inc t) 0x858b48) (xg-load (+ t 2) 0x958b48) (xg-bytes 0x0b0f0275ff8548 7) (xg-bytes 0x17b10f48f0 5) (xg-save t))
         ;; KOTOBA-1047: kernel-mfence (id 46): mfence; xor eax,eax
         (= k XK-MFENCE-FIRST) (-> M (xg-bytes 0xf0ae0f 3) (xg-bytes 0xc031 2) (xg-save t))
         ;; JUN-708 (ADR 0401): lfence / sfence / mfence; xor eax,eax
@@ -851,7 +863,8 @@
                           (if (and local-call (= k 1)) "kernel-local-model-call" (xk-intr-name k)))
               (recur (inc k)) (xg-err M 7102 f))))))))
 (defn- xk-scan [M :vector-i64 S :string] :vector-i64
-  (xk-scan-count M S (cond (xk-has-mfence-block? S) XK-INTR-MFENCE (xk-has-fence-block? S) XK-INTR-FENCE (xk-has-w4k-block? S) XK-INTR-W4K (xk-has-in-block? S) XK-INTR-IN (xk-has-wrmsr-block? S) XK-INTR-WRMSR (xk-has-rdmsr-block? S) XK-INTR-RDMSR (xk-has-simd-block? S) XK-INTR-SIMD (xk-has-pause-block? S) XK-INTR-PAUSE (xk-has-halt-block? S) XK-INTR-HALT (xk-has-xstate-block? S) XK-INTR-XSTATE (xk-has-cpu-block? S) XK-INTR-CPU (xk-has-width16-block? S) XK-INTR-W16 (xk-has-width-block? S) XK-INTR-W :else XK-INTR-N) false))
+  (xk-scan-count M S (cond (>= (string-index-of S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 0) 51
+                           (xk-has-mfence-block? S) XK-INTR-MFENCE (xk-has-fence-block? S) XK-INTR-FENCE (xk-has-w4k-block? S) XK-INTR-W4K (xk-has-in-block? S) XK-INTR-IN (xk-has-wrmsr-block? S) XK-INTR-WRMSR (xk-has-rdmsr-block? S) XK-INTR-RDMSR (xk-has-simd-block? S) XK-INTR-SIMD (xk-has-pause-block? S) XK-INTR-PAUSE (xk-has-halt-block? S) XK-INTR-HALT (xk-has-xstate-block? S) XK-INTR-XSTATE (xk-has-cpu-block? S) XK-INTR-CPU (xk-has-width16-block? S) XK-INTR-W16 (xk-has-width-block? S) XK-INTR-W :else XK-INTR-N) false))
 
 ;; ROOTED BASES (ADR 0373, kotoba-native docs/threat-model.md). Narrowing a window with
 ;; (+ base offset), or taking a base out of memory, would conjure a window nothing
@@ -1616,6 +1629,385 @@
 
 ;; E7108 (seed/86 km-check and xk-check, JUN-483): detail = raw tier index * 2^32 + size. The names and maxima repeat seed/86's
 ;; km-name / km-maximum, which this earlier module cannot call.
+;; Wave 7 (amu-s2/s3/s5): multi-ISA object/ET_DYN/PE32+/Mach-O & DWARF helpers
+(defn- xo-ascii [M :vector-i64 s :string n :i64] :vector-i64
+  (let [slen (string-length s)]
+    (loop [i 0 st M]
+      (if (>= i n) st (recur (inc i) (xg-out st (if (< i slen) (string-code-point-at s i) 0) 1))))))
+(defn- xo-str-lt? [S :string a1 :i64 b1 :i64 a2 :i64 b2 :i64] :bool
+  (let [n1 (- b1 a1) n2 (- b2 a2) m (if (< n1 n2) n1 n2)]
+    (loop [i 0]
+      (if (>= i m) (< n1 n2)
+        (let [c1 (string-code-point-at S (+ a1 i)) c2 (string-code-point-at S (+ a2 i))]
+          (if (= c1 c2) (recur (inc i)) (< c1 c2)))))))
+(defn- xo-sort-exports [S :string NS :vector-i64 cnt :i64] :vector-i64
+  (let [ord (loop [i 1 v (vector-alloc (+ cnt 2))] (if (> i cnt) v (recur (inc i) (vector-assoc! v i i))))]
+    (loop [i 1 v ord]
+      (if (> i cnt) v
+        (recur (inc i)
+          (loop [j (inc i) st v]
+            (if (> j cnt) st
+              (let [ei (vector-at st i) ej (vector-at st j)]
+                (recur (inc j)
+                  (if (xo-str-lt? S (vector-at NS (- (* 2 ej) 1)) (vector-at NS (* 2 ej))
+                                    (vector-at NS (- (* 2 ei) 1)) (vector-at NS (* 2 ei)))
+                    (-> st (vector-assoc! i ej) (vector-assoc! j ei))
+                    st))))))))))
+(defn- xo-arg-val [flag :string i :i64] :string
+  (let [n (io-argc)]
+    (if (>= i n) ""
+      (let [a (io-arg i)]
+        (cond (string=? a "--dwarf") (xo-arg-val flag (inc i))
+              (and (< (inc i) n) (or (string=? a "--artifact") (string=? a "--output") (string=? a "--fuel")))
+                (if (string=? a flag) (io-arg (inc i)) (xo-arg-val flag (+ i 2)))
+              :else "")))))
+(defn- xo-args-ok? [allow-dwarf? :bool i :i64] :bool
+  (let [n (io-argc)]
+    (cond (= i n) true
+          (string=? (io-arg i) "--dwarf") (and allow-dwarf? (xo-args-ok? allow-dwarf? (inc i)))
+          (and (< (inc i) n) (or (string=? (io-arg i) "--artifact") (string=? (io-arg i) "--output") (string=? (io-arg i) "--fuel")))
+            (and (> (string-length (io-arg (inc i))) 0) (xo-args-ok? allow-dwarf? (+ i 2)))
+          :else false)))
+(defn- xo-adrp-word [reg :i64 pc-va :i64 dst-va :i64] :i64
+  (let [pages (bit-and (quot (- (bit-and dst-va -4096) (bit-and pc-va -4096)) 4096) 0x1FFFFF)
+        immlo (bit-and pages 3) immhi (bit-and (u64-shift-right pages 2) 0x7FFFF)]
+    (bit-or 0x90000000 (bit-or (i64-shift-left immlo 29) (bit-or (i64-shift-left immhi 5) reg)))))
+(defn- xo-patch-code [M :vector-i64 mach :i64 text-va :i64 data-va :i64 bss-va :i64 high-va :i64 plt-va :i64 SH :vector-i64 cnt :i64 X :vector-i64] :vector-i64
+  (let [m0 (loop [i 1 st M]
+             (if (> i cnt) st
+               (let [at (+ (vector-at SH (- (* 2 i) 1)) (vector-at SH (+ (* 2 cnt) i)))]
+                 (recur (inc i)
+                   (if (= mach 62)
+                     (xg-patch st at (bit-and (- data-va (+ text-va at 4)) 4294967295) 4)
+                     (-> st (xg-patch at (xo-adrp-word 7 (+ text-va at) data-va) 4)
+                            (xg-patch (+ at 4) (bit-or 0x910000E7 (i64-shift-left (bit-and data-va 4095) 10)) 4)))))))
+        nf (vector-at m0 MM-FIX-N)]
+    (loop [k 1 st m0]
+      (if (>= k nf) st
+        (let [b (+ MM-FIX-BASE (* k MM-FIX-W)) at (vector-at st b) fk (vector-at st (+ b 1)) tgt (vector-at st (+ b 2))]
+          (recur (inc k)
+            (cond (= mach 62)
+                    (if (not (xo-ext-site? st k)) st
+                      (let [m (xg-f st tgt FF-EXPORT)
+                            va (cond (= m FF-EXTERN-MARK) (+ plt-va (* 16 (xo-xrank X tgt 1)))
+                                     (xo-array-mark? m) (+ (if (= (quot (xo-array-slot m) 8) 0) bss-va high-va)
+                                                           (xo-array-offset st (xo-array-slot m)))
+                                     :else (+ data-va (xo-cell-addend m) 4))]
+                        (xg-patch st at (bit-and (- va (+ text-va at 4)) 4294967295) 4)))
+                  (= fk 18)
+                    (let [stub-va (+ plt-va (* 16 (xo-xrank X tgt 1)))]
+                      (xg-patch st at (bit-or 0x94000000 (bit-and (quot (- stub-va (+ text-va at)) 4) 0x3FFFFFF)) 4))
+                  (= fk 19)
+                    (xg-patch st at (xo-adrp-word 9 (+ text-va at) (+ data-va tgt)) 4)
+                  (= fk 20)
+                    (xg-patch st at (bit-or 0x91000129 (i64-shift-left (bit-and (+ data-va tgt) 4095) 10)) 4)
+                  :else st)))))))
+(defn- xo-edyn-plt [M :vector-i64 mach :i64 nx :i64 plt-va :i64 got-va :i64] :vector-i64
+  (if (<= nx 0) M
+    (let [m0 (if (= mach 62)
+               (-> M (xg-out 0x35FF 2) (xg-out (bit-and (- (+ got-va 8) (+ plt-va 6)) 4294967295) 4)
+                     (xg-out 0x25FF 2) (xg-out (bit-and (- (+ got-va 16) (+ plt-va 12)) 4294967295) 4)
+                     (xg-out 0x00401F0F 4))
+               (-> M (xg-out 0xD503201F 4) (xg-out 0xD503201F 4) (xg-out 0xD503201F 4) (xg-out 0xD503201F 4)))]
+      (loop [j 1 st m0]
+        (if (> j nx) st
+          (let [sva (+ plt-va (* 16 j)) gslot (+ got-va (* 8 (+ 2 j)))]
+            (recur (inc j)
+              (if (= mach 62)
+                (-> st (xg-out 0x25FF 2) (xg-out (bit-and (- gslot (+ sva 6)) 4294967295) 4)
+                       (xg-out 0x68 1) (xg-out (dec j) 4) (xg-out 0xE9 1)
+                       (xg-out (bit-and (- plt-va (+ sva 16)) 4294967295) 4))
+                (-> st (xg-out (xo-adrp-word 16 sva gslot) 4)
+                       (xg-out (bit-or 0xF9400211 (i64-shift-left (quot (bit-and gslot 4095) 8) 10)) 4)
+                       (xg-out (bit-or 0x91000210 (i64-shift-left (bit-and gslot 4095) 10)) 4)
+                       (xg-out 0xD61F0220 4))))))))))
+(defn- xo-edyn-dwarf-ab [M :vector-i64] :vector-i64
+  (-> M (xg-out 0x03011101 4) (xg-out 0x082508 3) (xg-out 0x0513 2) (xg-out 0x0111 2) (xg-out 0x0612 2)
+        (xg-out 0 2) (xg-out 0x002E02 3) (xg-out 0x0803 2) (xg-out 0x0111 2) (xg-out 0x0612 2) (xg-out 0x193F 2) (xg-out 0 3)))
+(defn- xo-edyn-dwarf-in [M :vector-i64 S :string NS :vector-i64 cnt :i64 SH :vector-i64 text-va :i64 tlen :i64] :vector-i64
+  (let [cu (dec (vector-at M MM-OUT-N)) fname (xs-dbg-filename M S)
+        m0 (-> M (xg-out 0 4) (xg-out 4 2) (xg-out 0 4) (out-put 8) (out-put 1)
+                 (xs-out-str fname 0 (string-length fname)) (out-put 0)
+                 (xs-out-str "amu-selfhost" 0 12) (out-put 0)
+                 (xg-out 12 2) (xg-out text-va 8) (xg-out tlen 4))]
+    (loop [i 1 st m0]
+      (if (> i cnt)
+        (let [m1 (out-put st 0) sz (- (- (dec (vector-at m1 MM-OUT-N)) cu) 4)]
+          (xs-out-patch m1 cu sz 4))
+        (let [a (vector-at NS (- (* 2 i) 1)) b (vector-at NS (* 2 i))]
+          (recur (inc i)
+            (-> st (out-put 2) (out-put-span S a b) (out-put 0)
+                   (xg-out (+ text-va (vector-at SH (- (* 2 i) 1))) 8)
+                   (xg-out (vector-at SH (* 2 i)) 4))))))))
+(defn- xo-et-dyn [M :vector-i64 S :string NS :vector-i64 cnt :i64 X :vector-i64 NX :vector-i64 D :vector-i64 DX :vector-i64 SH :vector-i64 fuel :i64 mach :i64 dwarf? :bool] :vector-i64
+  (let [tlen (xg-pos M) nx (vector-at X 0) nd (vector-at D 0) ncells (xo-ncells M 1 0) nsyms (+ 1 cnt nd nx)
+        L (if (and (= mach 62) (xo-uses-arrays? M)) 2 0)
+        names (xo-names-len NS 1 cnt 0) dnames (xo-names-len DX 1 nd 0) xnames (xo-names-len NX 1 nx 0)
+        str-sz (+ 21 names dnames xnames (if (> nx 0) 22 0))
+        hash-off 512 hash-sz (* 4 (+ 3 nsyms))
+        sym-off (bit-and (+ hash-off hash-sz 7) -8) sym-sz (* 24 nsyms)
+        str-off (+ sym-off sym-sz) str-pad (bit-and (+ str-off str-sz 7) -8)
+        vsym-off str-pad vsym-sz (* 2 nsyms) vsym-pad (bit-and (+ vsym-off vsym-sz 7) -8)
+        vdef-off vsym-pad
+        vneed-off (if (> nx 0) (+ vdef-off 56) 0)
+        rplt-off (if (> nx 0) (+ vneed-off 32) 0)
+        eh-off (if (> nx 0) (+ rplt-off (* 24 nx)) (+ vdef-off 56))
+        ro-end (+ eh-off 56)
+        text-off (bit-and (+ ro-end 4095) -4096)
+        plt-off (bit-and (+ text-off tlen 15) -16) plt-sz (if (> nx 0) (* 16 (inc nx)) 0)
+        rx-end (+ plt-off plt-sz)
+        dseg-off (bit-and (+ rx-end 4095) -4096)
+        tdata-off dseg-off dyn-off (+ dseg-off 8)
+        ndyn (+ 11 (if (> nx 0) 7 0))
+        got-off (+ dyn-off (* 16 ndyn)) got-sz (* 8 (+ 3 nx))
+        rw-data-off (+ dseg-off 4096) dsize (+ 80 (* 8 ncells))
+        bss-va (bit-and (+ rw-data-off dsize 15) -16) bss-sz (if (= L 2) (xo-section-size M 0) 0)
+        high-va (bit-and (+ bss-va bss-sz 15) -16) high-sz (if (= L 2) (xo-section-size M 1) 0)
+        rw-filesz (+ 4096 dsize) rw-memsz (if (= L 2) (- (+ high-va high-sz) dseg-off) rw-filesz)
+        sh-plt (if (> nx 0) 1 0) sh-ver (if (> nx 0) 2 0) sh-arr (if (= L 2) 2 0) sh-dbg (if dwarf? 2 0)
+        i-dynstr 3 i-dynsym 2 i-text (+ 7 sh-ver) i-data (+ 12 sh-ver sh-plt)
+        i-shstr (+ 13 sh-ver sh-plt sh-arr sh-dbg) shnum (inc i-shstr)
+        mp (xo-patch-code M mach text-off rw-data-off bss-va high-va plt-off SH cnt X)
+        m1 (-> mp (mem-set MM-OUT-N 1)
+               ;; ELF64 ET_DYN header + 7 program headers
+               (xg-out 0x00010102464c457f 8) (xg-out 0 8)
+               (xg-out 3 2) (xg-out mach 2) (xg-out 1 4) (xg-out 0 8) (xg-out 64 8) (xg-out 0 8)
+               (xg-out 0 4) (xg-out 64 2) (xg-out 56 2) (xg-out 7 2) (xg-out 64 2) (xg-out shnum 2) (xg-out i-shstr 2)
+               ;; 0..2: 3 W^X PT_LOAD (PF_R, PF_R|PF_X, PF_R|PF_W), 3 PT_DYNAMIC, 4 PT_TLS, 5 PT_GNU_STACK, 6 PT_GNU_RELRO
+               (xg-out 1 4) (xg-out 4 4) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out ro-end 8) (xg-out ro-end 8) (xg-out 4096 8)
+               (xg-out 1 4) (xg-out 5 4) (xg-out text-off 8) (xg-out text-off 8) (xg-out text-off 8) (xg-out (- rx-end text-off) 8) (xg-out (- rx-end text-off) 8) (xg-out 4096 8)
+               (xg-out 1 4) (xg-out 6 4) (xg-out dseg-off 8) (xg-out dseg-off 8) (xg-out dseg-off 8) (xg-out rw-filesz 8) (xg-out rw-memsz 8) (xg-out 4096 8)
+               (xg-out 2 4) (xg-out 6 4) (xg-out dyn-off 8) (xg-out dyn-off 8) (xg-out dyn-off 8) (xg-out (* 16 ndyn) 8) (xg-out (* 16 ndyn) 8) (xg-out 8 8)
+               (xg-out 7 4) (xg-out 4 4) (xg-out tdata-off 8) (xg-out tdata-off 8) (xg-out tdata-off 8) (xg-out 8 8) (xg-out 16 8) (xg-out 8 8)
+               (xg-out 0x6474e551 4) (xg-out 6 4) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 16 8)
+               (xg-out 0x6474e552 4) (xg-out 4 4) (xg-out dseg-off 8) (xg-out dseg-off 8) (xg-out dseg-off 8) (xg-out 4096 8) (xg-out 4096 8) (xg-out 1 8)
+               ;; .hash (nbucket=1, nchain=nsyms, bucket[0]=1 if nsyms>1 else 0)
+               (xg-pad hash-off) (xg-out 1 4) (xg-out nsyms 4) (xg-out (if (> nsyms 1) 1 0) 4))
+        m2 (loop [k 0 st m1] (if (>= k nsyms) st (recur (inc k) (xg-out st (cond (= k 0) 0 (= (inc k) nsyms) 0 :else (inc k)) 4))))
+        m3 (-> m2 (xg-pad sym-off) (xo-sym 0 0 0 0 0)
+               ;; exports in .dynsym (names start at offset 21 in .dynstr)
+               (xo-fsyms NS 1 cnt SH 21))
+        m4 (loop [i 1 off (+ 21 names) st m3]
+             (if (> i nd) st
+               (let [a (vector-at DX (- (* 2 i) 1)) b (vector-at DX (* 2 i))]
+                 (recur (inc i) (+ off (- b a) 1)
+                   (xo-sym st off 0x11 i-data (+ rw-data-off 80 (* 8 (- (xg-f st (vector-at D i) FF-EXPORT) FF-CELL-NAME-MARK))) 8)))))
+        m5 (let [st0 (loop [i 1 off (+ 21 names dnames) st m4]
+                       (if (> i nx) st
+                         (let [a (vector-at NX (- (* 2 i) 1)) b (vector-at NX (* 2 i))]
+                           (recur (inc i) (+ off (- b a) 1) (xo-sym st off 0x12 0 0 0)))))
+                 st1 (loop [i 1 st st0]
+                       (if (> i cnt) st (recur (inc i) (xs-out-patch st (+ sym-off (* i 24) 6) i-text 2))))
+                 st2 (loop [i 1 st st1]
+                       (if (> i cnt) st
+                         (recur (inc i) (xs-out-patch st (+ sym-off (* i 24) 8) (+ text-off (vector-at SH (- (* 2 i) 1))) 8))))]
+             st2)
+        m6 (-> m5 (xg-pad str-off) (out-put 0)
+               (xs-out-str "libamu.so.1" 0 11) (out-put 0)
+               (xs-out-str "AMU_1.0" 0 7) (out-put 0)
+               (xo-fnames S NS 1 cnt) (xo-dnames S DX 1 nd) (xo-xnames S NX 1 nx)
+               (cond-> (> nx 0) (-> (xs-out-str "libc.so.6" 0 9) (out-put 0) (xs-out-str "GLIBC_2.2.5" 0 11) (out-put 0)))
+               (xg-pad vsym-off) (xg-out 0 2))
+        m7 (loop [k 1 st m6] (if (>= k nsyms) st (recur (inc k) (xg-out st (if (<= k (+ cnt nd)) 2 3) 2))))
+        ;; .gnu.version_d: libamu.so.1 (hash 68647569, ndx=1, base), AMU_1.0 (hash 103490640, ndx=2)
+        m8 (-> m7 (xg-pad vdef-off)
+               (xg-out 1 2) (xg-out 1 2) (xg-out 1 2) (xg-out 1 2) (xg-out 68647569 4) (xg-out 20 4) (xg-out 28 4) (xg-out 1 4) (xg-out 0 4)
+               (xg-out 1 2) (xg-out 0 2) (xg-out 2 2) (xg-out 1 2) (xg-out 103490640 4) (xg-out 20 4) (xg-out 0 4) (xg-out 13 4) (xg-out 0 4)
+               (cond-> (> nx 0)
+                 (-> (xg-out 1 2) (xg-out 1 2) (xg-out (+ 21 names dnames xnames) 4) (xg-out 16 4) (xg-out 0 4)
+                     (xg-out 157882997 4) (xg-out 0 2) (xg-out 3 2) (xg-out (+ 31 names dnames xnames) 4) (xg-out 0 4))))
+        m9 (if (> nx 0)
+             (loop [j 1 st m8]
+               (if (> j nx) st
+                 (recur (inc j)
+                   (-> st (xg-out (+ got-off (* 8 (+ 2 j))) 8)
+                          (xg-out (+ (* (+ cnt nd j) 4294967296) (if (= mach 62) 7 1026)) 8)
+                          (xg-out 0 8)))))
+             m8)
+        m10 (-> m9 (xg-pad eh-off) (xs-eh-cie (if (= mach 62) 16 30) (if (= mach 62) 7 31))
+                (xs-eh-fde eh-off eh-off text-off (max 1 tlen)) (xg-out 0 8)
+                (xg-pad text-off) (xg-out-code 1) (xg-pad plt-off) (xo-edyn-plt mach nx plt-off got-off)
+                ;; RW PT_LOAD: .tdata (8B), .dynamic, .got.plt, pad to rw-data-off, .data
+                (xg-pad tdata-off) (xg-out 0x414D550000000001 8)
+                (cond-> (> nx 0) (-> (xg-out 1 8) (xg-out (+ 21 names dnames xnames) 8)))
+                (xg-out 14 8) (xg-out 1 8)
+                (xg-out 4 8) (xg-out hash-off 8)
+                (xg-out 5 8) (xg-out str-off 8)
+                (xg-out 6 8) (xg-out sym-off 8)
+                (xg-out 10 8) (xg-out str-sz 8)
+                (xg-out 11 8) (xg-out 24 8)
+                (xg-out 3 8) (xg-out got-off 8)
+                (xg-out 0x6ffffff0 8) (xg-out vsym-off 8)
+                (xg-out 0x6ffffffc 8) (xg-out vdef-off 8)
+                (xg-out 0x6ffffffd 8) (xg-out 2 8)
+                (cond-> (> nx 0)
+                  (-> (xg-out 2 8) (xg-out (* 24 nx) 8)
+                      (xg-out 20 8) (xg-out 7 8) (xg-out 23 8) (xg-out rplt-off 8)
+                      (xg-out 0x6ffffffe 8) (xg-out vneed-off 8) (xg-out 0x6fffffff 8) (xg-out 1 8)
+                      (xg-out 30 8) (xg-out 8 8)))
+                (xg-out 0 8) (xg-out 0 8)
+                (xg-out dyn-off 8) (xg-out 0 8) (xg-out 0 8))
+        m11 (if (> nx 0)
+              (loop [j 1 st m10]
+                (if (> j nx) st (recur (inc j) (xg-out st (if (= mach 62) (+ plt-off (* 16 j) 6) 0) 8))))
+              m10)
+        m12 (-> m11 (xg-pad rw-data-off)
+                (xg-out 0 8) (xg-out fuel 8) (xo-zero-words 8) (xo-zero-words ncells)
+                (xs-out-pad8))
+        dbg-ab-off (dec (vector-at m12 MM-OUT-N))
+        m13 (if dwarf? (xo-edyn-dwarf-ab m12) m12)
+        dbg-ab-sz (- (dec (vector-at m13 MM-OUT-N)) dbg-ab-off)
+        dbg-in-off (dec (vector-at m13 MM-OUT-N))
+        m14 (if dwarf? (xo-edyn-dwarf-in m13 S NS cnt SH text-off tlen) m13)
+        dbg-in-sz (- (dec (vector-at m14 MM-OUT-N)) dbg-in-off)
+        m15 (xs-out-pad8 m14)
+        shstr-off (dec (vector-at m15 MM-OUT-N))
+        m16 (-> m15 (out-put 0)
+                ;; fixed offsets in .shstrtab:
+                ;; 1:.hash 7:.dynsym 15:.dynstr 23:.gnu.version 36:.gnu.version_d 51:.gnu.version_r 66:.rela.plt
+                ;; 76:.eh_frame 86:.text 92:.plt 97:.tdata 104:.tbss 110:.dynamic 119:.got.plt 128:.data
+                ;; 134:.bss 139:.high_bss 149:.debug_abbrev 163:.debug_info 175:.shstrtab (len=185)
+                (xs-out-str ".hash" 0 5) (out-put 0) (xs-out-str ".dynsym" 0 7) (out-put 0)
+                (xs-out-str ".dynstr" 0 7) (out-put 0) (xs-out-str ".gnu.version" 0 12) (out-put 0)
+                (xs-out-str ".gnu.version_d" 0 14) (out-put 0) (xs-out-str ".gnu.version_r" 0 14) (out-put 0)
+                (xs-out-str ".rela.plt" 0 9) (out-put 0) (xs-out-str ".eh_frame" 0 9) (out-put 0)
+                (xs-out-str ".text" 0 5) (out-put 0) (xs-out-str ".plt" 0 4) (out-put 0)
+                (xs-out-str ".tdata" 0 6) (out-put 0) (xs-out-str ".tbss" 0 5) (out-put 0)
+                (xs-out-str ".dynamic" 0 8) (out-put 0) (xs-out-str ".got.plt" 0 8) (out-put 0)
+                (xs-out-str ".data" 0 5) (out-put 0) (xs-out-str ".bss" 0 4) (out-put 0)
+                (xs-out-str ".high_bss" 0 9) (out-put 0) (xs-out-str ".debug_abbrev" 0 13) (out-put 0)
+                (xs-out-str ".debug_info" 0 11) (out-put 0) (xs-out-str ".shstrtab" 0 9) (out-put 0)
+                (xs-out-pad8))
+        sh-off (dec (vector-at m16 MM-OUT-N))]
+    (-> m16 (xs-out-patch 40 sh-off 8)
+        ;; Section Headers (0..shnum-1)
+        (xo-shdr 0 0 0 0 0 0 0 0 0 0)
+        (xo-shdr 1 5 2 hash-off hash-off hash-sz i-dynsym 0 8 4)
+        (xo-shdr 7 11 2 sym-off sym-off sym-sz i-dynstr 1 8 24)
+        (xo-shdr 15 3 2 str-off str-off str-sz 0 0 1 0)
+        (xo-shdr 23 0x6fffffff 2 vsym-off vsym-off vsym-sz i-dynsym 0 2 2)
+        (xo-shdr 36 0x6ffffffd 2 vdef-off vdef-off 56 i-dynstr 2 8 0)
+        (cond-> (> nx 0)
+          (-> (xo-shdr 51 0x6ffffffe 2 vneed-off vneed-off 32 i-dynstr 1 8 0)
+              (xo-shdr 66 4 0x42 rplt-off rplt-off (* 24 nx) i-dynsym (dec i-data) 8 24)))
+        (xo-shdr 76 1 2 eh-off eh-off 56 0 0 8 0)
+        (xo-shdr 86 1 6 text-off text-off tlen 0 0 16 0)
+        (cond-> (> nx 0) (xo-shdr 92 1 6 plt-off plt-off plt-sz 0 0 16 16))
+        (xo-shdr 97 1 0x403 tdata-off tdata-off 8 0 0 8 0)
+        (xo-shdr 104 8 0x403 (+ tdata-off 8) (+ tdata-off 8) 8 0 0 8 0)
+        (xo-shdr 110 6 3 dyn-off dyn-off (* 16 ndyn) i-dynstr 0 8 16)
+        (xo-shdr 119 1 3 got-off got-off got-sz 0 0 8 8)
+        (xo-shdr 128 1 3 rw-data-off rw-data-off dsize 0 0 16 0)
+        (cond-> (= L 2) (-> (xo-shdr 134 8 3 bss-va rw-data-off bss-sz 0 0 16 0)
+                            (xo-shdr 139 8 3 high-va rw-data-off high-sz 0 0 16 0)))
+        (cond-> dwarf? (-> (xo-shdr 149 1 0 0 dbg-ab-off dbg-ab-sz 0 0 1 0)
+                           (xo-shdr 163 1 0 0 dbg-in-off dbg-in-sz 0 0 1 0)))
+        (xo-shdr 175 3 0 0 shstr-off 185 0 0 1 0))))
+(defn- xo-pe32-stubs [M :vector-i64 cnt :i64 SH :vector-i64] :vector-i64
+  (loop [i 1 st M]
+    (if (> i cnt) st
+      (let [off (xg-pos st) sh-off (vector-at SH (- (* 2 i) 1))
+            ;; Win64->SysV bridge: mov rdi,rcx; mov rsi,rdx; mov rdx,r8; mov rcx,r9; mov r8,[rsp+40]; jmp rel32 (22B)
+            m1 (-> st (xg-bytes 0xd68948cf8948 6) (xg-bytes 0xc9894cc2894c 6)
+                      (xg-bytes 0x2824448b4c 5) (xg-byte 0xE9) (xg-bytes (bit-and (- sh-off (+ off 22)) 4294967295) 4))]
+        (recur (inc i) m1)))))
+(defn- xo-pe32 [M :vector-i64 S :string NS :vector-i64 cnt :i64 SH :vector-i64 fuel :i64] :vector-i64
+  (let [orig-tlen (xg-pos M) stubs-base orig-tlen
+        m-code (xo-pe32-stubs M cnt SH) tlen (xg-pos m-code)
+        L (if (xo-uses-arrays? m-code) 2 0) ncells (xo-ncells m-code 1 0) dsize (+ 80 (* 8 ncells))
+        bss-rsz (if (= L 2) (xo-section-size m-code 0) 0) hsz (if (= L 2) (xo-section-size m-code 1) 0)
+        text-rva 0x1000 text-raw (bit-and (+ tlen 511) -512)
+        rdata-rva (+ text-rva (bit-and (+ tlen 4095) -4096)) rdata-off (+ 1024 text-raw) rdata-raw 512
+        pdata-rva (+ rdata-rva 0x1000) pdata-off (+ rdata-off rdata-raw) pdata-vsz (* 12 cnt) pdata-raw (bit-and (+ pdata-vsz 511) -512)
+        names (xo-names-len NS 1 cnt 0)
+        edata-rva (+ pdata-rva (bit-and (+ pdata-vsz 4095) -4096)) edata-off (+ pdata-off pdata-raw)
+        eat-off 40 ent-off (+ 40 (* 4 cnt)) eot-off (+ ent-off (* 4 cnt)) estr-off (+ eot-off (* 2 cnt))
+        edata-vsz (+ estr-off 8 names) edata-raw (bit-and (+ edata-vsz 511) -512)
+        data-rva (+ edata-rva (bit-and (+ edata-vsz 4095) -4096)) data-off (+ edata-off edata-raw)
+        bss-rva (bit-and (+ data-rva dsize 15) -16) high-rva (bit-and (+ bss-rva bss-rsz 15) -16)
+        data-vsz (if (= L 2) (- (+ high-rva hsz) data-rva) dsize) data-raw (bit-and (+ dsize 511) -512)
+        img-sz (+ data-rva (bit-and (+ data-vsz 4095) -4096))
+        ord (xo-sort-exports S NS cnt)
+        m0 (xo-patch-code m-code 62 text-rva data-rva bss-rva high-rva 0 SH cnt (vector-alloc 2))
+        m1 (-> m0 (mem-set MM-OUT-N 1)
+               ;; DOS header (128B) + PE sig + COFF header (Machine=0x8664, 5 sections, Opt=240, DLL chars 0x2022)
+               (xg-out 0x5A4D 2) (xo-zero-words 7) (xg-out 0 2) (xg-out 0x80 4) (xo-zero-words 8)
+               (xg-pad 0x80) (xg-out 0x4550 4) (xg-out 0x8664 2) (xg-out 5 2) (xg-out 0 8) (xg-out 0 4) (xg-out 240 2) (xg-out 0x2022 2)
+               ;; PE32+ OptionalHeader (240B)
+               (xg-out 0x020B 2) (xg-out 1 2) (xg-out text-raw 4) (xg-out (+ rdata-raw pdata-raw edata-raw data-raw) 4) (xg-out 0 4)
+               (xg-out text-rva 4) (xg-out text-rva 4) (xg-out 0x180000000 8) (xg-out 4096 4) (xg-out 512 4)
+               (xg-out 6 2) (xg-out 0 2) (xg-out 0 4) (xg-out 6 2) (xg-out 0 2) (xg-out 0 4)
+               (xg-out img-sz 4) (xg-out 1024 4) (xg-out 0 4) (xg-out 3 2) (xg-out 0x0160 2)
+               (xg-out 0x100000 8) (xg-out 4096 8) (xg-out 0x100000 8) (xg-out 4096 8) (xg-out 0 4) (xg-out 16 4)
+               ;; Data directories: 0 Export, 3 Exception
+               (xg-out edata-rva 4) (xg-out edata-vsz 4) (xo-zero-words 2)
+               (xg-out pdata-rva 4) (xg-out pdata-vsz 4) (xo-zero-words 12)
+               ;; 5 Section Headers (.text, .rdata, .pdata, .edata, .data)
+               (xo-ascii ".text" 8) (xg-out tlen 4) (xg-out text-rva 4) (xg-out text-raw 4) (xg-out 1024 4) (xg-out 0 12) (xg-out 0x60000020 4)
+               (xo-ascii ".rdata" 8) (xg-out 4 4) (xg-out rdata-rva 4) (xg-out rdata-raw 4) (xg-out rdata-off 4) (xg-out 0 12) (xg-out 0x40000040 4)
+               (xo-ascii ".pdata" 8) (xg-out pdata-vsz 4) (xg-out pdata-rva 4) (xg-out pdata-raw 4) (xg-out pdata-off 4) (xg-out 0 12) (xg-out 0x40000040 4)
+               (xo-ascii ".edata" 8) (xg-out edata-vsz 4) (xg-out edata-rva 4) (xg-out edata-raw 4) (xg-out edata-off 4) (xg-out 0 12) (xg-out 0x40000040 4)
+               (xo-ascii ".data" 8) (xg-out data-vsz 4) (xg-out data-rva 4) (xg-out data-raw 4) (xg-out data-off 4) (xg-out 0 12) (xg-out 0xC0000040 4)
+               (xg-pad 1024) (xg-out-code 1)
+               (xg-pad rdata-off) (xg-out 1 4) (xg-pad pdata-off))
+        m2 (loop [i 1 st m1]
+             (if (> i cnt) st
+               (let [b (+ text-rva (vector-at SH (- (* 2 i) 1))) e (+ b (vector-at SH (* 2 i)))]
+                 (recur (inc i) (-> st (xg-out b 4) (xg-out e 4) (xg-out rdata-rva 4))))))
+        m3 (-> m2 (xg-pad edata-off)
+               (xg-out 0 4) (xg-out 0 4) (xg-out 0 4) (xg-out (+ edata-rva estr-off) 4)
+               (xg-out 1 4) (xg-out cnt 4) (xg-out cnt 4)
+               (xg-out (+ edata-rva eat-off) 4) (xg-out (+ edata-rva ent-off) 4) (xg-out (+ edata-rva eot-off) 4))
+        m4 (loop [i 1 st m3] (if (> i cnt) st (recur (inc i) (xg-out st (+ text-rva stubs-base (* 22 (dec i))) 4))))
+        ;; Name RVAs in lexicographical order
+        noff (loop [i 1 off (+ edata-rva estr-off 8) v (vector-alloc (+ cnt 2))]
+               (if (> i cnt) v
+                 (let [a (vector-at NS (- (* 2 i) 1)) b (vector-at NS (* 2 i))]
+                   (recur (inc i) (+ off (- b a) 1) (vector-assoc! v i off)))))
+        m5 (loop [k 1 st m4] (if (> k cnt) st (recur (inc k) (xg-out st (vector-at noff (vector-at ord k)) 4))))
+        m6 (loop [k 1 st m5] (if (> k cnt) st (recur (inc k) (xg-out st (dec (vector-at ord k)) 2))))
+        m7 (-> m6 (xs-out-str "amu.dll" 0 7) (out-put 0) (xo-fnames S NS 1 cnt)
+               (xg-pad data-off) (xg-out 0 8) (xg-out fuel 8) (xo-zero-words 8) (xo-zero-words ncells)
+               (xg-pad (+ data-off data-raw)))]
+    m7))
+;; mode: 0=relocatable ELF, 1=ET_DYN shared ELF, 2=Win64 PE32+ DLL
+(defn- xo-build-m [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
+  (let [allow-ext (= mode 1)
+        m0 (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true))
+        admitted (-> (if allow-ext (xo-mark-externs m0 S 1) (xo-refuse-externs m0 S 1)) (xo-check-sir 1) (xk-scan S) (xk-check 1))]
+    (cond (not= (vector-at admitted MM-ERR) 0) admitted
+          (= (xg-get admitted 1) 0) (xg-err admitted 7102 0)
+          (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
+          :else (let [E (xo-collect admitted 1 (vector-alloc (+ XO-MAX-EXPORTS 2))) cnt (vector-at E 0)]
+                  (if (> cnt XO-MAX-EXPORTS) (xg-err admitted 7102 (xg-get admitted 1))
+                    (let [NS (xo-spans admitted E 1 (vector-alloc (+ (* 2 XO-MAX-EXPORTS) 2)))
+                          X (xo-xcollect admitted 1 (vector-alloc (+ XO-MAX-EXTERNS 2)))]
+                      (if (> (vector-at X 0) XO-MAX-EXTERNS) (xg-err admitted 7102 (xg-get admitted 1))
+                        (let [NX (xo-xspans admitted X 1 (vector-alloc (+ (* 2 XO-MAX-EXTERNS) 2)))
+                              generated (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
+                                            (xg-index-labels 1) (xo-shims E 1 fuel) (xg-code 1))]
+                          (if (xo-clash? S NS cnt NX 1 1 (vector-at X 0)) (xg-err admitted 7102 (xg-get admitted 1))
+                            (let [D (xo-dcollect admitted 1 (vector-alloc (+ XO-MAX-DSYMS 2))) nd (vector-at D 0)]
+                              (if (> nd XO-MAX-DSYMS) (xg-err admitted 7102 (xg-get admitted 1))
+                                (let [DX (xo-dspans admitted S D 1 (vector-alloc (+ (* 2 XO-MAX-DSYMS) 2)))
+                                      SH (xo-shim-table admitted E fuel)]
+                                  (if (or (xo-clash? S NS cnt DX 1 1 nd) (xo-clash? S NX (vector-at X 0) DX 1 1 nd)
+                                          (xo-dself-clash? S DX 1 2 nd))
+                                    (xg-err admitted 7102 (xg-get admitted 1))
+                                    (let [fixed (xg-fix generated 1)]
+                                      (cond (= mode 2) (xo-pe32 fixed S NS cnt SH fuel)
+                                            (= mode 1) (xo-et-dyn fixed S NS cnt X NX D DX SH fuel 62 (= (drv-pj-has 4 (io-argc) "--dwarf") 1))
+                                            :else (xo-elf (xo-zero-sites fixed 1) S NS cnt X NX D DX SH fuel))))))))))))))))
+(defn- xo-report-m [M :vector-i64 tgt :string fmt :string path :string out :string] :i64
+  (let [e (vector-at M MM-ERR)]
+    (if (> e 0) (xo-report M path out)
+      (let [n (dec (vector-at M MM-OUT-N)) written (out-write-v M out (+ MM-OUT-BASE 1) n)
+            w (io-out (string-concat "{:ok true, :target :" (string-concat tgt
+                        (string-concat ", :format :" (string-concat fmt
+                          (string-concat ", :text-bytes " (string-concat (mem-u2dec (xg-pos M))
+                            (string-concat ", :bytes " (string-concat (mem-u2dec n) "}\n")))))))))]
+        (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
+
 (defn- xo-tier-text [detail :i64] :string
   (let [raw (quot detail 4294967296) size (- detail (* raw 4294967296)) tier (quot raw 8)
         name (string-concat (if (= (bit-and raw 1) 0) "kernel-load-" "kernel-store-")
@@ -1669,9 +2061,12 @@
     (if (< at 0) L
       (string-concat (string-concat (string-substring L 0 at) XO-F32-FROM-BITS)
                      (string-substring L (+ at (string-length XO-F32-FROM-BITS-LIB)) (string-length L))))))
-(defn- xo-source [S :string path :string out :string fuel :i64] :i64
+(defn- xo-source [S :string path :string out :string mode :i64 fuel :i64] :i64
   (let [text (string-concat (string-concat S (xo-lib S)) (xk-lib-for S)) front (xg-front-raw text)]
-    (if (= (vector-at front MM-ERR) 0) (xo-report (xo-build front text fuel) path out) (drv-fail front path))))
+    (cond (not= (vector-at front MM-ERR) 0) (drv-fail front path)
+          (= mode 0) (xo-report (xo-build front text fuel) path out)
+          :else (let [img (xo-build-m front text fuel mode)]
+                  (xo-report-m img (io-arg 3) (if (= mode 2) "pe32-dll" "elf64-dyn") path out)))))
 
 ;; JUN-31: the image packaging step, in the same adopted compiler lineage.
 ;; This grows the existing scalar/object admission; it does not stand in for
@@ -1766,18 +2161,19 @@
                   (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
 
 (defn- xo-command [] :i64
-  (let [n (io-argc) src (io-arg 1) explicit (string=? (io-arg 4) "--artifact")
-        shift (if explicit 2 0) kind (if explicit (io-arg 5) "object") out (io-arg (+ 5 shift))
-        fuel (if (= n (+ 8 shift)) (xg-budget (io-arg (+ 7 shift))) 1000000)]
-    (cond (or (not (or (= n (+ 6 shift)) (= n (+ 8 shift))))
-              (not (or (string=? kind "object") (string=? kind "image")))
-              (not (string=? (io-arg (+ 4 shift)) "--output"))
-              (and (= n (+ 8 shift)) (not (string=? (io-arg (+ 6 shift)) "--fuel"))) (< fuel 1)
-              (= (string-length out) 0) (= (io-exists out) 1))
-            (let [w (io-err "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-kernel-v1 [--artifact object|image] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
+  (let [n (io-argc) src (io-arg 1) tgt (io-arg 3) win? (string=? tgt "x86_64-windows")
+        raw-art (xo-arg-val "--artifact" 4) kind (if (= (string-length raw-art) 0) (if win? "dll" "object") raw-art)
+        out (xo-arg-val "--output" 4) raw-fuel (xo-arg-val "--fuel" 4)
+        fuel (if (= (string-length raw-fuel) 0) 1000000 (xg-budget raw-fuel))
+        dwarf? (= (drv-pj-has 4 n "--dwarf") 1)
+        ok-args (and (>= n 6) (xo-args-ok? (not win?) 4) (> (string-length out) 0) (= (io-exists out) 0) (>= fuel 1)
+                     (if win? (string=? kind "dll") (or (string=? kind "object") (string=? kind "image") (string=? kind "shared")))
+                     (or (not dwarf?) (string=? kind "shared")))]
+    (cond (not ok-args)
+            (let [w (io-err "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-kernel-v1|x86_64-windows [--artifact object|image|shared|dll] [--dwarf] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
           (= (io-exists src) 0) (drv-fail0 E-READ)
           (string=? kind "image") (xi-source (drv-read src) src out fuel)
-          :else (xo-source (drv-read src) src out fuel))))
+          :else (xo-source (drv-read src) src out (cond (string=? kind "dll") 2 (string=? kind "shared") 1 :else 0) fuel))))
 
 ;; The selfhost AIUEOS CPL3 user-v1 ELF is the zero-argument scalar slice.
 ;; User-v2 keeps the same zero-capability context and result slot but passes
@@ -2078,7 +2474,8 @@
           14 "kernel-load-u32-4k" 15 "kernel-store-u32-4k" 16 "kernel-load-u64-4k" 17 "kernel-store-u64-4k"
           18 "kernel-load-u8-16k" 19 "kernel-store-u8-16k" 20 "kernel-load-u16-16k" 21 "kernel-store-u16-16k"
           22 "kernel-store-u32-16k" 23 "kernel-load-u64-16k" 24 "kernel-store-u64-16k"
-          25 "kernel-dmb-ish" 26 "kernel-dsb-sy" 27 "kernel-isb" ""))
+          25 "kernel-dmb-ish" 26 "kernel-dsb-sy" 27 "kernel-isb"
+          28 "kernel-atomic-load-acq" 29 "kernel-atomic-store-rel" 30 "kernel-atomic-fetch-add64" 31 "kernel-atomic-cas64" ""))
 (defn- ao-lib [] :string
   (string-concat
     (string-concat (xk-memory-lib) (xk-width-lib))
@@ -2087,17 +2484,18 @@
         "(defn- kernel-load-u8-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u8-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-load-u16-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u16-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-store-u32-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-load-u64-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u64-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n")
       "(defn- kernel-dmb-ish [] :i64 0)\n(defn- kernel-dsb-sy [] :i64 0)\n(defn- kernel-isb [] :i64 0)\n")))
 (defn- ao-scan [M :vector-i64 S :string] :vector-i64
-  (let [n (vector-at M MM-FN-N) first (- n AO-INTR-N)]
+  (let [cnt (if (>= (string-index-of S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 0) 32 AO-INTR-N)
+        n (vector-at M MM-FN-N) first (- n cnt)]
     (if (or (not= (vector-at M MM-ERR) 0) (<= first 1)) (xg-err M 7102 n)
       (loop [k 0]
-        (if (= k AO-INTR-N) (mem-set M 200 first)
+        (if (= k cnt) (-> M (mem-set 200 first) (mem-set 201 cnt))
           (let [f (+ first k) sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))
                 a (vector-at M (+ sb SF-START)) b (vector-at M (+ sb SF-END))]
             (if (string=? (string-substring S a b) (ao-intr-name k))
               (recur (inc k)) (xg-err M 7102 f))))))))
 (defn- ao-intr [M :vector-i64 f :i64] :i64
-  (let [first (vector-at M 200) k (- f first)]
-    (if (and (> first 0) (>= k 0) (< k AO-INTR-N)) k -1)))
+  (let [first (vector-at M 200) cnt (let [c (vector-at M 201)] (if (> c 0) c AO-INTR-N)) k (- f first)]
+    (if (and (> first 0) (>= k 0) (< k cnt)) k -1)))
 (defn- ao-window? [k :i64] :bool (and (>= k 0) (<= k 24)))
 (defn- ao-store? [k :i64] :bool
   (case k (1 5 7 9 11 13 15 17 19 21 22 24) true false))
@@ -2211,6 +2609,13 @@
         (= k 25) (-> M (xa-w 0xD5033BBF) (xa-w 0xD2800009) (xa-st 9 t))
         (= k 26) (-> M (xa-w 0xD5033F9F) (xa-w 0xD2800009) (xa-st 9 t))
         (= k 27) (-> M (xa-w 0xD5033FDF) (xa-w 0xD2800009) (xa-st 9 t))
+        ;; ADR-0410 L1 SMP atomics (AArch64 LDAR/STLR/LDAXR+STLXR, ids 28..31)
+        (= k 28) (-> M (xa-lt 9 t) (xa-w 0xB5000049) (xa-w 0xD4200000) (xa-w 0xC8DFFD20) (xa-st 0 t))
+        (= k 29) (-> M (xa-lt 9 t) (xa-lt 10 (inc t)) (xa-w 0xB5000049) (xa-w 0xD4200000) (xa-w 0xC89FFD2A) (xa-w 0xD2800000) (xa-st 0 t))
+        (= k 30) (-> M (xa-lt 9 t) (xa-lt 10 (inc t)) (xa-w 0xB5000049) (xa-w 0xD4200000)
+                     (xa-w 0xC85FFD20) (xa-w 0x8B0A000B) (xa-w 0xC80CFD2B) (xa-w 0x35FFFFAC) (xa-st 0 t))
+        (= k 31) (-> M (xa-lt 9 t) (xa-lt 10 (inc t)) (xa-lt 11 (+ t 2)) (xa-w 0xB5000049) (xa-w 0xD4200000)
+                     (xa-w 0xC85FFD20) (xa-w 0xEB0A001F) (xa-w 0x54000061) (xa-w 0xC80CFD2B) (xa-w 0x35FFFF8C) (xa-st 0 t))
         :else (xg-err M 7101 OP-CALL)))
 ;; KOTOBA-1047: internal calls with 6..8 parameters allocate a 16-aligned 32-byte outgoing slot below sp
 ;; after loading temps 0..4 into x0..x4, temps 5..c-1 into x14..x16, and context into x7 from the caller frame.
@@ -2319,11 +2724,65 @@
         (xg-out 0x2e00747865742e00 8) (xg-out 0x65722e0061746164 8) (xg-out 0x00747865742e616c 8)
         (xg-out 0x006261746d79732e 8) (xg-out 0x006261747274732e 8) (xg-out 0x617472747368732e 8)
         (xg-out 0x0062 2))))
-(defn- ao-build [M :vector-i64 S :string fuel :i64] :vector-i64
+(defn- ao-macho [M :vector-i64 S :string NS :vector-i64 cnt :i64 SH :vector-i64 fuel :i64] :vector-i64
+  (let [tlen (xg-pos M) ncells (xo-ncells M 1 0) dsize (+ 80 (* 8 ncells))
+        code-off 4096 text-seg (max 16384 (bit-and (+ code-off tlen 16383) -16384))
+        data-off text-seg data-seg (max 16384 (bit-and (+ dsize 16383) -16384))
+        link-off (+ data-off data-seg)
+        names (xo-names-len NS 1 cnt 0) str-sz (+ 1 names cnt)
+        sym-off link-off str-off (+ sym-off (* 16 cnt))
+        mp (xo-patch-code M 183 code-off data-off 0 0 0 SH cnt (vector-alloc 2))
+        m1 (-> mp (mem-set MM-OUT-N 1)
+               ;; mach_header_64: MH_MAGIC_64, ARM64, MH_DYLIB=6, 6 cmds, sizeofcmds=472, MH_NOUNDEFS|DYLDLINK|TWOLEVEL|NO_REEXPORT
+               (xg-out 0xFEEDFACF 4) (xg-out 0x0100000C 4) (xg-out 0 4) (xg-out 6 4)
+               (xg-out 6 4) (xg-out 472 4) (xg-out 0x00100085 4) (xg-out 0 4)
+               ;; LC_SEGMENT_64 __TEXT + __text section (72 + 80 = 152B)
+               (xg-out 0x19 4) (xg-out 152 4) (xo-ascii "__TEXT" 16)
+               (xg-out 0 8) (xg-out text-seg 8) (xg-out 0 8) (xg-out text-seg 8)
+               (xg-out 5 4) (xg-out 5 4) (xg-out 1 4) (xg-out 0 4)
+               (xo-ascii "__text" 16) (xo-ascii "__TEXT" 16)
+               (xg-out code-off 8) (xg-out tlen 8) (xg-out code-off 4) (xg-out 2 4)
+               (xg-out 0 4) (xg-out 0 4) (xg-out 0x80000400 4) (xg-out 0 4) (xg-out 0 4) (xg-out 0 4)
+               ;; LC_SEGMENT_64 __DATA + __data section (72 + 80 = 152B)
+               (xg-out 0x19 4) (xg-out 152 4) (xo-ascii "__DATA" 16)
+               (xg-out data-off 8) (xg-out data-seg 8) (xg-out data-off 8) (xg-out data-seg 8)
+               (xg-out 3 4) (xg-out 3 4) (xg-out 1 4) (xg-out 0 4)
+               (xo-ascii "__data" 16) (xo-ascii "__DATA" 16)
+               (xg-out data-off 8) (xg-out dsize 8) (xg-out data-off 4) (xg-out 3 4)
+               (xg-out 0 4) (xg-out 0 4) (xg-out 0 4) (xg-out 0 4) (xg-out 0 4) (xg-out 0 4)
+               ;; LC_SEGMENT_64 __LINKEDIT (72B, filesize/vmsize patched after symtab+strtab)
+               (xg-out 0x19 4) (xg-out 72 4) (xo-ascii "__LINKEDIT" 16)
+               (xg-out link-off 8) (xg-out 0 8) (xg-out link-off 8) (xg-out 0 8)
+               (xg-out 1 4) (xg-out 1 4) (xg-out 0 4) (xg-out 0 4)
+               ;; LC_ID_DYLIB (48B), LC_BUILD_VERSION (24B, PLATFORM_IOS=2), LC_SYMTAB (24B)
+               (xg-out 13 4) (xg-out 48 4) (xg-out 24 4) (xg-out 0 4) (xg-out 0x10000 4) (xg-out 0x10000 4)
+               (xo-ascii "@rpath/libamu.dylib" 24)
+               (xg-out 0x32 4) (xg-out 24 4) (xg-out 2 4) (xg-out 0x100000 4) (xg-out 0x110000 4) (xg-out 0 4)
+               (xg-out 2 4) (xg-out 24 4) (xg-out sym-off 4) (xg-out cnt 4) (xg-out str-off 4) (xg-out str-sz 4)
+               ;; payloads: __text, __data, __LINKEDIT nlist_64[] + strtab
+               (xg-pad code-off) (xg-out-code 1)
+               (xg-pad data-off) (xg-out 0 8) (xg-out fuel 8) (xo-zero-words 8) (xo-zero-words ncells)
+               (xg-pad sym-off))
+        m2 (loop [i 1 off 1 st m1]
+             (if (> i cnt) st
+               (let [a (vector-at NS (- (* 2 i) 1)) b (vector-at NS (* 2 i))]
+                 (recur (inc i) (+ off (- b a) 2)
+                   (-> st (xg-out off 4) (xg-out 0x0F 1) (xg-out 1 1) (xg-out 0 2)
+                          (xg-out (+ code-off (vector-at SH (- (* 2 i) 1))) 8))))))
+        m3 (loop [i 1 st (out-put m2 0)]
+             (if (> i cnt) (xs-out-pad8 st)
+               (let [a (vector-at NS (- (* 2 i) 1)) b (vector-at NS (* 2 i))]
+                 (recur (inc i) (-> st (out-put 95) (out-put-span S a b) (out-put 0))))))
+        link-sz (- (dec (vector-at m3 MM-OUT-N)) link-off)
+        link-vm (max 16384 (bit-and (+ link-sz 16383) -16384))]
+    ;; __LINKEDIT starts at 32 + 152 + 152 = 336; vmsize at +32 (368), filesize at +48 (384)
+    (-> m3 (xs-out-patch 368 link-vm 8) (xs-out-patch 384 link-sz 8))))
+(defn- ao-build [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
   (let [m1 (-> M (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XU-CAP-CALL-FN 0)
                (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
-               (xo-check-fns-n S 1 true) (xo-mark-externs S 1))
-        m2 (loop [f 1 st m1]
+               (xo-check-fns-n S 1 true))
+        m1b (if (= mode 2) (xo-refuse-externs m1 S 1) (xo-mark-externs m1 S 1))
+        m2 (loop [f 1 st m1b]
              (if (or (not= (vector-at st MM-ERR) 0) (>= f (vector-at st MM-FN-N))) st
                (let [em (xg-f st f FF-EXPORT)]
                  (if (or (= em 0) (= em 1) (= em FF-EXTERN-MARK)
@@ -2354,9 +2813,12 @@
                                 (let [first-stub (vector-at admitted 200)
                                       generated (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
                                                     (xg-index-labels 1) (ao-shims E 1 fuel) (ao-code 1 first-stub false))
-                                      fixed (xa-fix generated 1)]
+                                      fixed (xa-fix generated 1)
+                                      SH (ao-shim-table admitted E)]
                                   (if (not= (vector-at fixed MM-ERR) 0) fixed
-                                    (ao-elf fixed S NS cnt X NX D DX (ao-shim-table admitted E) fuel))))))))))))))
+                                    (cond (= mode 2) (ao-macho fixed S NS cnt SH fuel)
+                                          (= mode 1) (xo-et-dyn fixed S NS cnt X NX D DX SH fuel 183 (= (drv-pj-has 4 (io-argc) "--dwarf") 1))
+                                          :else (ao-elf fixed S NS cnt X NX D DX SH fuel)))))))))))))))
 (defn- ao-report [M :vector-i64 path :string out :string] :i64
   (let [e (vector-at M MM-ERR)]
     (cond (and (> e 0) (< e 7100)) (drv-fail M path)
@@ -2369,18 +2831,24 @@
                                 (string-concat (mem-u2dec (xg-pos M))
                                   (string-concat ", :bytes " (string-concat (mem-u2dec n) "}\n")))))]
                   (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
-(defn- ao-source [S :string path :string out :string fuel :i64] :i64
-  (let [text (string-concat (string-concat S (xo-lib S)) (ao-lib)) front (xg-front-raw text)]
-    (if (= (vector-at front MM-ERR) 0) (ao-report (ao-build front text fuel) path out) (drv-fail front path))))
+(defn- ao-source [S :string path :string out :string mode :i64 fuel :i64] :i64
+  (let [al (if (xk-uses-atomic? S) (string-concat (ao-lib) (xk-atomic-lib)) (ao-lib))
+        text (string-concat (string-concat S (xo-lib S)) al) front (xg-front-raw text)]
+    (cond (not= (vector-at front MM-ERR) 0) (drv-fail front path)
+          (= mode 0) (ao-report (ao-build front text fuel 0) path out)
+          :else (let [img (ao-build front text fuel mode)]
+                  (if (> (vector-at img MM-ERR) 0) (ao-report img path out)
+                    (xo-report-m img (io-arg 3) (if (= mode 2) "macho-dylib" "elf64-dyn") path out))))))
 (defn- ao-command [] :i64
-  (let [n (io-argc) src (io-arg 1) explicit (string=? (io-arg 4) "--artifact")
-        shift (if explicit 2 0) kind (if explicit (io-arg 5) "object") out (io-arg (+ 5 shift))
-        fuel (if (= n (+ 8 shift)) (xg-budget (io-arg (+ 7 shift))) 1000000)]
-    (cond (or (not (or (= n (+ 6 shift)) (= n (+ 8 shift))))
-              (not (string=? kind "object"))
-              (not (string=? (io-arg (+ 4 shift)) "--output"))
-              (and (= n (+ 8 shift)) (not (string=? (io-arg (+ 6 shift)) "--fuel"))) (< fuel 1)
-              (= (string-length out) 0) (= (io-exists out) 1))
-            (let [w (io-err "seed-aarch64-aiueos-object: E7100 expected compile SOURCE --target aarch64-aiueos-kernel-v1 [--artifact object] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
+  (let [n (io-argc) src (io-arg 1) tgt (io-arg 3) ios? (string=? tgt "arm64-ios")
+        raw-art (xo-arg-val "--artifact" 4) kind (if (= (string-length raw-art) 0) (if ios? "dylib" "object") raw-art)
+        out (xo-arg-val "--output" 4) raw-fuel (xo-arg-val "--fuel" 4)
+        fuel (if (= (string-length raw-fuel) 0) 1000000 (xg-budget raw-fuel))
+        dwarf? (= (drv-pj-has 4 n "--dwarf") 1)
+        ok-args (and (>= n 6) (xo-args-ok? (not ios?) 4) (> (string-length out) 0) (= (io-exists out) 0) (>= fuel 1)
+                     (if ios? (string=? kind "dylib") (or (string=? kind "object") (string=? kind "shared")))
+                     (or (not dwarf?) (string=? kind "shared")))]
+    (cond (not ok-args)
+            (let [w (io-err "seed-aarch64-aiueos-object: E7100 expected compile SOURCE --target aarch64-aiueos-kernel-v1|arm64-ios [--artifact object|shared|dylib] [--dwarf] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
           (= (io-exists src) 0) (drv-fail0 E-READ)
-          :else (ao-source (drv-read src) src out fuel))))
+          :else (ao-source (drv-read src) src out (cond (string=? kind "dylib") 2 (string=? kind "shared") 1 :else 0) fuel))))

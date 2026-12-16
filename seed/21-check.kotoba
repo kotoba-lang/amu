@@ -104,9 +104,12 @@
         (= k KW-F64) TY-F64   ; R6C: an opaque binary64 carrier
         :else 0))
 
+;; Bounded parameter-position element-type polymorphism (KOTOBA-987): type codes 900001..900005 (:any, :vector, :set, :list, :map).
+(defn- ck-poly-ty? [ty :i64] :bool (and (>= ty 900001) (<= ty 900005)))
+
 ;; the schema block of record type ty (0 for a non-record type)
 (defn- ck-blk [M :vector-i64 ty :i64] :i64
-  (if (or (< ty TY-REC-BASE) (>= ty TY-COMP-BASE)) 0 (nm-sf M (- ty TY-REC-BASE) SF-REC)))   ; R6M: a composite type is no record (was: SIGILL in the checker on (get m k))
+  (if (or (< ty TY-REC-BASE) (>= ty (+ TY-REC-BASE MM-SYM-CAP))) 0 (nm-sf M (- ty TY-REC-BASE) SF-REC)))   ; R6M: a composite type is no record (was: SIGILL in the checker on (get m k))
 (defn- ck-blk-n [M :vector-i64 blk :i64] :i64 (vector-at M (+ blk RB-N)))
 (defn- ck-blk-key [M :vector-i64 blk :i64 i :i64] :i64 (vector-at M (+ (+ blk RB-F0) (* i RB-FW))))
 (defn- ck-blk-ty [M :vector-i64 blk :i64 i :i64] :i64 (vector-at M (+ (+ (+ blk RB-F0) (* i RB-FW)) 1)))
@@ -3096,21 +3099,52 @@
     (nm-ff M f (+ FF-PT0 k))
     (nm-nf M (nm-nth M (nm-nth M (nm-ff M f FF-NODE) 2) (inc (* 2 k))) NF-TYPE)))
 ;; params from binder b (k = index); records FF-PT0+k (R4B: NF-TYPE of the type form t for k >= 5)
+(defn- ck-poly-match? [M :vector-i64 got :i64 want :i64] :bool
+  (cond (= want 900001) (and (pos? got) (not (ck-poly-ty? got)) (not= got (ck-poison)))
+        (= want 900002)
+        (or (= got TY-VEC) (= got ck-ty-vf64)
+            (= (ck-tcon M got) ck-r6m-tc-hvec)
+            (and (= (ck-tcon M got) TC-LIST) (pos? (ck-tb M got))))
+        (= want 900003) (= (ck-tcon M got) TC-SET)
+        (= want 900004) (= (ck-tcon M got) TC-LIST)
+        (= want 900005) (= (ck-tcon M got) TC-MAP)
+        :else false))
+(defn- ck-poly-form [M :vector-i64 t :i64] :vector-i64
+  (cond (and (= (nm-kind M t) ND-KW) (= (nm-sf M (nm-sym-of M t) SF-HASH) -7328341420319619419))
+        (nm-put M MM-R0 900001)
+        (= (nm-kind M t) ND-VEC)
+        (let [h (nm-first M t)
+              kh (nm-head-of M h)
+              cn (nm-count M t)
+              t1 (nm-nth M t 1)
+              t2 (nm-nth M t 2)
+              a1 (and (= (nm-kind M t1) ND-KW) (= (nm-sf M (nm-sym-of M t1) SF-HASH) -7328341420319619419))
+              a2 (and (= (nm-kind M t2) ND-KW) (= (nm-sf M (nm-sym-of M t2) SF-HASH) -7328341420319619419))]
+          (cond (and (= cn 2) (= (nm-kind M h) ND-KW) (= (nm-sf M (nm-sym-of M h) SF-HASH) -6526217205261292326) a1)
+                (nm-put M MM-R0 900002)
+                (and (= cn 2) (= kh KW-SET) a1) (nm-put M MM-R0 900003)
+                (and (= cn 2) (= kh KW-LIST) a1) (nm-put M MM-R0 900004)
+                (and (= cn 3) (= kh KW-MAP) a1 a2) (nm-put M MM-R0 900005)
+                :else (ck-tform M t)))
+        :else (ck-tform M t)))
+
 (defn- ck-sig-params [M :vector-i64 b :i64 f :i64 k :i64] :vector-i64
   (let [t (nm-next M b)]
     (cond (= b 0) (ck-touch M)
           (nm-failed M) (ck-touch M)
           (nm-ne (nm-kind M b) ND-SYM) (ck-err M E-CHECK-SIGNATURE b 0)
           (= (ck-is-tform M t) 0) (ck-err M E-CHECK-SIGNATURE t 0)
-          :else (ck-sig-param2 (ck-tform M t) t f k))))
+          :else (ck-sig-param2 (ck-poly-form M t) t f k))))
 ;; R0 = the type of parameter k (type form t)
 (defn- ck-sig-param2 [M :vector-i64 t :i64 f :i64 k :i64] :vector-i64
   (let [ty (ck-ty M)
-        nx (nm-next M t)]
-    (cond (nm-failed M) (ck-touch M)
-          (= ty 0) (ck-err M E-CHECK-TYPENAME t 0)
-          (>= k 5) (ck-sig-params (nm-set-nf M t NF-TYPE ty) nx f (+ k 1))
-          :else (ck-sig-params (nm-set-ff M f (+ FF-PT0 k) ty) nx f (+ k 1)))))
+        nx (nm-next M t)
+        fl (if (ck-poly-ty? ty) (bit-or (ck-f2 M f FN2-FLAGS) 33) 0)
+        M0 (if (ck-poly-ty? ty) (ck-f2-set M f FN2-FLAGS fl) (ck-touch M))]
+    (cond (nm-failed M0) (ck-touch M0)
+          (= ty 0) (ck-err M0 E-CHECK-TYPENAME t 0)
+          (>= k 5) (ck-sig-params (nm-set-nf M0 t NF-TYPE ty) nx f (+ k 1))
+          :else (ck-sig-params (nm-set-ff M0 f (+ FF-PT0 k) ty) nx f (+ k 1)))))
 
 ;; 1 when every parameter type of f is i64 (R4B: and there are at most 5)
 ;; R6M (agent SEEDLANG, 2026-10-04): an export may take and answer the one-word values whose representation the loader's
@@ -3121,7 +3155,8 @@
 ;; heterogeneous vectors, :bytes (stage-0 refuses it, r4b neg n04), :keyword (HEADS TY-KW), :f64 / :f32 (check case
 ;; err-2105-param), :document and :symbol. Was: params all i64, result i64 or bool.
 (defn- ck-r6m-xty? [M :vector-i64 t :i64] :bool
-  (cond (or (= t TY-I64) (= t TY-BOOL) (= t TY-STR) (= t TY-VEC)) true
+  (cond (ck-poly-ty? t) false
+        (or (= t TY-I64) (= t TY-BOOL) (= t TY-STR) (= t TY-VEC)) true
         (< t TY-REC-BASE) false
         (< t TY-COMP-BASE) true
         :else (or (= (ck-tcon M t) TC-FN) (= (ck-tcon M t) ck-r6m-tc-var))))
@@ -3145,6 +3180,7 @@
 (defn- ck-sig-export [M :vector-i64 f :i64 nm :i64] :vector-i64
   (let [rt (nm-ff M f FF-RTYPE)]
     (cond (nm-ne (nm-ff M f FF-EXPORT) 1) (ck-touch M)
+          (ck-row-gen? M f) (ck-err M E-CHECK-ROW-EXPORT nm 0)
           (< rt 1) (ck-touch M)
           (> (nm-ff M f FF-NPARAMS) 8) (ck-err M E-CHECK-PARAMS nm 0)   ; R4B: an export takes at most 8 (JUN-556)
           (not (ck-r6m-xparams? M f 8)) (ck-err M E-CHECK-TYPE nm TY-I64)
@@ -4314,15 +4350,21 @@
     (if (nm-ne (- (nm-count M n) 1) np)
       (ck-err M E-CHECK-ARITY h np)
       (let [M1 (loop [M2 M c (nm-next M h) k 0 tys (vector-i64)]
-                 (cond (nm-failed M2) M2
-                       (zero? c) (ck-row-spec M2 g tys)
-                       (= (ck-pt M2 g k) TY-REC-BASE)
-                       (let [M3 (ck-expr M2 c fx 0)
-                             ty (ck-ty M3)]
-                         (cond (nm-failed M3) M3
-                               (ck-rec-ty? M3 ty) (recur M3 (nm-next M3 c) (inc k) (vector-conj tys ty))
-                               :else (ck-err M3 E-CHECK-TYPE h TY-REC-BASE)))
-                       :else (recur M2 (nm-next M2 c) (inc k) (vector-conj tys 0))))
+                 (let [pt (if (zero? c) 0 (ck-pt M2 g k))]
+                   (cond (nm-failed M2) M2
+                         (zero? c) (ck-row-spec M2 g tys)
+                         (or (= pt TY-REC-BASE) (ck-poly-ty? pt))
+                         (let [M3 (ck-expr M2 c fx 0)
+                               ty (ck-ty M3)]
+                           (cond (nm-failed M3) M3
+                                 (= pt TY-REC-BASE)
+                                 (if (ck-rec-ty? M3 ty)
+                                   (recur M3 (nm-next M3 c) (inc k) (vector-conj tys ty))
+                                   (ck-err M3 E-CHECK-TYPE h TY-REC-BASE))
+                                 (ck-poly-match? M3 ty pt)
+                                 (recur M3 (nm-next M3 c) (inc k) (vector-conj tys ty))
+                                 :else (ck-err M3 E-CHECK-TYPE h pt)))
+                         :else (recur M2 (nm-next M2 c) (inc k) (vector-conj tys 0)))))
             sp (ck-r M1)
             rt (if (nm-failed M1) 0 (nm-ff M1 sp FF-RTYPE))]
         (cond (nm-failed M1) (ck-touch M1)
@@ -7080,10 +7122,11 @@
 (defn- ck-last-clear [M :vector-i64] :vector-i64 (nm-put M MM-CK-LAST 0))
 ;; 1 when t names a type the hint may give: a simple value type, a registered record, a composite type of the table
 (defn- ck-hint-type-ok? [M :vector-i64 t :i64] :bool
-  (cond (or (<= t 0) (= t TY-I64)) false
+  (cond (or (<= t 0) (= t TY-I64) (ck-poly-ty? t)) false
         (= t TY-REC-BASE) true   ; JUN-733: a row (ck-row-gen?)
         (< t TY-REC-BASE) (or (= t TY-BOOL) (= t TY-STR) (= t TY-VEC) (= t TY-BYTES) (= t TY-KW) (= t TY-DOC) (= t TY-SYM) (= t TY-F64) (= t ck-ty-f32) (= t ck-ty-vf64))
-        (< t TY-COMP-BASE) (pos? (nm-sf M (- t TY-REC-BASE) SF-REC))
+        (< t (+ TY-REC-BASE MM-SYM-CAP)) (pos? (nm-sf M (- t TY-REC-BASE) SF-REC))
+        (< t TY-COMP-BASE) false
         :else (and (pos? (vector-at M MM-CT)) (< (- t TY-COMP-BASE) (vector-at M (+ (vector-at M MM-CT) CT-N))))))
 (defn- ck-hint-set [M :vector-i64 f :i64 k :i64 t :i64 tn :i64] :vector-i64
   (let [M1 (if (< k 5) (nm-set-ff M f (+ FF-PT0 k) t) (nm-set-nf M tn NF-TYPE t))]

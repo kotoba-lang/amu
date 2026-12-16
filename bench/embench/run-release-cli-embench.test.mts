@@ -34,8 +34,9 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const HARNESS_PATH = resolve(SCRIPT_DIR, "run-release-cli-embench.mts");
 
 describe("release-cli Embench manifest validation", () => {
-  it("loads the checked-in manifest with >= 14 valid Kotoba/C kernel pairs", () => {
+  it("loads the checked-in manifest with 19 valid Kotoba/C kernel pairs", () => {
     const manifest = loadAndValidateManifest(DEFAULT_MANIFEST_PATH, DEFAULT_SUITE_DIR);
+    assert.equal(manifest.kernels.length, 19);
     assert.ok(manifest.kernels.length >= MIN_REQUIRED_KERNELS);
     const ids = new Set(manifest.kernels.map((k) => k.id));
     assert.equal(ids.size, manifest.kernels.length);
@@ -259,7 +260,7 @@ function assertIsaRunIntegrity(
   assert.ok(Math.abs(run.summary.weightedGeoMeanAmuOverC - expectedWeighted) < 1e-4);
 }
 
-describe("checked-in Wave 5 dual-ISA release-CLI Embench receipt integrity", () => {
+describe("checked-in Wave 7 dual-ISA release-CLI Embench receipt integrity", () => {
   it("matches schema, ADR-0410 honesty notice, source hashes, dual-ISA parity, and geometric means", () => {
     const receipt = JSON.parse(readFileSync(DEFAULT_RECEIPT_PATH, "utf8")) as DualIsaEmbenchReceipt;
     const manifest = loadAndValidateManifest(DEFAULT_MANIFEST_PATH, DEFAULT_SUITE_DIR);
@@ -277,7 +278,7 @@ describe("checked-in Wave 5 dual-ISA release-CLI Embench receipt integrity", () 
     assertIsaRunIntegrity(armRun, manifest);
     assertIsaRunIntegrity(x86Run, manifest);
 
-    // Cross-ISA stdout identity check across all 14 kernels
+    // Cross-ISA stdout identity check across all 19 kernels
     for (let i = 0; i < manifest.kernels.length; i++) {
       assert.equal(armRun.kernels[i].stdoutValue, x86Run.kernels[i].stdoutValue);
       assert.equal(armRun.kernels[i].stdoutSha256, x86Run.kernels[i].stdoutSha256);

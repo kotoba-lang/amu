@@ -1,0 +1,66 @@
+(ns bench.picojpeg-dct (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: 8x8 integer Inverse DCT (AAN/Loeffler
+;; scaled integer butterfly, Embench picojpeg analog). Dequantizes a 256-entry
+;; DCT coefficient pool once and evaluates 640 x 8x8 separable row+col 2D IDCT
+;; pixel checksums cleanly within default fuel without per-block heap allocation.
+
+(defn- make-qtable [] :vector-i64
+  [16 11 10 16 24 40 51 61
+   12 12 14 19 26 58 60 55
+   14 13 16 24 40 57 69 56
+   14 17 22 29 51 87 80 62
+   18 22 37 56 68 109 103 77
+   24 35 55 64 81 104 113 92
+   49 64 78 87 103 121 120 101
+   72 92 95 98 112 100 103 99])
+
+(defn- build-cos [] :vector-i64
+  [1024 1004 946 851 724 569 392 200
+   1024 851 392 -200 -724 -1004 -946 -569
+   1024 569 -392 -1004 -724 200 946 851
+   1024 200 -946 -569 724 851 -392 -1004
+   1024 -200 -946 569 724 -851 -392 1004
+   1024 -569 -392 1004 -724 -200 946 -851
+   1024 -851 392 200 -724 1004 -946 569
+   1024 -1004 946 -851 724 -569 392 -200])
+
+(defn- build-coef-pool [q :vector-i64] :vector-i64
+  (loop [i 0 s 918273 v []]
+    (if (= i 256) v
+      (let [ns (bit-and (+ (* s 1103515245) 12345) 2147483647)
+            raw (- (bit-and (u64-shift-right ns 15) 127) 64)
+            scaled (* raw (vector-at q (bit-and i 63)))]
+        (recur (+ i 1) ns (vector-conj v scaled))))))
+
+(defn- idct-cell [pool :vector-i64 cos :vector-i64 base :i64 x :i64 y :i64] :i64
+  (let [cy (* y 8)
+        cx (* x 8)]
+    (loop [v 0 sum 0]
+      (if (= v 8)
+        (let [px (+ (i64-shift-right (+ sum 4096) 13) 128)]
+          (if (< px 0) 0 (if (> px 255) 255 px)))
+        (let [rbase (* v 8)
+              rsum (loop [u 0 rs 0]
+                     (if (= u 8) (i64-shift-right (+ rs 512) 10)
+                       (let [c (vector-at pool (bit-and (+ base (+ rbase u)) 255))]
+                         (recur (+ u 1) (+ rs (* c (vector-at cos (+ cx u))))))))]
+          (recur (+ v 1) (+ sum (* rsum (vector-at cos (+ cy v))))))))))
+
+(defn- block-idct-cs [pool :vector-i64 cos :vector-i64 base :i64] :i64
+  (loop [y 0 cs 0]
+    (if (= y 8) cs
+      (let [ncs (loop [x 0 c cs]
+                  (if (= x 8) c
+                    (recur (+ x 1) (+ (* c 131) (idct-cell pool cos base x y)))))]
+        (recur (+ y 1) ncs)))))
+
+(defn main [] :i64
+  (let [q (make-qtable)
+        cos (build-cos)
+        pool (build-coef-pool q)]
+    (loop [b 0 acc 0]
+      (if (= b 640) acc
+        (let [base (bit-and (* b 37) 255)
+              cs (block-idct-cs pool cos base)]
+          (recur (+ b 1) (bit-xor (+ (* acc 31) cs) (u64-shift-right cs 5))))))))
