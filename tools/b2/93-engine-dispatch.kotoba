@@ -5,6 +5,7 @@
 ;;
 ;;   image LIBVULKAN PLAN W-FILE W-OFF W-LEN A-FILE OUT REPS
 ;;   image modules OUT-DIR
+;;   image wgsl OUT-DIR   (the unit also holds tools/spirv_to_wgsl.kotoba)
 ;;
 ;; PLAN is little-endian u32 words: n, then n records of 20 words (engine kernel id, workgroups x y z, P a..q).
 ;; W is W-LEN bytes of W-FILE from byte W-OFF (a GGUF's tensor data, say: P.a is then a tensor's offset); A is the
@@ -216,7 +217,23 @@
             z (say (string-concat "module " (string-concat (dec-str k) (string-concat " words " (dec-str nw)))))]
         (recur ks (inc i))))))
 
+;; image wgsl OUT-DIR: the WGSL of every engine kernel id this file builds, translated from the same SPIR-V by
+;; tools/spirv_to_wgsl.kotoba (ADR 0379), OUT-DIR/eng-K.wgsl; refused when a module's text holds an //ERROR line
+(defn- engine-wgsl [dir :i64] :i64
+  (loop [ks [0 1 2 3 4 5 6 7 8 9 10 11 12 13 18] i 0]
+    (if (= i (vector-count ks)) (say "engine wgsl done")
+      (let [k (vector-at ks i) w (spw-translate (ed-module k))
+            u (if (spw-ok? w) 0 (refuse "wgsl" (string-concat "kernel " (string-concat (dec-str k) (string-concat " " (spw-unsupported (ed-module k)))))))
+            b (vector-i64-from-bytes (string-to-utf8 w)) n (vector-count b)
+            code (malloc-alloc (+ n 8)) cw (loop [j 0] (if (>= j n) 0 (let [z (s8 (+ code j) (vector-at b j))] (recur (inc j)))))
+            path (dx-cstr (string-concat (c-str dir) (string-concat "/eng-" (string-concat (dec-str k) ".wgsl"))))
+            x (ed-write path code n)
+            z (say (string-concat "wgsl " (string-concat (dec-str k) (string-concat " bytes " (dec-str n)))))]
+        (recur ks (inc i))))))
+
 (defn main [] :i64
   (let [i (b2-init)
-        r (if (and (= (kxrt-b-argc) 2) (c-eq? (ed-arg 0) "modules")) (engine-modules (ed-arg 1)) (engine-dispatch))]
+        r (cond (and (= (kxrt-b-argc) 2) (c-eq? (ed-arg 0) "modules")) (engine-modules (ed-arg 1))
+                (and (= (kxrt-b-argc) 2) (c-eq? (ed-arg 0) "wgsl")) (engine-wgsl (ed-arg 1))
+                :else (engine-dispatch))]
     0))
