@@ -96,13 +96,15 @@
             (do (os/dup2 @saved 3) (os/close @saved))))
         (os/close fd)))))
 
-(defn sign [unsigned signed]
-  (let [signed (pathlib/Path signed)]
-    (shutil/copyfile unsigned signed)
-    (.chmod signed 0755)
-    (let [result (process ["/usr/bin/codesign" "--force" "--sign" "-" signed] :timeout 30)]
-      (when-not (zero? (.-returncode result)) (fail (str "could not sign native Mach-O: " (.-name signed)))))
-    (verify-macho signed)))
+(defn sign
+  ([unsigned signed] (sign unsigned signed []))
+  ([unsigned signed options]
+   (let [signed (pathlib/Path signed)]
+     (shutil/copyfile unsigned signed)
+     (.chmod signed 0755)
+     (let [result (process (concat ["/usr/bin/codesign" "--force" "--sign" "-"] options [signed]) :timeout 30)]
+       (when-not (zero? (.-returncode result)) (fail (str "could not sign native Mach-O: " (.-name signed)))))
+     (verify-macho signed))))
 
 (defn available? []
   (and (= "Darwin" (platform/system)) (contains? #{"arm64" "aarch64"} (platform/machine))))
@@ -112,8 +114,8 @@
   [directory]
   (let [directory (pathlib/Path directory)
         names (vec (filter #(and (seq %) (not (.startswith % "#"))) (.splitlines (.read_text manifest))))]
-    (when (or (not= 61 (count names)) (not= 61 (count (set names))))
-      (fail "FULL-MANIFEST must contain 61 unique modules"))
+    (when (or (not= 63 (count names)) (not= 63 (count (set names))))
+      (fail "FULL-MANIFEST must contain 63 unique modules"))
     (let [unity (.joinpath directory "full-unity.kotoba")
           stream (.open unity "wb")
           sources (try

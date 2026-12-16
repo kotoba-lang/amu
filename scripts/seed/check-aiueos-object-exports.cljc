@@ -13,7 +13,11 @@
 ;;   argument (r9) and its stack words where the internal convention expects them, then sets the context exactly as
 ;;   the short shim does. The bytes are compared with the expected encoding assembled here, the relocation sits at the
 ;;   LEA displacement, and a six-parameter export and a two-parameter export in one object are laid out back to back;
-;; * a nine-parameter export (E2108) and a six-parameter private function (E7102): refused, nothing written.
+;; * private helpers of six, seven, and eight parameters (KOTOBA-1047): admitted on the object route with a 16-aligned
+;;   32-byte outgoing slot (`sub rsp, 32` / `add rsp, 32`) around the internal call while keeping the short export shim
+;;   and one-export byte-identity untouched;
+;; * a nine-parameter export (E2108), a nine-parameter private function (E7102), and a six-parameter private function on
+;;   the image route (E7102): refused, nothing written.
 ;;
 ;; The aiueos verifier (kotoba.aiueos verify-kotoba-kernel-object.py) takes the export list; this gate does not
 ;; depend on it. Ported from check-aiueos-object-exports.py (Basilisp, JUN-974).
@@ -46,6 +50,13 @@
 (def eight-source (params-source "eight" 8))
 (def nine-params-source (params-source "ninep" 9))
 (def private-six-source (params-source "privsix" 6 true))
+(def private-seven-source (params-source "privseven" 7 true))
+(def private-eight-source (params-source "priveight" 8 true))
+(def private-nine-source (params-source "privnine" 9 true))
+(def private-six-image-source
+  (str "(ns privimg (:export [main]))\n"
+       "(defn- g [a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64] :i64 (+ a0 a5))\n"
+       "(defn main [] :i64 (g 1 2 3 4 5 6))\n"))
 (def mixed-source
   (str "(ns mixed (:export [f g]))\n" "(defn f [" (str/join " " (for [i (range 6)] (str "a" i " :i64")))
        "] :i64 (+ a0 a5))\n(defn g [x :i64 y :i64] :i64 (* x y))\n"))
@@ -141,10 +152,24 @@
     (let [[_ mixed] (lib/compile-source compiler output "mixed" mixed-source)]
       (check-mixed (lib/read-elf mixed))
       (.__setitem__ report "mixedLayout" "six-parameter shim then the short shim"))
-    (doseq [[name src code] [["ninep" nine-params-source "E2108"] ["privsix" private-six-source "E7102"]]]
+    (doseq [[name src] [["privsix" private-six-source] ["privseven" private-seven-source] ["priveight" private-eight-source]]]
+      (let [[_ obj] (lib/compile-source compiler output name src)
+            elf (lib/read-elf obj)
+            text (:text elf)]
+        (when-not (and (u/has-bytes? (u/hex->bytes "4883ec20") text)
+                       (u/has-bytes? (u/hex->bytes "4883c420") text))
+          (fail (str name " did not allocate/free 32-byte outgoing call stack slot")))
+        (.__setitem__ report name (u/pydict "sha256" (lib/sha-of obj) "textBytes" (python/len text)))))
+    (doseq [[name src code] [["ninep" nine-params-source "E2108"] ["privnine" private-nine-source "E7102"]]]
       (let [[result obj] (lib/compile-source compiler output name src 1)]
         (when-not (refused? result obj code) (fail (str name " was not refused with " code " and no output")))
         (.__setitem__ report name (str "refused " code))))
+    (.write_text (.joinpath output "privimg.kotoba") private-six-image-source)
+    (let [img (.joinpath output "privimg.elf")
+          res (mac/native-run compiler output ["compile" "privimg.kotoba" "--target" "x86_64-aiueos-kernel-v1"
+                                               "--artifact" "image" "--output" "privimg.elf" "--fuel" lib/fuel] :expected 1)]
+      (when-not (refused? res img "E7102") (fail "privimg on image route was not refused with E7102 and no output"))
+      (.__setitem__ report "privSixImage" "refused E7102"))
     (lib/emit! output report "PASS_AIUEOS_OBJECT_EXPORTS")))
 
 (defn -main [& args] (lib/cli-main args main))

@@ -1,0 +1,72 @@
+(ns bench.aha-mont64 (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: 64-bit Montgomery modular multiplication
+;; (Embench aha-mont64 analog). Uses pure scalar loops (zero per-round heap alloc)
+;; for 128-bit multiply-high/low, Montgomery reduction, and repeated squaring
+;; across 200,000 rounds.
+
+(defn- u-lt [a :i64 b :i64] :bool
+  (< (bit-xor a -9223372036854775808)
+     (bit-xor b -9223372036854775808)))
+
+(defn- u-ge [a :i64 b :i64] :bool
+  (not (u-lt a b)))
+
+(defn- mulu64-hi [u :i64 v :i64] :i64
+  (let [u0 (bit-and u 4294967295)
+        u1 (u64-shift-right u 32)
+        v0 (bit-and v 4294967295)
+        v1 (u64-shift-right v 32)
+        t0 (* u0 v0)
+        k0 (u64-shift-right t0 32)
+        t1 (+ (* u1 v0) k0)
+        w1 (bit-and t1 4294967295)
+        w2 (u64-shift-right t1 32)
+        t2 (+ (* u0 v1) w1)
+        k1 (u64-shift-right t2 32)]
+    (+ (+ (* u1 v1) w2) k1)))
+
+(defn- modul64 [high :i64 low :i64 divisor :i64] :i64
+  (loop [i 0 x high y low]
+    (if (= i 64) x
+      (let [sign (i64-shift-right x 63)
+            next-x (bit-or (i64-shift-left x 1) (u64-shift-right y 63))
+            next-y (i64-shift-left y 1)]
+        (if (u-ge (bit-or next-x sign) divisor)
+          (recur (+ i 1) (- next-x divisor) (+ next-y 1))
+          (recur (+ i 1) next-x next-y))))))
+
+(defn- xbin-mprime [half-r :i64 m :i64] :i64
+  (loop [a half-r u 1 v 0]
+    (if (= a 0) v
+      (let [next-a (u64-shift-right a 1)]
+        (if (= (bit-and u 1) 0)
+          (recur next-a (u64-shift-right u 1) (u64-shift-right v 1))
+          (recur next-a
+                 (+ (u64-shift-right (bit-xor u m) 1) (bit-and u m))
+                 (+ (u64-shift-right v 1) half-r)))))))
+
+(defn- montmul [abar :i64 bbar :i64 m :i64 mprime :i64] :i64
+  (let [thi (mulu64-hi abar bbar)
+        tlo (* abar bbar)
+        tm (* tlo mprime)
+        tmmhi (mulu64-hi tm m)
+        tmmlo (* tm m)
+        ulo (+ tlo tmmlo)
+        carried (u-lt ulo tlo)
+        uhi (if carried (+ (+ thi tmmhi) 1) (+ thi tmmhi))
+        overflow (or (u-lt uhi thi) (and (= uhi thi) carried))]
+    (if (or overflow (u-ge uhi m)) (- uhi m) uhi)))
+
+(defn main [] :i64
+  (let [m -366962936819156833
+        hr -9223372036854775808
+        mprime (xbin-mprime hr m)
+        abar0 (modul64 380896260630216687 0 m)
+        bbar0 (modul64 1473642379452024179 0 m)]
+    (loop [r 0 x abar0 y bbar0 acc 0]
+      (if (= r 200000) acc
+        (let [p0 (montmul x y m mprime)
+              p1 (montmul p0 p0 m mprime)
+              p2 (montmul p1 p1 m mprime)]
+          (recur (+ r 1) p2 (bit-xor y p0) (bit-xor (+ acc p2) (u64-shift-right p1 13))))))))

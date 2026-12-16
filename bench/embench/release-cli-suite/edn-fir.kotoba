@@ -1,0 +1,44 @@
+(ns bench.edn-fir (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: Embedded DSP 16-tap FIR filter +
+;; autocorrelation MAC pipeline (Embench edn analog).
+;; Builds a 16-tap symmetric integer FIR kernel and 128-sample LCG signal
+;; buffer once, then runs 4,000 sliding-window FIR + dot-product frames.
+
+(defn- step-lcg [s :i64] :i64
+  (bit-and (+ (* s 1103515245) 12345) 2147483647))
+
+(defn- make-coeffs [] :vector-i64
+  [3 -7 15 -29 53 -97 181 317 317 181 -97 53 -29 15 -7 3])
+
+(defn- make-signal [seed :i64 n :i64] :vector-i64
+  (loop [i 0 s seed v []]
+    (if (= i n) v
+      (let [ns (step-lcg s)
+            sample (- (bit-and (u64-shift-right ns 12) 1023) 512)]
+        (recur (+ i 1) ns (vector-conj v sample))))))
+
+(defn- fir-tap [sig :vector-i64 coeffs :vector-i64 base :i64 bias :i64] :i64
+  (loop [t 0 sum 0]
+    (if (= t 16) sum
+      (let [idx (bit-and (+ base t) 127)
+            s (+ (vector-at sig idx) bias)
+            c (vector-at coeffs t)]
+        (recur (+ t 1) (+ sum (* s c)))))))
+
+(defn- fir-frame [sig :vector-i64 coeffs :vector-i64 phase :i64 bias :i64] :i64
+  (loop [i 0 acc 0]
+    (if (= i 112) acc
+      (let [y (fir-tap sig coeffs (+ i phase) bias)
+            scaled (i64-shift-right y 6)]
+        (recur (+ i 1) (bit-xor (+ (* acc 17) scaled) (u64-shift-right y 11)))))))
+
+(defn main [] :i64
+  (let [coeffs (make-coeffs)
+        sig (make-signal 1337 128)]
+    (loop [f 0 acc 0]
+      (if (= f 4000) acc
+        (let [phase (bit-and (* f 5) 127)
+              bias (- (bit-and f 31) 16)
+              y (fir-frame sig coeffs phase bias)]
+          (recur (+ f 1) (bit-xor (+ (* acc 31) y) (u64-shift-right y 9))))))))

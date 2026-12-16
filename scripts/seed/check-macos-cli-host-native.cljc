@@ -43,7 +43,7 @@
                       image))))
         packager (build ["seed/macos-fs2-runtime-packager.kotoba"] "packager" bootstrap "fs2-cli-stdio-general")
         images (u/pydict)
-        _ (doseq [case ["info" "files" "spawn" "refusals" "fds" "timeout" "loop" "write-failure"]]
+        _ (doseq [case ["info" "files" "spawn" "refusals" "fds" "timeout" "loop" "write-failure" "scope"]]
             (operator/setitem images case (build [(str "seed/tests/macos-cli-host-" case ".kotoba") "seed/macos-cli-api.kotoba"] case packager "amu-cli-host")))
         img (fn [k] (operator/getitem images k))
         calls (python/list)
@@ -77,6 +77,7 @@
         original (.read_text (.joinpath root "seed/macos-fs2-runtime-packager.kotoba"))
         info-line (inf (img "info"))]
     (run "info" [] :expected info-line)
+    (run "scope" [] :expected (b "PASS_NATIVE_HOST_SCOPE\n"))
     (run "files" [(p "native paths 日本語")] :expected (b "PASS_NATIVE_HOST_FILES\n"))
     (run "spawn" [out (img "info")] :expected (b "PASS_NATIVE_HOST_SPAWN\n"))
     (u/chk (u/deq (.read_bytes (p "child.stdout")) info-line))

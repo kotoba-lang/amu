@@ -1,0 +1,499 @@
+;; Fast Sandbox stateful multi-turn resident guest (KOTOBA-1043 / KOTOBA-1041).
+;; Appended to seed/runtime/fast-sandbox-wire.kotoba (with :export [main]) so the
+;; exact same pure Kotoba source compiles natively for both aarch64-macos
+;; (bin/amu --runtime-profile amu-command-fs35) and x86_64-linux
+;; (bin/amu-linux-x86_64 --target x86_64-linux --format static).
+
+(def fsr-max-budget 1000)
+(def fsr-total-steps 10)
+(def fsr-step-fuel 50)
+(def fsr-turn-step 3)
+(def fsr-turn-fuel 100)
+(def fsr-init-acc 1469598103934665603)
+(def fsr-acc-mask 4503599627370495)
+
+;; ---- Basic IO, FS35, parsing & string helpers ----
+
+(defn- fsr-arg [idx :string] :string (typed-cap-call 38 :string :string idx))
+(defn- fsr-out [text :string] :i64 (let [_ (typed-cap-call 37 :string :string text)] 0))
+(defn- fsr-flush [] :i64 (let [_ (typed-cap-call 39 :string :string "")] 0))
+(defn- fsr-fs [req :string] :string (typed-cap-call 35 :string :string req))
+
+(defn- fsr-path [root :string rel :string] :string
+  (if (string=? root "@fd3") rel (string-concat root rel)))
+
+(defn- fsr-exists? [root :string rel :string] :bool
+  (string=? (fsr-fs (string-concat (fsr-path root rel) "EXISTS_SEP")) "1"))
+
+(defn- fsr-read-file [root :string rel :string] :string
+  (if (fsr-exists? root rel) (fsr-fs (fsr-path root rel)) ""))
+
+(defn- fsr-durable-write [root :string name :string content :string] :bool
+  (let [tmp (fsr-path root (string-concat "/data/" (string-concat name ".tmp")))
+        dst (fsr-path root (string-concat "/data/" name))
+        dir (fsr-path root "/data")]
+    (and (string=? (fsr-fs (string-concat tmp (string-concat "WRITE_SEP" content))) content)
+         (string=? (fsr-fs (string-concat tmp "FSYNC_SEP")) "1")
+         (string=? (fsr-fs (string-concat tmp (string-concat "RENAME_SEP" dst))) "1")
+         (string=? (fsr-fs (string-concat dir "FSYNC_SEP")) "1"))))
+
+(defn- fsr-parse-i64 [text :string] :i64
+  (let [raw (string-to-utf8 text) n (bytes-count raw)]
+    (if (= n 0) -1
+      (loop [i 0 acc 0]
+        (if (= i n) acc
+          (let [b (bytes-at raw i)]
+            (if (fsw-in-range? b 48 57)
+              (recur (+ i 1) (+ (* acc 10) (- b 48)))
+              -1)))))))
+
+(defn- fsr-pad8 [n :i64] :string
+  (let [s (string-from-i64 n)]
+    (loop [out s]
+      (if (>= (string-byte-length out) 8) out
+        (recur (string-concat "0" out))))))
+
+(defn- fsr-write-framed [body :string] :i64
+  (let [_ (fsr-out (string-concat (fsr-pad8 (string-byte-length body)) body))
+        _ (fsr-flush)]
+    0))
+
+(defn- fsr-read-exact [need :i64] :string
+  (loop [got "" rem need]
+    (if (<= rem 0) got
+      (let [chunk (typed-cap-call 41 :string :string (string-from-i64 rem))
+            clen (string-byte-length chunk)]
+        (if (= clen 0) ""
+          (recur (string-concat got chunk) (- rem clen)))))))
+
+;; ---- Deterministic cross-ISA workload & journal helpers ----
+
+(defn- fsr-genesis-head [] :string (fsw-sha256-text "KFS1-GENESIS"))
+
+(defn- fsr-next-journal-head [prev :string krr1-hex :string] :string
+  (fsw-sha256-text (string-concat prev (string-concat "|" krr1-hex))))
+
+(defn- fsr-hex-prefix-i64 [hex64 :string] :i64
+  (let [raw (string-to-utf8 hex64)]
+    (loop [i 0 acc 0]
+      (if (= i 8) acc
+        (recur (+ i 1) (+ (* acc 16) (fsw-nibble-val (bytes-at raw i))))))))
+
+(defn- fsr-step-acc [acc :i64 step :i64] :i64
+  (let [mix (bit-xor acc (+ (* step 2654435761) 17))
+        prod (+ (* (bit-and mix 67108863) 1099511) (+ (* (u64-shift-right mix 26) 40503) (* step 97)))]
+    (bit-and (+ (bit-xor acc prod) (* step 1315423911)) fsr-acc-mask)))
+
+(defn- fsr-mix-turn [acc :i64 klr1-bytes :bytes] :i64
+  (let [h (fsw-sha256-bytes klr1-bytes)
+        k (fsr-hex-prefix-i64 h)]
+    (bit-and (bit-xor (+ acc k) (* k 2654435)) fsr-acc-mask)))
+
+(defn- fsr-value-cid [prog :string jhead :string step :i64 acc :i64 fuel :i64] :string
+  (fsw-sha256-text
+    (string-concat "KVC1|"
+      (string-concat prog
+        (string-concat "|"
+          (string-concat jhead
+            (string-concat "|"
+              (string-concat (string-from-i64 step)
+                (string-concat "|"
+                  (string-concat (string-from-i64 acc)
+                    (string-concat "|" (string-from-i64 fuel))))))))))))
+
+(defn- fsr-grant-active? [root :string grant-digest :string] :bool
+  (let [state (fsr-read-file root "/data/grant_state")]
+    (string=? state (string-concat "active:" grant-digest))))
+
+(defn- fsr-make-provider-turn1 [prog :string] :bytes
+  (let [klr1 (klr1-encode-completion "fixture-completion-turn-1" ":stop" 11 7)
+        tdig (fsw-sha256-text (string-concat "turn1|" prog))]
+    (krr1-encode fsw-krr1-committed 1 fsr-turn-fuel tdig klr1)))
+
+;; Verify committed KRR1 journal file if present. Returns:
+;;   "ok|<krr1_hex>|<klr1_hex>" if committed and valid
+;;   "absent" if no journal file exists
+;;   "refuse:..." on :unknown or corruption (0 provider calls)
+(defn- fsr-check-journal-t1 [root :string] :string
+  (if (not (fsr-exists? root "/data/journal_t1")) "absent"
+    (let [hex (fsr-read-file root "/data/journal_t1")]
+      (option-match [:option :bytes] (fsw-hex-decode hex)
+        "refuse:bad-krr1-hex"
+        raw
+        (match-variant (krr1-decode raw) [:ref :kotoba.sandbox/krr1-result]
+          (:ok rec
+            (string-concat "ok|"
+              (string-concat hex
+                (string-concat "|" (fsw-hex-encode (:klr1-bytes rec))))))
+          (:refuse reason reason))))))
+
+(defn- fsr-split-first [s :string sep :string] :i64 (string-index-of s sep))
+
+(defn- fsr-field-after [s :string idx :i64] :string
+  (string-substring s (+ idx 1) (string-length s)))
+
+;; Execute deterministic steps from (start-step + 1) up to target-step.
+;; Returns a pipe-delimited status string:
+;;   "done|<step>|<acc>|<fuel>|<tseq>|<pcalls>|<jhead>"
+;;   or "refuse:..."
+(defn- fsr-run-steps [root :string prog :string start-step :i64 target-step :i64
+                      init-acc :i64 init-fuel :i64 init-tseq :i64 init-jhead :string] :string
+  (loop [s start-step acc init-acc fuel init-fuel tseq init-tseq pcalls 0 jhead init-jhead]
+    (if (>= s target-step)
+      (string-concat "done|"
+        (string-concat (string-from-i64 s)
+          (string-concat "|"
+            (string-concat (string-from-i64 acc)
+              (string-concat "|"
+                (string-concat (string-from-i64 fuel)
+                  (string-concat "|"
+                    (string-concat (string-from-i64 tseq)
+                      (string-concat "|"
+                        (string-concat (string-from-i64 pcalls)
+                          (string-concat "|" jhead)))))))))))
+      (let [ns (+ s 1)]
+        (if (< fuel fsr-step-fuel) "refuse:fuel-exhausted"
+          (let [acc1 (fsr-step-acc acc ns)
+                fuel1 (- fuel fsr-step-fuel)]
+            (if (not= ns fsr-turn-step)
+              (recur ns acc1 fuel1 tseq pcalls jhead)
+              ;; Provider turn at step 3: check journal first (0 calls if committed, fail-closed if :unknown)
+              (let [jres (fsr-check-journal-t1 root)]
+                (cond
+                  (string=? jres "absent")
+                    (if (< fuel1 fsr-turn-fuel) "refuse:fuel-exhausted"
+                      (let [krr1 (fsr-make-provider-turn1 prog)
+                            krr1-hex (fsw-hex-encode krr1)]
+                        (if (not (fsr-durable-write root "journal_t1" krr1-hex))
+                          "refuse:journal-write-failed"
+                          (match-variant (krr1-decode krr1) [:ref :kotoba.sandbox/krr1-result]
+                            (:ok rec
+                              (recur ns (fsr-mix-turn acc1 (:klr1-bytes rec))
+                                     (- fuel1 fsr-turn-fuel) (+ tseq 1) (+ pcalls 1)
+                                     (fsr-next-journal-head jhead krr1-hex)))
+                            (:refuse reason reason)))))
+                  (= (string-index-of jres "ok|") 0)
+                    (if (< fuel1 fsr-turn-fuel) "refuse:fuel-exhausted"
+                      (let [rest1 (string-substring jres 3 (string-length jres))
+                            cut (fsr-split-first rest1 "|")
+                            krr1-hex (string-substring rest1 0 cut)
+                            klr1-hex (fsr-field-after rest1 cut)]
+                        (option-match [:option :bytes] (fsw-hex-decode klr1-hex)
+                          "refuse:bad-klr1-hex"
+                          klr1-bytes
+                          (recur ns (fsr-mix-turn acc1 klr1-bytes)
+                                 (- fuel1 fsr-turn-fuel) (+ tseq 1) pcalls
+                                 (fsr-next-journal-head jhead krr1-hex)))))
+                  :else jres)))))))))
+
+;; Parse "done|<step>|<acc>|<fuel>|<tseq>|<pcalls>|<jhead>"
+(defn- fsr-nth-field [s :string target :i64] :string
+  (loop [cur s idx 0]
+    (let [cut (string-index-of cur "|")]
+      (cond (= idx target) (if (< cut 0) cur (string-substring cur 0 cut))
+            (< cut 0) ""
+            :else (recur (string-substring cur (+ cut 1) (string-length cur)) (+ idx 1))))))
+
+;; ---- High-level command handlers (used by both CLI and resident-loop) ----
+
+(defn- fsr-cmd-full [root :string isa :i64 prog :string grant :string] :string
+  (cond
+    (not (fsw-hex-string? prog)) "refuse:bad-program-digest"
+    (not (fsw-hex-string? grant)) "refuse:bad-grant-digest"
+    (not (fsr-grant-active? root grant)) "refuse:grant-revoked"
+    :else
+    (let [res (fsr-run-steps root prog 0 fsr-total-steps fsr-init-acc fsr-max-budget 0 (fsr-genesis-head))]
+      (if (not= (string-index-of res "done|") 0) res
+        (let [step (fsr-parse-i64 (fsr-nth-field res 1))
+              acc (fsr-parse-i64 (fsr-nth-field res 2))
+              fuel (fsr-parse-i64 (fsr-nth-field res 3))
+              pcalls (fsr-parse-i64 (fsr-nth-field res 5))
+              jhead (fsr-nth-field res 6)
+              vcid (fsr-value-cid prog jhead step acc fuel)]
+          (if (not (fsr-durable-write root "head" vcid))
+            "refuse:head-write-failed"
+            (string-concat "ok|mode=full|isa="
+              (string-concat (string-from-i64 isa)
+                (string-concat "|step="
+                  (string-concat (string-from-i64 step)
+                    (string-concat "|acc="
+                      (string-concat (string-from-i64 acc)
+                        (string-concat "|remaining_fuel="
+                          (string-concat (string-from-i64 fuel)
+                            (string-concat "|provider_calls="
+                              (string-concat (string-from-i64 pcalls)
+                                (string-concat "|value_cid="
+                                  (string-concat vcid
+                                    (string-concat "|journal_head=" jhead)))))))))))))))))))
+
+(defn- fsr-cmd-pause [root :string isa :i64 prog :string grant :string k :i64] :string
+  (cond
+    (not (fsw-hex-string? prog)) "refuse:bad-program-digest"
+    (not (fsw-hex-string? grant)) "refuse:bad-grant-digest"
+    (not (fsw-in-range? k 1 (- fsr-total-steps 1))) "refuse:bad-safepoint"
+    (not (fsr-grant-active? root grant)) "refuse:grant-revoked"
+    :else
+    (let [res (fsr-run-steps root prog 0 k fsr-init-acc fsr-max-budget 0 (fsr-genesis-head))]
+      (if (not= (string-index-of res "done|") 0) res
+        (let [step (fsr-parse-i64 (fsr-nth-field res 1))
+              acc (fsr-parse-i64 (fsr-nth-field res 2))
+              fuel (fsr-parse-i64 (fsr-nth-field res 3))
+              tseq (fsr-parse-i64 (fsr-nth-field res 4))
+              pcalls (fsr-parse-i64 (fsr-nth-field res 5))
+              jhead (fsr-nth-field res 6)
+              frame (record-new [:ref :kotoba.sandbox/krs1-frame]
+                      fsw-krs1-tag-pause k fuel isa tseq acc step prog jhead grant "safepoint-ok")
+              raw (krs1-encode frame fsr-max-budget)
+              hex (fsw-hex-encode raw)
+              sha (fsw-sha256-bytes raw)]
+          (cond
+            (= (bytes-count raw) 0) "refuse:krs1-encode-failed"
+            (not (fsr-durable-write root "checkpoint_krs1" hex)) "refuse:checkpoint-write-failed"
+            :else
+            (string-concat "paused|isa="
+              (string-concat (string-from-i64 isa)
+                (string-concat "|safepoint="
+                  (string-concat (string-from-i64 k)
+                    (string-concat "|step="
+                      (string-concat (string-from-i64 step)
+                        (string-concat "|acc="
+                          (string-concat (string-from-i64 acc)
+                            (string-concat "|remaining_fuel="
+                              (string-concat (string-from-i64 fuel)
+                                (string-concat "|provider_calls="
+                                  (string-concat (string-from-i64 pcalls)
+                                    (string-concat "|journal_head="
+                                      (string-concat jhead
+                                        (string-concat "|krs1_sha256="
+                                          (string-concat sha
+                                            (string-concat "|krs1_bytes="
+                                              (string-concat (string-from-i64 (bytes-count raw))
+                                                (string-concat "|krs1_hex=" hex)))))))))))))))))))))))))
+
+(defn- fsr-cmd-resume [root :string isa :i64 expected-prog :string krs1-arg :string] :string
+  (let [krs1-hex (if (string=? krs1-arg "@file") (fsr-read-file root "/data/checkpoint_krs1") krs1-arg)]
+    (if (not (fsw-hex-string? expected-prog)) "refuse:bad-program-digest"
+      (option-match [:option :bytes] (fsw-hex-decode krs1-hex)
+        "refuse:bad-krs1-hex"
+        raw
+        (match-variant (krs1-decode raw fsr-max-budget) [:ref :kotoba.sandbox/krs1-result]
+          (:refuse reason (string-concat reason "|provider_calls=0"))
+          (:ok frame
+            (let [prog (:program-digest frame)
+                  jhead (:journal-head-digest frame)
+                  grant (:grant-digest frame)
+                  step0 (:step-index frame)
+                  acc0 (:acc-value frame)
+                  fuel0 (:remaining-fuel frame)
+                  tseq0 (:turn-seq frame)
+                  orig-isa (:origin-isa frame)]
+              (cond
+                (not (string=? prog expected-prog)) "refuse:program-mismatch|provider_calls=0"
+                (not (fsr-grant-active? root grant)) "refuse:grant-revoked|provider_calls=0"
+                (not (or (= (:tag frame) fsw-krs1-tag-pause)
+                         (= (:tag frame) fsw-krs1-tag-resume)
+                         (= (:tag frame) fsw-krs1-tag-fork)))
+                  "refuse:unsupported-resume-tag|provider_calls=0"
+                :else
+                ;; Verify KRR1 journal before continuing (fail-closed on :unknown, 0 provider calls)
+                (let [jcheck (fsr-check-journal-t1 root)
+                      j-ok (cond
+                             (>= tseq0 1)
+                               (if (not= (string-index-of jcheck "ok|") 0) false
+                                 (let [rest1 (string-substring jcheck 3 (string-length jcheck))
+                                       cut (fsr-split-first rest1 "|")
+                                       krr1-hex (string-substring rest1 0 cut)
+                                       expected-jh (fsr-next-journal-head (fsr-genesis-head) krr1-hex)]
+                                   (string=? expected-jh jhead)))
+                             (string=? jcheck "absent") (string=? jhead (fsr-genesis-head))
+                             (= (string-index-of jcheck "ok|") 0) true
+                             :else false)]
+                  (cond
+                    (and (not j-ok) (= (string-index-of jcheck "refuse:") 0))
+                      (string-concat jcheck "|provider_calls=0")
+                    (not j-ok) "refuse:journal-mismatch|provider_calls=0"
+                    :else
+                    (let [res (fsr-run-steps root prog step0 fsr-total-steps acc0 fuel0 tseq0 jhead)]
+                      (if (not= (string-index-of res "done|") 0) (string-concat res "|provider_calls=0")
+                        (let [step (fsr-parse-i64 (fsr-nth-field res 1))
+                              acc (fsr-parse-i64 (fsr-nth-field res 2))
+                              fuel (fsr-parse-i64 (fsr-nth-field res 3))
+                              pcalls (fsr-parse-i64 (fsr-nth-field res 5))
+                              jh-final (fsr-nth-field res 6)
+                              vcid (fsr-value-cid prog jh-final step acc fuel)]
+                          (if (not (fsr-durable-write root "head" vcid))
+                            "refuse:head-write-failed|provider_calls=0"
+                            (string-concat "ok|mode=resume|isa="
+                              (string-concat (string-from-i64 isa)
+                                (string-concat "|origin_isa="
+                                  (string-concat (string-from-i64 orig-isa)
+                                    (string-concat "|step="
+                                      (string-concat (string-from-i64 step)
+                                        (string-concat "|acc="
+                                          (string-concat (string-from-i64 acc)
+                                            (string-concat "|remaining_fuel="
+                                              (string-concat (string-from-i64 fuel)
+                                                (string-concat "|provider_calls="
+                                                  (string-concat (string-from-i64 pcalls)
+                                                    (string-concat "|value_cid="
+                                                      (string-concat vcid
+                                                        (string-concat "|journal_head=" jh-final)))))))))))))))))))))))))))))
+
+;; ---- Exhaustive native self-test of all wire codecs ----
+
+(defn- fsr-mutate [frame :bytes at :i64 val :i64] :bytes
+  (let [n (bytes-count frame)]
+    (loop [i 0 v (vector-alloc n)]
+      (if (= i n) (bytes-from-vector-i64 v)
+        (recur (+ i 1) (vector-assoc! v i (if (= i at) val (bytes-at frame i))))))))
+
+(defn- fsr-krs1-refused-as? [raw :bytes budget :i64 expected :string] :bool
+  (match-variant (krs1-decode raw budget) [:ref :kotoba.sandbox/krs1-result]
+    (:ok _ false)
+    (:refuse reason (string=? reason expected))))
+
+(defn- fsr-kht1-refused-as? [raw :bytes allowed :bool expected :string] :bool
+  (match-variant (kht1-decode raw allowed) [:ref :kotoba.sandbox/kht1-result]
+    (:ok _ false)
+    (:refuse reason (string=? reason expected))))
+
+(defn- fsr-kmc1-refused-as? [raw :bytes expected :string] :bool
+  (match-variant (kmc1-decode raw) [:ref :kotoba.sandbox/kmc1-result]
+    (:ok _ false)
+    (:refuse reason (string=? reason expected))))
+
+(defn- fsr-ksb1-refused-as? [raw :bytes expected :string] :bool
+  (match-variant (ksb1-decode raw) [:ref :kotoba.sandbox/ksb1-result]
+    (:ok _ false)
+    (:refuse reason (string=? reason expected))))
+
+(defn- fsr-krr1-refused-as? [raw :bytes expected :string] :bool
+  (match-variant (krr1-decode raw) [:ref :kotoba.sandbox/krr1-result]
+    (:ok _ false)
+    (:refuse reason (string=? reason expected))))
+
+(defn- fsr-selftest [] :i64
+  (let [d1 (fsw-sha256-text "abc")
+        d2 (fsw-sha256-text "journal-head")
+        d3 (fsw-sha256-text "grant-1")
+        krs-rec (record-new [:ref :kotoba.sandbox/krs1-frame]
+                  fsw-krs1-tag-pause 5 650 fsw-isa-x86-64-linux 1 1234567 5 d1 d2 d3 "ok-note")
+        krs-raw (krs1-encode krs-rec 1000)
+        kht-rec (record-new [:ref :kotoba.sandbox/kht1-frame] 2 "api.itonami.cloud" "/v1/check" "{\"ok\":true}")
+        kht-on (kht1-encode kht-rec 1)
+        kht-off (kht1-encode kht-rec 0)
+        kmc-rec (record-new [:ref :kotoba.sandbox/kmc1-frame] 1 "osdk.query" "{\"id\":1}")
+        kmc-raw (kmc1-encode kmc-rec)
+        ksb-rec (record-new [:ref :kotoba.sandbox/ksb1-frame] 0 50000 d1 "sub-task-1")
+        ksb-raw (ksb1-encode ksb-rec)
+        klr-raw (klr1-encode-completion "hello" ":stop" 5 3)
+        krr-ok (krr1-encode fsw-krr1-committed 1 100 d1 klr-raw)
+        krr-unk (krr1-encode fsw-krr1-unknown 2 0 d2 (fsw-empty))]
+    (cond
+      ;; SHA-256 FIPS 180-4 test vector ("abc")
+      (not (string=? d1 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) 1
+      ;; KRS1 round-trip
+      (not (match-variant (krs1-decode krs-raw 1000) [:ref :kotoba.sandbox/krs1-result]
+             (:ok f (and (= (:tag f) 1) (= (:safepoint-id f) 5) (= (:remaining-fuel f) 650)
+                         (= (:origin-isa f) 1) (= (:acc-value f) 1234567) (string=? (:program-digest f) d1)
+                         (string=? (:extra f) "ok-note")))
+             (:refuse _ false))) 2
+      ;; KRS1 negative controls
+      (not (fsr-krs1-refused-as? (fsr-mutate krs-raw 28 1) 1000 "refuse:raw-handle")) 3
+      (not (fsr-krs1-refused-as? (fsr-mutate krs-raw 28 2) 1000 "refuse:secret-leak")) 4
+      (not (fsr-krs1-refused-as? krs-raw 649 "refuse:budget-inflation")) 5
+      (not (fsr-krs1-refused-as? (fsr-mutate krs-raw 8 9) 1000 "refuse:unknown-tag")) 6
+      (not (fsr-krs1-refused-as? (bytes-slice krs-raw 0 (- (bytes-count krs-raw) 1)) 1000 "refuse:bad-length")) 7
+      (not (fsr-krs1-refused-as? (bytes-concat krs-raw (string-to-utf8 "X")) 1000 "refuse:bad-length")) 8
+      (not (= (bytes-count (krs1-encode (record-new [:ref :kotoba.sandbox/krs1-frame]
+                1 5 650 1 1 1 5 d1 d2 d3 "leaked sk-12345") 1000)) 0)) 9
+      (not (= (bytes-count (krs1-encode (record-new [:ref :kotoba.sandbox/krs1-frame]
+                1 5 650 1 1 1 5 d1 d2 d3 "ptr:0xdeadbeef") 1000)) 0)) 10
+      ;; KHT1 positive & egress-off fail-closed
+      (not (match-variant (kht1-decode kht-on true) [:ref :kotoba.sandbox/kht1-result]
+             (:ok f (and (= (:method-code f) 2) (string=? (:host f) "api.itonami.cloud")))
+             (:refuse _ false))) 11
+      (not (fsr-kht1-refused-as? kht-on false "refuse:egress-off")) 12
+      (not (fsr-kht1-refused-as? kht-off true "refuse:egress-off")) 13
+      (not (= (bytes-count (kht1-encode (record-new [:ref :kotoba.sandbox/kht1-frame]
+                1 "api.itonami.cloud" "/../etc/passwd" "") 1)) 0)) 14
+      ;; KMC1 positive & mounts/egress refusals
+      (not (match-variant (kmc1-decode kmc-raw) [:ref :kotoba.sandbox/kmc1-result]
+             (:ok f (and (= (:target-plane f) 1) (string=? (:tool-name f) "osdk.query")))
+             (:refuse _ false))) 15
+      (not (fsr-kmc1-refused-as? (fsr-mutate kmc-raw 12 1) "refuse:host-mounts-forbidden")) 16
+      (not (fsr-kmc1-refused-as? (fsr-mutate kmc-raw 16 1) "refuse:egress-off")) 17
+      ;; KSB1 positive & plane/mounts/egress refusals
+      (not (match-variant (ksb1-decode ksb-raw) [:ref :kotoba.sandbox/ksb1-result]
+             (:ok f (and (= (:target-plane f) 0) (= (:fuel-cap f) 50000)))
+             (:refuse _ false))) 18
+      (not (fsr-ksb1-refused-as? (fsr-mutate ksb-raw 8 5) "refuse:bad-plane")) 19
+      (not (fsr-ksb1-refused-as? (fsr-mutate ksb-raw 12 1) "refuse:host-mounts-forbidden")) 20
+      (not (fsr-ksb1-refused-as? (fsr-mutate ksb-raw 16 1) "refuse:egress-off")) 21
+      ;; KRR1 / KLR1 positive committed & fail-closed :unknown
+      (not (match-variant (krr1-decode krr-ok) [:ref :kotoba.sandbox/krr1-result]
+             (:ok r (and (= (:status r) 1) (= (:turn-seq r) 1) (= (:fuel-charged r) 100)))
+             (:refuse _ false))) 22
+      (not (fsr-krr1-refused-as? krr-unk "refuse:unknown-turn")) 23
+      :else 0)))
+
+;; ---- Multi-turn resident loop (Linux x86_64 AF_UNIX wire-41 / wire-37 + FS35) ----
+
+(defn- fsr-handle-frame [root :string isa :i64 frame :string] :string
+  (let [op (fsr-nth-field frame 0)]
+    (cond
+      (string=? op "PING") (string-concat "PONG|isa=" (string-from-i64 isa))
+      (string=? op "SELFTEST")
+        (let [rc (fsr-selftest)]
+          (if (= rc 0) "selftest:ok" (string-concat "selftest:fail:" (string-from-i64 rc))))
+      (string=? op "FULL")
+        (fsr-cmd-full root isa (fsr-nth-field frame 1) (fsr-nth-field frame 2))
+      (string=? op "PAUSE")
+        (fsr-cmd-pause root isa (fsr-nth-field frame 1) (fsr-nth-field frame 2)
+                       (fsr-parse-i64 (fsr-nth-field frame 3)))
+      (string=? op "RESUME")
+        (fsr-cmd-resume root isa (fsr-nth-field frame 1) (fsr-nth-field frame 2))
+      (string=? op "ESCAPE")
+        (if (string=? (fsr-fs (string-concat (fsr-path root "/../escape") "EXISTS_SEP")) "0")
+          "escape:refused" "escape:leaked")
+      (string=? op "QUIT") "BYE"
+      :else "refuse:unknown-op")))
+
+(defn- fsr-resident-loop [root :string isa :i64] :i64
+  (loop [turns 0]
+    (let [hdr (fsr-read-exact 8)]
+      (if (= (string-byte-length hdr) 0) 0
+        (let [n (fsr-parse-i64 hdr)]
+          (if (or (<= n 0) (> n 131072)) 69
+            (let [body (fsr-read-exact n)]
+              (if (not= (string-byte-length body) n) 69
+                (let [reply (fsr-handle-frame root isa body)
+                      _ (fsr-write-framed reply)]
+                  (if (string=? reply "BYE") 0 (recur (+ turns 1))))))))))))
+
+;; ---- Unified main entry (aarch64-macos + x86_64-linux) ----
+
+(defn main [] :i64
+  (let [mode (fsr-arg "0")]
+    (cond
+      (string=? mode "self-test")
+        (let [rc (fsr-selftest)]
+          (if (= rc 0) (let [_ (fsr-out "selftest:ok\n")] 0)
+            (let [_ (fsr-out (string-concat "selftest:fail:" (string-concat (string-from-i64 rc) "\n")))] rc)))
+      (string=? mode "run-full")
+        (let [res (fsr-cmd-full (fsr-arg "1") (fsr-parse-i64 (fsr-arg "2")) (fsr-arg "3") (fsr-arg "4"))
+              _ (fsr-out (string-concat res "\n"))]
+          (if (= (string-index-of res "ok|") 0) 0 69))
+      (string=? mode "pause")
+        (let [res (fsr-cmd-pause (fsr-arg "1") (fsr-parse-i64 (fsr-arg "2")) (fsr-arg "3") (fsr-arg "4")
+                                 (fsr-parse-i64 (fsr-arg "5")))
+              _ (fsr-out (string-concat res "\n"))]
+          (if (= (string-index-of res "paused|") 0) 0 69))
+      (string=? mode "resume")
+        (let [res (fsr-cmd-resume (fsr-arg "1") (fsr-parse-i64 (fsr-arg "2")) (fsr-arg "3") (fsr-arg "4"))
+              _ (fsr-out (string-concat res "\n"))]
+          (if (= (string-index-of res "ok|") 0) 0 69))
+      (string=? mode "resident-loop")
+        (fsr-resident-loop (fsr-arg "1") (fsr-parse-i64 (fsr-arg "2")))
+      :else
+        (let [_ (fsr-out "refuse:usage\n")] 64))))

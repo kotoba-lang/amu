@@ -95,6 +95,32 @@
         (iv-hex "4d8914244d895c2408488b4424204989442410488b44242849894424184d89742420b04466bae900eeb81c00000066baf400ef")
         (iv-j8 235 reset) (xg-label fail) (iv-fail-receipt)
         (xg-label reset) (iv-fatal halt))))
+;; KOTOBA-1028: Machine Check (#MC, vector 18, no error code). It reads the
+;; faulting RIP from the frame and the architectural MCA MSRs, and writes one
+;; line to the debug port 0xe9:
+;;   MC P=<rip> G=<IA32_MCG_STATUS> [B=<bank> S=<MCi_STATUS> [A=<MCi_ADDR>] [M=<MCi_MISC>]]...
+;; Values are 16 lowercase hex digits. Only banks with STATUS.VAL (bit 63) are
+;; listed, and ADDR/MISC only when ADDRV (bit 58)/MISCV (bit 59) are set. The
+;; bank count comes from IA32_MCG_CAP[7:0], capped at 32. Then it reports
+;; isa-debug-exit 0x1e and halts without a reset: MCi_STATUS is left in place
+;; for a later reader, which a platform reset may clear. It uses only
+;; registers (r11 is the emitter's return address) and never returns to the
+;; interrupted code. The assembly listing is docs/aiueos-machine-check.md;
+;; the bytes are position independent, with no fixups.
+(defn- iv-machine-check [M :vector-i64] :vector-i64
+  (iv-hex M (string-concat
+    "fa4c8b142466bae900b04deeb043eeb3504d89d04c8d1d05000000e9cb000000b97a0100000f3248c1e2204809d0"
+    (string-concat
+      "4989c0b3474c8d1d05000000e9ac000000b9790100000f32440fb6e04183fc20760641bc200000004531ed4539e5"
+      (string-concat
+        "0f83b5000000428d0cad010400000f3248c1e2204809d04885c0796b4989c6b3424d89e84c8d1d02000000eb62"
+        (string-concat
+          "b3534d89f04c8d1d02000000eb54490fbae63a731f428d0cad020400000f3248c1e2204809d04989c0b3414c8d1d"
+          (string-concat
+            "02000000eb2e490fbae63b731f428d0cad030400000f3248c1e2204809d04989c0b34d4c8d1d02000000eb08"
+            (string-concat
+              "41ffc5e96effffff66bae900b020ee88d8eeb03deeb91000000049c1c0044489c083e00f3c0a720204270430ee"
+              "ffc975e941ffe366bae900b00aeeb81e00000066baf400eff4ebfd"))))))))
 (defn- iv-configure [M :vector-i64 t :i64 double :bool] :vector-i64
   (let [fail (vector-at M MM-LABEL-N) end (inc fail)
         frame (if double 432 352) stack-top (if double 448 360)
@@ -146,7 +172,8 @@
   (let [start (vector-at M MM-LABEL-N) end (inc start)
         skipped (-> M (iv-reserve 2) (xg-rel 0xe9 1 2 end) (xg-label start))
         body (case k 0 (iv-classifier skipped) 1 (iv-timer skipped) 6 (iv-undefined skipped)
-                     7 (iv-recovery skipped) 8 (iv-double skipped) (xg-err skipped 7101 k))]
+                     7 (iv-recovery skipped) 8 (iv-double skipped)
+                     16 (iv-machine-check skipped) (xg-err skipped 7101 k))]
     (-> body (xg-label end) (xg-rel 0x058d48 3 2 start) (xg-save t))))
 (defn- iv-intrinsic [M :vector-i64 k :i64 t :i64] :vector-i64
   (cond (or (= k 0) (= k 1) (= k 6) (= k 7) (= k 8)) (iv-address M k t)

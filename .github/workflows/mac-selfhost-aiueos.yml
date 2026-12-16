@@ -38,10 +38,18 @@ on:
       - 'scripts/seed/aiueos_value_fixture.cljc'
       - 'scripts/seed/check-aiueos-object-windows4k.cljc'
       - 'scripts/seed/check-aiueos-object-fence.cljc'
+      - 'scripts/seed/check-aiueos-aarch64-object.py'
       - 'scripts/seed/check-aiueos-user-plc-native.cljc'
       - 'scripts/seed/check-aiueos-object-outport.cljc'
       - 'scripts/seed/check-macos-arena-scope.cljc'
       - 'scripts/seed/check-macos-keyword-intern.cljc'
+      - 'scripts/seed/check_llm_v1_checker_macos.py'
+      - 'scripts/seed/check-macos-llm-broker.cljc'
+      - 'scripts/seed/check-macos-resident.py'
+      - 'scripts/seed/build-macos-resident-controls.cljc'
+      - 'scripts/seed/macos_cli_build.cljc'
+      - 'resources/kotoba/lang/capability-catalog.edn'
+      - 'resources/kotoba/lang/capability-kits/llm-v1.edn'
       - 'scripts/seed/check-js-browser.cljc'
       - 'scripts/seed/wasm32_browser_lib.cljc'
       - 'scripts/seed/check-browser-keyword-intern.cljc'
@@ -86,6 +94,7 @@ on:
       - 'src/kotoba/compiler/sha256_bits.kotoba'
       - 'scripts/seed/build-macos-cli.cljc'
       - 'scripts/seed/macos_cli_product.cljc'
+      - 'seed/security-integration-macos-public-tcp-spawn.json'
       - 'scripts/seed/check-macos-cli-host-native.cljc'
       - 'bin/amu'
       - 'bin/kotoba'
@@ -111,6 +120,34 @@ permissions:
   contents: read
 
 jobs:
+  mac-resident:
+    runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-macos-arm64' || 'macos-15' }}  # amu-runner: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: gate
+        uses: ./.github/actions/ci-gate
+        with:
+          job: mac-selfhost-aiueos-mac-resident
+      - name: Verify signed Darwin resident, broker policy and crash recovery
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.agent-output"
+          python3 scripts/seed/check-macos-resident.py --limits --output "$GITHUB_WORKSPACE/.agent-output/mac-resident"
+      - name: Upload signed Darwin resident fixture and sanitized receipt
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: darwin-resident-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ github.workspace }}/.agent-output/mac-resident/darwin-resident-arm64.tar.gz
+          if-no-files-found: error
+          include-hidden-files: true
+      - if: success() && steps.gate.outputs.skip != 'true'
+        uses: ./.github/actions/ci-save
+        with:
+          key: ${{ steps.gate.outputs.key }}
   repin-inventory:
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-macos-arm64' || 'macos-15' }}  # amu-runner: macos-15
     timeout-minutes: 10
@@ -171,6 +208,18 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-user-v3-macos-native.cljc -- \
             --mac-build "$RUNNER_TEMP/mac-root" \
             --output "$RUNNER_TEMP/mac-user-v3"
+      - name: Check native Darwin LLM wire-11 lowering and codec vectors
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          compiler="$RUNNER_TEMP/mac-root/F2-signed.macho"
+          python3 scripts/seed/check_llm_v1_checker_macos.py --wire11 \
+            --image "$compiler" --expected-image-sha256 "$(shasum -a 256 "$compiler" | cut -d ' ' -f 1)" \
+            --output "$RUNNER_TEMP/mac-llm-wire11"
+      - name: Check signed Darwin LLM guest and scoped synthetic broker
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-macos-llm-broker.cljc --
+          --output "$RUNNER_TEMP/mac-llm-broker"
       - name: Check candidate user-v5 ELF and slot-v4 boundaries
         if: steps.gate.outputs.skip != 'true'
         run: |
@@ -326,6 +375,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-object-fence.cljc -- \
             --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
             --output "$RUNNER_TEMP/mac-object-fence"
+      - name: AIUEOS AArch64 kernel object route -- ELF64 EM_AARCH64, windows, barriers, x86 mfence (KOTOBA-1047)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/seed/check-aiueos-aarch64-object.py \
+            --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
+            --output "$RUNNER_TEMP/mac-object-aarch64"
       - name: AIUEOS user-plc-v1 -- cap-call against the declared set, PLC ELF layout (KOTOBA-175)
         if: steps.gate.outputs.skip != 'true'
         run: |
@@ -492,6 +547,8 @@ jobs:
             ${{ runner.temp }}/mac-cli-host/
             ${{ runner.temp }}/host-default-mac/host-default-target.json
             ${{ runner.temp }}/mac-root/mac-aiueos-user-target.json
+            ${{ runner.temp }}/mac-llm-wire11/receipt.json
+            ${{ runner.temp }}/mac-llm-broker/receipt.json
             ${{ runner.temp }}/mac-smoke/native-smoke.json
             ${{ runner.temp }}/mac-smoke/execution/receipt.json
             ${{ runner.temp }}/mac-root-crash-summary.json

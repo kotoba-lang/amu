@@ -1,0 +1,120 @@
+{
+  "schema": "kotoba.gate-receipt.v1",
+  "ticket": "KOTOBA-204",
+  "ownerItem": "#816",
+  "linear": "https://linear.app/kotobalabs/issue/KOTOBA-204",
+  "date": "2026-12-09",
+  "fixedSha": "90536bf9841642e4d73cb12e720e2306f707d85c",
+  "evidenceTier": "exact-head-ci",
+  "priorBlockedReceipt": "rcpt-bdbb2e65de3b3a",
+  "kanjiRulingReceipt": "rcpt-b6c86b4a-64a",
+  "ciRun": {
+    "workflow": "selfhost-native",
+    "runId": 48080301244,
+    "status": "success",
+    "createdAt": "2026-12-08T14:20:44Z",
+    "url": "https://github.com/kotoba-lang/amu/actions/runs/48080301244"
+  },
+  "gates": {
+    "gate1-ioAcceptance": {
+      "status": "PASS",
+      "sources": [
+        {
+          "artifact": "bootstrap-arm64",
+          "file": "selfhost-bootstrap.json",
+          "sections": ["ioAcceptance.net-runtime", "ioAcceptance.spawn-runtime"]
+        },
+        {
+          "artifact": "runtime-checks-arm64",
+          "file": "spawn/spawn-runtime.json"
+        }
+      ],
+      "netRuntime": {
+        "status": "PASS_NET_RUNTIME",
+        "target": "aarch64-linux",
+        "executionNative": true,
+        "compilerSha256": "58775576f6857466ff45fe7cc1c559cc3b9d68e1cb929ce259ac1842e9a54e07",
+        "compilerBytes": 4198912,
+        "host": ["Linux", "aarch64", "7.0.0-1020-azure"],
+        "checkerAcceptsWires43to47": true,
+        "wires": [43, 44, 45, 46, 47],
+        "admissionEntries": 30,
+        "passes": 20,
+        "refusals": 10,
+        "perWire": {
+          "43": { "spellingPasses": 3, "ceilingRefusals": 2, "positiveAdmissions": 1 },
+          "44": { "spellingPasses": 3, "ceilingRefusals": 2, "positiveAdmissions": 1 },
+          "45": { "spellingPasses": 3, "ceilingRefusals": 2, "positiveAdmissions": 1 },
+          "46": { "spellingPasses": 3, "ceilingRefusals": 2, "positiveAdmissions": 1 },
+          "47": { "spellingPasses": 3, "ceilingRefusals": 2, "positiveAdmissions": 1 }
+        }
+      },
+      "spawnRuntime": {
+        "status": "PASS_SPAWN_RUNTIME",
+        "target": "aarch64-linux",
+        "executionNative": true,
+        "compilerSha256": "58775576f6857466ff45fe7cc1c559cc3b9d68e1cb929ce259ac1842e9a54e07",
+        "compilerBytes": 4198912,
+        "host": ["Linux", "aarch64", "7.0.0-1020-azure"],
+        "grantKnobCases": 18,
+        "wireCasesBootstrapJson": 32,
+        "wireCasesRuntimeCheckJson": 33,
+        "wireCasesCiLog": 33,
+        "wireCaseCountNote": "bootstrap-arm64/selfhost-bootstrap.json records 32 wire cases; runtime-checks-arm64/spawn/spawn-runtime.json and CI log both record 33. The discrepancy is recorded as-is; the bootstrap JSON may be a subset or earlier snapshot."
+      },
+      "crossArchSpawn": {
+        "x86_64Runtime": "PASS_SPAWN_RUNTIME x86_64-linux 18 grant cases 33 wire cases",
+        "source": "CI log from qualify-x86-runtime job at same run"
+      }
+    },
+    "gate2-spawnFaultInjection": {
+      "status": "PASS",
+      "script": "scripts/seed/check-spawn-fault-injection.py",
+      "scriptSha": "90536bf9841642e4d73cb12e720e2306f707d85c",
+      "ciJob": "qualify-arm64-runtime",
+      "ciStep": "Spawn setup refusals under injected seccomp faults (arm64, JUN-292)",
+      "results": [
+        {
+          "fault": "none",
+          "verdict": "PASS_SPAWN_FAULT_INJECTION",
+          "detail": "program ran"
+        },
+        {
+          "fault": "close_range",
+          "verdict": "PASS_SPAWN_FAULT_INJECTION",
+          "detail": "refused spawn/isolation-unavailable, program did not run"
+        },
+        {
+          "fault": "fchdir",
+          "verdict": "PASS_SPAWN_FAULT_INJECTION",
+          "detail": "refused spawn/setup-failed, program did not run"
+        }
+      ],
+      "excluded": {
+        "prctl": {
+          "reason": "stage 2 — prctl is used by the runtime and container process start; cannot be injected without breaking the runtime",
+          "documentedIn": "check-spawn-fault-injection.py notCovered field and spawn-runtime.json notCovered field"
+        },
+        "dup3": {
+          "reason": "stage 0 — dup3 is used by the runtime and container process start; cannot be injected without breaking the runtime",
+          "documentedIn": "check-spawn-fault-injection.py notCovered field and spawn-runtime.json notCovered field"
+        }
+      },
+      "evidenceSource": "CI log only — upload-artifact step does not include fault injection per-case JSON (artifact upload covers spawn-runtime, io-read, durable-sleep, private-store, sleep-resume)",
+      "evidenceTierNote": "CI log evidence, not a downloadable artifact"
+    }
+  },
+  "priorEvidenceLinks": {
+    "tcpSpawnNative": "docs/evidence/tcp-spawn-native-20261023/",
+    "nativeCdci": "docs/evidence/native-cdci-20261023/"
+  },
+  "excludedAsSeparateGates": [
+    "wire20 single bounded exec",
+    "JUN-288/JUN-298 resident bidirectional stdio"
+  ],
+  "evidenceDiscipline": {
+    "thisIs": "exact-head CI evidence from run 48080301244 at SHA 90536bf9841642e4d73cb12e720e2306f707d85c",
+    "thisIsNot": ["local test", "remote main", "deployment", "runtime", "user acceptance"],
+    "unmeasuredIsUnknown": true
+  }
+}

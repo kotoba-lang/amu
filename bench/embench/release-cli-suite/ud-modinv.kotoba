@@ -1,0 +1,35 @@
+(ns bench.ud-modinv (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: Integer LU triangular elimination +
+;; extended Euclidean modular inverse verification (Embench ud analog).
+;; Runs 120,000 integer division / extended-GCD modular inverse and
+;; 4x4 forward-substitution solve rounds.
+
+(defn- mod-inv [a0 :i64 m :i64] :i64
+  (loop [t 0 newt 1 r m newr a0]
+    (if (= newr 0)
+      (if (< t 0) (+ t m) t)
+      (let [q (quot r newr)
+            nt (- t (* q newt))
+            nr (- r (* q newr))]
+        (recur newt nt newr nr)))))
+
+(defn- tri-solve [x0 :i64 x1 :i64 x2 :i64 x3 :i64] :i64
+  (let [y0 x0
+        y1 (- x1 (* 3 y0))
+        y2 (- (- x2 (* 5 y0)) (* 2 y1))
+        y3 (- (- (- x3 (* 7 y0)) (* 4 y1)) (* 3 y2))
+        z3 (quot y3 11)
+        z2 (quot (- y2 (* 2 z3)) 7)
+        z1 (quot (- (- y1 (* 3 z2)) (* 5 z3)) 5)
+        z0 (- (- (- y0 (* 2 z1)) (* 3 z2)) (* 4 z3))]
+    (bit-xor (+ (* z0 131) (* z1 17)) (+ (* z2 29) z3))))
+
+(defn main [] :i64
+  (let [modulus 1000000007]
+    (loop [i 1 acc 0]
+      (if (> i 120000) acc
+        (let [a (+ 1 (let [v (+ (* i 48271) 13)] (- v (* (quot v (- modulus 1)) (- modulus 1)))))
+              inv (mod-inv a modulus)
+              ts (tri-solve a inv (+ a i) (- inv i))]
+          (recur (+ i 1) (bit-xor (+ (* acc 13) inv) ts)))))))

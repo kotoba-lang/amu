@@ -1,0 +1,67 @@
+name: SIR i64 add proof
+
+on:
+  merge_group:
+    types: [checks_requested]
+  pull_request:
+    paths:
+      - 'proofs/**'
+      - 'seed/30-lower.kotoba'
+      - '.github/workflows/sir-i64-add-proof.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'proofs/**'
+      - 'seed/30-lower.kotoba'
+      - '.github/workflows/sir-i64-add-proof.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lean-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Lean
+        run: |
+          for pkg in proofs/sir-i64-add proofs/sir-i64-mul proofs/sir-const-fold proofs/sir-i64-sub proofs/sir-shift-bitwise proofs/sir-dce-cfg; do
+            toolchain=$(cat "$pkg/lean-toolchain")
+            [[ "$toolchain" == 'leanprover/lean4:v4.21.0' ]]
+          done
+          version=4.21.0
+          archive="lean-$version-linux.tar.zst"
+          curl --fail --location --retry 3 --silent --show-error \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/leanprover/lean4/releases/download/v$version/$archive"
+          printf '%s  %s\n' 455c6df09d5bd54d2a51b137939c47e2dda816d512ac789c4b3642c9bf98bde8 \
+            "$RUNNER_TEMP/$archive" | sha256sum --check
+          tar --zstd -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - name: Check shared rule spec sync between Lean and native Kotoba
+        run: python3 proofs/sir-i64-add/generate_rule.py --check
+      - name: Verify zero sorry and zero custom axioms in proofs
+        run: |
+          ! grep -rn --include='*.lean' '\bsorry\b' proofs/
+          ! grep -rn --include='*.lean' '^[[:space:]]*axiom[[:space:]]' proofs/
+      - name: Build and verify all 6 SIR Lean 4 proof packages
+        run: |
+          lean --version
+          lake --version
+          (cd proofs/sir-i64-add && lake build && lean -DwarningAsError=true Fold.lean)
+          (cd proofs/sir-i64-mul && lake build && lean -DwarningAsError=true Mul.lean)
+          (cd proofs/sir-const-fold && lake build && lean -DwarningAsError=true ConstFold.lean)
+          (cd proofs/sir-i64-sub && lake build && lean -DwarningAsError=true Sub.lean)
+          (cd proofs/sir-shift-bitwise && lake build && lean -DwarningAsError=true ShiftBitwise.lean)
+          (cd proofs/sir-dce-cfg && lake build && lean -DwarningAsError=true DceCfg.lean)

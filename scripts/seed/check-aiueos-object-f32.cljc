@@ -11,9 +11,11 @@
 ;;   the two eq, btc / btr rax,63 for f64 neg / abs) and no minss / maxss / cvttss2si / cvttsd2si;
 ;; * trap: f32-from-bits is this route's definition, an out-of-range pattern reaching ud2 rather than a vector access;
 ;; * unchanged: the 512-byte width object keeps its pinned SHA-256 (an integer object's bytes do not move);
-;; * refused, nothing written: f32-min / f64-max and f64 -> i64 truncation (E7101), and an export whose parameter or
-;;   result is a float (System V would pass it in an xmm register): E7102, or the shared check stage's E2104 before it.
-;;   f32 -> i64 truncation is admitted since slice 7 (ADR 0395); check-aiueos-object-f2i covers it.
+;; * minmax (KOTOBA-1047): f32-min and f32-max are admitted via xg-fl-minmax (IEEE 754-2019 minimum/maximum matching
+;;   AArch64 fmin/fmax: -0.0 < +0.0, quiet-NaN propagation, no bare minss/maxss);
+;; * refused, nothing written: f64-min / f64-max and f64 -> i64 truncation (E7101), f32-min on the image route (E7101),
+;;   and an export whose parameter or result is a float (System V would pass it in an xmm register): E7102, or the shared
+;;   check stage's E2104 before it. f32 -> i64 truncation is admitted since slice 7 (ADR 0395); check-aiueos-object-f2i covers it.
 ;;
 ;; Not shown here: execution. docs/evidence/f32-sse-20261030/ runs fops under QEMU against the same operations in C.
 ;; Ported from check-aiueos-object-f32.py (Basilisp, JUN-974).
@@ -38,8 +40,12 @@
 (def trap
   (str "(ns t (:export [kotoba_aiueos_t]))\n"
        "(defn kotoba_aiueos_t [x :i64] :i64 (f32-to-bits (f32-from-bits x)))\n"))
+(def f32-minmax-src
+  (str "(ns mm (:export [fmin_op fmax_op]))\n"
+       "(defn fmin_op [a :i64 b :i64] :i64 (f32-to-bits (f32-min (f32-from-bits a) (f32-from-bits b))))\n"
+       "(defn fmax_op [a :i64 b :i64] :i64 (f32-to-bits (f32-max (f32-from-bits a) (f32-from-bits b))))\n"))
 (def refusals
-  [["f32-min" "(ns r (:export [f]))\n(defn f [x :i64] :i64 (f32-to-bits (f32-min (f32-from-bits x) (f32-from-bits x))))\n" ["E7101"]]
+  [["f64-min" "(ns r (:export [f]))\n(defn f [x :i64] :i64 (f64-to-bits (f64-min (f64-from-bits x) (f64-from-bits x))))\n" ["E7101"]]
    ["f64-max" "(ns r (:export [f]))\n(defn f [x :i64] :i64 (f64-to-bits (f64-max (f64-from-bits x) (f64-from-bits x))))\n" ["E7101"]]
    ["f64-to-i64" "(ns r (:export [f]))\n(defn f [x :i64] :i64 (f64-to-i64-truncating (f64-from-bits x)))\n" ["E7101"]]
    ["export-f32-param" "(ns r (:export [f]))\n(defn f [x :f32] :i64 (f32-to-bits x))\n" ["E7102" "E2104"]]
@@ -60,7 +66,19 @@
         ;; the range check: cmp against INT32_MIN / INT32_MAX feeding (assert ...)'s ud2, and no runtime vector call
         _ (when (or (< (.count text (u/hex->bytes "0f0b")) 2) (not (u/has-bytes? (u/hex->bytes "ffffff7f") text)))
             (mac/fail "f32-from-bits carries no range trap"))
-        _ (.__setitem__ report "trap" (lib/sha-of obj))]
+        _ (.__setitem__ report "trap" (lib/sha-of obj))
+        [_ mm-obj] (lib/compile-source compiler output "f32-minmax" f32-minmax-src)
+        mm-text (lib/text-section mm-obj)
+        ;; IEEE 754-2019 xg-fl-minmax: ucomiss xmm0,xmm1; cmova/cmovb; or/and; movsxd; ZERO bare minss/maxss
+        _ (when (or (pos? (.count mm-text (u/hex->bytes "f30f5d")))
+                    (pos? (.count mm-text (u/hex->bytes "f30f5f")))
+                    (not= (.count mm-text (u/hex->bytes "0f2ec1")) 2)
+                    (not= (.count mm-text (u/hex->bytes "480f47c1")) 1)
+                    (not= (.count mm-text (u/hex->bytes "480f42c1")) 1)
+                    (not= (.count mm-text (u/hex->bytes "4809c8")) 1)
+                    (not= (.count mm-text (u/hex->bytes "4821c8")) 1))
+            (mac/fail "f32-min / f32-max did not emit expected xg-fl-minmax sequence"))
+        _ (.__setitem__ report "f32MinMax" (lib/sha-of mm-obj))]
     (lib/check-widths-unchanged! compiler output report)
     (doseq [[name src codes] refusals]
       (let [[result obj] (lib/compile-source compiler output name src 1)
@@ -69,6 +87,15 @@
         (when (or (empty? hit) (.exists obj))
           (mac/fail (str name " was not refused with " codes " and no output: " message)))
         (.__setitem__ report name (str "refused " (first hit)))))
+    (.write_text (.joinpath output "img-f32-min.kotoba")
+                 "(ns im (:export [main]))\n(defn main [] :i64 (__r6-as :i64 (f32-min (__r6-as :f32 0) (__r6-as :f32 0))))\n")
+    (let [dest (.joinpath output "img-f32-min.elf")
+          res (mac/native-run compiler output ["compile" "img-f32-min.kotoba" "--target" "x86_64-aiueos-kernel-v1"
+                                               "--artifact" "image" "--output" "img-f32-min.elf" "--fuel" lib/fuel] :expected 1)
+          msg (lib/message-of res)]
+      (when (or (not (.__contains__ msg "E7101")) (.exists dest))
+        (mac/fail (str "image route f32-min was not refused with E7101: " msg)))
+      (.__setitem__ report "image-f32-min" "refused E7101"))
     (lib/emit! output report "PASS_AIUEOS_OBJECT_F32")))
 
 (defn -main [& args] (lib/cli-main args main))

@@ -1,0 +1,47 @@
+(ns bench.matmult-int (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: 20x20 integer matrix multiplication
+;; (Embench matmult-int analog). Initializes two 20x20 matrices using Embench's
+;; LCG (seed = (seed * 133 + 81) % 8095), then runs 2,000 full 20x20x20 matrix
+;; multiply sweeps with row-rotation perturbation (16,000,000 MAC ops total).
+
+(defn- next-seed [seed :i64] :i64
+  (let [value (+ (* seed 133) 81)]
+    (- value (* (quot value 8095) 8095))))
+
+(defn- advance-seed [seed :i64 count :i64] :i64
+  (loop [s seed i 0]
+    (if (= i count) s
+      (recur (next-seed s) (+ i 1)))))
+
+(defn- make-matrix [seed :i64] :vector-i64
+  (loop [v [] i 0 s seed]
+    (if (= i 400) v
+      (let [next (next-seed s)]
+        (recur (vector-conj v next) (+ i 1) next)))))
+
+(defn- dot-cell [a :vector-i64 b :vector-i64 row :i64 col :i64 shift :i64] :i64
+  (loop [k 0 total 0]
+    (if (= k 20) total
+      (let [row-off (* row 20)
+            b-row (let [rk (+ k shift)] (if (>= rk 20) (- rk 20) rk))]
+        (recur (+ k 1)
+               (+ total
+                  (* (vector-at a (+ row-off k))
+                     (vector-at b (+ (* b-row 20) col)))))))))
+
+(defn- matmult-checksum [a :vector-i64 b :vector-i64 shift :i64] :i64
+  (loop [row 0 total 0]
+    (if (= row 20) total
+      (let [row-sum (loop [col 0 acc 0]
+                      (if (= col 20) acc
+                        (recur (+ col 1) (+ acc (dot-cell a b row col shift)))))]
+        (recur (+ row 1) (+ total row-sum))))))
+
+(defn main [] :i64
+  (let [a (make-matrix 0)
+        b (make-matrix (advance-seed 0 400))]
+    (loop [r 0 shift 0 acc 0]
+      (if (= r 2000) acc
+        (let [next-shift (if (= shift 19) 0 (+ shift 1))]
+          (recur (+ r 1) next-shift (+ acc (matmult-checksum a b shift))))))))

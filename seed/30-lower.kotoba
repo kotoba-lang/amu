@@ -147,6 +147,10 @@
     HD-BYTES-CONCAT RT-BYTES-CONCAT
     HD-BYTES-SLICE RT-BYTES-SLICE
     HD-STRING-FROM-UTF8 RT-STRING-FROM-UTF8
+    HD-BYTES-SHA256 RT-BYTES-SHA256
+    HD-BYTES-BLAKE3 RT-BYTES-BLAKE3
+    HD-BYTES-SHA256-SCALAR RT-BYTES-SHA256-SCALAR
+    HD-BYTES-BLAKE3-SCALAR RT-BYTES-BLAKE3-SCALAR
     0))
 (defn- lw-wire [kw :i64] :i64
   (case kw
@@ -175,6 +179,12 @@
 (defn- lw-kind [kw :i64] :i64 (case kw KW-STRING CK-STRING KW-BYTES CK-BYTES 0))
 ;; R4B: the kind of a (request, result) keyword pair: :string :bytes is KEXE_TYPED_STRING_BYTES_V1
 (defn- lw-kind2 [q :i64 r :i64] :i64 (if (and (= q KW-STRING) (= r KW-BYTES)) CK-STRING-BYTES (lw-kind q)))
+
+;; Kind 12 is the internal checked bytes/bytes callback for wire 11. The
+;; nominal values and their arena handles never cross the provider boundary.
+(defn- lw-llm-kind [] :i64 12)
+(defn- lw-llm-encoder-slot [] :i64 39)
+(defn- lw-llm-decoder-slot [] :i64 40)
 
 ;; ------------------------------------------------------------------------------------------------------------
 ;; expressions: [n -> t] under context k
@@ -310,18 +320,28 @@
 (defn- lw-cap [M :vector-i64 w :i64 t :i64] :vector-i64
   (let [req (lw-next M w)
         x (lw-next M (lw-next M req))
-        wire (lw-wire (lw-nf M w NF-TYPE))   ; R4B: 21-check's wire code (a wire keyword or an integer wire id)
-        ;; FS2 ABI kinds: 10 string/list<bytes>, 11 list<bytes>/list<bytes>.
-        ;; 21-check admitted the exact list element type before lowering.
-        kind (cond (= (lw-nf M req NF-KIND) ND-VEC) 11
-                   (= (lw-nf M (lw-next M req) NF-KIND) ND-VEC) 10
-                   :else (lw-kind2 (lw-kwcode M req) (lw-kwcode M (lw-next M req))))]
-    ;; The checker may validate the canonical llm-v1 type, but no native
-    ;; target has a qualified structured wire-11 transport yet. Refuse code
-    ;; generation before an OP-CAP with wire 0 or kind 0 can escape.
-    (if (= (lw-nf M w NF-TYPE) KW-LLM-GENERATE)
-      (lw-fail M E-LOWER-CAP-UNSUPPORTED (lw-pos M w) 11)
-      (-> M (lw-expr x t 0) (lw-emit OP-CAP wire kind t)))))
+        kw (lw-nf M w NF-TYPE)]
+    ;; The checker normalized inline and ref descriptors to the same nominal
+    ;; types. Their syntax must not go through the FS2 vector-kind dispatch.
+    (if (= kw KW-LLM-GENERATE)
+      (let [wire (ck-kw-wire kw)
+            encoder (vector-at M (lw-llm-encoder-slot))
+            decoder (vector-at M (lw-llm-decoder-slot))
+            slot (lw-nf M w NF-RES)]
+        (if (and (> encoder 0) (> decoder 0) (> slot 0))
+          (-> M (lw-expr x t 0) (lw-emit OP-LSET slot t)
+              (lw-seconds t 3) ; retain the checked maximum output tokens
+              (lw-emit OP-LGET (inc t) slot)
+              (lw-emit OP-CALL encoder (inc t) 1)
+              (lw-emit OP-CAP wire (lw-llm-kind) (inc t))
+              (lw-emit OP-CALL decoder t 2))
+          (lw-fail M E-LOWER-CAP-UNSUPPORTED (lw-pos M w) wire)))
+      ;; FS2 ABI kinds: 10 string/list<bytes>, 11 list<bytes>/list<bytes>.
+      (let [result (lw-next M req)
+            kind (cond (= (lw-nf M req NF-KIND) ND-VEC) 11
+                       (= (lw-nf M result NF-KIND) ND-VEC) 10
+                       :else (lw-kind2 (lw-kwcode M req) (lw-kwcode M result)))]
+        (-> M (lw-expr x t 0) (lw-emit OP-CAP (lw-wire kw) kind t))))))
 
 ;; entry points that reserve the exit label first
 (defn- lw-cond0 [M :vector-i64 a :i64 t :i64 k :i64] :vector-i64
@@ -704,13 +724,20 @@
           (lw-tmpl? M f) (lw-fns M (inc f))   ; R5B: a stateful defn has no code of its own (its specializations do)
           :else (lw-fns (lw-fn M f) (inc f)))))
 
-(defn- lw-run [M :vector-i64] :vector-i64
+(defn- lw-run-raw [M :vector-i64] :vector-i64
   (let [M1 (lw-fns (lw-sx-exports M 1) 1)   ; SEEDFIX: late exports of the KIR route
         nl (vector-at M1 MM-LABEL-N)
         ns (vector-at M1 MM-SIR-N)]
     (-> M1
         (lw-put MM-R0 (dec ns))
         (cond-> (>= nl MM-LABEL-CAP) (lw-fail E-LOWER-FULL -1 0)))))
+
+(defn- lw-run [M :vector-i64] :vector-i64
+  (let [M1 (lw-run-raw M)
+        M2 (if (= (vector-at M1 MM-ERR) 0)
+             (lw-sfa-run M1)
+             M1)]
+    (lw-put M2 MM-R0 (dec (vector-at M2 MM-SIR-N)))))
 
 ;; ============================================================================================================
 ;; R3 (agent R3, 2026-10-03): values (seed/HEADS 76-130, seed/SIR :r3-lowering). No new SIR opcode: everything
@@ -1689,3 +1716,247 @@
         (pos? (bit-and (lw-sx-mk M f) 8)) (lw-sx-exports (lw-set-ff M f FF-EXPORT 1) (inc f))   ; kr-mk-export
         :else (lw-sx-exports M (inc f))))
 ;; ==== END SEEDFIX ===================================================================================================
+
+;; ==== BEGIN KOTOBA-964: verified SIR->SIR i64 constant-add pass (prefix lw-sfa-) ====================================
+;; Header slots M[42..55] (unused by MEMORY-MAP / t2-factor-cell=41) store deterministic verification telemetry.
+(def lw-sfa-c-ver 42)
+(def lw-sfa-c-inh1 43)
+(def lw-sfa-c-inh2 44)
+(def lw-sfa-c-outh1 45)
+(def lw-sfa-c-outh2 46)
+(def lw-sfa-c-accepted 47)
+(def lw-sfa-c-verified 48)
+(def lw-sfa-c-rejected 49)
+(def lw-sfa-c-skipped 50)
+(def lw-sfa-c-inn 51)
+(def lw-sfa-c-outn 52)
+(def lw-sfa-c-live 53)
+(def lw-sfa-c-dead 54)
+(def lw-sfa-c-ok 55)
+(def lw-sfa-seed1 0x6c62272e07bb0142)
+(def lw-sfa-seed2 0x243f6a8885a308d3)
+
+;; BEGIN GENERATED sir-i64-add-rule (proofs/sir-i64-add/generate_rule.py)
+(def lw-sfa-rule-ver 1)
+(def lw-sfa-spec-tag 0x355b82d2cf6f152f)
+(def lw-sfa-max-temp 1048576)
+(def lw-sfa-op-const 3)
+(def lw-sfa-op-bin 6)
+(def lw-sfa-bop-add 1)
+(def lw-sfa-op-fuel 18)
+(def lw-sfa-op-trap 20)
+;; Exact native counterpart of SirI64Add.rawBeforeOk over SIR[i..i+2] in M.
+(defn- lw-sfa-before-ok? [M :vector-i64 i :i64 lim :i64] :bool
+  (if (> (+ i 3) lim) false
+    (let [t (lw-sir M i IF-A)]
+      (and (= (lw-sir M i IF-OP) lw-sfa-op-const)
+           (= (lw-sir M i IF-C) 0)
+           (>= t 0) (< t lw-sfa-max-temp)
+           (= (lw-sir M (+ i 1) IF-OP) lw-sfa-op-const)
+           (= (lw-sir M (+ i 1) IF-A) (+ t 1))
+           (= (lw-sir M (+ i 1) IF-C) 0)
+           (= (lw-sir M (+ i 2) IF-OP) lw-sfa-op-bin)
+           (= (lw-sir M (+ i 2) IF-A) lw-sfa-bop-add)
+           (= (lw-sir M (+ i 2) IF-B) t)
+           (= (lw-sir M (+ i 2) IF-C) 0)))))
+;; Exact native counterpart of SirI64Add.rawAfterOk on proposed values before writing to M.
+(defn- lw-sfa-after-dead-ok? [t :i64 x :i64 y :i64 alen :i64 op :i64 a :i64 b :i64 c :i64] :bool
+  (and (= alen 1) (= op lw-sfa-op-const) (= a t) (= b (+ x y)) (= c 0)))
+(defn- lw-sfa-after-live0-ok? [t :i64 y :i64 alen :i64 op :i64 a :i64 b :i64 c :i64] :bool
+  (and (= alen 2) (= op lw-sfa-op-const) (= a (+ t 1)) (= b y) (= c 0)))
+(defn- lw-sfa-after-live1-ok? [t :i64 x :i64 y :i64 op :i64 a :i64 b :i64 c :i64] :bool
+  (and (= op lw-sfa-op-const) (= a t) (= b (+ x y)) (= c 0)))
+;; Exact native counterpart of SirI64Add.rawAfterOk over M[j..j+alen-1].
+(defn- lw-sfa-after-ok-at? [M :vector-i64 j :i64 rhs-live :i64 t :i64 x :i64 y :i64 alen :i64] :bool
+  (if (= rhs-live 1)
+    (and (lw-sfa-after-live0-ok? t y alen
+           (lw-sir M j IF-OP) (lw-sir M j IF-A) (lw-sir M j IF-B) (lw-sir M j IF-C))
+         (lw-sfa-after-live1-ok? t x y
+           (lw-sir M (+ j 1) IF-OP) (lw-sir M (+ j 1) IF-A) (lw-sir M (+ j 1) IF-B) (lw-sir M (+ j 1) IF-C)))
+    (and (= rhs-live 0)
+         (lw-sfa-after-dead-ok? t x y alen
+           (lw-sir M j IF-OP) (lw-sir M j IF-A) (lw-sir M j IF-B) (lw-sir M j IF-C)))))
+;; Exact native counterpart of SirI64Add.rawAccepts when before is at bi and after is at aj.
+(defn- lw-sfa-accepts-at? [M :vector-i64 bi :i64 lim :i64 aj :i64 rhs-live :i64 alen :i64] :bool
+  (and (lw-sfa-before-ok? M bi lim)
+       (lw-sfa-after-ok-at? M aj rhs-live (lw-sir M bi IF-A) (lw-sir M bi IF-B) (lw-sir M (+ bi 1) IF-B) alen)))
+;; END GENERATED sir-i64-add-rule
+
+(defn- lw-sfa-mix1 [h :i64 x :i64] :i64
+  (let [u (* (bit-xor h x) 1099511628211)]
+    (bit-xor u (u64-shift-right u 31))))
+(defn- lw-sfa-mix2 [h :i64 x :i64] :i64
+  (let [u (* (bit-xor h (+ x 0x517cc1b727220a95)) 6364136223846793005)]
+    (bit-xor u (u64-shift-right u 29))))
+
+;; Hash SIR[1..lim-1] into two independent 64-bit lanes stored at M[c1], M[c2].
+(defn- lw-sfa-hash-sir [M :vector-i64 lim :i64 c1 :i64 c2 :i64] :vector-i64
+  (loop [i 1 h1 lw-sfa-seed1 h2 lw-sfa-seed2]
+    (if (>= i lim)
+      (let [n (dec lim)
+            f1 (lw-sfa-mix1 h1 n)
+            f2 (lw-sfa-mix2 h2 n)]
+        (-> M (lw-put c1 f1) (lw-put c2 f2)))
+      (let [op (lw-sir M i IF-OP)
+            a (lw-sir M i IF-A)
+            b (lw-sir M i IF-B)
+            c (lw-sir M i IF-C)
+            k1 (lw-sfa-mix1 (lw-sfa-mix1 (lw-sfa-mix1 (lw-sfa-mix1 h1 op) a) b) c)
+            k2 (lw-sfa-mix2 (lw-sfa-mix2 (lw-sfa-mix2 (lw-sfa-mix2 h2 op) a) b) c)]
+        (recur (inc i) k1 k2)))))
+
+;; Deterministic 128-bit receipt digest over all telemetry fields in M[42..55].
+(defn- lw-sfa-receipt-d1 [M :vector-i64] :i64
+  (-> lw-sfa-seed1
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-ver))
+      (lw-sfa-mix1 lw-sfa-spec-tag)
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-inh1))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-inh2))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-outh1))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-outh2))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-inn))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-outn))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-accepted))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-verified))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-rejected))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-skipped))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-live))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-dead))
+      (lw-sfa-mix1 (vector-at M lw-sfa-c-ok))))
+
+(defn- lw-sfa-receipt-d2 [M :vector-i64] :i64
+  (-> lw-sfa-seed2
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-ver))
+      (lw-sfa-mix2 lw-sfa-spec-tag)
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-inh1))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-inh2))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-outh1))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-outh2))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-inn))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-outn))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-accepted))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-verified))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-rejected))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-skipped))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-live))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-dead))
+      (lw-sfa-mix2 (vector-at M lw-sfa-c-ok))))
+
+(defn- lw-sfa-write [M :vector-i64 j :i64 op :i64 a :i64 b :i64 c :i64] :vector-i64
+  (let [p (+ MM-SIR-BASE (* j MM-SIR-W))]
+    (-> M
+        (lw-put (+ p IF-OP) op)
+        (lw-put (+ p IF-A) a)
+        (lw-put (+ p IF-B) b)
+        (lw-put (+ p IF-C) c))))
+
+;; Conservative local forward liveness check for temp `reg` starting at SIR[start].
+;; Returns 0 ONLY when `reg` is provably dead before leaving the basic block (overwritten before read,
+;; or function exits via END/TRAP/RET/RET2 without reading `reg`); returns 1 otherwise.
+(defn- lw-sfa-rhs-live? [M :vector-i64 start :i64 reg :i64 lim :i64] :i64
+  (loop [k start]
+    (if (>= k lim) 1
+      (let [op (lw-sir M k IF-OP)
+            a (lw-sir M k IF-A)
+            b (lw-sir M k IF-B)
+            c (lw-sir M k IF-C)]
+        (cond (or (= op OP-END) (= op OP-TRAP) (= op OP-FN)) 0
+              (or (= op OP-CONST) (= op OP-LGET) (= op OP-STR) (= op OP-FADDR) (= op OP-VECP) (= op OP-RES2))
+                (if (= a reg) 0 (recur (inc k)))
+              (= op OP-LSET) (if (= b reg) 1 (recur (inc k)))
+              (or (= op OP-BIN) (= op OP-CMP)) (if (or (= b reg) (= (+ b 1) reg)) 1 (recur (inc k)))
+              (= op OP-UN) (if (= b reg) 1 (recur (inc k)))
+              (= op OP-CAP) (if (= c reg) 1 (recur (inc k)))
+              (= op OP-TAB) (if (= a reg) 1 (recur (inc k)))
+              (or (= op OP-CALL) (= op OP-RT))
+                (cond (and (> c 0) (>= reg b) (< reg (+ b c))) 1
+                      (and (= c 0) (= reg b)) 0
+                      :else (recur (inc k)))
+              (= op OP-VEC)
+                (cond (and (> b 0) (>= reg a) (< reg (+ a b))) 1
+                      (and (= b 0) (= reg a)) 0
+                      :else (recur (inc k)))
+              (= op OP-CALLI) (if (and (>= reg b) (<= reg (+ b c))) 1 (recur (inc k)))
+              (= op OP-FUEL) (recur (inc k))
+              (= op OP-RET) (if (= a reg) 1 0)
+              (= op OP-RET2) (if (or (= a reg) (= (+ a 1) reg)) 1 0)
+              :else 1)))))
+
+(defn- lw-sfa-fold-sum [x :i64 y :i64 delta :i64] :i64 (+ (+ x y) delta))
+
+(defn- lw-sfa-inc [M :vector-i64 cell :i64] :vector-i64
+  (lw-put M cell (inc (vector-at M cell))))
+
+;; Copy SIR[i] to SIR[j] (keeping FF-SIR synchronized when op = OP-FN).
+(defn- lw-sfa-copy1 [M :vector-i64 i :i64 j :i64] :vector-i64
+  (let [op (lw-sir M i IF-OP)
+        a (lw-sir M i IF-A)
+        b (lw-sir M i IF-B)
+        c (lw-sir M i IF-C)
+        M1 (if (= i j) M (lw-sfa-write M j op a b c))]
+    (if (= op OP-FN) (lw-set-ff M1 a FF-SIR j) M1)))
+
+;; Single-pass in-place verified SIR->SIR rewrite (j <= i invariant holds throughout).
+;; `delta` is 0 on all real compiler paths; non-zero values exercise negative rejection controls in unit tests.
+(defn- lw-sfa-pass-opt [M :vector-i64 delta :i64] :vector-i64
+  (let [n0 (vector-at M MM-SIR-N)
+        M0 (-> M
+               (lw-put lw-sfa-c-ver lw-sfa-rule-ver)
+               (lw-put lw-sfa-c-accepted 0)
+               (lw-put lw-sfa-c-verified 0)
+               (lw-put lw-sfa-c-rejected 0)
+               (lw-put lw-sfa-c-skipped 0)
+               (lw-put lw-sfa-c-inn (dec n0))
+               (lw-put lw-sfa-c-outn 0)
+               (lw-put lw-sfa-c-live 0)
+               (lw-put lw-sfa-c-dead 0)
+               (lw-put lw-sfa-c-ok 0)
+               (lw-sfa-hash-sir n0 lw-sfa-c-inh1 lw-sfa-c-inh2))]
+    (loop [Mc M0 i 1 j 1]
+      (if (>= i n0)
+        (let [M1 (-> Mc
+                     (lw-put MM-SIR-N j)
+                     (lw-put lw-sfa-c-outn (dec j))
+                     (lw-sfa-hash-sir j lw-sfa-c-outh1 lw-sfa-c-outh2))
+              acc (vector-at M1 lw-sfa-c-accepted)
+              ver (vector-at M1 lw-sfa-c-verified)
+              rej (vector-at M1 lw-sfa-c-rejected)
+              liv (vector-at M1 lw-sfa-c-live)
+              ded (vector-at M1 lw-sfa-c-dead)
+              ok (if (and (= (vector-at M1 MM-ERR) 0) (= acc ver) (= rej 0) (= acc (+ liv ded))) 1 0)]
+          (lw-put M1 lw-sfa-c-ok ok))
+        (if (lw-sfa-before-ok? Mc i n0)
+          (let [t (lw-sir Mc i IF-A)
+                x (lw-sir Mc i IF-B)
+                y (lw-sir Mc (+ i 1) IF-B)
+                rhs-live (lw-sfa-rhs-live? Mc (+ i 3) (+ t 1) n0)
+                sum (lw-sfa-fold-sum x y delta)
+                alen (if (= rhs-live 1) 2 1)
+                pre-ok (if (= rhs-live 1)
+                         (and (lw-sfa-after-live0-ok? t y alen lw-sfa-op-const (+ t 1) y 0)
+                              (lw-sfa-after-live1-ok? t x y lw-sfa-op-const t sum 0))
+                         (lw-sfa-after-dead-ok? t x y alen lw-sfa-op-const t sum 0))]
+            (if pre-ok
+              (let [Mw (if (= rhs-live 1)
+                         (-> Mc
+                             (lw-sfa-write j lw-sfa-op-const (+ t 1) y 0)
+                             (lw-sfa-write (+ j 1) lw-sfa-op-const t sum 0))
+                         (lw-sfa-write Mc j lw-sfa-op-const t sum 0))
+                    post-ok (lw-sfa-after-ok-at? Mw j rhs-live t x y alen)
+                    Mnext (-> Mw
+                              (lw-sfa-inc lw-sfa-c-accepted)
+                              (cond-> post-ok (lw-sfa-inc lw-sfa-c-verified))
+                              (lw-sfa-inc (if (= rhs-live 1) lw-sfa-c-live lw-sfa-c-dead)))]
+                (recur Mnext (+ i 3) (+ j alen)))
+              ;; Rejected proposal: apply nothing, preserve original SIR[i] verbatim.
+              (recur (-> Mc (lw-sfa-copy1 i j) (lw-sfa-inc lw-sfa-c-rejected)) (inc i) (inc j))))
+          (let [is-add (and (= (lw-sir Mc i IF-OP) lw-sfa-op-bin) (= (lw-sir Mc i IF-A) lw-sfa-bop-add))
+                Mnext (cond-> (lw-sfa-copy1 Mc i j) is-add (lw-sfa-inc lw-sfa-c-skipped))]
+            (recur Mnext (inc i) (inc j))))))))
+
+(defn- lw-sfa-run [M :vector-i64] :vector-i64
+  (let [M1 (lw-sfa-pass-opt M 0)]
+    (if (= (vector-at M1 lw-sfa-c-ok) 1)
+      M1
+      (lw-fail M1 E-LOWER-NODE -1 0))))
+;; ==== END KOTOBA-964 ================================================================================================

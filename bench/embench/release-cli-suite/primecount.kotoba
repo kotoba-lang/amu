@@ -1,0 +1,22 @@
+(ns bench.primecount (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: integer trial-division prime counting
+;; and checksum up to N = 300,000 (integer division/branch benchmark).
+
+(defn- is-prime [n :i64] :bool
+  (if (< n 2) false
+    (if (= n 2) true
+      (if (= (bit-and n 1) 0) false
+        (loop [d 3]
+          (if (> (* d d) n) true
+            (let [q (quot n d)]
+              (if (= (* q d) n) false
+                (recur (+ d 2))))))))))
+
+(defn main [] :i64
+  (loop [n 2 cnt 0 checksum 0]
+    (if (> n 300000)
+      (+ (* cnt 1000000007) checksum)
+      (if (is-prime n)
+        (recur (+ n 1) (+ cnt 1) (bit-xor (+ checksum n) (* cnt 131)))
+        (recur (+ n 1) cnt checksum)))))

@@ -118,21 +118,26 @@
   (if (> (vector-at M MM-ERR) 0) M
     (let [next (ck-run-h M S H)]
       (if (ck-hint-again? H next) (mc-checked (drv-reread next S) S H) next))))
-(defn- mc-main-abi? [original :string] :bool
+(defn- mc-main-checked? [original :string wire? :bool] :bool
   (let [S (string-concat original (ck-r6b-lib original))
         M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
         M1 (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
     (if (or (> (vector-at M1 MM-ERR) 0) (= (pj-needed M1 S) 1)) false
       (let [M (mc-checked (nm-run M1 S) S (ck-hint-new))
             f (if (= (vector-at M MM-ERR) 0) (pj-fn-named M S "main") 0)]
-        (and (> f 0) (= (pj-ff M f FF-KIND) FK-DEFN)
+        (and (> f 0) (or (not wire?) (drv-llm-wire? M)) (= (pj-ff M f FF-KIND) FK-DEFN)
              (= (pj-ff M f FF-NPARAMS) 0) (= (pj-ff M f FF-RTYPE) TY-I64)
              (= (pj-ff M f FF-EXPORT) 1)
              (= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0)
              (or (>= (+ f 1) (vector-at M MM-FN-N))
                  (not= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM))))))))
+(defn- mc-main-abi? [original :string] :bool (mc-main-checked? original false))
 (defn- mc-lock [digest :string] :string
   (string-concat "KSL1\nentry /source.kotoba\nfile " (string-concat digest " /source.kotoba\n")))
+(defn- mc-stage-single [dir :string source :vector-i64] :vector-i64
+  (let [lock (hc-bytes (mc-lock (sh-bytes source)))
+        wrote (hc-write (mc-join dir "source.kotoba") source)]
+    (if (and (hc-ok? wrote) (hc-ok? (hc-write (mc-join dir "source.ksl") lock))) lock [])))
 (defn- mc-packager-profile [profile :string] :string
   (cond (string=? profile "amu-command") "fs2-cli-stdio-general-command"
         (string=? profile "amu-command-fs35") "fs2-cli-stdio-general"
@@ -158,17 +163,17 @@
                  (>= start 8192) (> size 0) (<= size 10485760)
                  (<= start (vector-count input)) (<= size (- (vector-count input) start)))
           (hc-slice input start size) [])))))
-(defn- mc-sign [dir :string image :string] :i64
+(defn- mc-sign [dir :string image :string resident :bool] :i64
   (let [r (hc-path-call 6 image)]
     (if (not (hc-ok? r)) (mc-error "EHOST cannot make native program executable" 70)
-      (mc-exit (hc-spawn 2 dir (mc-join dir "sign.log") "/usr/bin/codesign" 10
-        (string-concat (mc-argv "codesign")
-          (string-concat (mc-argv "--force") (string-concat (mc-argv "--sign")
-          (string-concat (mc-argv "-") (string-concat (mc-argv "--identifier")
-          (string-concat (mc-argv "org.kotoba.amu.program.v1") (string-concat (mc-argv "--timestamp=none")
-          (string-concat (mc-argv "--digest-algorithm=sha256") (string-concat (mc-argv "--") (mc-argv image)))))))))))))))
-(defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string] :i64
-  (let [compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 11
+      (mc-exit (hc-spawn 2 dir (mc-join dir "sign.log") "/usr/bin/codesign" (if resident 11 10)
+        (str (mc-argv "codesign") (mc-argv "--force") (mc-argv "--sign") (mc-argv "-")
+             (mc-argv "--identifier") (mc-argv "org.kotoba.amu.program.v1") (mc-argv "--timestamp=none")
+             (mc-argv "--digest-algorithm=sha256") (if resident (mc-argv "--pagesize=4096") "")
+             (mc-argv "--") (mc-argv image)))))))
+(defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string pinned :bool] :i64
+  (let [compiler-mode (if pinned 99 1) packager-mode (if pinned 100 1)
+        compiled (hc-spawn compiler-mode dir (mc-join dir "compile.log") compiler 11
           (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
           (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--target")
           (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
@@ -176,19 +181,19 @@
           (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
           (mc-argv lock-hash))))))))))))]
     (if (not= (mc-exit compiled) 0) (mc-exit compiled)
-      (let [extracted (hc-spawn 1 dir (mc-join dir "extract.log") compiler 7
+      (let [extracted (hc-spawn compiler-mode dir (mc-join dir "extract.log") compiler 7
         (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "extract-native")
         (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--symbol")
         (string-concat (mc-argv "main") (string-concat (mc-argv "--output") (mc-argv "program.raw"))))))))
         log (hc-read (mc-join dir "extract.log"))
         offset (if (hc-ok? log) (mc-offset (mc-read-data log)) -1)]
         (if (or (not= (mc-exit extracted) 0) (< offset 0)) (mc-error "EHOST native extraction failed" 70)
-          (let [packed (hc-spawn 1 dir "" packager 6
+          (let [packed (hc-spawn packager-mode dir "" packager 6
             (string-concat (mc-argv "amu-packager") (string-concat (mc-argv "program.macho")
             (string-concat (mc-argv "program.raw") (string-concat (mc-argv (mc-packager-profile profile))
             (string-concat (mc-argv (hc-dec offset)) (mc-argv "/source.kotoba")))))))]
             (if (not= (mc-exit packed) 0) (mc-error "EHOST native packaging failed" 70)
-              (mc-sign dir (mc-join dir "program.macho")))))))))
+              (mc-sign dir (mc-join dir "program.macho") (string=? profile mr-profile)))))))))
 (defn- mc-guest-args [start :i64] :string
   (loop [i start out (mc-argv "amu-program")]
     (if (>= i (hc-argc)) out (recur (+ i 1) (string-concat out (mc-argv (hc-arg i)))))))
@@ -207,10 +212,8 @@
     (if (hc-ok? (hc-write path (hc-bytes body))) 0
       (mc-error "ERECEIPT cannot create receipt (existing files are preserved)" 1))))
 (defn- mc-operation [command :string source :vector-i64 input :vector-i64 artifact :bool dir :string compiler :string packager :string profile :string output :string guest-start :i64] :i64
-  (let [lock (hc-bytes (mc-lock (sh-bytes source)))
-        wrote (hc-write (mc-join dir "source.kotoba") source)
-        locked (if (hc-ok? wrote) (hc-write (mc-join dir "source.ksl") lock) [1 22 0])]
-    (cond (not (hc-ok? locked)) (mc-error "EHOST cannot stage private source snapshot" 70)
+  (let [lock (mc-stage-single dir source)]
+    (cond (= (vector-count lock) 0) (mc-error "EHOST cannot stage private source snapshot" 70)
       (string=? command "check")
         (let [r (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
           (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
@@ -219,7 +222,7 @@
           (mc-argv (sh-bytes lock)))))))))]
           (if (= (mc-exit r) 0) (hc-out "ok\n") (mc-exit r)))
       (not (mc-main-abi? (hc-text source))) (mc-error "EABI expected one exported main [] :i64 in a single canonical Kotoba source" 1)
-      :else (let [status (mc-compile dir compiler packager (sh-bytes lock) profile)
+      :else (let [status (mc-compile dir compiler packager (sh-bytes lock) profile false)
                   image (mc-join dir "program.macho")]
         (cond (not= status 0) status
           (string=? command "compile")
@@ -366,7 +369,7 @@
                       (if (not= (mc-exit packed) 0)
                         (let [logged (mc-log-error (mc-join dir "package.log"))]
                           (mc-error "EHOST native project packaging failed" 70))
-                        (let [signed (mc-sign dir image)
+                        (let [signed (mc-sign dir image false)
                               packaged (hc-read image)]
                           (if (not= signed 0)
                             (let [logged (mc-log-error (mc-join dir "sign.log"))]
@@ -618,7 +621,7 @@
                     :else (let [status (if (= mode 1)
                                          (mc-project-check dir compiler text)
                                          (mc-project-compile dir compiler packager text profile abs-output guest-start
-                                           false false []))
+                                           (= mode 3) false []))
                                 clean (mc-clean dir)] status))))))
 (defn- mc-sp-root [cwd :string path :string] :string
   (let [abs (if (string=? path ".") cwd (mc-absolute cwd path))
@@ -652,7 +655,7 @@
   (or (string=? command "measure-runtime") (string=? command "package-ios")
       (string=? command "package-macos") (string=? command "test")))
 (defn- mc-usage [] :i64
-  (mc-error "usage: amu check FILE.kotoba|FILE.cljk | check ENTRY.kotoba --source-lock FILE.ksl | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]" 2))
+  (mc-error "usage: amu check FILE.kotoba|FILE.cljk | check ENTRY.kotoba --source-lock FILE.ksl | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]" 2))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -673,14 +676,17 @@
         (and (mc-sp-tail-profile? at n) (= (+ at 2) n)) -1
         (and (mc-sp-tail-profile? at n) (mc-sp-tail-output? (+ at 2) n)) (+ at 2)
         :else -2))
-;; 0 not a source-path form, 1 check, 2 compile; 1..16 roots. `run` is not here:
-;; mc-main-abi? only validates one self-contained source, so a project run
-;; stays a usage refusal until a project-aware ABI check exists.
+(defn- mc-sp-run-tail? [at :i64 n :i64] :bool
+  (and (< n 64) (or (= at n) (and (< at n) (string=? (hc-arg at) "--")))))
+;; 0 not a source-path form, 1 check, 2 compile, 3 run; 1..16 roots (KOTOBA-1045 AC7).
+;; All three modes derive a deterministic KSL2 lock over the explicit roots and
+;; hand it to the pinned compiler root with --source-lock and --source-lock-sha256.
 (defn- mc-sp-mode [command :string n :i64] :i64
   (let [e (mc-sp-end 2 n)]
     (cond (or (< e 4) (> e 34)) 0
           (string=? command "check") (if (= e n) 1 0)
           (string=? command "compile") (if (>= (mc-sp-compile-tail e n) -1) 2 0)
+          (string=? command "run") (if (mc-sp-run-tail? e n) 3 0)
           :else 0)))
 (defn- seed-main [] :i64
   (let [command (hc-arg 0) source (hc-arg 1) n (hc-argc)
@@ -707,7 +713,8 @@
         simple-profile? (and (string=? command "compile")
           (or (= n 4) (= n 6))
           (string=? (hc-arg 2) "--runtime-profile")
-          (mc-program-profile? (hc-arg 3))
+          (or (mc-program-profile? (hc-arg 3)) (string=? (hc-arg 3) ml-profile)
+              (string=? (hc-arg 3) mr-profile))
           (or (= n 4) (and (= n 6)
                            (or (string=? (hc-arg 4) "-o") (string=? (hc-arg 4) "--output")))))
         simple-profile-output? (and simple-profile? (= n 6)
@@ -725,18 +732,47 @@
                      (and simple-profile-output? (= n 6)) (hc-arg 5)
                      output-flag (hc-arg 3) :else (mc-default-output source))
         guest-start (cond receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)]
-    (cond (or (= n 0) (string=? command "--help") (string=? command "help"))
-            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk\n  amu check ENTRY.kotoba --source-lock FILE.ksl\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n")
+    (cond (string=? command "init-resident-state")
+            (if (and (= n 2) (mc-path? source))
+              (let [info (hc-call 0 [])]
+                (if (hc-ok? info) (mr-init source info)
+                  (mc-error "EHOST cannot resolve native host context" 70)))
+              (mc-error "usage: amu init-resident-state DIR" 2))
+      (string=? command "run-resident")
+            (let [staged (and (>= n 8) (string=? (hc-arg 6) "--staging-root") (mc-path? (hc-arg 7)))
+                  next (if staged 8 6)
+                  fixture (and (= n (+ next 2)) (string=? (hc-arg next) "--provider-fixture")
+                               (mc-path? (hc-arg (+ next 1))))]
+              (if (and (or (= n next) fixture)
+                       (string=? (hc-arg 2) "--state") (string=? (hc-arg 4) "--state-id")
+                       (mc-path? source) (mc-path? (hc-arg 3)) (mr-lower-hex? (hc-arg 5) 32)
+                       (not (mc-ends? source ".kotoba")))
+                (let [info (hc-call 0 [])]
+                  (if (hc-ok? info)
+                    (mr-work source (hc-arg 3) (hc-arg 5) (if staged (hc-arg 7) "")
+                             (if fixture (hc-arg (+ next 1)) "") info)
+                    (mc-error "EHOST cannot resolve native host context" 70)))
+                (mc-error "usage: amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]" 2)))
+      (string=? command "run-llm")
+            (if (and (= n 4) (string=? (hc-arg 2) "--grant") (mc-path? source)
+                     (mc-path? (hc-arg 3)) (not (mc-ends? source ".kotoba")))
+              (let [info (hc-call 0 [])]
+                (if (hc-ok? info) (ml-work source (hc-arg 3) info)
+                  (ml-refuse "EHOST cannot resolve native host context" 70)))
+              (ml-refuse "usage: amu run-llm PROGRAM --grant FILE" 2))
+      (or (= n 0) (string=? command "--help") (string=? command "help"))
+            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk\n  amu check ENTRY.kotoba --source-lock FILE.ksl\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n")
       (and (> (mc-sp-mode command n) 0) (mc-path? source) (mc-ends? source ".kotoba"))
         (let [info (hc-call 0 [])
               mode (mc-sp-mode command n)
               e (mc-sp-end 2 n)
               out-at (if (= mode 2) (mc-sp-compile-tail e n) -1)
-              prof (if (and (= mode 2) (mc-sp-tail-profile? e n)) (hc-arg (+ e 1)) "amu-program")]
+              prof (if (and (= mode 2) (mc-sp-tail-profile? e n)) (hc-arg (+ e 1)) "amu-program")
+              run-start (if (and (= mode 3) (< e n)) (+ e 1) n)]
           (if (hc-ok? info)
             (mc-source-path-work mode source (mc-sp-roots (hc-info-cwd info) 2 e "") prof
               (if (>= out-at 0) (hc-arg (+ out-at 1)) (mc-default-output source))
-              n info)
+              run-start info)
             (mc-error "EHOST cannot resolve native host context" 70)))
       (and (or project-check? project-compile? project-run?) (mc-path? source) (mc-path? (hc-arg 3))
            (or (not project-compile?) (mc-path? output)))
