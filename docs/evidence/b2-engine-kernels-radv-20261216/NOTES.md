@@ -32,7 +32,9 @@ The model is read in place and is not modified. W holds the GGUF's tensor data f
 
 - **Modules (15).** `image modules` writes them without Vulkan. Their bytes equal the checker's MODULES pins, and these
   are the modules the gpu run dispatched. The CI job b2-route runs this as `cpu` mode. spirv-val is not installed on
-  gad, so this run reports `spirv_val: null`.
+  gad, so this run reports `spirv_val: null`. The same 15 files, copied to a Mac, were then checked with
+  `spirv-val --target-env vulkan1.1` (SPIRV-Tools v2026.3), and every one was accepted. The receipt is
+  `spirv-val.txt`, whose sha256 column equals the MODULES pins.
 - **Kernels (44 stages).** Synthetic tensors and inputs from a fixed seed.
   - mv, mv2 (two tokens via field h) and mv with flag e=2 (adds into y), in Q8_0, Q4_K, Q5_K, Q6_K and BF16.
   - emb of the four quantized dtypes, with the token given as field b and as the u32 word at field e.
