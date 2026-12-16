@@ -15,12 +15,13 @@
 ;; literal pool (an active data segment) at XW-POOL, then the runtime's arena,
 ;; grown by memory.grow. Imports (module kotoba:host): 0 write(fd, ptr, len),
 ;; 1 cap(wire, ptr, len), 2 now(), 3 exit(code), 4 input(kind, i, ptr, len, dst, cap) (the entry ABI, seed/82);
-;; exports: memory and start(fuel).
+;; exports: memory and start(fuel). --target wasm32-wasi (ADR 0414) imports 10 wasi_snapshot_preview1 functions
+;; instead (seed/82 xw-rt-head spells kotoba:host over them) and exports memory and _start.
 ;; Floating-point SIR is lowered to Wasm f32/f64 instructions (xw-fbin, xw-fcmp, xw-fun); the syscall and call-at
 ;; intrinsics are refused (E7101).
-;; M cells (X86_64-LINUX-ABI; mode 3 is never used here): 194 = pool length,
-;; 195 = defined function count, 201 = current block, 202 = block count,
-;; 203 = table size, 205 = the current body's fixup record. FF-CODE of a FN:
+;; M cells (X86_64-LINUX-ABI; mode 3 is never used here, mode 5 only for wasm32-wasi's guest API check): 194 = pool
+;; length, 195 = defined function count, 201 = current block, 202 = block count,
+;; 203 = table size, 204 = 1 for wasm32-wasi, 205 = the current body's fixup record. FF-CODE of a FN:
 ;; low 32 bits = wasm function index, bits 32..47 = table slot + 1, bits 48..
 ;; = inline kind (1 memory.grow, 2 memory.size). Fixup records (MM-FIX) are
 ;; reused as lists: kind 30 [start 30 f end] a function body, 31 [slot 31 f] a
@@ -29,6 +30,11 @@
 (def XW-CTX 4096)
 (def XW-POOL 65536)
 (def XW-NIMPORT 5)
+;; --target wasm32-wasi (ADR 0414): M cell 204 = 1 (free in this phase; xs-clear zeroes it), the imports are the 10
+;; wasi_snapshot_preview1 functions of seed/82's xw-rt-head (kxrt-wasi-*), kotoba:host is Kotoba code over them,
+;; the export is _start, and a guest may call the runtime's kxrt-w- functions (checked in xw-build).
+;; (The x86_64-linux static self-build of the full compiler is within ~12 functions of MM-FN-CAP, so this route
+;; adds no compiler function: the aarch64-linux build of the full compiler with its test has one entry left.)
 
 ;; ---- bytes and LEB128 into CODE ----
 (defn- xw-uleb [M :vector-i64 v :i64] :vector-i64
@@ -56,16 +62,23 @@
     (string-substring S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END)))))
 ;; host imports and inline intrinsics of seed/82, by name: [kind index arity] packed as
 ;; kind*256 + index*16 + arity (kind 1 import, 2 inline), 0 otherwise
-(defn- xw-special [name :string] :i64
-  (cond (string=? name "kxrt-host-write") (+ 256 3) (string=? name "kxrt-host-cap") (+ 256 16 3)
+;; WASI import k: its field name (seed/82's stub for it is kxrt-wasi-FIELD); its signature is entry k of the vector
+;; [4111 ..] below, arity * 1024 + the mask of its i32 parameters (bit j = parameter j; the others are i64)
+(defn- xw-special [name :string wasi :bool] :i64
+  (cond (string=? name "kxrt-wasm-grow") (+ 512 16 1) (string=? name "kxrt-wasm-size") (+ 512 32)
+        wasi (loop [k 0]
+               (cond (= k 10) 0
+                     (string=? name (string-concat "kxrt-wasi-" (case k 0 "fd_write" 1 "fd_read" 2 "fd_pread" 3 "path_open" 4 "fd_close" 5 "args_sizes_get" 6 "args_get" 7 "clock_time_get" 8 "proc_exit" "fd_filestat_get"))) (+ 256 (* k 16) (quot (vector-at [4111 4111 5143 9631 1025 2051 2051 3077 1025 2051] k) 1024))
+                     :else (recur (inc k))))
+        (string=? name "kxrt-host-write") (+ 256 3) (string=? name "kxrt-host-cap") (+ 256 16 3)
         (string=? name "kxrt-host-now") (+ 256 32) (string=? name "kxrt-host-exit") (+ 256 48 1)
         (string=? name "kxrt-host-input") (+ 256 64 6)
         (string=? name "kxrt-wasm-grow") (+ 512 16 1) (string=? name "kxrt-wasm-size") (+ 512 32)
         :else 0))
-(defn- xw-sp [M :vector-i64 S :string f :i64] :i64 (if (xs-rt? M f) (xw-special (xw-name M S f)) 0))
+(defn- xw-sp [M :vector-i64 S :string f :i64] :i64 (if (xs-rt? M f) (xw-special (xw-name M S f) (= (vector-at M 204) 1)) 0))
 ;; pass A: wasm function indices in SIR order (imports first)
 (defn- xw-assign [M :vector-i64 S :string i :i64 next :i64] :vector-i64
-  (cond (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) (xg-set M 3 (- next XW-NIMPORT))
+  (cond (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) (xg-set M 3 (- next (if (= (vector-at M 204) 1) 10 XW-NIMPORT)))
         (= (xg-si M i IF-OP) OP-FN)
           (let [f (xg-si M i IF-A) sp (xw-sp M S f) kind (u64-shift-right sp 8) ix (bit-and (u64-shift-right sp 4) 15)]
             (cond (> (xg-f M f FF-NPARAMS) 16) (xg-err M 7102 f)
@@ -164,7 +177,7 @@
     (let [f (xg-si M i IF-B) n (vector-at M 203)]
       (cond (not= (xg-si M i IF-OP) OP-FADDR) (xw-tables M (inc i))
             (>= (xw-tab M f) 0) (xw-tables M (inc i))
-            (or (> (xg-f M f FF-NPARAMS) 5) (> (xw-inline M f) 0) (< (xw-idx M f) XW-NIMPORT)) (xg-err M 7101 OP-FADDR)
+            (or (> (xg-f M f FF-NPARAMS) 5) (> (xw-inline M f) 0) (< (xw-idx M f) (if (= (vector-at M 204) 1) 10 XW-NIMPORT))) (xg-err M 7101 OP-FADDR)
             :else (xw-tables (-> M (xw-set-code f (bit-or (xw-code-of M f) (i64-shift-left (+ n 1) 32)))
                                  (xw-rec n 31 f 0) (mem-set 203 (inc n))) (inc i))))))
 
@@ -292,11 +305,20 @@
   (if (= i n) M (xw-args (xw-get M (+ t i)) t (inc i) n)))
 (defn- xw-zeros [M :vector-i64 n :i64] :vector-i64 (if (<= n 0) M (xw-zeros (xw-i64 M 0) (dec n))))
 (defn- xw-call [M :vector-i64 i :i64 f :i64 t :i64 c :i64] :vector-i64
-  (let [v (xw-args M t 0 c) k (xw-inline M f)]
+  ;; the buffer is written in place: push the arguments only on the branches that pass them on the stack
+  (let [k (xw-inline M f)]
     (cond (= k 1) (-> M (xw-addr t) (xg-byte 0x40) (xg-byte 0) (xg-byte 0xac) (xw-put t))
           (= k 2) (-> M (xg-byte 0x3f) (xg-byte 0) (xg-byte 0xac) (xw-put t))
-          (and (<= c 5) (xg-tail? M (inc i) t 64)) (xw-op v 0x12 (xw-idx M f))
-          :else (xw-put (xw-op v 0x10 (xw-idx M f)) t))))
+          ;; a WASI import: i32 parameters wrapped, the i32 errno sign-extended (proc_exit has no result)
+          (and (= (vector-at M 204) 1) (< (xw-idx M f) 10))
+            (let [ix (xw-idx M f) mask (bit-and (vector-at [4111 4111 5143 9631 1025 2051 2051 3077 1025 2051] ix) 1023)
+                  a (loop [g M j 0]
+                      (if (= j c) g
+                        (recur (if (= (bit-and (u64-shift-right mask j) 1) 1) (xg-byte (xw-get g (+ t j)) 0xa7) (xw-get g (+ t j))) (inc j))))
+                  g (xw-op a 0x10 ix)]
+              (xw-put (if (= ix 8) (xw-i64 g 0) (xg-byte g 0xac)) t))
+          (and (<= c 5) (xg-tail? M (inc i) t 64)) (xw-op (xw-args M t 0 c) 0x12 (xw-idx M f))
+          :else (xw-put (xw-op (xw-args M t 0 c) 0x10 (xw-idx M f)) t))))
 (defn- xw-calli [M :vector-i64 i :i64 t :i64 c :i64] :vector-i64
   (let [v (-> M (xw-args t 0 c) (xw-zeros (- 5 c)) (xw-addr (+ t c)))]
     (if (and (<= c 5) (xg-tail? M (inc i) t 64))
@@ -372,7 +394,7 @@
   (if (or (>= i (vector-at M MM-SIR-N)) (= (xg-si M i IF-OP) OP-END)) (inc i) (xw-skip M (inc i))))
 (defn- xw-code [M :vector-i64 i :i64] :vector-i64
   (cond (or (not= (vector-at M MM-ERR) 0) (>= i (vector-at M MM-SIR-N))) M
-        (and (= (xg-si M i IF-OP) OP-FN) (let [f (xg-si M i IF-A)] (or (> (xw-inline M f) 0) (< (xw-idx M f) XW-NIMPORT))))
+        (and (= (xg-si M i IF-OP) OP-FN) (let [f (xg-si M i IF-A)] (or (> (xw-inline M f) 0) (< (xw-idx M f) (if (= (vector-at M 204) 1) 10 XW-NIMPORT)))))
           (xw-code M (xw-skip M i))
         :else (xw-code (xw-one M i) (inc i))))
 ;; Imported stubs refer to already-defined functions and have no body in the
@@ -715,6 +737,7 @@
   (if (> k 16) M
     (xw-types (-> (loop [g (-> M (xg-byte 0x60) (xw-uleb k)) j 0] (if (= j k) g (recur (xg-byte g 0x7e) (inc j))))
                   (xg-byte 1) (xg-byte 0x7e)) (inc k))))
+;; WASI: types 17 + k for import k (k < 10), then 27 = [] -> [] (_start)
 (defn- xw-body? [M :vector-i64 k :i64] :bool (or (= (xw-fix M k 1) 30) (= (xw-fix M k 1) 32)))
 ;; function types in body order: defined functions (kind 30), then thunks (kind 32, type 5)
 (defn- xw-ftypes [M :vector-i64 k :i64 n :i64] :vector-i64
@@ -723,7 +746,7 @@
         (= (xw-fix M k 1) 32) (xw-ftypes (xw-uleb M 5) (inc k) n)
         :else (xw-ftypes M (inc k) n)))
 (defn- xw-elems [M :vector-i64 s :i64 n :i64] :vector-i64
-  (if (= s n) M (xw-elems (xw-uleb M (+ XW-NIMPORT (xg-get M 3) s)) (inc s) n)))
+  (if (= s n) M (xw-elems (xw-uleb M (+ (if (= (vector-at M 204) 1) 10 XW-NIMPORT) (xg-get M 3) s)) (inc s) n)))
 (defn- xw-copy [M :vector-i64 a :i64 b :i64] :vector-i64
   (if (or (>= a b) (not= (vector-at M MM-ERR) 0)) M (xw-copy (xg-byte M (xg-code-byte M a)) (inc a) b)))
 (defn- xw-bodies [M :vector-i64 k :i64 n :i64] :vector-i64
@@ -733,18 +756,40 @@
 (defn- xw-sections [M :vector-i64] :vector-i64
   (let [nt (vector-at M 203) nf (xg-get M 3) plen (xg-get M 2)
         pages (quot (+ XW-POOL plen 65535) 65536)
-        a1 (xg-pos M) m1 (xw-section (xw-types (xw-uleb M 17) 0) 1 a1)
-        a2 (xg-pos m1) m2 (xw-section (-> m1 (xw-uleb 5) (xw-host-name 0) (xw-host-name 1) (xw-host-name 2) (xw-host-name 3) (xw-host-name 4)) 2 a2)
+        w (= (vector-at M 204) 1) ns (if w 1 0) si (+ 10 nf nt)
+        a1 (xg-pos M) m1 (xw-section (if w (loop [g (xw-types (xw-uleb M 28) 0) k 0]
+                                               (if (> k 10) g
+                                                 (let [sg (if (= k 10) 0 (vector-at [4111 4111 5143 9631 1025 2051 2051 3077 1025 2051] k)) n (quot sg 1024)
+                                                       h (loop [h (-> g (xg-byte 0x60) (xw-uleb n)) j 0]
+                                                           (if (= j n) h (recur (xg-byte h (if (= (bit-and (u64-shift-right sg j) 1) 1) 0x7f 0x7e)) (inc j))))]
+                                                   (recur (if (or (= k 8) (= k 10)) (xg-byte h 0) (-> h (xg-byte 1) (xg-byte 0x7f))) (inc k)))))
+                                             (xw-types (xw-uleb M 17) 0)) 1 a1)
+        a2 (xg-pos m1) m2 (xw-section (if w (loop [g (xw-uleb m1 10) k 0]
+                                               (if (= k 10) g
+                                                 (recur (-> (loop [h g q 0]
+                                                              (let [nm (if (= q 0) "wasi_snapshot_preview1" (case k 0 "fd_write" 1 "fd_read" 2 "fd_pread" 3 "path_open" 4 "fd_close" 5 "args_sizes_get" 6 "args_get" 7 "clock_time_get" 8 "proc_exit" "fd_filestat_get")) n (string-length nm)]
+                                                                (if (= q 2) h
+                                                                  (recur (loop [e (xw-uleb h n) c 0] (if (= c n) e (recur (xg-byte e (string-code-point-at nm c)) (inc c))))
+                                                                         (inc q)))))
+                                                            (xg-byte 0) (xw-uleb (+ 17 k))) (inc k))))
+                                        (-> m1 (xw-uleb 5) (xw-host-name 0) (xw-host-name 1) (xw-host-name 2) (xw-host-name 3) (xw-host-name 4))) 2 a2)
         nrec (vector-at m2 MM-FIX-N)
-        a3 (xg-pos m2) m3 (xw-section (xw-ftypes (xw-uleb m2 (+ nf nt)) 1 nrec) 3 a3)
+        a3 (xg-pos m2) m3 (xw-section (let [g (xw-ftypes (xw-uleb m2 (+ nf (+ nt ns))) 1 nrec)] (if w (xw-uleb g 27) g)) 3 a3)
         a4 (xg-pos m3) m4 (xw-section (-> m3 (xw-uleb 1) (xg-byte 0x70) (xg-byte 1) (xw-uleb nt) (xw-uleb nt)) 4 a4)
         a5 (xg-pos m4) m5 (xw-section (-> m4 (xw-uleb 1) (xg-byte 0) (xw-uleb pages)) 5 a5)
         a6 (xg-pos m5) m6 (xw-section (-> m5 (xw-uleb 1) (xg-byte 0x7e) (xg-byte 1) (xw-i64 0) (xg-byte 0x0b)) 6 a6)
-        a7 (xg-pos m6) m7 (xw-section (-> m6 (xw-uleb 2) (xw-uleb 6) (xg-bytes 0x79726f6d656d 6) (xg-byte 2) (xw-uleb 0)
-                                          (xw-uleb 5) (xg-bytes 0x7472617473 5) (xg-byte 0) (xw-uleb (xw-idx m6 (vector-at m6 199)))) 7 a7)
+        a7 (xg-pos m6) m7 (xw-section (if w (-> m6 (xw-uleb 2) (xw-uleb 6) (xg-bytes 0x79726f6d656d 6) (xg-byte 2) (xw-uleb 0)
+                                                (xw-uleb 6) (xg-bytes 0x74726174735f 6) (xg-byte 0) (xw-uleb si))
+                                          (-> m6 (xw-uleb 2) (xw-uleb 6) (xg-bytes 0x79726f6d656d 6) (xg-byte 2) (xw-uleb 0)
+                                          (xw-uleb 5) (xg-bytes 0x7472617473 5) (xg-byte 0) (xw-uleb (xw-idx m6 (vector-at m6 199))))) 7 a7)
         a9 (xg-pos m7) m9 (if (= nt 0) m7
                             (xw-section (-> m7 (xw-uleb 1) (xg-byte 0) (xw-i32 0) (xg-byte 0x0b) (xw-uleb nt) (xw-elems 0 nt)) 9 a9))
-        a10 (xg-pos m9) m10 (xw-section (xw-bodies (xw-uleb m9 (+ nf nt)) 1 nrec) 10 a10)
+        a10 (xg-pos m9) m10 (xw-section (let [g (xw-bodies (xw-uleb m9 (+ nf (+ nt ns))) 1 nrec)]
+                                          ;; _start: kxrt-start(0) (no fuel limit), which ends the run with proc_exit
+                                          (if w (let [at (xw-idx g (vector-at g 199))]
+                                                  (-> g (xw-uleb (+ 6 (cond (< at 128) 1 (< at 16384) 2 :else 3))) (xg-byte 0) (xw-i64 0)
+                                                      (xw-op 0x10 at) (xg-byte 0x1a) (xg-byte 0x0b)))
+                                            g)) 10 a10)
         a11 (xg-pos m10)
         m11 (-> m10 (xw-uleb 2) (xg-byte 0) (xw-i32 XW-POOL) (xg-byte 0x0b) (xw-uleb plen) (xw-copy 0 plen)
                 (xg-byte 0) (xw-i32 (+ XW-CTX 384)) (xg-byte 0x0b) (xw-uleb 16) (xg-bytes XW-POOL 8) (xg-bytes plen 8))]
@@ -798,14 +843,27 @@
       (if (xg-fl-sir? op sub) (xg-err M 7101 sub)
         (xw-check-float M (inc i))))))
 
-(defn- xw-build [M :vector-i64 S :string rt :i64] :vector-i64
-  (let [a (-> M (xs-clear 197) (mem-set 197 rt) (xg-set 0 0) (xg-set 1 0) (xg-set 2 0) (xg-set 3 0) (xg-set 4 1)
-              (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))]
+;; wasm32-wasi: the guest may call the runtime functions named kxrt-w- and nothing else of the runtime (seed/98's
+;; xb-check-api for kxrt-b-); mode 5 lets xs-check admit guest calls of the runtime at all
+(defn- xw-build [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
+  (let [a0 (-> M (xs-clear 197) (mem-set 197 rt) (mem-set 204 (if wasi 1 0)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 (if wasi 5 0))
+              (xg-set 3 0) (xg-set 4 1)
+              (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
+        ;; a wasm32-wasi guest may call the runtime's kxrt-w- functions only (E7101, as seed/98's xb-check-api)
+        a (if (or (not wasi) (not= (vector-at a0 MM-ERR) 0)) a0
+            (loop [i 1 f 0]
+              (if (= i (vector-at a0 MM-SIR-N)) a0
+                (let [op (xg-si a0 i IF-OP) c (xg-si a0 i IF-A) g (if (= op OP-FN) c f)
+                      sb (+ MM-SYM-BASE (* (xg-f a0 c FF-SYM) MM-SYM-W))]
+                  (if (and (= op OP-CALL) (not (xs-rt? a0 g)) (xs-rt? a0 c)
+                           (not (xs-prefix? S (vector-at a0 (+ sb SF-START)) (vector-at a0 (+ sb SF-END)) "kxrt-w-")))
+                    (xg-err a0 7101 op)
+                    (recur (inc i) g))))))]
     (cond (not= (vector-at a MM-ERR) 0) a
           (= (xg-get a 1) 0) (xg-err a 7102 0)
           (or (= (vector-at a 199) 0) (= (vector-at a 198) 0) (= (vector-at a 250) 0)) (xg-err a 7102 1)
           :else (let [g (-> a (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1) (xw-pool 1)
-                            (xw-assign S 1 XW-NIMPORT) (xw-tables 1) (xw-code 1))
+                            (xw-assign S 1 (if (= (vector-at a 204) 1) 10 XW-NIMPORT)) (xw-tables 1) (xw-code 1))
                       t (xw-thunks g 1 (vector-at g MM-FIX-N))]
                   (if (not= (vector-at t MM-ERR) 0) t (xw-module (xw-sections t)))))))
 (defn- xw-report [M :vector-i64 path :string out :string] :i64
@@ -817,7 +875,8 @@
                                                    7103 " malformed control flow" " code limit")
                               (string-concat "; detail " (string-concat (mem-u2dec (vector-at M MM-ERR-N)) "\n"))))))] 1)
           :else (let [n (dec (vector-at M MM-OUT-N)) written (out-write-v M out (+ MM-OUT-BASE 1) n)
-                      w (io-out (string-concat "{:ok true, :target :wasm32-browser, :format :wasm, :functions "
+                      w (io-out (string-concat (if (= (vector-at M 204) 1) "{:ok true, :target :wasm32-wasi, :format :wasm, :functions "
+                                                 "{:ok true, :target :wasm32-browser, :format :wasm, :functions ")
                            (string-concat (mem-u2dec (+ (xg-get M 3) (vector-at M 203)))
                              (string-concat ", :pool-bytes " (string-concat (mem-u2dec (xg-get M 2))
                                (string-concat ", :bytes " (string-concat (mem-u2dec n) "}\n")))))))]
@@ -850,7 +909,8 @@
 ;;   [--source-lock LOCK --source-lock-sha256 DIGEST]
 ;; The optional lock is currently the single-source KSL form, not a project
 ;; linker. Never accept and discard roots or any unsupported flags.
-(defn- xw-command [] :i64
+;; wasi: compile SRC --target wasm32-wasi --output NEW (ADR 0414); a project is refused as for wasm32-browser (E7107)
+(defn- xw-command [wasi :bool] :i64
   (let [src (io-arg 1) out (io-arg 5) count (io-argc)
         project (or (= (drv-pj-has 1 count "--source-path") 1) (xw-mapped-project?))
         locked (and (= count 10) (string=? (io-arg 6) "--source-lock")
@@ -858,17 +918,18 @@
     (cond (or (and project (not (xw-project-flags? 6 0 false false)))
               (and (not project) (not= count 6) (not locked))
               (not (string=? (io-arg 4) "--output")) (= (string-length out) 0) (= (io-exists out) 1))
-            (let [w (io-err "seed-wasm32-browser: E7100 expected compile SOURCE --target wasm32-browser --output NEW_WASM [--source-lock LOCK --source-lock-sha256 DIGEST]\n")] 2)
+            (let [w (io-err (if wasi "seed-wasm32-browser: E7100 expected compile SOURCE --target wasm32-wasi --output NEW_WASM [--source-lock LOCK --source-lock-sha256 DIGEST]\n"
+                              "seed-wasm32-browser: E7100 expected compile SOURCE --target wasm32-browser --output NEW_WASM [--source-lock LOCK --source-lock-sha256 DIGEST]\n"))] 2)
           project (xw-project-check src)
           (= (io-exists src) 0) (drv-fail0 E-READ)
-          (= (string-length (xw-rt-src)) 0)
+          (= (string-length (xw-rt-src wasi)) 0)
             (let [w (io-err "seed-wasm32-browser: E7106 a section marker of the seed/77 runtime text is missing\n")] 1)
           :else (let [original (drv-read src)]
                   (if (and locked (not (drv-single-lock? original src)))
                     (drv-fail0 E-PROJ-UNPINNED)
                     (let [guest (string-concat original (ck-r6b-lib original))
-                          s (string-concat guest (xw-rt-src))]
-                      (xw-report (xw-build (xg-front s) s (string-length guest)) src out)))))))
+                          s (string-concat guest (xw-rt-src wasi))]
+                      (xw-report (xw-build (xg-front s) s (string-length guest) wasi) src out)))))))
 
 ;; ---- Standalone --target wasm32 (0 imports, multi-export, Node WebAssembly.instantiate) ----
 ;; An exported function takes and returns :i64 / :bool (a JS BigInt or a Wasm i64); a private one may also take

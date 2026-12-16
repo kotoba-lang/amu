@@ -2,7 +2,7 @@
 (defn- xg-default [] :i64 2)
 (defn- seed-main [] :i64
   (let [guest "(ns sample (:export [main]))\n(defn main [] :i64 42)\n"
-        S (string-concat guest (xw-rt-src)) M (xg-front S) R (vector-alloc XW-RT-MAP-WORDS) L (pj-new-l)
+        S (string-concat guest (xw-rt-src false)) M (xg-front S) R (vector-alloc XW-RT-MAP-WORDS) L (pj-new-l)
         admitted (-> M (xs-clear 197) (mem-set 197 (string-length guest))
                      (xg-set 0 0) (xg-set 1 0) (xg-set 2 0) (xg-set 3 0) (xg-set 4 1)
                      (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
