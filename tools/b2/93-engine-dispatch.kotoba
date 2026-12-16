@@ -1,0 +1,222 @@
+;; tools/b2/93-engine-dispatch.kotoba -- route B2 (ADR 0375; kusanagi amu-spirv-engine-abi): the kusanagi engine's
+;; kernels (tools/gpu_kernels_v2.kotoba, kir2-eng-*) dispatched with the engine's buffer ABI -- binding 0 W (weight
+;; bytes), 1 A (f32 arena), 2 P (16 u32 fields a..q) -- on the device the ICD gives, through the system
+;; libvulkan.so.1 mapped by the Kotoba loader. The SPIR-V is built in this process by the KIR v2 builder.
+;;
+;;   image LIBVULKAN PLAN W-FILE W-OFF W-LEN A-FILE OUT REPS
+;;   image modules OUT-DIR
+;;
+;; PLAN is little-endian u32 words: n, then n records of 20 words (engine kernel id, workgroups x y z, P a..q).
+;; W is W-LEN bytes of W-FILE from byte W-OFF (a GGUF's tensor data, say: P.a is then a tensor's offset); A is the
+;; bytes of A-FILE. The n dispatches are recorded in one command buffer, each followed by a compute-to-compute
+;; barrier; it is submitted once and A is written to OUT, then submitted REPS more times, each timed (CLOCK_MONOTONIC
+;; around vkQueueSubmit .. vkQueueWaitIdle). Prints "device NAME", "run K NS" per submission and "engine dispatch done".
+;; Engine kernel ids (kusanagi engine/src/kusanagi/engine/kernels.kotoba): 0..3 mv Q8_0 Q4_K Q5_K Q6_K, 4..7 emb of
+;; the same, 8 rms1, 9 swiglu, 10 dnf, 11 qkr, 12 attd, 13 argmax, 14..17 mv2 (as 0..3: the token count is workgroups y), 18 mv BF16, 19 mv2
+;; BF16. Another id is refused by name.
+
+(def ED-MAXK 36)
+(def ED-PSTRIDE 256)
+
+(defn- ed-dtype [k :i64] :i64 (vector-at [8 12 13 14] (rem k 4)))
+(defn- ed-module [k :i64] :vector-i64
+  (cond (<= k 3) (kir2-eng-mv (ed-dtype k))
+        (<= k 7) (kir2-eng-emb (ed-dtype k))
+        (= k 8) (kir2-eng-rms1)
+        (= k 9) (kir2-eng-swiglu)
+        (= k 10) (kir2-eng-dnf)
+        (= k 11) (kir2-eng-qkr)
+        (= k 12) (kir2-eng-attd)
+        (= k 13) (kir2-eng-argmax)
+        (and (>= k 14) (<= k 17)) (kir2-eng-mv (ed-dtype (- k 14)))
+        (or (= k 18) (= k 19)) (kir2-eng-mv 30)
+        :else (let [z (refuse "engine" (string-concat "no Vulkan kernel for engine kernel id " (dec-str k)))] (spv-new 0))))
+
+(defn- ed-arg [i :i64] :i64 (l64 (+ (kxrt-b-argv) (* 8 i))))
+(defn- ed-num [p :i64] :i64
+  (loop [i 0 v 0] (let [c (l8 (+ p i))] (if (or (< c 48) (> c 57)) v (recur (inc i) (+ (* v 10) (- c 48)))))))
+(defn- ed-now [] :i64
+  (let [ts (dx-zalloc 16) r (sys2 SYS-CLOCK-GETTIME 1 ts)] (+ (* (l64 ts) 1000000000) (l64 (+ ts 8)))))
+;; n bytes of path from byte off into dst
+(defn- ed-read [path :i64 off :i64 n :i64 dst :i64] :i64
+  (let [fd (sys4 SYS-OPENAT AT-FDCWD path 0 0)
+        z (if (< fd 0) (refuse "engine" (string-concat "cannot open " (c-str path))) 0)
+        got (loop [k 0]
+              (if (>= k n) k
+                (let [r (sys4 SYS-PREAD fd (+ dst k) (min2 (- n k) 1073741824) (+ off k))]
+                  (if (<= r 0) (refuse "engine" (string-concat "short read of " (c-str path))) (recur (+ k r))))))
+        c (sys1 SYS-CLOSE fd)]
+    got))
+(defn- ed-size [path :i64] :i64
+  (let [fd (sys4 SYS-OPENAT AT-FDCWD path 0 0)
+        z (if (< fd 0) (refuse "engine" (string-concat "cannot open " (c-str path))) 0)
+        n (sys3 SYS-LSEEK fd 0 2) c (sys1 SYS-CLOSE fd)]
+    n))
+(defn- ed-write [path :i64 src :i64 n :i64] :i64
+  (let [fd (sys4 SYS-OPENAT AT-FDCWD path 577 420)
+        z (if (< fd 0) (refuse "engine" (string-concat "cannot create " (c-str path))) 0)
+        put (loop [k 0]
+              (if (>= k n) k
+                (let [r (sys3 SYS-WRITE fd (+ src k) (min2 (- n k) 1073741824))]
+                  (if (<= r 0) (refuse "engine" "short write") (recur (+ k r))))))
+        c (sys1 SYS-CLOSE fd)]
+    put))
+
+(defn- ed-rec [plan :i64 i :i64 w :i64] :i64 (l32 (+ plan (* 4 (+ 1 (+ (* 20 i) w))))))
+;; one timed submission of the recorded command buffer
+(defn- ed-submit [lib :i64 queue :i64 si :i64 k :i64] :i64
+  (let [t0 (ed-now)
+        r14 (dx-ok "vkQueueSubmit" (call-c (vk-fn lib "vkQueueSubmit") queue 1 si 0 0 0))
+        r15 (dx-ok "vkQueueWaitIdle" (call-c (vk-fn lib "vkQueueWaitIdle") queue 0 0 0 0 0))
+        t1 (ed-now)]
+    (say (string-concat "run " (string-concat (dec-str k) (string-concat " " (dec-str (- t1 t0))))))))
+
+(defn- engine-dispatch [] :i64
+  (let [u (if (< (kxrt-b-argc) 8) (refuse "usage" "image LIBVULKAN PLAN W-FILE W-OFF W-LEN A-FILE OUT REPS") 0)
+        path (ed-arg 0) plan-path (ed-arg 1) w-path (ed-arg 2) w-off (ed-num (ed-arg 3)) w-len (ed-num (ed-arg 4))
+        a-path (ed-arg 5) out-path (ed-arg 6) reps (ed-num (ed-arg 7))
+        ;; the plan
+        plen (ed-size plan-path) plan (dx-zalloc (+ plen 8)) pr (ed-read plan-path 0 plen plan)
+        n (l32 plan)
+        pz (if (or (= n 0) (< plen (* 4 (+ 1 (* 20 n))))) (refuse "engine" "the plan is empty or short") 0)
+        lib (elf-open "libvulkan" path)
+        it (elf-init lib)
+        ;; instance, device 0, the first compute queue family
+        app (dx-zalloc 64) an (dx-cstr "amu-b2-engine-dispatch")
+        a1 (s32 app 0) a2 (s64 (+ app 16) an) a3 (s32 (+ app 24) 1) a4 (s64 (+ app 32) an) a5 (s32 (+ app 40) 1) a6 (s32 (+ app 44) 4202496)
+        ci (dx-zalloc 64) c1 (s32 ci 1) c2 (s64 (+ ci 24) app)
+        instp (dx-zalloc 16)
+        r1 (dx-ok "vkCreateInstance" (call-c (vk-fn lib "vkCreateInstance") ci 0 instp 0 0 0))
+        inst (l64 instp)
+        cntp (dx-zalloc 16) s1 (s32 cntp 1) devs (dx-zalloc 16)
+        r2 (i32 (call-c (vk-fn lib "vkEnumeratePhysicalDevices") inst cntp devs 0 0 0))
+        r2ok (if (or (= r2 0) (= r2 5)) 0 (dx-ok "vkEnumeratePhysicalDevices" r2))
+        pd (if (= (l32 cntp) 0) (refuse "vulkan" "no physical device") (l64 devs))
+        props (dx-zalloc 1024) gp (call-c (vk-fn lib "vkGetPhysicalDeviceProperties") pd props 0 0 0 0)
+        w2 (say (string-concat "device " (c-str (+ props 20))))
+        qn (dx-zalloc 16) q0 (call-c (vk-fn lib "vkGetPhysicalDeviceQueueFamilyProperties") pd qn 0 0 0 0)
+        qp (dx-zalloc (* 24 (+ (l32 qn) 1))) q1 (call-c (vk-fn lib "vkGetPhysicalDeviceQueueFamilyProperties") pd qn qp 0 0 0)
+        fam (loop [i 0] (cond (>= i (l32 qn)) (refuse "vulkan" "no compute queue family")
+                              (not= (bit-and (l32 (+ qp (* 24 i))) 2) 0) i :else (recur (inc i))))
+        prio (dx-zalloc 8) p1 (s32 prio 1065353216)
+        qci (dx-zalloc 40) qc1 (s32 qci 2) qc2 (s32 (+ qci 20) fam) qc3 (s32 (+ qci 24) 1) qc4 (s64 (+ qci 32) prio)
+        dci (dx-zalloc 72) d1 (s32 dci 3) d2 (s32 (+ dci 20) 1) d3 (s64 (+ dci 24) qci)
+        devp (dx-zalloc 16)
+        r3 (dx-ok "vkCreateDevice" (call-c (vk-fn lib "vkCreateDevice") pd dci 0 devp 0 0))
+        dev (l64 devp)
+        queuep (dx-zalloc 16) gq (call-c (vk-fn lib "vkGetDeviceQueue") dev fam 0 queuep 0 0)
+        queue (l64 queuep)
+        mp (dx-zalloc 528) gm (call-c (vk-fn lib "vkGetPhysicalDeviceMemoryProperties") pd mp 0 0 0 0)
+        ;; W, A, P
+        a-len (ed-size a-path)
+        bw (dx-buffer lib dev mp (align-up (max2 w-len 4) 4)) ba (dx-buffer lib dev mp (align-up (max2 a-len 4) 4))
+        bp (dx-buffer lib dev mp (* n ED-PSTRIDE))
+        rw (ed-read w-path w-off w-len (l64 (+ bw 16)))
+        ra (ed-read a-path 0 a-len (l64 (+ ba 16)))
+        rp (loop [i 0] (if (>= i n) 0
+             (let [z (loop [k 0] (if (>= k 16) 0 (let [y (s32 (+ (l64 (+ bp 16)) (+ (* i ED-PSTRIDE) (* 4 k))) (ed-rec plan i (+ 4 k)))] (recur (inc k)))))]
+               (recur (inc i)))))
+        ;; the set layout (three storage buffers) and the pipeline layout
+        binds (dx-zalloc 72)
+        bs (loop [i 0] (if (>= i 3) 0 (let [b (+ binds (* 24 i)) z1 (s32 b i) z2 (s32 (+ b 4) 7) z3 (s32 (+ b 8) 1) z4 (s32 (+ b 12) 32)] (recur (inc i)))))
+        dli (dx-zalloc 32) dl1 (s32 dli 32) dl2 (s32 (+ dli 20) 3) dl3 (s64 (+ dli 24) binds)
+        dlp (dx-zalloc 16) r5 (dx-ok "vkCreateDescriptorSetLayout" (call-c (vk-fn lib "vkCreateDescriptorSetLayout") dev dli 0 dlp 0 0))
+        pli (dx-zalloc 48) pl1 (s32 pli 30) pl2 (s32 (+ pli 20) 1) pl3 (s64 (+ pli 24) dlp)
+        plp (dx-zalloc 16) r6 (dx-ok "vkCreatePipelineLayout" (call-c (vk-fn lib "vkCreatePipelineLayout") dev pli 0 plp 0 0))
+        entry (dx-cstr "main")
+        ;; one pipeline per kernel id the plan names, built on first use
+        pipes (dx-zalloc (* 8 ED-MAXK)) mods (dx-zalloc (* 8 ED-MAXK))
+        np (loop [i 0 made 0]
+             (if (>= i n) made
+               (let [k (ed-rec plan i 0)
+                     z (if (>= k ED-MAXK) (refuse "engine" (string-concat "kernel id out of range " (dec-str k))) 0)]
+                 (if (not= (l64 (+ pipes (* 8 k))) 0) (recur (inc i) made)
+                   (let [M (ed-module k) nw (spv-count M)
+                         e (if (= nw 0) (refuse "engine" (string-concat "empty module for kernel " (dec-str k))) 0)
+                         code (malloc-alloc (* 4 nw)) cw (loop [j 0] (if (>= j nw) 0 (let [z (s32 (+ code (* 4 j)) (spv-word M j))] (recur (inc j)))))
+                         smi (dx-zalloc 40) sm1 (s32 smi 16) sm2 (s64 (+ smi 24) (* 4 nw)) sm3 (s64 (+ smi 32) code)
+                         r4 (dx-ok "vkCreateShaderModule" (call-c (vk-fn lib "vkCreateShaderModule") dev smi 0 (+ mods (* 8 k)) 0 0))
+                         cpi (dx-zalloc 96) cp1 (s32 cpi 29) cp2 (s32 (+ cpi 24) 18) cp3 (s32 (+ cpi 44) 32) cp4 (s64 (+ cpi 48) (l64 (+ mods (* 8 k))))
+                         cp5 (s64 (+ cpi 56) entry) cp7 (s64 (+ cpi 72) (l64 plp)) cp8 (s32 (+ cpi 88) -1)
+                         r7 (dx-ok "vkCreateComputePipelines" (call-c (vk-fn lib "vkCreateComputePipelines") dev 0 1 cpi 0 (+ pipes (* 8 k))))
+                         w (say (string-concat "kernel " (string-concat (dec-str k) (string-concat " words " (dec-str nw)))))]
+                     (recur (inc i) (inc made)))))))
+        ;; one descriptor set per dispatch: W and A whole, P's record
+        psz (dx-zalloc 8) ps1 (s32 psz 7) ps2 (s32 (+ psz 4) (* 3 n))
+        dpi (dx-zalloc 40) dp1 (s32 dpi 33) dp2 (s32 (+ dpi 20) n) dp3 (s32 (+ dpi 24) 1) dp4 (s64 (+ dpi 32) psz)
+        dpp (dx-zalloc 16) r8 (dx-ok "vkCreateDescriptorPool" (call-c (vk-fn lib "vkCreateDescriptorPool") dev dpi 0 dpp 0 0))
+        lays (dx-zalloc (* 8 n)) ly (loop [i 0] (if (>= i n) 0 (let [z (s64 (+ lays (* 8 i)) (l64 dlp))] (recur (inc i)))))
+        dsa (dx-zalloc 40) da1 (s32 dsa 34) da2 (s64 (+ dsa 16) (l64 dpp)) da3 (s32 (+ dsa 24) n) da4 (s64 (+ dsa 32) lays)
+        sets (dx-zalloc (* 8 n)) r9 (dx-ok "vkAllocateDescriptorSets" (call-c (vk-fn lib "vkAllocateDescriptorSets") dev dsa sets 0 0 0))
+        infos (dx-zalloc (* 72 n)) writes (dx-zalloc (* 192 n))
+        wr (loop [i 0]
+             (if (>= i n) 0
+               (let [z (loop [b 0]
+                         (if (>= b 3) 0
+                           (let [inf (+ infos (+ (* 72 i) (* 24 b)))
+                                 i1 (s64 inf (l64 (case b 0 bw 1 ba bp)))
+                                 i2 (s64 (+ inf 8) (if (= b 2) (* i ED-PSTRIDE) 0))
+                                 i3 (s64 (+ inf 16) (if (= b 2) 64 -1))
+                                 w (+ writes (+ (* 192 i) (* 64 b))) x1 (s32 w 35) x2 (s64 (+ w 16) (l64 (+ sets (* 8 i)))) x3 (s32 (+ w 24) b) x4 (s32 (+ w 32) 1)
+                                 x5 (s32 (+ w 36) 7) x6 (s64 (+ w 48) inf)]
+                             (recur (inc b)))))]
+                 (recur (inc i)))))
+        ud (call-c (vk-fn lib "vkUpdateDescriptorSets") dev (* 3 n) writes 0 0 0)
+        ;; the command buffer: per dispatch bind, dispatch, a compute -> compute barrier; then compute -> host
+        cpo (dx-zalloc 24) co1 (s32 cpo 39) co2 (s32 (+ cpo 20) fam)
+        cpp (dx-zalloc 16) r10 (dx-ok "vkCreateCommandPool" (call-c (vk-fn lib "vkCreateCommandPool") dev cpo 0 cpp 0 0))
+        cba (dx-zalloc 32) cb1 (s32 cba 40) cb2 (s64 (+ cba 16) (l64 cpp)) cb3 (s32 (+ cba 28) 1)
+        cbp (dx-zalloc 16) r11 (dx-ok "vkAllocateCommandBuffers" (call-c (vk-fn lib "vkAllocateCommandBuffers") dev cba cbp 0 0 0))
+        cb (l64 cbp)
+        bgi (dx-zalloc 32) bg1 (s32 bgi 42)
+        r12 (dx-ok "vkBeginCommandBuffer" (call-c (vk-fn lib "vkBeginCommandBuffer") cb bgi 0 0 0 0))
+        mbc (dx-zalloc 24) mc1 (s32 mbc 46) mc2 (s32 (+ mbc 16) 64) mc3 (s32 (+ mbc 20) 96)
+        rc (loop [i 0]
+             (if (>= i n) 0
+               (let [k1 (call-c (vk-fn lib "vkCmdBindPipeline") cb 1 (l64 (+ pipes (* 8 (ed-rec plan i 0)))) 0 0 0)
+                     k2 (dx-call8 (vk-fn lib "vkCmdBindDescriptorSets") cb 1 (l64 plp) 0 1 (+ sets (* 8 i)) 0 0)
+                     k3 (call-c (vk-fn lib "vkCmdDispatch") cb (ed-rec plan i 1) (ed-rec plan i 2) (ed-rec plan i 3) 0 0)
+                     k4 (dx-call10 (vk-fn lib "vkCmdPipelineBarrier") cb 2048 2048 0 1 mbc 0 0 0 0)]
+                 (recur (inc i)))))
+        mb (dx-zalloc 24) mb1 (s32 mb 46) mb2 (s32 (+ mb 16) 64) mb3 (s32 (+ mb 20) 8192)
+        k5 (dx-call10 (vk-fn lib "vkCmdPipelineBarrier") cb 2048 16384 0 1 mb 0 0 0 0)
+        r13 (dx-ok "vkEndCommandBuffer" (call-c (vk-fn lib "vkEndCommandBuffer") cb 0 0 0 0 0))
+        si (dx-zalloc 72) si1 (s32 si 4) si2 (s32 (+ si 40) 1) si3 (s64 (+ si 48) cbp)
+        s0 (ed-submit lib queue si 0)
+        wo (ed-write out-path (l64 (+ ba 16)) a-len)
+        sr (loop [k 1] (if (> k reps) 0 (let [z (ed-submit lib queue si k)] (recur (inc k)))))
+        ;; teardown, children first
+        t1 (call-c (vk-fn lib "vkDestroyCommandPool") dev (l64 cpp) 0 0 0 0)
+        t2 (call-c (vk-fn lib "vkDestroyDescriptorPool") dev (l64 dpp) 0 0 0 0)
+        t3 (loop [k 0] (if (>= k ED-MAXK) 0
+             (let [z (if (= (l64 (+ pipes (* 8 k))) 0) 0
+                       (let [a (call-c (vk-fn lib "vkDestroyPipeline") dev (l64 (+ pipes (* 8 k))) 0 0 0 0)]
+                         (call-c (vk-fn lib "vkDestroyShaderModule") dev (l64 (+ mods (* 8 k))) 0 0 0 0)))]
+               (recur (inc k)))))
+        t4 (call-c (vk-fn lib "vkDestroyPipelineLayout") dev (l64 plp) 0 0 0 0)
+        t5 (call-c (vk-fn lib "vkDestroyDescriptorSetLayout") dev (l64 dlp) 0 0 0 0)
+        t7 (loop [i 0] (if (>= i 3) 0 (let [r (case i 0 bw 1 ba bp)
+                                             u (call-c (vk-fn lib "vkUnmapMemory") dev (l64 (+ r 8)) 0 0 0 0)
+                                             d (call-c (vk-fn lib "vkDestroyBuffer") dev (l64 r) 0 0 0 0)
+                                             f (call-c (vk-fn lib "vkFreeMemory") dev (l64 (+ r 8)) 0 0 0 0)] (recur (inc i)))))
+        t8 (call-c (vk-fn lib "vkDestroyDevice") dev 0 0 0 0 0)
+        t9 (call-c (vk-fn lib "vkDestroyInstance") inst 0 0 0 0 0)
+        w9 (say "engine dispatch done")]
+    0))
+
+;; image modules OUT-DIR: the SPIR-V of every engine kernel id this file builds, OUT-DIR/eng-K.spv (no Vulkan: the
+;; CI job's gate on the modules' bytes); 14..17 and 19 are the modules of 0..3 and 18
+(defn- engine-modules [dir :i64] :i64
+  (loop [ks [0 1 2 3 4 5 6 7 8 9 10 11 12 13 18] i 0]
+    (if (= i (vector-count ks)) (say "engine modules done")
+      (let [k (vector-at ks i) M (ed-module k) nw (spv-count M)
+            code (malloc-alloc (* 4 nw)) cw (loop [j 0] (if (>= j nw) 0 (let [z (s32 (+ code (* 4 j)) (spv-word M j))] (recur (inc j)))))
+            path (dx-cstr (string-concat (c-str dir) (string-concat "/eng-" (string-concat (dec-str k) ".spv"))))
+            w (ed-write path code (* 4 nw))
+            z (say (string-concat "module " (string-concat (dec-str k) (string-concat " words " (dec-str nw)))))]
+        (recur ks (inc i))))))
+
+(defn main [] :i64
+  (let [i (b2-init)
+        r (if (and (= (kxrt-b-argc) 2) (c-eq? (ed-arg 0) "modules")) (engine-modules (ed-arg 1)) (engine-dispatch))]
+    0))

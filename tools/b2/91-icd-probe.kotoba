@@ -20,8 +20,7 @@
             z (say (string-concat "stub " (string-concat (c-str (l64 rec)) (string-concat " " (c-str (path-base (l64 (+ rec 8))))))))]
         (recur (inc i))))))
 
-(defn- vk-fn [lib :i64 name :string] :i64
-  (let [f (elf-sym lib (st-str name))] (if (= f 0) (refuse "libvulkan" (string-concat "no " name)) f)))
+;; vk-fn (a libvulkan entry point by name) is in 92-dispatch.kotoba, which every unit of this file carries
 (defn- dev-type [t :i64] :string
   (case t 0 "other" 1 "integrated-gpu" 2 "discrete-gpu" 3 "virtual-gpu" 4 "cpu" "unknown"))
 (defn- uuid-hex [p :i64] :string
