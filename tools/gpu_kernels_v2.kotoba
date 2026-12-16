@@ -2854,6 +2854,117 @@
           o2 (kb-end-if B)]
       (kb-module B 64 1 1))))
 
+;; the four values 4 t .. 4 t + 3 of the 256-value span at wb decoded once for kd-block's dot, for dtype tt (8, 12,
+;; 13, 14 known when the module is built): [the values as a vec4, the scale, the min's scale or 0 (no min)]. A token's
+;; dot is then kd-block's: acc += scale dot(q, y), min += mscale (y.x + y.y + y.z + y.w).
+(defn- kd-decode [B :vector-i64 W :i64 tt :i64 wb :i64 index :i64] :vector-i64
+  (let [tu (kb-tu32 B) tf (kb-tf32 B) tv4 (kd-tv4 B)]
+    (cond
+      (or (= tt 12) (= tt 13))
+      (let [j (kb-udiv B index (ku B 32))
+            sc (kb-s2f B tf (kd-q4-scale B W wb j))
+            q (if (= tt 12) (kd-q4-values B W wb index) (kd-q5-values B W wb index))
+            scale (kb-fmul B (kd-half B W wb) sc)
+            ms (kb-fmul B (kd-half B W (kb-iadd B wb (ku B 2))) (kb-s2f B tf (kd-q4-min B W wb j)))]
+        (vector-i64 (kb-s2f B tv4 q) scale ms))
+      (= tt 8)
+      (vector-i64 (kb-s2f B tv4 (kd-q8-0-values B W wb index))
+                  (kd-half B W (kb-iadd B wb (kb-imul B (kb-udiv B index (ku B 32)) (ku B 34)))) 0)
+      :else
+      (let [sb (kd-byte B W (kb-iadd B (kb-iadd B wb (ku B 192)) (kb-udiv B index (ku B 16))))
+            sbi (kb-select B (kb-ti32 B) (kb-uge B sb (ku B 128)) (kd-isub B (kd-int B sb) (kb-i32 B 256)) (kd-int B sb))]
+        (vector-i64 (kb-s2f B tv4 (kd-q6-values B W wb index)) (kb-fmul B (kd-half B W (kb-iadd B wb (ku B 208))) (kb-s2f B tf sbi)) 0)))))
+
+;; mm: y = W x for the n tokens of a pass, the weights read and decoded once (a weight off in bytes, b rows, c cols,
+;; d n tokens (1 .. 16), e flags: 2 adds into y, f x off, g y off, h token stride: token j's x at f + j h, its y at
+;; g + j h; f and h multiples of 4). LocalSize 256, 16 rows per workgroup: dispatch (ceil(rows / 16), 1, 1). Lanes
+;; 64 g .. 64 g + 63 take rows 4 g .. 4 g + 3 of the tile, lane l values 4 l .. 4 l + 3 of every 256-value span (as
+;; mv: the weight loads of a row are contiguous across the lanes). For every span: the lanes load the 16 tokens' x of
+;; the span into shared Xs [token][k]; lane l decodes its four values of each of its 4 rows (kd-decode: w = scale q -
+;; mscale) and adds dot(w, x) for each row and token. The 64 sums of a lane meet in subgroup adds, then in shared
+;; memory across the subgroups of a group of 64 lanes (subgroups of at most 64 lanes, numbered in invocation order).
+;; The tokens a pass reads beyond n are in the arena and never written back.
+(defn kir2-eng-mm [tt :i64] :vector-i64
+  (if (or (not (ke-dtype? tt)) (= tt 30)) (spv-new 0)
+    (let [B (kb-new) f (kb-main B) tu (kb-tu32 B) tf (kb-tf32 B) tv4 (kd-tv4 B)
+          W (kb-buffer B 0 tu 4 true) A (kb-buffer B 1 tf 4 false) A4 (kb-buffer B 1 tv4 16 true) P (kb-meta B 2 16 0)
+          xs (kb-shared B tv4 1024) psum (kb-shared B tf 4096)
+          vk (kb-var B tu) vs (kb-var B tu) vsum (kb-var B tf)
+          acc (loop [k 0 v (vector-alloc 64)] (if (= k 64) v (recur (inc k) (vector-assoc! v k (kb-var B tf)))))
+          u0 (ku B 0) u1 (ku B 1) f0 (kb-f32 B 0)
+          tile (kb-builtin-at B 26 0) t (kb-builtin-at B 27 0)
+          pa (kb-meta-at B P tu 0) rows (kb-meta-at B P tu 1) cols (kb-meta-at B P tu 2) n (kb-meta-at B P tu 3)
+          pe (kb-meta-at B P tu 4) pf (kb-meta-at B P tu 5) pg (kb-meta-at B P tu 6) ph (kb-meta-at B P tu 7)
+          bbytes (ku B (ke-span-bytes tt))
+          row-bytes (kb-imul B (kb-udiv B cols (ku B 256)) bbytes)
+          r0 (kb-imul B tile (ku B 16))
+          grp (kb-shr B t (ku B 6)) l (kb-band B t (ku B 63))
+          index (kb-imul B l (ku B 4))
+          rb (loop [i 0 v (vector-alloc 8)]
+               (if (= i 4) v
+                 (let [row (kb-iadd B (kb-iadd B r0 (kb-imul B grp (ku B 4))) (ku B i))
+                       live (kb-ult B row rows)]
+                   (recur (inc i) (-> v (vector-assoc! (* 2 i) (kb-iadd B pa (kb-imul B (kb-select B tu live row u0) row-bytes)))
+                                        (vector-assoc! (+ 1 (* 2 i)) live))))))
+          z0 (loop [k 0] (if (= k 64) 0 (let [a (kb-store B (vector-at acc k) f0)] (recur (inc k)))))
+          kk (k2-for B vk u0 (kb-udiv B cols (ku B 256)))
+          ;; Xs: vec4 i = 256 u + t is token i / 64's values 4 (i mod 64) .. of the span
+          dx (loop [u 0]
+               (if (= u 4) 0
+                 (let [i (kb-iadd B (ku B (* 256 u)) t)
+                       tok (kb-shr B i (ku B 6))
+                       src (kb-iadd B (kb-shr B (kb-iadd B (kb-iadd B pf (kb-imul B tok ph)) (kb-imul B kk (ku B 256))) (ku B 2)) (kb-band B i (ku B 63)))
+                       s (kb-store B (kb-shared-at B xs tv4 i) (kb-load B tv4 (kb-at B A4 tv4 src)))]
+                   (recur (inc u)))))
+          b0 (kb-barrier B)
+          ws (loop [i 0 v (vector-alloc 4)]
+               (if (= i 4) v
+                 (let [dq (kd-decode B W tt (kb-iadd B (vector-at rb (* 2 i)) (kb-imul B kk bbytes)) index)
+                       q (vector-at dq 0) sc (vector-at dq 1) ms (vector-at dq 2) live (vector-at rb (+ 1 (* 2 i)))
+                       e (loop [c 0 es (vector-alloc 4)]
+                           (if (= c 4) es
+                             (let [w (kb-fmul B sc (kb-extract B tf q c)) w2 (if (= ms 0) w (kb-fsub B w ms))]
+                               (recur (inc c) (vector-assoc! es c (kb-select B tf live w2 f0))))))]
+                   (recur (inc i) (vector-assoc! v i (kb-construct4 B tv4 (vector-at e 0) (vector-at e 1) (vector-at e 2) (vector-at e 3)))))))
+          ;; token jj only when jj < n (a uniform branch)
+          d (loop [jj 0]
+              (if (= jj 16) 0
+                (let [g (if (= jj 0) 0 (kb-if B (kb-ult B (ku B jj) n)))
+                      x (kb-load B tv4 (kb-shared-at B xs tv4 (kb-iadd B (ku B (* 64 jj)) l)))
+                      a (loop [i 0] (if (= i 4) 0 (let [z (k2-acc B (vector-at acc (+ (* 16 i) jj)) (kb-fdot B (vector-at ws i) x))] (recur (inc i)))))
+                      ge (if (= jj 0) 0 (kb-end-if B))]
+                  (recur (inc jj)))))
+          b1 (kb-barrier B)
+          kz (k2-end-for B vk u1)
+          ;; psum [subgroup][64]: each subgroup's sums of acc
+          sid (kb-builtin-at B 40 0) nsg (kb-builtin-at B 38 0)
+          r1 (loop [a 0] (if (= a 64) 0
+               (let [sm (kb-subgroup-fadd B (kb-load B tf (vector-at acc a)))
+                     e (kb-if B (kb-subgroup-elect B))
+                     s (kb-store B (kb-shared-at B psum tf (kb-iadd B (kb-imul B sid (ku B 64)) (ku B a))) sm)
+                     ee (kb-end-if B)]
+                 (recur (inc a)))))
+          b2 (kb-barrier B)
+          ;; lane t: output row t / 16 of the tile, token t mod 16: group (t / 16) / 4, its sum over the group's subgroups
+          rt (kb-shr B t (ku B 4)) tok (kb-band B t (ku B 15))
+          og (kb-shr B rt (ku B 2)) ai (kb-iadd B (kb-imul B (kb-band B rt (ku B 3)) (ku B 16)) tok)
+          per (kb-shr B nsg (ku B 2))
+          s0 (kb-store B vsum f0)
+          sl (k2-for B vs (kb-imul B og per) (kb-imul B (kb-iadd B og u1) per))
+          sa (k2-acc B vsum (kb-load B tf (kb-shared-at B psum tf (kb-iadd B (kb-imul B sl (ku B 64)) ai))))
+          se (k2-end-for B vs u1)
+          orow (kb-iadd B r0 rt)
+          sum (kb-load B tf vsum)
+          g (kb-if B (kb-land B (kb-ult B orow rows) (kb-ult B tok n)))
+          yi (kb-iadd B (kb-iadd B pg (kb-imul B tok ph)) orow)
+          ga (kb-if B (kb-ine B (kb-band B pe (ku B 2)) u0))
+          s1 (kb-store B (kb-at B A tf yi) (kb-fadd B (kb-load B tf (kb-at B A tf yi)) sum))
+          gb (kb-else B)
+          s2 (kb-store B (kb-at B A tf yi) sum)
+          gz (kb-end-if B)
+          ge (kb-end-if B)]
+      (kb-module B 256 1 1))))
+
 ;; rms1: the RMSNorm of one row (a weight off in bytes, F32 in W; c n; f x off; g out off; h epsilon bits; b token
 ;; stride). LocalSize 256, dispatch (1, tokens, 1): y = x / sqrt(mean(x^2) + eps) * w.
 (defn kir2-eng-rms1 [] :vector-i64
@@ -3134,4 +3245,99 @@
         z (kb-load B tf (kb-at B A tf (kb-iadd B (kb-iadd B pj (kb-imul B hv (ku B 128))) t)))
         o (kb-store B (kb-at B A tf (kb-iadd B (kb-iadd B pf (kb-imul B hv (ku B 128))) t))
                     (kb-fmul B (kb-fmul B (kb-fmul B y r) (ke-wf B W (kb-iadd B (kb-shr B pi (ku B 2)) t))) (k2-silu B z)))]
+    (kb-module B 128 1 1)))
+
+;; dnf's channel of thread t for part 0 q, 1 k (key head hk), 2 v (value head hv)
+(defn- ke-dn-chan [B :vector-i64 hk :i64 hv :i64 t :i64 part :i64] :i64
+  (case part 0 (kb-iadd B (kb-imul B hk (ku B 128)) t)
+             1 (kb-iadd B (kb-iadd B (ku B 2048) (kb-imul B hk (ku B 128))) t)
+             (kb-iadd B (kb-iadd B (ku B 4096) (kb-imul B hv (ku B 128))) t)))
+;; dnfn: the Gated DeltaNet over the n tokens of a pass in one dispatch, dnf's fields and arithmetic per token (a ..
+;; m as dnf; n token stride: token j's alpha|beta at d + j n, y at f + j n, z at j + j n, q|k|v at l + j n; o tokens).
+;; Thread t holds state row t of its value head in registers: read at e before the first token, written at m after the
+;; last (the state after the pass); the conv state read at g is carried through the tokens in registers as well and
+;; written at h after the last. Per token the arithmetic is dnf's, in dnf's order. LocalSize 128, dispatch (32, 1, 1).
+(defn kir2-eng-dnfn [] :vector-i64
+  (let [B (kb-new) f (kb-main B) tu (kb-tu32 B) tf (kb-tf32 B)
+        W (kb-buffer B 0 tu 4 true) A (kb-buffer B 1 tf 4 false) P (kb-meta B 2 16 0)
+        tq (kb-shared B tf 128) tk (kb-shared B tf 128) tv (kb-shared B tf 128) red (kb-shared B tf 128)
+        vst (kb-var B tu) vi (kb-var B tu) vj (kb-var B tu) vkvm (kb-var B tf) vy (kb-var B tf) vsp (kb-var B tf)
+        cs (loop [k 0 v (vector-alloc 9)] (if (= k 9) v (recur (inc k) (vector-assoc! v k (kb-var B tf)))))
+        sv (loop [k 0 v (vector-alloc 128)] (if (= k 128) v (recur (inc k) (vector-assoc! v k (kb-var B tf)))))
+        u0 (ku B 0) u1 (ku B 1) f0 (kb-f32 B 0)
+        hv (kb-builtin-at B 26 0) t (kb-builtin-at B 27 0)
+        pa (kb-meta-at B P tu 0) pb (kb-meta-at B P tu 1) pc (kb-meta-at B P tu 2) pd (kb-meta-at B P tu 3)
+        pe (kb-meta-at B P tu 4) pf (kb-meta-at B P tu 5) pg (kb-meta-at B P tu 6) ph (kb-meta-at B P tu 7)
+        pi (kb-meta-at B P tu 8) pj (kb-meta-at B P tu 9) eps (kb-bitcast B tf (kb-meta-at B P tu 10))
+        pl (kb-meta-at B P tu 11) pm (kb-meta-at B P tu 12) pn (kb-meta-at B P tu 13) po (kb-meta-at B P tu 14)
+        hk (kb-umod B hv (ku B 16))
+        cw (kb-shr B pc (ku B 2))
+        ci (loop [part 0]
+             (if (= part 3) 0
+               (let [so (kb-iadd B pg (kb-imul B (ke-dn-chan B hk hv t part) (ku B 3)))
+                     a (kb-store B (vector-at cs (* 3 part)) (kb-load B tf (kb-at B A tf so)))
+                     b (kb-store B (vector-at cs (+ 1 (* 3 part))) (kb-load B tf (kb-at B A tf (kb-iadd B so u1))))
+                     c (kb-store B (vector-at cs (+ 2 (* 3 part))) (kb-load B tf (kb-at B A tf (kb-iadd B so (ku B 2)))))]
+                 (recur (inc part)))))
+        srow (kb-iadd B pe (kb-imul B (kb-iadd B (kb-imul B hv (ku B 128)) t) (ku B 128)))
+        sl (loop [i 0] (if (= i 128) 0 (let [a (kb-store B (vector-at sv i) (kb-load B tf (kb-at B A tf (kb-iadd B srow (ku B i)))))] (recur (inc i)))))
+        j (k2-for B vj u0 po)
+        to (kb-imul B j pn)
+        conv (loop [part 0]
+               (if (= part 3) 0
+                 (let [c (ke-dn-chan B hk hv t part)
+                       wo (kb-iadd B cw (kb-imul B c (ku B 4)))
+                       v0 (vector-at cs (* 3 part)) v1 (vector-at cs (+ 1 (* 3 part))) v2 (vector-at cs (+ 2 (* 3 part)))
+                       s0 (kb-load B tf v0) s1 (kb-load B tf v1) s2 (kb-load B tf v2)
+                       x (kb-load B tf (kb-at B A tf (kb-iadd B (kb-iadd B pl to) c)))
+                       o (kb-fadd B (kb-fadd B (kb-fadd B (kb-fmul B (ke-wf B W wo) s0) (kb-fmul B (ke-wf B W (kb-iadd B wo (ku B 1))) s1))
+                                             (kb-fmul B (ke-wf B W (kb-iadd B wo (ku B 2))) s2))
+                                   (kb-fmul B (ke-wf B W (kb-iadd B wo (ku B 3))) x))
+                       n0 (kb-store B v0 s1) n1 (kb-store B v1 s2) n2 (kb-store B v2 x)
+                       d (kb-store B (kb-shared-at B (case part 0 tq 1 tk tv) tf t) (k2-silu B o))]
+                   (recur (inc part)))))
+        b0 (kb-barrier B)
+        qv (kb-load B tf (kb-shared-at B tq tf t)) kv (kb-load B tf (kb-shared-at B tk tf t))
+        nq (ke-wg-sum B red t vst 64 (kb-fmul B qv qv))
+        nk (ke-wg-sum B red t vst 64 (kb-fmul B kv kv))
+        e6 (kb-f32 B 0x358637BD)
+        rq (kb-fmul B (kb-finvsqrt B (kb-fadd B (kb-fdiv B nq (kb-f32 B 0x43000000)) e6)) (kb-f32 B 0x3C000000))
+        rk (kb-fmul B (kb-finvsqrt B (kb-fadd B (kb-fdiv B nk (kb-f32 B 0x43000000)) e6)) (kb-f32 B 0x3DB504F3))
+        pdj (kb-iadd B pd to)
+        al (kb-fadd B (kb-load B tf (kb-at B A tf (kb-iadd B pdj hv))) (ke-wf B W (kb-iadd B (kb-shr B pb (ku B 2)) hv)))
+        sp (k2-softplus B vsp al)
+        g (kb-fexp B (kb-fmul B (ke-wf B W (kb-iadd B (kb-shr B pa (ku B 2)) hv)) sp))
+        beta (k2-sigmoid B (kb-load B tf (kb-at B A tf (kb-iadd B (kb-iadd B pdj (ku B 32)) hv))))
+        k0 (kb-store B vkvm f0)
+        k1 (loop [i 0] (if (= i 128) 0
+             (let [a (k2-acc B vkvm (kb-fmul B (kb-fmul B (kb-load B tf (vector-at sv i)) g)
+                                                (kb-fmul B (kb-load B tf (kb-shared-at B tk tf (ku B i))) rk)))]
+               (recur (inc i)))))
+        delta (kb-fmul B (kb-fsub B (kb-load B tf (kb-shared-at B tv tf t)) (kb-load B tf vkvm)) beta)
+        y0 (kb-store B vy f0)
+        i2 (loop [i 0] (if (= i 128) 0
+             (let [sn (kb-fadd B (kb-fmul B (kb-load B tf (vector-at sv i)) g) (kb-fmul B (kb-fmul B (kb-load B tf (kb-shared-at B tk tf (ku B i))) rk) delta))
+                   w1 (kb-store B (vector-at sv i) sn)
+                   y1 (k2-acc B vy (kb-fmul B sn (kb-fmul B (kb-load B tf (kb-shared-at B tq tf (ku B i))) rq)))]
+               (recur (inc i)))))
+        y (kb-load B tf vy)
+        ny (ke-wg-sum B red t vst 64 (kb-fmul B y y))
+        r (kb-finvsqrt B (kb-fadd B (kb-fdiv B ny (kb-f32 B 0x43000000)) eps))
+        z (kb-load B tf (kb-at B A tf (kb-iadd B (kb-iadd B (kb-iadd B pj to) (kb-imul B hv (ku B 128))) t)))
+        o (kb-store B (kb-at B A tf (kb-iadd B (kb-iadd B (kb-iadd B pf to) (kb-imul B hv (ku B 128))) t))
+                    (kb-fmul B (kb-fmul B (kb-fmul B y r) (ke-wf B W (kb-iadd B (kb-shr B pi (ku B 2)) t))) (k2-silu B z)))
+        bt (kb-barrier B)
+        je (k2-end-for B vj u1)
+        wrow (kb-iadd B pm (kb-imul B (kb-iadd B (kb-imul B hv (ku B 128)) t) (ku B 128)))
+        sw (loop [i 0] (if (= i 128) 0 (let [a (kb-store B (kb-at B A tf (kb-iadd B wrow (ku B i))) (kb-load B tf (vector-at sv i)))] (recur (inc i)))))
+        ;; the conv state after the pass (q and k channels by the value heads below 16 only, as dnf)
+        cwr (loop [part 0]
+              (if (= part 3) 0
+                (let [no (kb-iadd B ph (kb-imul B (ke-dn-chan B hk hv t part) (ku B 3)))
+                      gg (if (= part 2) 0 (kb-if B (kb-ult B hv (ku B 16))))
+                      a (kb-store B (kb-at B A tf no) (kb-load B tf (vector-at cs (* 3 part))))
+                      b (kb-store B (kb-at B A tf (kb-iadd B no u1)) (kb-load B tf (vector-at cs (+ 1 (* 3 part)))))
+                      c (kb-store B (kb-at B A tf (kb-iadd B no (ku B 2))) (kb-load B tf (vector-at cs (+ 2 (* 3 part)))))
+                      ge (if (= part 2) 0 (kb-end-if B))]
+                  (recur (inc part)))))]
     (kb-module B 128 1 1)))
