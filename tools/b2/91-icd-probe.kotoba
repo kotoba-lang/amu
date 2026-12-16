@@ -5,6 +5,7 @@
 ;;   init     the same, then the initializers (dependencies first)
 ;; or: image instance LIBVULKAN-PATH  -- through the system libvulkan.so.1 (its ICD manifests, VK_DRIVER_FILES):
 ;;            vkCreateInstance, vkEnumeratePhysicalDevices and vkGetPhysicalDeviceProperties of each device
+;; or: image dispatch LIBVULKAN-PATH  -- slice 3: one compute dispatch of the KIR v2 module dot_rows (92-dispatch.kotoba)
 
 (defn- show-libs [] :i64
   (loop [l (st ST-LIBS) k 0]
@@ -84,8 +85,10 @@
   (let [i (b2-init)
         mode (if (> (kxrt-b-argc) 0) (l64 (kxrt-b-argv)) 0)
         path (if (> (kxrt-b-argc) 1) (l64 (+ (kxrt-b-argv) 8)) 0)
-        z (if (= path 0) (refuse "usage" "image closure|init ICD-PATH | image instance LIBVULKAN-PATH") 0)]
-    (if (c-eq? mode "instance") (instance-probe path) (icd-probe mode path))))
+        z (if (= path 0) (refuse "usage" "image closure|init ICD-PATH | image instance|dispatch LIBVULKAN-PATH") 0)]
+    (cond (c-eq? mode "instance") (instance-probe path)
+          (c-eq? mode "dispatch") (dispatch-probe path)
+          :else (icd-probe mode path))))
 (defn- icd-probe [mode :i64 path :i64] :i64
   (let [w0 (say (string-concat "b2 slice 2: loading " (c-str path)))
         lib (elf-open (c-str path) path)
