@@ -2339,6 +2339,7 @@
           (= (nm-sf M s SF-HASH) -3568532113232994950) (ck-err M E-CHECK-REIFY h 0)   ; JUN-730: reify (FNV-1a)
           (= (nm-sf M s SF-HASH) 5641795132494944871) (ck-merge M n fx)   ; JUN-733: merge (FNV-1a)
           (= (nm-sf M s SF-HASH) 5227267513227667492) (ck-selkeys M n fx)   ; JUN-733: select-keys (FNV-1a)
+          (= (nm-sf M s SF-HASH) -3214788353222504902) (ck-merge-with M n fx)   ; KOTOBA-1045: merge-with (FNV-1a)
           :else (ck-err M E-CHECK-HEAD h 0))))
 
 (defn- ck-head [M :vector-i64 n :i64 hd :i64 fx :i64 ctx :i64] :vector-i64
@@ -4137,6 +4138,54 @@
                      (if (>= i (vector-count shb)) acc (recur (+ i 2) (ck-shape-put acc (vector-at shb i) (vector-at shb (inc i))))))
                 M4 (ck-shape-type M3 sh n)]
             (if (nm-failed M4) (ck-touch M4) (ck-mark (ck-fuel M4 (ck-fx-f fx)) n (ck-r M4) HD-ASSOC))))))
+;; ---- (merge-with f m1 m2): 11 hidden slots (NF-TYPE of head); NF-RES 3004 (30-lower lw-merge-with) ----
+(defn- ck-merge-with [M :vector-i64 n :i64 fx :i64] :vector-i64
+  (let [h (nm-first M n) cb (nm-nth M n 1) a (nm-nth M n 2) b (nm-nth M n 3)]
+    (if (nm-ne (nm-count M n) 4) (ck-err M E-CHECK-ARITY h 3)
+      (let [M1 (ck-hide M h NF-TYPE 11 fx) fx2 (ck-ty M1)
+            M2 (ck-expr (ck-empty-rec M1 a fx2) a fx2 0) ta (ck-ty M2)
+            M3 (if (nm-failed M2) M2 (ck-expr (ck-empty-rec M2 b fx2) b fx2 0)) tb (ck-ty M3)]
+        (cond (nm-failed M3) (ck-touch M3)
+              (and (ck-rec-ty? M3 ta) (ck-rec-ty? M3 tb))
+                (let [sha (ck-shape-of M3 (ck-blk M3 ta)) shb (ck-shape-of M3 (ck-blk M3 tb))
+                      hi (loop [i 0]
+                           (cond (>= i (vector-count shb)) -1
+                                 (>= (ck-shape-at sha (vector-at shb i)) 0) i
+                                 :else (recur (+ i 2))))
+                      pa (if (>= hi 0) (vector-at sha (inc (ck-shape-at sha (vector-at shb hi)))) TY-I64)
+                      pb (if (>= hi 0) (vector-at shb (inc hi)) TY-I64)
+                      M4 (ck-callback M3 cb 2 pa pb fx2) fty (ck-ty M4)
+                      M5 (ck-fn-check M4 fty 2 h)
+                      p0 (ck-fn-param M5 fty 0) p1 (ck-fn-param M5 fty 1) rt (ck-ta M5 fty)]
+                  (if (nm-failed M5) (ck-touch M5)
+                    (let [bad (loop [i 0]
+                                (if (>= i (vector-count shb)) 0
+                                  (let [ia (ck-shape-at sha (vector-at shb i))]
+                                    (if (< ia 0) (recur (+ i 2))
+                                      (cond (nm-ne (vector-at sha (inc ia)) p0) p0
+                                            (nm-ne (vector-at shb (inc i)) p1) p1
+                                            :else (recur (+ i 2)))))))]
+                      (cond (pos? bad) (ck-err M5 E-CHECK-TYPE h bad)
+                            (or (and (>= hi 0) (or (zero? rt) (= rt (ck-poison)) (= rt ck-ty-f32) (= rt ck-ty-vf64) (= (ck-tcon M5 rt) TC-FN))))
+                              (ck-err M5 E-CHECK-SCHEMA h 0)
+                            :else
+                              (let [sh (loop [i 0 acc sha]
+                                         (if (>= i (vector-count shb)) acc
+                                           (let [k (vector-at shb i) ia (ck-shape-at sha k)]
+                                             (recur (+ i 2) (ck-shape-put acc k (if (>= ia 0) rt (vector-at shb (inc i))))))))
+                                    M6 (ck-shape-type M5 sh n)]
+                                (if (nm-failed M6) (ck-touch M6)
+                                  (ck-mark (ck-fuel M6 (ck-fx-f fx)) n (ck-r M6) 3004)))))))
+              (and (= (ck-tcon M3 ta) TC-MAP) (= ta tb))
+                (let [vt (ck-tb M3 ta)
+                      M4 (ck-callback M3 cb 2 vt vt fx2) fty (ck-ty M4)
+                      M5 (ck-fn-check M4 fty 2 h)]
+                  (cond (nm-failed M5) (ck-touch M5)
+                        (or (nm-ne (ck-fn-param M5 fty 0) vt) (nm-ne (ck-fn-param M5 fty 1) vt)
+                            (nm-ne (ck-ta M5 fty) vt))
+                          (ck-err M5 E-CHECK-TYPE h vt)
+                        :else (ck-mark (ck-fuel M5 (ck-fx-f fx)) n ta 3004)))
+              :else (ck-err M3 E-CHECK-TYPE h (if (ck-rec-ty? M3 ta) TY-REC-BASE ta)))))))
 ;; ---- desugaring: (merge a b c ..) -> (merge (merge a b) c ..); (update m :k f x ..) -> (let [g m] (assoc g :k F)) with F
 ;; = (f (:k g) x ..), or (let [p1 (:k g) p2 x ..] body ..) for a fn literal f with one parameter per value. Both only when
 ;; the module defines no function of that name (FNV-1a of merge / update) ----
@@ -5279,8 +5328,8 @@
               (and (= hd HD-REDUCE) (= cty TY-DOC)) (ck-r6f-dreduce M3 n fx coll)
               ;; the reference: `reduce` and `map` accept a :vector-i64 source only (lang/surface-status.edn
               ;; :reduce-over-typed-set), so the item is an :i64
-              ;; R6F: reduce over a [:list T] (a list is a vector of its items; the current stage-0 admits it: process-wire)
-              (and (nm-ne cty TY-VEC) (not (and (= hd HD-REDUCE) (= (ck-tcon M3 cty) TC-LIST)))) (ck-err M3 E-CHECK-TYPE h TY-VEC)
+              ;; R6F: reduce over a [:list T] or [:set T] (backed by a vector of items)
+              (and (nm-ne cty TY-VEC) (not (and (= hd HD-REDUCE) (or (= (ck-tcon M3 cty) TC-LIST) (= (ck-tcon M3 cty) TC-SET))))) (ck-err M3 E-CHECK-TYPE h TY-VEC)
               (and (= hd HD-REDUCE) (= na 2) (zero? (ck-clause0-of M3 cb))) (ck-err M3 E-CHECK-CLAUSE cb 0)
               :else
               (let [M4 (ck-callback M3 cb ar pa pb fx2)

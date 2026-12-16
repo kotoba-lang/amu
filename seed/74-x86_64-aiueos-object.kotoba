@@ -2115,9 +2115,11 @@
 (defn- ao-check-at [M :vector-i64 i :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (>= i (vector-at M MM-SIR-N))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B)
-          k (if (= op OP-CALL) (ao-intr M a) -1)]
-      (cond (and (= op OP-CALL) (ao-window? k) (not (xk-pair-ok? M i b))) (xg-err M 7106 i)
-            (and (= op OP-CALL) (> (xg-f M a FF-EXPORT) 0) (< (xg-f M a FF-EXPORT) FF-EXTERN-MARK)) (xg-err M 7106 i)
+          k (if (= op OP-CALL) (ao-intr M a) -1)
+          m (if (= op OP-CALL) (xg-f M a FF-EXPORT) 0)]
+      (cond (and (= op OP-CALL) (>= m FF-CELL-NAME-MARK) (< m (+ FF-CELL-NAME-MARK XO-MAX-CELLS))) (xg-err M 7102 a)
+            (and (= op OP-CALL) (ao-window? k) (not (xk-pair-ok? M i b))) (xg-err M 7106 i)
+            (and (= op OP-CALL) (> m 0) (< m FF-EXTERN-MARK)) (xg-err M 7106 i)
             (and (ao-window? k) (not= k 2))
               (let [size (xk-extent-constant M i (xk-src M i (inc b) 0))]
                 (if (and (>= size 4294967296) (> (- size 4294967296) (ao-bound k)))
@@ -2218,11 +2220,23 @@
   (if (= i n) M
     (ao-stack-stores (xa-w M (bit-or 0xF90003E0 (bit-or (i64-shift-left (- i 5) 10) (+ 9 i)))) (inc i) n)))
 (defn- ao-call [M :vector-i64 i :i64 f :i64 t :i64 c :i64] :vector-i64
-  (if (<= c 5) (xa-call M i f t c)
-    (-> M (xa-args t 0 5) (ao-stack-loads t 5 c) (xa-x7)
-          (xa-w 0xD10083FF) (ao-stack-stores 5 c)
-          (xa-fixrec 11 f) (xa-w 0x94000000)
-          (xa-w 0x910083FF) (xa-x7) (xa-st 0 t))))
+  (let [m (xg-f M f FF-EXPORT)]
+    (cond (= m FF-EXTERN-MARK)
+            (let [mr (loop [ri 0 cur M] (if (= ri c) cur (recur (inc ri) (xa-lt cur ri (+ t ri)))))]
+              (-> mr (xa-fixrec 18 f) (xa-w 0x94000000) (xa-x7) (xa-st 0 t)))
+          (>= m FF-CELL-LOAD-MARK)
+            (let [off (+ 80 (* 8 (cond (>= m FF-CELL-ADDR-MARK) (- m FF-CELL-ADDR-MARK)
+                                       (>= m FF-CELL-STORE-MARK) (- m FF-CELL-STORE-MARK)
+                                       :else (- m FF-CELL-LOAD-MARK))))
+                  v (-> M (xa-fixrec 19 off) (xa-w 0x90000009) (xa-fixrec 20 off) (xa-w 0x91000129))]
+              (cond (>= m FF-CELL-ADDR-MARK) (xa-st v 9 t)
+                    (>= m FF-CELL-STORE-MARK) (-> v (xa-lt 10 t) (xa-w 0xF900012A) (xa-st 10 t))
+                    :else (-> v (xa-w 0xF9400129) (xa-st 9 t))))
+          (<= c 5) (xa-call M i f t c)
+          :else (-> M (xa-args t 0 5) (ao-stack-loads t 5 c) (xa-x7)
+                      (xa-w 0xD10083FF) (ao-stack-stores 5 c)
+                      (xa-fixrec 11 f) (xa-w 0x94000000)
+                      (xa-w 0x910083FF) (xa-x7) (xa-st 0 t)))))
 (defn- ao-one [M :vector-i64 i :i64] :vector-i64
   (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
     (case op
@@ -2245,7 +2259,8 @@
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A)]
       (cond (= op OP-FN)
-              (if (>= a first-stub) (ao-code M (inc i) first-stub true)
+              (if (or (>= a first-stub) (>= (xg-f M a FF-EXPORT) FF-EXTERN-MARK))
+                (ao-code M (inc i) first-stub true)
                 (ao-code (xa-fn M a (xg-si M i IF-B)) (inc i) first-stub false))
             skip (ao-code M (inc i) first-stub (not= op OP-END))
             :else (ao-code (ao-one M i) (inc i) first-stub false)))))
@@ -2255,54 +2270,93 @@
       (ao-relas (-> M (xg-out off 8) (xg-out 4294967571 8) (xg-out 0 8)
                       (xg-out (+ off 4) 8) (xg-out 4294967573 8) (xg-out 0 8))
                 (inc i) cnt SH))))
-(defn- ao-elf [M :vector-i64 S :string NS :vector-i64 cnt :i64 SH :vector-i64 fuel :i64] :vector-i64
+(defn- ao-elf [M :vector-i64 S :string NS :vector-i64 cnt :i64 X :vector-i64 NX :vector-i64 D :vector-i64 DX :vector-i64 SH :vector-i64 fuel :i64] :vector-i64
   (let [tlen (xg-pos M) tpad (if (= (bit-and tlen 7) 0) 0 4)
-        text-off 512 data-off (+ text-off tlen tpad) dsize 80
-        rela-off (+ data-off dsize) rela-size (* 48 cnt)
-        sym-off (+ rela-off rela-size) sym-size (* 24 (+ cnt 2))
+        text-off 512 data-off (+ text-off tlen tpad) ncells (xo-ncells M 1 0) dsize (+ 80 (* 8 ncells))
+        nx (vector-at X 0) nd (vector-at D 0)
+        xsites (loop [k 1 acc 0]
+                 (if (>= k (vector-at M MM-FIX-N)) acc
+                   (let [fk (vector-at M (+ MM-FIX-BASE (* k MM-FIX-W) 1))]
+                     (recur (inc k) (if (or (= fk 18) (= fk 19) (= fk 20)) (inc acc) acc)))))
+        rela-off (+ data-off dsize) rela-size (+ (* 48 cnt) (* 24 xsites))
+        sym-off (+ rela-off rela-size) sym-size (* 24 (+ cnt 2 nx nd))
         str-off (+ sym-off sym-size) names (xo-names-len NS 1 cnt 0)
-        str-len (+ names 9) shstr-off (+ str-off str-len) shstr-len 50]
-    (-> M (mem-set MM-OUT-N 1)
-        (xg-out 0x00010102464c457f 8) (xg-out 0 8)
-        (xg-out 1 2) (xg-out 183 2) (xg-out 1 4) (xg-out 0 8) (xg-out 0 8) (xg-out 64 8)
-        (xg-out 0 4) (xg-out 64 2) (xg-out 0 2) (xg-out 0 2) (xg-out 64 2) (xg-out 7 2) (xg-out 6 2)
-        (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
-        (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
-        (xo-shdr 1 1 6 0 text-off tlen 0 0 16 0)
-        (xo-shdr 7 1 3 0 data-off dsize 0 0 8 0)
-        (xo-shdr 13 4 0x40 0 rela-off rela-size 4 1 8 24)
-        (xo-shdr 24 2 0 0 sym-off sym-size 5 2 8 24)
-        (xo-shdr 32 3 0 0 str-off str-len 0 0 1 0)
-        (xo-shdr 40 3 0 0 shstr-off shstr-len 0 0 1 0)
-        (xg-out-code 1)
-        (cond-> (= tpad 4) (xg-out 0 4))
-        (xg-out 0 8) (xg-out fuel 8) (xg-out 0 8) (xg-out 0 8)
-        (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
-        (xg-out 0 8) (xg-out 0 8)
-        (ao-relas 0 cnt SH)
+        xnames (xo-names-len NX 1 nx 0) dnames (xo-names-len DX 1 nd 0)
+        str-len (+ names 9 xnames dnames) shstr-off (+ str-off str-len) shstr-len 50
+        mrel (-> M (mem-set MM-OUT-N 1)
+                 (xg-out 0x00010102464c457f 8) (xg-out 0 8)
+                 (xg-out 1 2) (xg-out 183 2) (xg-out 1 4) (xg-out 0 8) (xg-out 0 8) (xg-out 64 8)
+                 (xg-out 0 4) (xg-out 64 2) (xg-out 0 2) (xg-out 0 2) (xg-out 64 2) (xg-out 7 2) (xg-out 6 2)
+                 (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
+                 (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
+                 (xo-shdr 1 1 6 0 text-off tlen 0 0 16 0)
+                 (xo-shdr 7 1 3 0 data-off dsize 0 0 8 0)
+                 (xo-shdr 13 4 0x40 0 rela-off rela-size 4 1 8 24)
+                 (xo-shdr 24 2 0 0 sym-off sym-size 5 2 8 24)
+                 (xo-shdr 32 3 0 0 str-off str-len 0 0 1 0)
+                 (xo-shdr 40 3 0 0 shstr-off shstr-len 0 0 1 0)
+                 (xg-out-code 1)
+                 (cond-> (= tpad 4) (xg-out 0 4))
+                 (xg-out 0 8) (xg-out fuel 8) (xg-out 0 8) (xg-out 0 8)
+                 (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8)
+                 (xg-out 0 8) (xg-out 0 8) (xo-zero-words ncells)
+                 (ao-relas 0 cnt SH))
+        mx (loop [k 1 cur mrel]
+             (if (>= k (vector-at cur MM-FIX-N)) cur
+               (let [b (+ MM-FIX-BASE (* k MM-FIX-W)) at (vector-at cur b) fk (vector-at cur (+ b 1)) tgt (vector-at cur (+ b 2))]
+                 (recur (inc k)
+                        (cond (= fk 18) (-> cur (xg-out at 8) (xg-out (+ (* (+ cnt 1 (xo-xrank X tgt 1)) 4294967296) 283) 8) (xg-out 0 8))
+                              (= fk 19) (-> cur (xg-out at 8) (xg-out 4294967571 8) (xg-out tgt 8))
+                              (= fk 20) (-> cur (xg-out at 8) (xg-out 4294967573 8) (xg-out tgt 8))
+                              :else cur)))))]
+    (-> mx
         (xo-sym 0 0 0 0 0)
         (xo-sym (+ names 1) 0x01 2 0 80)
         (xo-fsyms NS 1 cnt SH 1)
+        (xo-xsyms NX 1 nx (+ names 9)) (xo-dsyms D DX 1 nd (+ names 9 xnames))
         (xg-out 0 1) (xo-fnames S NS 1 cnt) (xg-out 0x747865746e6f63 8)
+        (xo-xnames S NX 1 nx) (xo-dnames S DX 1 nd)
         (xg-out 0x2e00747865742e00 8) (xg-out 0x65722e0061746164 8) (xg-out 0x00747865742e616c 8)
         (xg-out 0x006261746d79732e 8) (xg-out 0x006261747274732e 8) (xg-out 0x617472747368732e 8)
         (xg-out 0x0062 2))))
 (defn- ao-build [M :vector-i64 S :string fuel :i64] :vector-i64
-  (let [admitted (-> M (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XU-CAP-CALL-FN 0)
-                     (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
-                     (xo-check-fns-n S 1 true) (xo-refuse-externs S 1) (xo-check-sir 1) (ao-scan S) (ao-check 1))]
+  (let [m1 (-> M (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XU-CAP-CALL-FN 0)
+               (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
+               (xo-check-fns-n S 1 true) (xo-mark-externs S 1))
+        m2 (loop [f 1 st m1]
+             (if (or (not= (vector-at st MM-ERR) 0) (>= f (vector-at st MM-FN-N))) st
+               (let [em (xg-f st f FF-EXPORT)]
+                 (if (or (= em 0) (= em 1) (= em FF-EXTERN-MARK)
+                         (and (>= em FF-CELL-LOAD-MARK) (< em (+ FF-CELL-LOAD-MARK XO-MAX-CELLS)))
+                         (and (>= em FF-CELL-STORE-MARK) (< em (+ FF-CELL-STORE-MARK XO-MAX-CELLS)))
+                         (and (>= em FF-CELL-ADDR-MARK) (< em (+ FF-CELL-ADDR-MARK XO-MAX-CELLS)))
+                         (and (>= em FF-CELL-NAME-MARK) (< em (+ FF-CELL-NAME-MARK XO-MAX-CELLS))))
+                   (recur (inc f) st)
+                   (xg-err st 7102 f)))))
+        admitted (-> m2 (xo-check-sir 1) (ao-scan S) (ao-check 1))]
     (cond (not= (vector-at admitted MM-ERR) 0) admitted
           (= (xg-get admitted 1) 0) (xg-err admitted 7102 0)
           (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
           :else (let [E (xo-collect admitted 1 (vector-alloc (+ XO-MAX-EXPORTS 2))) cnt (vector-at E 0)]
                   (if (> cnt XO-MAX-EXPORTS) (xg-err admitted 7102 (xg-get admitted 1))
                     (let [NS (xo-spans admitted E 1 (vector-alloc (+ (* 2 XO-MAX-EXPORTS) 2)))
-                          first-stub (vector-at admitted 200)
-                          generated (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
-                                        (xg-index-labels 1) (ao-shims E 1 fuel) (ao-code 1 first-stub false))
-                          fixed (xa-fix generated 1)]
-                      (if (not= (vector-at fixed MM-ERR) 0) fixed
-                        (ao-elf fixed S NS cnt (ao-shim-table admitted E) fuel))))))))
+                          X (xo-xcollect admitted 1 (vector-alloc (+ XO-MAX-EXTERNS 2)))]
+                      (if (> (vector-at X 0) XO-MAX-EXTERNS) (xg-err admitted 7102 (xg-get admitted 1))
+                        (let [NX (xo-xspans admitted X 1 (vector-alloc (+ (* 2 XO-MAX-EXTERNS) 2)))
+                              D (xo-dcollect admitted 1 (vector-alloc (+ XO-MAX-DSYMS 2))) nd (vector-at D 0)]
+                          (if (> nd XO-MAX-DSYMS) (xg-err admitted 7102 (xg-get admitted 1))
+                            (let [DX (xo-dspans admitted S D 1 (vector-alloc (+ (* 2 XO-MAX-DSYMS) 2)))]
+                              (if (or (xo-clash? S NS cnt NX 1 1 (vector-at X 0))
+                                      (xo-clash? S NS cnt DX 1 1 nd)
+                                      (xo-clash? S NX (vector-at X 0) DX 1 1 nd)
+                                      (xo-dself-clash? S DX 1 2 nd))
+                                (xg-err admitted 7102 (xg-get admitted 1))
+                                (let [first-stub (vector-at admitted 200)
+                                      generated (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
+                                                    (xg-index-labels 1) (ao-shims E 1 fuel) (ao-code 1 first-stub false))
+                                      fixed (xa-fix generated 1)]
+                                  (if (not= (vector-at fixed MM-ERR) 0) fixed
+                                    (ao-elf fixed S NS cnt X NX D DX (ao-shim-table admitted E) fuel))))))))))))))
 (defn- ao-report [M :vector-i64 path :string out :string] :i64
   (let [e (vector-at M MM-ERR)]
     (cond (and (> e 0) (< e 7100)) (drv-fail M path)
