@@ -132,9 +132,29 @@ Emitted `.dynamic` tags (terminated by `DT_NULL`):
   - `/proc/self/maps` confirmed 4 segments (`r--p`, `r-xp`, RELRO `r--p`, `rw-p`), `rwxViolations = 0`, `linker64Mapped = true`
   - `dlclose(handle) == 0`, GNU `readelf -W -S -l -V -d -r -wi -wf` verified on `gad`, `/data/local/tmp/amu-bionic-verify` cleaned up and confirmed removed.
 
+## Wave 6 Extensions: Multi-Module `DT_NEEDED` + `DT_VERNEED` + General-Dynamic `PT_TLS` (`__tls_get_addr`) Live Execution
+
+- **General-Dynamic TLS (`R_X86_64_DTPMOD64` / `R_X86_64_DTPOFF64`)**:
+  - `options.tls.gdI64Accessors` emits 16-byte `tls_index` pairs in RELRO `.got` (`R_X86_64_DTPMOD64` = `16`, `R_X86_64_DTPOFF64` = `17`), links `__tls_get_addr` via `.plt` / `.got.plt` (`R_X86_64_JUMP_SLOT` from `libc.so`), and synthesizes PIC 24-byte `x86_64` getter/adder stubs (`<name>_get`, `<name>_add`) covered by `.dynsym`, `DT_VERDEF`, `.eh_frame`, and DWARF v4.
+  - `verifyElf64EtDyn` validates `R_X86_64_DTPMOD64`/`R_X86_64_DTPOFF64` (and `R_AARCH64_TLS_DTPMOD`/`R_AARCH64_TLS_DTPREL`) against writable segments and `STT_TLS` + `PT_TLS` invariants (`EELF_INVALID_TLS`), and verifies every `.gnu.version_r` dependency library appears in `DT_NEEDED` (`EELF_INVALID_VERSIONING`).
+- **Sealed Multi-Module Live Receipt**: `docs/qualification/bionic-linker64-multimod-20261216.json` (`2026-12-16T01:12:00.501Z`, `hardwareValidationSignoff: 0`)
+  - Device identity guard (fail-closed): `gad` Cuttlefish serial `127.0.0.1:6520`, `ro.product.device = vsoc_x86_64_only`, `ro.build.version.release = 17`
+  - Native compiler: `seed/bootstrap/aarch64-macos/amu-full-root.macho` (`sha256: fbf858b061529465c8e2b512ebef2ebf2fbf01fd2aae174102070b4ac13e88d0`), target `x86_64-aiueos-kernel-v1`
+  - Emitted DSOs:
+    - `libamu_math.so` (`14,208` bytes, `sha256: 9f03e2d3698e918c1c00c5e8757b042dcc66bec8b6fb834f4818a3d7cc7e1f5d`, `DT_NEEDED: ["libc.so"]`, `DT_VERDEF: AMU_MATH_1.0`, `PT_TLS` `amu_tls_acc` initialized to `100` + `amu_tls_acc_get` / `amu_tls_acc_add` via `__tls_get_addr`, `wxViolations: 0`, `textRelocations: 0`)
+    - `libamu_app.so` (`14,088` bytes, `sha256: 32e6267989bbf078443c6a9027268981e04530361de9daf77748186bab702a45`, `DT_NEEDED: ["libamu_math.so", "libc.so"]`, `DT_VERDEF: AMU_APP_1.0`, `DT_VERNEED: libamu_math.so@AMU_MATH_1.0`, `libc.so` `llabs` via `R_X86_64_JUMP_SLOT`, `wxViolations: 0`, `textRelocations: 0`)
+    - Android NDK 27 host multi-thread probe (`x86_64-linux-android35-clang -ldl`): `12,128` bytes (`sha256: 875464e2315fd9661c74a746b124dc310ab3597a4b55437565fee6a193be7b1e`)
+  - Live `/system/bin/linker64` execution assertions (`LD_LIBRARY_PATH=/data/local/tmp/amu-bionic-multimod`, ALL PASS):
+    - `dlopen("libamu_app.so", RTLD_NOW | RTLD_LOCAL)` succeeded (`dlerror == null`), recursively loading `libamu_math.so`, checking `DT_VERNEED` `AMU_MATH_1.0`, and resolving `libc.so` `llabs` + `__tls_get_addr`
+    - Cross-DSO call & shared cell: `app_compute(13, 3) == 42`, `app_abs_diff(100, 1437) == 1337`, `app_bump_shared(17) == 17`, `app_bump_shared(25) == 42`
+    - Live multi-thread `PT_TLS` isolation (`pthread_create` + `pthread_join`): main `100 -> 107 -> 112`, thread A `100 -> 1100 -> 1123`, thread B `100 -> 50 -> 42`, main after join `== 112`
+    - `/proc/self/maps` confirmed 4 W^X segments (`r--p`, `r-xp`, RELRO `r--p`, `rw-p`) for BOTH `libamu_app.so` and `libamu_math.so` (`rwxViolations = 0`, `linker64Mapped = true`)
+    - Live fail-closed negative controls on Cuttlefish `linker64`: `libamu_app_badver.so` (`AMU_MATH_9.9`) and `libamu_app_missingdep.so` (`libamu_nonexistent_dep.so`) both refused `dlopen` with non-empty `dlerror()`
+    - GNU `readelf -W -S -l -V -d -r -wi -wf` verified on `gad` for both DSOs; `/data/local/tmp/amu-bionic-multimod` cleaned up and confirmed absent.
+
 ## Verification Boundary & Remaining `ET_DYN` Runtime Loader Tasks
 
-- **Verified here**: host-side ELF64 `ET_DYN` emission from real native Amu `ET_REL` objects (both `EM_AARCH64` and `EM_X86_64`), `PT_TLS`, ELF symbol versioning + multi-module `.so` resolution, DWARF v4 + `.eh_frame`, independent fail-closed TypeScript verification (19/19 `elf64-et-dyn-emitter` tests + 4/4 `verify-bionic-linker64-live` tests), external `llvm-objdump` / `dwarfdump --verify` / Linux GNU `readelf -W` inspection, and **live Android 17 Bionic `/system/bin/linker64` `x86_64` execution on `gad` Cuttlefish** (`docs/qualification/bionic-linker64-live-20261215.json`).
+- **Verified here**: host-side ELF64 `ET_DYN` emission from real native Amu `ET_REL` objects (both `EM_AARCH64` and `EM_X86_64`), `PT_TLS` (Initial-Exec and General-Dynamic `__tls_get_addr`), ELF symbol versioning + multi-module `.so` resolution, DWARF v4 + `.eh_frame`, independent fail-closed TypeScript verification (20/20 `elf64-et-dyn-emitter` tests + 4/4 `verify-bionic-linker64-live` tests), external `llvm-objdump` / `dwarfdump --verify` / Linux GNU `readelf -W` inspection, and **live Android 17 Bionic `/system/bin/linker64` single- and multi-module `x86_64` execution on `gad` Cuttlefish** (`docs/qualification/bionic-linker64-live-20261215.json`, `docs/qualification/bionic-linker64-multimod-20261216.json`, `hardwareValidationSignoff: 0`).
 - **Remaining follow-up tasks (not claimed here; `native-product.json` and ADR-0410 M104 historical observations remain strictly uninflated)**:
   1. **Live AArch64 Android Bionic `linker64` execution**: run equivalent `dlopen`/`dlsym` probe on an ARM64 Android 17 `Awai OS` Cuttlefish guest (once ARM64 KVM guest target is scheduled alongside `x86_64`).
   2. **Native AArch64 `extern-*` & `cell-name-*` support in `seed/74-x86_64-aiueos-object.kotoba`**: extend `aarch64-aiueos-kernel-v1` to emit `R_AARCH64_CALL26` for `extern-*` calls and `GLOBAL OBJECT` symbols for `cell-name-*` cells (matching `x86_64-aiueos-kernel-v1`).
