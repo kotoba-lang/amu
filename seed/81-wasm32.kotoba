@@ -16,7 +16,8 @@
 ;; grown by memory.grow. Imports (module kotoba:host): 0 write(fd, ptr, len),
 ;; 1 cap(wire, ptr, len), 2 now(), 3 exit(code), 4 input(kind, i, ptr, len, dst, cap) (the entry ABI, seed/82);
 ;; exports: memory and start(fuel).
-;; Floats, the syscall and call-at intrinsics are refused (E7101), as seed/80.
+;; Floating-point SIR is lowered to Wasm f32/f64 instructions (xw-fbin, xw-fcmp, xw-fun); the syscall and call-at
+;; intrinsics are refused (E7101).
 ;; M cells (X86_64-LINUX-ABI; mode 3 is never used here): 194 = pool length,
 ;; 195 = defined function count, 201 = current block, 202 = block count,
 ;; 203 = table size, 205 = the current body's fixup record. FF-CODE of a FN:
@@ -227,15 +228,64 @@
   (-> M (xw-get (inc t)) (xg-byte 0x50) (xw-if-trap 5)
       (xw-get (inc t)) (xw-i64 -1) (xg-byte 0x51) (xw-get t) (xw-i64 -9223372036854775808) (xg-byte 0x51)
       (xg-byte 0x71) (xw-if-trap 5) (xw-get t) (xw-get (inc t)) (xg-byte 0x7f)))
+;; ---- floating point (SIR FLOAT, r6j): operands are carriers in i64 locals (an :f64 its 64-bit pattern, an
+;; :f32 its 32-bit pattern sign-extended, HEADS R6C/R6F). Each operand is reinterpreted to a Wasm f64/f32
+;; value, the Wasm instruction is applied, and the result goes back as a carrier (f32: i32.reinterpret_f32
+;; then i64.extend_i32_s, as 41-a64gen's fmov w + sxtw). min/max/compare/convert follow the SIR contract:
+;; f.min/f.max give NaN on a NaN operand and order -0 < +0, compares are false on unordered operands, and
+;; f-to-i64 traps outside [-2^63, 2^63) as natively (xw-f2i). A NaN result's payload is not fixed by Wasm.
+(defn- xw-f64-in [M :vector-i64 t :i64] :vector-i64 (xg-byte (xw-get M t) 0xbf))
+(defn- xw-f32-in [M :vector-i64 t :i64] :vector-i64 (-> M (xw-get t) (xg-byte 0xa7) (xg-byte 0xbe)))
+(defn- xw-f64-out [M :vector-i64 t :i64] :vector-i64 (xw-put (xg-byte M 0xbd) t))
+(defn- xw-f32-out [M :vector-i64 t :i64] :vector-i64 (xw-put (-> M (xg-byte 0xbc) (xg-byte 0xac)) t))
+(defn- xw-fbin [M :vector-i64 op :i64 t :i64] :vector-i64
+  (if (<= op BOP-F64-MAX)
+    (xw-f64-out (xg-byte (-> M (xw-f64-in t) (xw-f64-in (inc t))) (+ 0xa0 (- op BOP-F64-ADD))) t)
+    (xw-f32-out (xg-byte (-> M (xw-f32-in t) (xw-f32-in (inc t))) (+ 0x92 (- op BOP-F32-ADD))) t)))
+(defn- xw-fin [M :vector-i64 wide :bool t :i64] :vector-i64 (if wide (xw-f64-in M t) (xw-f32-in M t)))
+(defn- xw-fcmp [M :vector-i64 cc :i64 t :i64] :vector-i64
+  (let [wide (<= cc CC-F64-UN) k (if wide (- cc CC-F64-EQ) (- cc CC-F32-EQ)) ne (if wide 0x62 0x5c)
+        m (if (= k 5)
+            (-> M (xw-fin wide t) (xw-fin wide t) (xg-byte ne)
+                (xw-fin wide (inc t)) (xw-fin wide (inc t)) (xg-byte ne) (xg-byte 0x72))
+            (xg-byte (-> M (xw-fin wide t) (xw-fin wide (inc t)))
+                     (+ (if wide 0x61 0x5b) (case k 0 0 1 2 2 4 3 3 4 5 0))))]
+    (xw-put (xg-byte m 0xad) t)))
+;; f64/f32 -> i64 (JUN-633, JUN-846, ADR 0398): as natively, -2^63 <= x < 2^63 truncates toward zero and NaN, +-Inf
+;; and every other |x| >= 2^63 take the SIR trap (SIGTRAP through the runtime's handler, as OP-TRAP); Wasm's own
+;; trapping truncation would skip that handler.
+;;   x >= -2^63 && x < 2^63 (both false when unordered) ; i32.eqz ; if trap ; i64.trunc_sat_f{64,32}_s
+(defn- xw-f2i [M :vector-i64 wide :bool t :i64] :vector-i64
+  (let [lo (if wide (-> M (xw-f64-in t) (xg-byte 0x44) (xg-bytes -4332462841530417152 8) (xg-byte 0x66))
+                    (-> M (xw-f32-in t) (xg-byte 0x43) (xg-bytes 0xdf000000 4) (xg-byte 0x60)))
+        hi (if wide (-> lo (xw-f64-in t) (xg-byte 0x44) (xg-bytes 0x43e0000000000000 8) (xg-byte 0x63))
+                    (-> lo (xw-f32-in t) (xg-byte 0x43) (xg-bytes 0x5f000000 4) (xg-byte 0x5d)))]
+    (-> hi (xg-byte 0x71) (xg-byte 0x45) (xw-if-trap 5)
+        (xw-fin wide t) (xg-byte 0xfc) (xg-byte (if wide 0x06 0x04)) (xw-put t))))
+(defn- xw-fun [M :vector-i64 op :i64 t :i64] :vector-i64
+  (cond (and (>= op UOP-F64-NEG) (<= op UOP-F64-SQRT))
+          (xw-f64-out (xg-byte (xw-f64-in M t) (case op 16 0x9a 17 0x99 0x9f)) t)
+        (and (>= op UOP-F32-NEG) (<= op UOP-F32-SQRT))
+          (xw-f32-out (xg-byte (xw-f32-in M t) (case op 24 0x8c 25 0x8b 0x91)) t)
+        (= op UOP-F64-TO-I64) (xw-f2i M true t)
+        (= op UOP-I64-TO-F64) (xw-f64-out (xg-byte (xw-get M t) 0xb9) t)
+        (= op UOP-F64-TO-F32) (xw-f32-out (xg-byte (xw-f64-in M t) 0xb6) t)
+        (= op UOP-F32-TO-F64) (xw-f64-out (xg-byte (xw-f32-in M t) 0xbb) t)
+        (= op UOP-I64-TO-F32) (xw-f32-out (xg-byte (xw-get M t) 0xb4) t)
+        :else (xw-f2i M false t)))
 (defn- xw-bin [M :vector-i64 op :i64 t :i64] :vector-i64
-  (if (= op 4) (xw-put (xw-quot M t) t)
+  (cond (xg-fl-bin? op) (xw-fbin M op t)
+        (= op 4) (xw-put (xw-quot M t) t)
+        :else
     (xw-put (xg-byte (-> M (xw-get t) (xw-get (inc t)))
                      (case op 1 0x7c 2 0x7d 3 0x7e 5 0x83 6 0x84 7 0x85 8 0x86 9 0x88 10 0x87 0)) t)))
 (defn- xw-cmp [M :vector-i64 cc :i64 t :i64] :vector-i64
+  (if (xg-fl-cmp? cc) (xw-fcmp M cc t)
   (-> M (xw-get t) (xw-get (inc t)) (xg-byte (case cc 1 0x51 2 0x53 3 0x55 4 0x57 5 0x59 0x51))
-      (xg-byte 0xad) (xw-put t)))
+      (xg-byte 0xad) (xw-put t))))
 (defn- xw-un [M :vector-i64 op :i64 t :i64] :vector-i64
-  (-> M (xw-get t) (xw-i64 (if (= op UOP-NOT) 1 -1)) (xg-byte 0x85) (xw-put t)))
+  (if (xg-fl-un? op) (xw-fun M op t)
+    (-> M (xw-get t) (xw-i64 (if (= op UOP-NOT) 1 -1)) (xg-byte 0x85) (xw-put t))))
 
 ;; ---- calls ----
 (defn- xw-args [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
@@ -491,7 +541,7 @@
             policy (if (pj-ok lowered) (pj-r5b-after lowered L P S module) lowered)]
         (if (pj-ok policy)
           (-> policy (xg-set 0 0) (xg-set 1 0) (xg-set 4 1)
-              (xg-check-fns S 1) (xg-check-sir 1) (xw-check-float 1) (xr-check 1))
+              (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1))
           policy)))))
 (defn- xw-project-front [M :vector-i64 L :vector-i64 P :string S :string module :i64] :vector-i64
   (xw-project-front-h M L P S module (ck-hint-new)))
@@ -739,8 +789,9 @@
                                          (xw-project-pool-emit V) (xg-byte 0) (xw-i32 (+ XW-CTX 384))
                                          (xg-byte 0x0b) (xw-uleb 16) (xg-bytes XW-POOL 8) (xg-bytes plen 8))]
           (xw-module (xw-section m11 11 a11)))))))
-;; Runtime admission is shared with native targets, but this emitter does not
-;; implement floating-point SIR. Refuse it before emitting any Wasm.
+
+;; The JS ESM emitter (seed/81-js-esm) shares runtime admission but does not implement floating-point SIR;
+;; it refuses it with this check before emitting anything. The Wasm emitter lowers it (xw-fbin, xw-fcmp, xw-fun).
 (defn- xw-check-float [M :vector-i64 i :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
     (let [op (xg-si M i IF-OP) sub (xg-si M i IF-A)]
@@ -749,7 +800,7 @@
 
 (defn- xw-build [M :vector-i64 S :string rt :i64] :vector-i64
   (let [a (-> M (xs-clear 197) (mem-set 197 rt) (xg-set 0 0) (xg-set 1 0) (xg-set 2 0) (xg-set 3 0) (xg-set 4 1)
-              (xg-check-fns S 1) (xg-check-sir 1) (xw-check-float 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))]
+              (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))]
     (cond (not= (vector-at a MM-ERR) 0) a
           (= (xg-get a 1) 0) (xg-err a 7102 0)
           (or (= (vector-at a 199) 0) (= (vector-at a 198) 0) (= (vector-at a 250) 0)) (xg-err a 7102 1)
@@ -820,6 +871,10 @@
                       (xw-report (xw-build (xg-front s) s (string-length guest)) src out)))))))
 
 ;; ---- Standalone --target wasm32 (0 imports, multi-export, Node WebAssembly.instantiate) ----
+;; An exported function takes and returns :i64 / :bool (a JS BigInt or a Wasm i64); a private one may also take
+;; and return :f64 and :f32, which travel as their i64 carriers (HEADS R6C/R6F).
+(defn- xw-sa-type [exported :bool t :i64] :bool
+  (or (xg-scalar t) (and (not exported) (or (= t TY-F64) (= t TY-F32)))))
 (defn- xw-sa-command [] :i64
   (let [n (io-argc) src (io-arg 1) out (io-arg 5)
         fuel (if (= n 8) (xg-budget (io-arg 7)) 1000000000)]
@@ -838,8 +893,8 @@
                                (let [kind (xg-f cur f FF-KIND) np (xg-f cur f FF-NPARAMS) ex (= (xg-f cur f FF-EXPORT) 1)]
                                  (cond (= kind FK-DEF) (recur (inc f) nex cur)
                                        (or (not (or (= kind FK-DEFN) (= kind FK-PRIV))) (< np 0) (> np 16)
-                                           (not (loop [j 0] (if (= j np) true (and (xg-scalar (ck-pt cur f j)) (recur (inc j))))))
-                                           (not (xg-scalar (xg-f cur f FF-RTYPE)))
+                                           (not (loop [j 0] (if (= j np) true (and (xw-sa-type ex (ck-pt cur f j)) (recur (inc j))))))
+                                           (not (xw-sa-type ex (xg-f cur f FF-RTYPE)))
                                            (<= (xg-f cur f FF-SIR) 0))
                                          (xg-err cur 7102 f)
                                        :else (recur (inc f) (if ex (inc nex) nex) cur)))))
@@ -847,10 +902,10 @@
                        (if (or (not= (vector-at cur MM-ERR) 0) (= i (vector-at cur MM-SIR-N))) cur
                          (let [op (xg-si cur i IF-OP) a (xg-si cur i IF-A) c (xg-si cur i IF-C)
                                ok (or (and (>= op OP-FN) (<= op OP-CALL)) (= op OP-FUEL) (= op OP-RET) (= op OP-TRAP))]
-                           (cond (or (not ok) (xg-fl-sir? op a)) (xg-err cur 7101 op)
-                                 (and (= op OP-BIN) (or (< a 1) (> a 10))) (xg-err cur 7101 a)
-                                 (and (= op OP-CMP) (or (< a 1) (> a 5))) (xg-err cur 7101 a)
-                                 (and (= op OP-UN) (not= a UOP-NOT) (not= a UOP-BITNOT)) (xg-err cur 7101 a)
+                           (cond (not ok) (xg-err cur 7101 op)
+                                 (and (= op OP-BIN) (or (< a 1) (> a 10)) (not (xg-fl-bin? a))) (xg-err cur 7101 a)
+                                 (and (= op OP-CMP) (or (< a 1) (> a 5)) (not (xg-fl-cmp? a))) (xg-err cur 7101 a)
+                                 (and (= op OP-UN) (not= a UOP-NOT) (not= a UOP-BITNOT) (not (xg-fl-un? a))) (xg-err cur 7101 a)
                                  (and (= op OP-CALL) (or (<= a 0) (>= a (vector-at cur MM-FN-N)) (< c 0) (> c 16)
                                                          (not= c (xg-f cur a FF-NPARAMS)) (<= (xg-f cur a FF-SIR) 0)))
                                    (xg-err cur 7101 op)
