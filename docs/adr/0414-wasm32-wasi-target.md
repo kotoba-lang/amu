@@ -1,6 +1,6 @@
 # ADR-0414 -- `--target wasm32-wasi`: the wasm32 runtime over wasi_snapshot_preview1
 
-- Status: **implemented** (seed/81 `xw-command`, `xw-special`, `xw-check-api-w`, `xw-types-w`; seed/82 `xw-rt-head-w`;
+- Status: **implemented** (seed/81 `xw-command`, `xw-special`, `xw-check-api-w`, `xw-sections`; seed/82 `xw-rt-head`;
   seed/78 dispatch; `scripts/seed/wasm32-wasi.test.mts`).
 - Date: 2026-12-16
 - Requested by: kotoba-lang/kusanagi step `amu-wasm-wasi` (fact `f-amu-wasm-host`): the CPU inference engine's
@@ -34,7 +34,7 @@ wasm32-browser` links the seed/82 runtime, which reaches the outside only throug
    | 8 | `proc_exit` |
    | 9 | `fd_filestat_get` |
 
-   seed/82's `xw-rt-head-w` declares them as stubs named `kxrt-wasi-FIELD` (for example `kxrt-wasi-fd_write`), and
+   seed/82's `xw-rt-head` (its wasi text) declares them as stubs named `kxrt-wasi-FIELD` (for example `kxrt-wasi-fd_write`), and
    seed/81 recognizes the stubs by name. Their
    types are 17 + k, with WASI's own i32 and i64 parameters. At each call seed/81 wraps the i32 parameters
    (`i32.wrap_i64`) and sign-extends the i32 errno (`i64.extend_i32_s`). `proc_exit` has no result, so its call
@@ -81,8 +81,10 @@ with E7107, as on wasm32-browser.
 
 The x86_64-linux static self-build of the full compiler (the repin's cross step) counts the compiler's functions and
 its x86_64 runtime's in one table (`MM-FN-CAP` 8192, E101 region 6). Before this change it had 12 to 15 free entries.
-A first version of this route added 21 functions and overflowed it. This version adds 8 (the WASI signature table
-is one function, `arity * 1024 + i32 mask`, and the stubs are named after their fields), which leaves 4 to 7 free.
+The source-vectors check builds the full compiler with 8 more test functions. A first version of this route added
+21 functions and overflowed both. This version adds 3 (`xw-nimp`, `xw-wasi-field`, `xw-check-api-w`): the WASI
+signatures are a vector literal (`arity * 1024 + i32 mask`), the stubs are named after their fields, the type, import
+and `_start` emitters are loops inside `xw-sections`, and the WASI runtime text is a branch of `xw-rt-head`.
 The next growth of the full compiler needs a larger `MM-FN-CAP`.
 
 ## Also fixed
