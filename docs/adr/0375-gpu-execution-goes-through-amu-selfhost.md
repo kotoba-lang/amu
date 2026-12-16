@@ -2,7 +2,7 @@
 
 - Status: **accepted direction** (the owner, 2026-10-24). The owner set the
   order the same day: B, then W, then C. Route B2's slice 1 is implemented
-  (JUN-377, below); nothing else here is.
+  (JUN-377, below), and slice 2 on RADV (2026-12-16, below); nothing else here is.
 - Date: 2026-10-24
 - Amends: ADR 0374 (where GPU execution lives) and ADR 0371 (the provider
   route).
@@ -254,6 +254,43 @@ comparison only). With `VK_LOADER_DEBUG`, the loader is seen reading eight manif
 TPOFF/DTPMOD/DTPOFF), the C++ runtime's initialization and GNU_UNIQUE symbols, floating-point arguments (E5), loading
 a dependency from disk, and threads (E3: a context and a fuel word per thread). Everything that is not there refuses
 by name.
+
+### Slice 2 on RADV: done (2026-12-16, kusanagi s-vulkan)
+
+The order of steps 1 and 5 changed for one reason: the host with the GPU is gad, whose GPU is AMD (Radeon 8060S,
+GFX1151), so slice 2 ran on RADV with libLLVM's closure first; ANV waits for an Intel GPU host. Receipt:
+`docs/evidence/b2-slice2-radv-20261216/` (`scripts/seed/check-b2-icd.py`, GPU hosts only).
+
+**What was built (tools/b2, no seed change).**
+* **The loader (50-elf).** dlopen and DT_NEEDED load from disk (DT_RUNPATH/DT_RPATH with a leading `$ORIGIN`, then
+  the library directories); a tree is mapped breadth-first, relocated last-loaded first and initialized dependencies
+  first. The scope is the load order, with own-first binding only for DT_SYMBOLIC or non-default visibility, and a
+  definition at a hidden version (versym bit 15) binds only to that version (verdef). An import the image has at
+  another version binds to a loaded object that defines the asked version (libbsd's `arc4random_buf@LIBBSD_0.2`).
+  An undefined data object refuses at load by name. **E4 in full on x86_64:** static TLS (variant II) in a 64 KiB area
+  below the TCB, a module id and block per PT_TLS with the image copied after relocation, DTPMOD64, DTPOFF64,
+  TPOFF64 and TLSDESC (a resolver page: `mov rax, [rax+8] ; ret`), and `__tls_get_addr`. IRELATIVE runs its resolver
+  after the object's other relocations. `dl_iterate_phdr` and `dladdr` answer from the records.
+* **The libc subset (80-libc-icd-x86_64, 40-stdio).** What the RADV closure calls on the way to a physical device:
+  errno, the pthread functions with one-thread semantics (a recursive mutex counts, a held lock or a condition wait
+  refuses, `pthread_create` refuses: E3), the C locale objects libstdc++ reads (`__ctype_b`, toupper, `newlocale`,
+  `uselocale`, wide characters in ASCII), files and memory as system calls, `sysconf` (one CPU reported), the auxiliary
+  vector, the `strtoul` family, `realpath`, `scandir`, a POSIX ERE subset for drirc (top-level alternation, no groups),
+  `asprintf`, `fscanf` (it gives back what it did not consume), the signal sets, and the C library's data objects
+  (`stdout`, `stdin`, `environ`, `__libc_single_threaded`, the program names, `tzname`).
+
+**Measured on gad** (Mesa 25.2.8, loader 1.3.275): the image maps the ICD and 30 dependencies (31 objects, 5 TLS
+modules) and runs all their initializers; through the system libvulkan with only RADV's manifest,
+`vkCreateInstance`, `vkEnumeratePhysicalDevices` and `vkGetPhysicalDeviceProperties` give `Radeon 8060S Graphics
+(RADV GFX1151)`, vendor 0x1002, device 0x1586, API 1.4.318, equal in every field to the system loader's answer
+(the oracle, a comparison only), with no line of `libc.so.6` or `ld-linux-x86-64.so.2` in `/proc/self/maps`. Under
+the default environment all 8 installed Mesa ICDs load and the slice-1 probe's 24 instance extensions equal the
+system loader's. Mesa's shader disk cache is disabled for the run (`MESA_SHADER_CACHE_DISABLE=true`) because it
+starts a thread; without it the image refuses `pthread_create` by name (the negative control).
+
+**Next (slice 3 on RADV):** a logical device, a compute pipeline from a KIR v2 module and one dispatch, compared
+byte for byte with ADR 0374's receipts; E3 (threads: a context and a fuel word per thread) comes with it, and E5 where a
+float function is called.
 
 ### Slice 1 on aarch64-linux (2026-10-31, JUN-701)
 

@@ -1,0 +1,678 @@
+;; tools/b2/80-libc-icd-x86_64.kotoba -- the libc functions a Vulkan ICD's tree calls (route B2 slice 2, ADR 0375): the RADV
+;; ICD with libLLVM, libstdc++, libgcc_s, libdrm and the rest of its DT_NEEDED closure. Only what the closure calls on
+;; the way to an instance and a physical device is here; every other import still binds to a stub that refuses by
+;; name (50-elf). The symbol versions are the ones the closure imports on Ubuntu 24.04 (glibc 2.39).
+;;
+;; One thread (ADR 0375 E3 adds threads): a lock that is held when it is taken again refuses by name (it could never
+;; be released), a condition wait refuses (nothing could signal it), and pthread_create refuses. errno is one cell.
+;; Locales: only the C locale exists; newlocale of any other name fails with ENOENT, as glibc does for a locale that
+;; is not installed.
+;;
+;; State: the cells at 28768..29183 of the state (40-stdio's ST-DATA is 28672..28767).
+
+(def IC-ERRNO 28768)       ;; int errno
+(def IC-KEYS 28776)        ;; the pthread key table: 1024 words (malloc'd), 0 until the first key
+(def IC-NKEYS 28784)
+(def IC-LOCALE 28792)      ;; the C locale object (232 bytes, malloc'd), 0 until first use
+(def IC-CUR-LOCALE 28800)  ;; the thread's locale (uselocale): -1 = LC_GLOBAL_LOCALE
+(def IC-CTYPE-B 28808)     ;; the __ctype_b table (384 uint16, index -128..255; malloc'd) and its cell
+(def IC-CTYPE-B-CELL 28816)
+(def IC-CTYPE-UP 28824)    ;; the toupper table (384 int32; malloc'd) and its cell
+(def IC-CTYPE-UP-CELL 28832)
+(def IC-STRERR 28840)      ;; a 64-byte buffer for strerror (malloc'd)
+(def IC-LOCALE-INIT 28848) ;; uselocale's state is set
+
+(defn- ic [k :i64] :i64 (+ (kxrt-b-state) k))
+;; a system call's result as C returns it: -1 with errno set, or the value
+(defn- ic-ret [r :i64] :i64 (if (and (< r 0) (> r -4096)) (let [z (s32 (ic IC-ERRNO) (- 0 r))] -1) r))
+(defn- ic-errno! [e :i64] :i64 (s32 (ic IC-ERRNO) e))
+
+;; ---- errno -----------------------------------------------------------------------------------------------------
+(defn- cx-__errno_location-GLIBC_2.2.5 [] :i64 (ic IC-ERRNO))
+
+;; ---- pthread, one thread ---------------------------------------------------------------------------------------
+(defn- cx-pthread_self-GLIBC_2.2.5 [] :i64 (st ST-TCB))
+(defn- cx-pthread_equal-GLIBC_2.2.5 [a :i64 b :i64] :i64 (if (= a b) 1 0))
+;; pthread_once_t is an int: 0 not run, 2 done
+(defn- cx-pthread_once-GLIBC_2.34 [ctl :i64 fn :i64] :i64
+  (if (not= (l32 ctl) 0) 0 (let [z (s32 ctl 2) c (call-c fn 0 0 0 0 0 0)] 0)))
+(defn- cx-pthread_key_create-GLIBC_2.34 [key :i64 dtor :i64] :i64
+  (let [t (if (= (st IC-KEYS) 0) (let [m (malloc-alloc 8192) z (c-zero m 8192)] (st! IC-KEYS m)) (st IC-KEYS))
+        n (st IC-NKEYS)]
+    (if (>= n 1024) 11 (let [z (s32 key n) y (st! IC-NKEYS (inc n))] 0))))
+(defn- cx-pthread_key_delete-GLIBC_2.34 [key :i64] :i64 0)
+(defn- ic-key-cell [key :i64] :i64
+  (let [k (u32 key)] (if (or (= (st IC-KEYS) 0) (>= k (st IC-NKEYS))) 0 (+ (st IC-KEYS) (* 8 k)))))
+(defn- cx-pthread_getspecific-GLIBC_2.34 [key :i64] :i64
+  (let [c (ic-key-cell key)] (if (= c 0) 0 (l64 c))))
+(defn- cx-pthread_setspecific-GLIBC_2.34 [key :i64 v :i64] :i64
+  (let [c (ic-key-cell key)] (if (= c 0) 22 (let [z (s64 c v)] 0))))
+;; pthread_mutexattr_t is an int: the type (0 normal, 1 recursive, 2 error check)
+(defn- cx-pthread_mutexattr_init-GLIBC_2.34 [a :i64] :i64 (let [z (s32 a 0)] 0))
+(defn- cx-pthread_mutexattr_destroy-GLIBC_2.34 [a :i64] :i64 0)
+(defn- cx-pthread_mutexattr_settype-GLIBC_2.34 [a :i64 t :i64] :i64 (let [z (s32 a (u32 t))] 0))
+(defn- cx-pthread_mutex_trylock-GLIBC_2.34 [m :i64] :i64
+  (cond (= (l32 m) 0) (ic-mutex-lock m "pthread_mutex_trylock")
+        (= (bit-and (l32 (+ m 16)) 3) 1) (ic-mutex-lock m "pthread_mutex_trylock")
+        :else 16))
+;; pthread_rwlock_t: readers (0), writer (4)
+(defn- cx-pthread_rwlock_init-GLIBC_2.34 [l :i64 attr :i64] :i64 (let [z (c-zero l 56)] 0))
+(defn- cx-pthread_rwlock_destroy-GLIBC_2.34 [l :i64] :i64 0)
+(defn- cx-pthread_rwlock_rdlock-GLIBC_2.34 [l :i64] :i64
+  (if (not= (l32 (+ l 4)) 0) (refuse "pthread_rwlock_rdlock" "the lock is held for writing (one thread: it would never be released)")
+    (let [z (s32 l (inc (l32 l)))] 0)))
+(defn- cx-pthread_rwlock_wrlock-GLIBC_2.34 [l :i64] :i64
+  (if (or (not= (l32 (+ l 4)) 0) (not= (l32 l) 0)) (refuse "pthread_rwlock_wrlock" "the lock is held (one thread: it would never be released)")
+    (let [z (s32 (+ l 4) 1)] 0)))
+(defn- cx-pthread_rwlock_unlock-GLIBC_2.34 [l :i64] :i64
+  (if (not= (l32 (+ l 4)) 0) (let [z (s32 (+ l 4) 0)] 0)
+    (let [z (s32 l (max2 0 (dec (l32 l))))] 0)))
+(defn- cx-pthread_cond_init-GLIBC_2.3.2 [c :i64 attr :i64] :i64 (let [z (c-zero c 48)] 0))
+(defn- cx-pthread_cond_destroy-GLIBC_2.3.2 [c :i64] :i64 0)
+(defn- cx-pthread_cond_signal-GLIBC_2.3.2 [c :i64] :i64 0)
+(defn- cx-pthread_cond_broadcast-GLIBC_2.3.2 [c :i64] :i64 0)
+(defn- cx-pthread_cond_wait-GLIBC_2.3.2 [c :i64 m :i64] :i64
+  (refuse "pthread_cond_wait" "one thread: nothing could signal the condition"))
+(defn- cx-pthread_cond_timedwait-GLIBC_2.3.2 [c :i64 m :i64 t :i64] :i64
+  (refuse "pthread_cond_timedwait" "one thread: nothing could signal the condition"))
+(defn- cx-pthread_condattr_init-GLIBC_2.2.5 [a :i64] :i64 (let [z (s32 a 0)] 0))
+(defn- cx-pthread_condattr_destroy-GLIBC_2.2.5 [a :i64] :i64 0)
+(defn- cx-pthread_condattr_setclock-GLIBC_2.34 [a :i64 c :i64] :i64 0)
+(defn- cx-pthread_attr_init-GLIBC_2.2.5 [a :i64] :i64 (let [z (c-zero a 56)] 0))
+(defn- cx-pthread_attr_destroy-GLIBC_2.2.5 [a :i64] :i64 0)
+(defn- cx-pthread_attr_setstacksize-GLIBC_2.34 [a :i64 n :i64] :i64 0)
+(defn- cx-pthread_setname_np-GLIBC_2.34 [t :i64 name :i64] :i64 0)
+(defn- cx-pthread_getname_np-GLIBC_2.34 [t :i64 buf :i64 n :i64] :i64
+  (if (< n 3) 34 (let [z (put-str buf "b2")] 0)))
+(defn- cx-pthread_sigmask-GLIBC_2.32 [how :i64 set :i64 old :i64] :i64
+  (let [r (sys4 14 (i32 how) set old 8)] (if (< r 0) (- 0 r) 0)))
+(defn- cx-pthread_create-GLIBC_2.34 [t :i64 attr :i64 fn :i64 arg :i64] :i64
+  (refuse "pthread_create" "a second thread needs a context of its own (ADR 0375 E3)"))
+(defn- cx-pthread_setcanceltype-GLIBC_2.2.5 [t :i64 old :i64] :i64 (let [z (if (= old 0) 0 (s32 old 0))] 0))
+(defn- cx-__register_atfork-GLIBC_2.3.2 [a :i64 b :i64 c :i64 d :i64] :i64 0)
+;; exit handlers are never run: the program ends with exit_group (as _exit)
+(defn- cx-__cxa_atexit-GLIBC_2.2.5 [fn :i64 arg :i64 dso :i64] :i64 0)
+(defn- cx-__cxa_thread_atexit_impl-GLIBC_2.18 [fn :i64 arg :i64 dso :i64] :i64 0)
+(defn- cx-atexit-GLIBC_2.2.5 [fn :i64] :i64 0)
+(defn- cx-sched_yield-GLIBC_2.2.5 [] :i64 0)
+
+;; ---- the C locale ----------------------------------------------------------------------------------------------
+;; glibc's classification bits for little-endian (ctype.h _ISbit)
+(defn- ic-class [c :i64] :i64
+  (let [up (and (>= c 65) (<= c 90)) lo (and (>= c 97) (<= c 122)) dg (and (>= c 48) (<= c 57))
+        xd (or dg (and (>= c 65) (<= c 70)) (and (>= c 97) (<= c 102)))
+        sp (or (= c 32) (and (>= c 9) (<= c 13))) pr (and (>= c 32) (<= c 126)) gr (and (>= c 33) (<= c 126))
+        bl (or (= c 32) (= c 9)) ct (or (and (>= c 0) (< c 32)) (= c 127)) al (or up lo)
+        pu (and gr (not al) (not dg))]
+    (+ (if up 256 0) (+ (if lo 512 0) (+ (if al 1024 0) (+ (if dg 2048 0) (+ (if xd 4096 0) (+ (if sp 8192 0)
+      (+ (if pr 16384 0) (+ (if gr 32768 0) (+ (if bl 1 0) (+ (if ct 2 0) (+ (if pu 4 0) (if (or al dg) 8 0))))))))))))))
+(defn- ic-ctype-init [] :i64
+  (if (not= (st IC-CTYPE-B) 0) 0
+    (let [b (malloc-alloc 768) u (malloc-alloc 1536)
+          z (loop [i 0]
+              (if (= i 384) 0
+                (let [c (- i 128) v (if (and (>= c 0) (< c 128)) (ic-class c) 0)
+                      w (s16 (+ b (* 2 i)) v)
+                      x (s32 (+ u (* 4 i)) (if (and (>= c 97) (<= c 122)) (- c 32) c))]
+                  (recur (inc i)))))
+          y (st! IC-CTYPE-B b) a (st! IC-CTYPE-B-CELL (+ b 256))
+          q (st! IC-CTYPE-UP u) r (st! IC-CTYPE-UP-CELL (+ u 512))]
+      0)))
+(defn- cx-__ctype_b_loc-GLIBC_2.3 [] :i64 (let [z (ic-ctype-init)] (ic IC-CTYPE-B-CELL)))
+(defn- cx-__ctype_toupper_loc-GLIBC_2.3 [] :i64 (let [z (ic-ctype-init)] (ic IC-CTYPE-UP-CELL)))
+(defn- cx-__ctype_get_mb_cur_max-GLIBC_2.2.5 [] :i64 1)
+(defn- ic-c-name? [n :i64] :bool (or (= n 0) (= (l8 n) 0) (c-eq? n "C") (c-eq? n "POSIX")))
+;; struct __locale_struct: 13 locale data pointers (unused here), then __ctype_b (104), __ctype_tolower (112),
+;; __ctype_toupper (120), then 13 names (128)
+(defn- ic-c-locale [] :i64
+  (if (not= (st IC-LOCALE) 0) (st IC-LOCALE)
+    (let [z (ic-ctype-init) lo (cx-__ctype_tolower_loc-GLIBC_2.3)
+          m (malloc-alloc 240) y (c-zero m 240) nm (malloc-alloc 8) w (put-str nm "C")
+          a (s64 (+ m 104) (l64 (ic IC-CTYPE-B-CELL))) b (s64 (+ m 112) (l64 lo)) c (s64 (+ m 120) (l64 (ic IC-CTYPE-UP-CELL)))
+          d (loop [i 0] (if (= i 13) 0 (let [x (s64 (+ m (+ 128 (* 8 i))) nm)] (recur (inc i)))))]
+      (st! IC-LOCALE m))))
+(defn- cx-__newlocale-GLIBC_2.2.5 [mask :i64 name :i64 base :i64] :i64
+  (if (ic-c-name? name) (ic-c-locale) (let [z (ic-errno! 2)] 0)))
+(defn- cx-newlocale-GLIBC_2.3 [mask :i64 name :i64 base :i64] :i64 (cx-__newlocale-GLIBC_2.2.5 mask name base))
+(defn- cx-__duplocale-GLIBC_2.2.5 [l :i64] :i64 (if (= l -1) (ic-c-locale) l))
+(defn- cx-__freelocale-GLIBC_2.2.5 [l :i64] :i64 0)
+(defn- cx-freelocale-GLIBC_2.3 [l :i64] :i64 0)
+(defn- ic-uselocale [l :i64] :i64
+  (let [z (if (= (st IC-LOCALE-INIT) 0) (let [a (st! IC-CUR-LOCALE -1)] (st! IC-LOCALE-INIT 1)) 0)
+        old (st IC-CUR-LOCALE)]
+    (if (= l 0) old (let [y (st! IC-CUR-LOCALE l)] old))))
+(defn- cx-__uselocale-GLIBC_2.3 [l :i64] :i64 (ic-uselocale l))
+(defn- cx-uselocale-GLIBC_2.3 [l :i64] :i64 (ic-uselocale l))
+(defn- cx-setlocale-GLIBC_2.2.5 [cat :i64 name :i64] :i64
+  (if (ic-c-name? name) (ic-c-string) 0))
+(defn- ic-c-string [] :i64 (let [l (ic-c-locale)] (l64 (+ l 128))))
+;; nl_langinfo items of the C locale: CODESET, RADIXCHAR, THOUSEP; everything else is the empty string
+(defn- ic-langinfo [item :i64] :i64
+  (let [m (if (= (st IC-STRERR) 0) (st! IC-STRERR (malloc-alloc 128)) (st IC-STRERR))]
+    (cond (= item 14) (let [z (put-str m "ANSI_X3.4-1968")] m)
+          (= item 65536) (let [z (put-str m ".")] m)
+          :else (let [z (s8 m 0)] m))))
+(defn- cx-nl_langinfo-GLIBC_2.2.5 [item :i64] :i64 (ic-langinfo (i32 item)))
+(defn- cx-__nl_langinfo_l-GLIBC_2.2.5 [item :i64 l :i64] :i64 (ic-langinfo (i32 item)))
+
+;; ---- system information ----------------------------------------------------------------------------------------
+;; one CPU is reported for the processor counts: there is one thread (E3)
+(defn- cx-sysconf-GLIBC_2.2.5 [name :i64] :i64
+  (let [n (i32 name)]
+    (cond (= n 30) 4096
+          (= n 2) 100
+          (= n 4) 1024
+          (or (= n 83) (= n 84)) 1
+          (= n 85) 4194304
+          (= n 190) 64
+          :else (refuse "sysconf" (string-concat "name " (string-concat (dec-str n) " is not supported"))))))
+(defn- cx-getpagesize-GLIBC_2.2.5 [] :i64 4096)
+(defn- cx-get_nprocs-GLIBC_2.2.5 [] :i64 1)
+;; the auxiliary vector follows the environment's NULL on the initial stack
+(defn- cx-getauxval-GLIBC_2.16 [t :i64] :i64
+  (let [a (loop [p (st ST-ENVP)] (if (= (l64 p) 0) (+ p 8) (recur (+ p 8))))]
+    (loop [q a]
+      (cond (= (l64 q) 0) (let [z (ic-errno! 2)] 0)
+            (= (l64 q) t) (l64 (+ q 8))
+            :else (recur (+ q 16))))))
+(defn- cx-getpid-GLIBC_2.2.5 [] :i64 (sys0 39))
+(defn- cx-uname-GLIBC_2.2.5 [u :i64] :i64 (ic-ret (sys1 63 u)))
+(defn- cx-getcwd-GLIBC_2.2.5 [buf :i64 n :i64] :i64 (let [r (sys2 79 buf n)] (if (< r 0) (let [z (ic-errno! (- 0 r))] 0) buf)))
+(defn- cx-clock_gettime-GLIBC_2.17 [c :i64 ts :i64] :i64 (ic-ret (sys2 SYS-CLOCK-GETTIME (i32 c) ts)))
+(defn- cx-gettimeofday-GLIBC_2.2.5 [tv :i64 tz :i64] :i64 (ic-ret (sys2 96 tv tz)))
+(defn- cx-getrlimit-GLIBC_2.2.5 [r :i64 lim :i64] :i64 (ic-ret (sys4 302 0 (i32 r) 0 lim)))
+(defn- cx-sched_getaffinity-GLIBC_2.3.4 [pid :i64 n :i64 set :i64] :i64
+  (let [r (sys3 204 (i32 pid) n set)] (if (< r 0) (ic-ret r) 0)))
+(defn- cx-nanosleep-GLIBC_2.2.5 [req :i64 rem :i64] :i64 (ic-ret (sys2 35 req rem)))
+
+;; ---- files and memory ------------------------------------------------------------------------------------------
+(defn- cx-open-GLIBC_2.2.5 [p :i64 fl :i64 mode :i64] :i64 (ic-ret (sys4 SYS-OPENAT AT-FDCWD p (i32 fl) (u32 mode))))
+(defn- cx-open64-GLIBC_2.2.5 [p :i64 fl :i64 mode :i64] :i64 (cx-open-GLIBC_2.2.5 p fl mode))
+(defn- cx-openat-GLIBC_2.4 [d :i64 p :i64 fl :i64 mode :i64] :i64 (ic-ret (sys4 SYS-OPENAT (i32 d) p (i32 fl) (u32 mode))))
+(defn- cx-__openat_2-GLIBC_2.7 [d :i64 p :i64 fl :i64] :i64 (ic-ret (sys4 SYS-OPENAT (i32 d) p (i32 fl) 0)))
+(defn- cx-close-GLIBC_2.2.5 [fd :i64] :i64 (ic-ret (sys1 SYS-CLOSE (i32 fd))))
+(defn- cx-read-GLIBC_2.2.5 [fd :i64 b :i64 n :i64] :i64 (ic-ret (sys3 SYS-READ (i32 fd) b n)))
+(defn- cx-__read_chk-GLIBC_2.4 [fd :i64 b :i64 n :i64 bl :i64] :i64
+  (if (> n bl) (refuse "buffer overflow detected" "__read_chk") (cx-read-GLIBC_2.2.5 fd b n)))
+(defn- cx-write-GLIBC_2.2.5 [fd :i64 b :i64 n :i64] :i64 (ic-ret (sys3 SYS-WRITE (i32 fd) b n)))
+(defn- cx-pread-GLIBC_2.2.5 [fd :i64 b :i64 n :i64 off :i64] :i64 (ic-ret (sys4 SYS-PREAD (i32 fd) b n off)))
+(defn- cx-pread64-GLIBC_2.2.5 [fd :i64 b :i64 n :i64 off :i64] :i64 (cx-pread-GLIBC_2.2.5 fd b n off))
+(defn- cx-__pread_chk-GLIBC_2.4 [fd :i64 b :i64 n :i64 off :i64 bl :i64] :i64
+  (if (> n bl) (refuse "buffer overflow detected" "__pread_chk") (cx-pread-GLIBC_2.2.5 fd b n off)))
+(defn- cx-lseek-GLIBC_2.2.5 [fd :i64 off :i64 wh :i64] :i64 (ic-ret (sys3 SYS-LSEEK (i32 fd) off (i32 wh))))
+(defn- cx-lseek64-GLIBC_2.2.5 [fd :i64 off :i64 wh :i64] :i64 (cx-lseek-GLIBC_2.2.5 fd off wh))
+(defn- cx-fstat-GLIBC_2.33 [fd :i64 b :i64] :i64 (ic-ret (sys2 5 (i32 fd) b)))
+(defn- cx-fstat64-GLIBC_2.33 [fd :i64 b :i64] :i64 (cx-fstat-GLIBC_2.33 fd b))
+(defn- cx-stat-GLIBC_2.33 [p :i64 b :i64] :i64 (ic-ret (sys4 262 AT-FDCWD p b 0)))
+(defn- cx-stat64-GLIBC_2.33 [p :i64 b :i64] :i64 (cx-stat-GLIBC_2.33 p b))
+(defn- cx-lstat-GLIBC_2.33 [p :i64 b :i64] :i64 (ic-ret (sys4 262 AT-FDCWD p b 256)))
+(defn- cx-lstat64-GLIBC_2.33 [p :i64 b :i64] :i64 (cx-lstat-GLIBC_2.33 p b))
+(defn- cx-fstatat-GLIBC_2.33 [d :i64 p :i64 b :i64 fl :i64] :i64 (ic-ret (sys4 262 (i32 d) p b (i32 fl))))
+(defn- cx-fstatat64-GLIBC_2.33 [d :i64 p :i64 b :i64 fl :i64] :i64 (cx-fstatat-GLIBC_2.33 d p b fl))
+(defn- cx-statfs-GLIBC_2.2.5 [p :i64 b :i64] :i64 (ic-ret (sys2 137 p b)))
+(defn- cx-fstatfs-GLIBC_2.2.5 [fd :i64 b :i64] :i64 (ic-ret (sys2 138 (i32 fd) b)))
+(defn- cx-fcntl-GLIBC_2.2.5 [fd :i64 cmd :i64 a :i64] :i64 (ic-ret (sys3 72 (i32 fd) (i32 cmd) a)))
+(defn- cx-fcntl64-GLIBC_2.28 [fd :i64 cmd :i64 a :i64] :i64 (cx-fcntl-GLIBC_2.2.5 fd cmd a))
+(defn- cx-ioctl-GLIBC_2.2.5 [fd :i64 req :i64 a :i64] :i64 (ic-ret (sys3 SYS-IOCTL (i32 fd) (u32 req) a)))
+(defn- cx-isatty-GLIBC_2.2.5 [fd :i64] :i64
+  (let [b (malloc-alloc 64) r (sys3 SYS-IOCTL (i32 fd) 21505 b) z (malloc-free b)]
+    (if (< r 0) (let [y (ic-errno! 25)] 0) 1)))
+(defn- cx-mmap-GLIBC_2.2.5 [a :i64 n :i64 prot :i64 fl :i64 fd :i64 off :i64] :i64
+  (ic-ret (sys6 SYS-MMAP a n (i32 prot) (i32 fl) (i32 fd) off)))
+(defn- cx-mmap64-GLIBC_2.2.5 [a :i64 n :i64 prot :i64 fl :i64 fd :i64 off :i64] :i64 (cx-mmap-GLIBC_2.2.5 a n prot fl fd off))
+(defn- cx-munmap-GLIBC_2.2.5 [a :i64 n :i64] :i64 (ic-ret (sys2 SYS-MUNMAP a n)))
+(defn- cx-mprotect-GLIBC_2.2.5 [a :i64 n :i64 prot :i64] :i64 (ic-ret (sys3 SYS-MPROTECT a n (i32 prot))))
+(defn- cx-mremap-GLIBC_2.2.5 [a :i64 n :i64 m :i64 fl :i64 na :i64] :i64 (ic-ret (kxrt-b-syscall 25 a n m (i32 fl) na 0)))
+(defn- cx-posix_memalign-GLIBC_2.2.5 [out :i64 al :i64 n :i64] :i64
+  (if (<= al 16) (let [p (malloc-alloc n)] (if (= p 0) 12 (let [z (s64 out p)] 0)))
+    ;; a block of at least n + al, so an aligned address with n bytes after it lies inside; malloc's power-of-two
+    ;; blocks are aligned to their size up to 4096 only when they come from their own mapping
+    (let [p (malloc-alloc (+ n al))]
+      (if (= p 0) 12
+        (if (= (bit-and p (- al 1)) 0) (let [z (s64 out p)] 0)
+          (refuse "posix_memalign" (string-concat "alignment " (string-concat (dec-str al) " is not supported yet"))))))))
+
+;; ---- strings -------------------------------------------------------------------------------------------------
+(defn- cx-strnlen-GLIBC_2.2.5 [p :i64 n :i64] :i64 (loop [i 0] (if (or (>= i n) (= (l8 (+ p i)) 0)) i (recur (inc i)))))
+(defn- cx-strdup-GLIBC_2.2.5 [p :i64] :i64 (c-dup p))
+(defn- cx-strndup-GLIBC_2.2.5 [p :i64 n :i64] :i64
+  (let [k (cx-strnlen-GLIBC_2.2.5 p n) q (malloc-alloc (inc k)) z (c-copy q p k) y (s8 (+ q k) 0)] q))
+(defn- cx-memchr-GLIBC_2.2.5 [p :i64 c :i64 n :i64] :i64
+  (let [b (bit-and c 255)] (loop [i 0] (cond (>= i n) 0 (= (l8 (+ p i)) b) (+ p i) :else (recur (inc i))))))
+(defn- cx-rawmemchr-GLIBC_2.2.5 [p :i64 c :i64] :i64
+  (let [b (bit-and c 255)] (loop [i 0] (if (= (l8 (+ p i)) b) (+ p i) (recur (inc i))))))
+(defn- cx-memrchr-GLIBC_2.2.5 [p :i64 c :i64 n :i64] :i64
+  (let [b (bit-and c 255)] (loop [i (dec n)] (cond (< i 0) 0 (= (l8 (+ p i)) b) (+ p i) :else (recur (dec i))))))
+(defn- cx-memcmp-GLIBC_2.2.5 [a :i64 b :i64 n :i64] :i64
+  (loop [i 0] (if (>= i n) 0 (let [x (l8 (+ a i)) y (l8 (+ b i))] (if (= x y) (recur (inc i)) (- x y))))))
+(defn- cx-bcmp-GLIBC_2.2.5 [a :i64 b :i64 n :i64] :i64 (cx-memcmp-GLIBC_2.2.5 a b n))
+(defn- cx-strchrnul-GLIBC_2.2.5 [p :i64 c :i64] :i64
+  (let [b (bit-and c 255)] (loop [i 0] (let [x (l8 (+ p i))] (if (or (= x b) (= x 0)) (+ p i) (recur (inc i)))))))
+(defn- ic-in? [set :i64 c :i64] :bool (loop [i 0] (let [x (l8 (+ set i))] (cond (= x 0) false (= x c) true :else (recur (inc i))))))
+(defn- cx-strspn-GLIBC_2.2.5 [p :i64 set :i64] :i64
+  (loop [i 0] (let [x (l8 (+ p i))] (if (and (not= x 0) (ic-in? set x)) (recur (inc i)) i))))
+(defn- cx-strpbrk-GLIBC_2.2.5 [p :i64 set :i64] :i64
+  (loop [i 0] (let [x (l8 (+ p i))] (cond (= x 0) 0 (ic-in? set x) (+ p i) :else (recur (inc i))))))
+(defn- ic-lower [c :i64] :i64 (if (and (>= c 65) (<= c 90)) (+ c 32) c))
+(defn- cx-strncasecmp-GLIBC_2.2.5 [a :i64 b :i64 n :i64] :i64
+  (loop [i 0]
+    (if (>= i n) 0
+      (let [x (ic-lower (l8 (+ a i))) y (ic-lower (l8 (+ b i)))]
+        (cond (not= x y) (- x y) (= x 0) 0 :else (recur (inc i)))))))
+(defn- cx-strcasecmp-GLIBC_2.2.5 [a :i64 b :i64] :i64 (cx-strncasecmp-GLIBC_2.2.5 a b 9223372036854775807))
+(defn- cx-tolower-GLIBC_2.2.5 [c :i64] :i64 (ic-lower (i32 c)))
+(defn- cx-toupper-GLIBC_2.2.5 [c :i64] :i64 (let [x (i32 c)] (if (and (>= x 97) (<= x 122)) (- x 32) x)))
+(defn- ic-is [c :i64 bit :i64] :i64 (let [x (i32 c)] (if (and (>= x 0) (< x 128) (not= (bit-and (ic-class x) bit) 0)) 1 0)))
+(defn- cx-isalnum-GLIBC_2.2.5 [c :i64] :i64 (ic-is c 8))
+(defn- cx-isalpha-GLIBC_2.2.5 [c :i64] :i64 (ic-is c 1024))
+(defn- cx-isspace-GLIBC_2.2.5 [c :i64] :i64 (ic-is c 8192))
+(defn- cx-isupper-GLIBC_2.2.5 [c :i64] :i64 (ic-is c 256))
+(defn- cx-islower-GLIBC_2.2.5 [c :i64] :i64 (ic-is c 512))
+(defn- cx-isxdigit-GLIBC_2.2.5 [c :i64] :i64 (ic-is c 4096))
+(defn- cx-isblank-GLIBC_2.2.5 [c :i64] :i64 (ic-is c 1))
+(defn- cx-strerror-GLIBC_2.2.5 [e :i64] :i64
+  (let [m (if (= (st IC-STRERR) 0) (st! IC-STRERR (malloc-alloc 128)) (st IC-STRERR))
+        z (put-str m (string-concat "error " (dec-str (i32 e))))]
+    m))
+(defn- cx-__strcpy_chk-GLIBC_2.3.4 [d :i64 s :i64 dl :i64] :i64
+  (let [n (inc (c-strlen s))] (if (and (not= dl -1) (> n dl)) (refuse "buffer overflow detected" "__strcpy_chk") (c-copy d s n))))
+(defn- cx-__memmove_chk-GLIBC_2.3.4 [d :i64 s :i64 n :i64 dl :i64] :i64
+  (if (and (not= dl -1) (> n dl)) (refuse "buffer overflow detected" "__memmove_chk") (cx-memmove-GLIBC_2.2.5 d s n)))
+
+;; ---- stdio additions -----------------------------------------------------------------------------------------
+(defn- cx-fwrite-GLIBC_2.2.5 [p :i64 size :i64 n :i64 f :i64] :i64
+  (if (or (= size 0) (= n 0)) 0 (let [r (file-write f p (* size n))] (if (< r 0) 0 (quot r size)))))
+(defn- cx-fflush-GLIBC_2.2.5 [f :i64] :i64 0)
+(defn- cx-fileno-GLIBC_2.2.5 [f :i64] :i64 (file-fd f))
+(defn- cx-ferror-GLIBC_2.2.5 [f :i64] :i64 (if (= (l64 (+ f 16)) 0) 0 1))
+(defn- cx-setvbuf-GLIBC_2.2.5 [f :i64 b :i64 mode :i64 n :i64] :i64 0)
+(defn- cx-puts-GLIBC_2.2.5 [s :i64] :i64
+  (let [f (+ (kxrt-b-state) (+ ST-FILES 32)) a (file-write f s (c-strlen s)) b (cx-fputc-GLIBC_2.2.5 10 f)] (if (< a 0) -1 1)))
+(defn- cx-putchar-GLIBC_2.2.5 [c :i64] :i64 (cx-fputc-GLIBC_2.2.5 c (+ (kxrt-b-state) (+ ST-FILES 32))))
+;; fprintf and vfprintf format into a 64 KiB buffer with the libc subset's snprintf, then write it
+(def IC-PRINTF-MAX 65536)
+(defn- ic-emit [f :i64 buf :i64 n :i64] :i64
+  (let [k (if (>= n IC-PRINTF-MAX) (refuse "fprintf" "a line over 64 KiB") n) r (file-write f buf k) z (malloc-free buf)] (if (< r 0) -1 k)))
+(defn- cx-fprintf-GLIBC_2.2.5 [f :i64 fmt :i64 a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64 a8 :i64 a9 :i64 a10 :i64 a11 :i64 a12 :i64] :i64
+  (let [b (malloc-alloc IC-PRINTF-MAX)] (ic-emit f b (cx-snprintf-GLIBC_2.2.5 b IC-PRINTF-MAX fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12))))
+(defn- cx-__fprintf_chk-GLIBC_2.3.4 [f :i64 flag :i64 fmt :i64 a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64 a8 :i64 a9 :i64 a10 :i64 a11 :i64] :i64
+  (let [b (malloc-alloc IC-PRINTF-MAX)] (ic-emit f b (cx-snprintf-GLIBC_2.2.5 b IC-PRINTF-MAX fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 0))))
+(defn- cx-vfprintf-GLIBC_2.2.5 [f :i64 fmt :i64 ap :i64] :i64
+  (let [b (malloc-alloc IC-PRINTF-MAX)] (ic-emit f b (cx-vsnprintf-GLIBC_2.2.5 b IC-PRINTF-MAX fmt ap))))
+(defn- cx-__vfprintf_chk-GLIBC_2.3.4 [f :i64 flag :i64 fmt :i64 ap :i64] :i64 (cx-vfprintf-GLIBC_2.2.5 f fmt ap))
+(defn- cx-printf-GLIBC_2.2.5 [fmt :i64 a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64 a8 :i64 a9 :i64 a10 :i64 a11 :i64 a12 :i64] :i64
+  (let [b (malloc-alloc IC-PRINTF-MAX)] (ic-emit (+ (kxrt-b-state) (+ ST-FILES 32)) b (cx-snprintf-GLIBC_2.2.5 b IC-PRINTF-MAX fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12))))
+(defn- cx-__printf_chk-GLIBC_2.3.4 [flag :i64 fmt :i64 a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64 a8 :i64 a9 :i64 a10 :i64 a11 :i64 a12 :i64] :i64
+  (let [b (malloc-alloc IC-PRINTF-MAX)] (ic-emit (+ (kxrt-b-state) (+ ST-FILES 32)) b (cx-snprintf-GLIBC_2.2.5 b IC-PRINTF-MAX fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12))))
+
+;; ---- the process ---------------------------------------------------------------------------------------------
+(defn- cx-exit-GLIBC_2.2.5 [code :i64] :i64 (sys1 SYS-EXIT-GROUP (i32 code)))
+(defn- cx-_exit-GLIBC_2.2.5 [code :i64] :i64 (sys1 SYS-EXIT-GROUP (i32 code)))
+(defn- cx-_Exit-GLIBC_2.2.5 [code :i64] :i64 (sys1 SYS-EXIT-GROUP (i32 code)))
+
+;; ---- the loader's view for the unwinder ------------------------------------------------------------------------
+;; _dl_find_object is not provided (-1): libgcc's unwinder then walks dl_iterate_phdr
+(defn- cx-_dl_find_object-GLIBC_2.35 [pc :i64 out :i64] :i64 -1)
+;; struct dl_phdr_info {addr, name, phdr, phnum (u16), adds, subs, tls_modid, tls_data}, 64 bytes
+(defn- cx-dl_iterate_phdr-GLIBC_2.2.5 [cb :i64 data :i64] :i64
+  (let [info (malloc-alloc 64)]
+    (loop [l (st ST-LIBS)]
+      (if (= l 0) (let [z (malloc-free info)] 0)
+        (let [a (s64 info (l64 (+ l ELF-BASE))) b (s64 (+ info 8) (l64 (+ l ELF-PATH))) c (s64 (+ info 16) (l64 (+ l ELF-PHDR)))
+              d (s64 (+ info 24) (l64 (+ l ELF-PHNUM))) e (s64 (+ info 32) (st ST-NLIBS)) f (s64 (+ info 40) 0)
+              g (s64 (+ info 48) (l64 (+ l ELF-TLS-MOD))) h (s64 (+ info 56) (if (= (l64 (+ l ELF-TLS-MOD)) 0) 0 (tls-addr l)))
+              r (i32 (call-c cb info 64 data 0 0 0))]
+          (if (not= r 0) (let [z (malloc-free info)] r) (recur (l64 (+ l ELF-NEXT)))))))))
+
+;; ---- wide characters in the C locale (ASCII: a byte above 127 is not a character, EILSEQ) ---------------------
+(defn- cx-wctob-GLIBC_2.2.5 [c :i64] :i64 (let [x (u32 c)] (if (< x 128) x -1)))
+(defn- cx-btowc-GLIBC_2.2.5 [c :i64] :i64 (let [x (i32 c)] (if (and (>= x 0) (< x 128)) x 4294967295)))
+;; a wctype_t is the class's bit in ic-class
+(defn- ic-wctype [n :i64] :i64
+  (cond (c-eq? n "alnum") 8 (c-eq? n "alpha") 1024 (c-eq? n "blank") 1 (c-eq? n "cntrl") 2 (c-eq? n "digit") 2048
+        (c-eq? n "graph") 32768 (c-eq? n "lower") 512 (c-eq? n "print") 16384 (c-eq? n "punct") 4 (c-eq? n "space") 8192
+        (c-eq? n "upper") 256 (c-eq? n "xdigit") 4096 :else 0))
+(defn- cx-__wctype_l-GLIBC_2.2.5 [n :i64 l :i64] :i64 (ic-wctype n))
+(defn- cx-__iswctype_l-GLIBC_2.2.5 [wc :i64 d :i64 l :i64] :i64
+  (let [x (u32 wc)] (if (and (< x 128) (not= (bit-and (ic-class x) d) 0)) 1 0)))
+(defn- ic-wlower [x :i64] :i64 (if (and (>= x 65) (<= x 90)) (+ x 32) x))
+(defn- ic-wupper [x :i64] :i64 (if (and (>= x 97) (<= x 122)) (- x 32) x))
+(defn- cx-__towlower_l-GLIBC_2.2.5 [wc :i64 l :i64] :i64 (ic-wlower (u32 wc)))
+(defn- cx-__towupper_l-GLIBC_2.2.5 [wc :i64 l :i64] :i64 (ic-wupper (u32 wc)))
+(defn- cx-towlower-GLIBC_2.2.5 [wc :i64] :i64 (ic-wlower (u32 wc)))
+(defn- cx-towupper-GLIBC_2.2.5 [wc :i64] :i64 (ic-wupper (u32 wc)))
+(defn- ic-isw [wc :i64 bit :i64] :i64 (let [x (u32 wc)] (if (and (< x 128) (not= (bit-and (ic-class x) bit) 0)) 1 0)))
+(defn- cx-iswspace-GLIBC_2.2.5 [wc :i64] :i64 (ic-isw wc 8192))
+(defn- cx-iswalpha-GLIBC_2.2.5 [wc :i64] :i64 (ic-isw wc 1024))
+(defn- cx-iswdigit-GLIBC_2.2.5 [wc :i64] :i64 (ic-isw wc 2048))
+(defn- cx-iswupper-GLIBC_2.2.5 [wc :i64] :i64 (ic-isw wc 256))
+(defn- cx-iswlower-GLIBC_2.2.5 [wc :i64] :i64 (ic-isw wc 512))
+;; mbrtowc: one byte is one character; -1 (EILSEQ) above 127, -2 for an empty input
+(defn- cx-mbrtowc-GLIBC_2.2.5 [pwc :i64 s :i64 n :i64 ps :i64] :i64
+  (cond (= s 0) 0
+        (= n 0) -2
+        :else (let [c (l8 s)]
+                (if (> c 127) (let [z (ic-errno! 84)] -1)
+                  (let [w (if (= pwc 0) 0 (s32 pwc c))] (if (= c 0) 0 1))))))
+(defn- cx-mbtowc-GLIBC_2.2.5 [pwc :i64 s :i64 n :i64] :i64 (if (= s 0) 0 (cx-mbrtowc-GLIBC_2.2.5 pwc s n 0)))
+(defn- cx-wcrtomb-GLIBC_2.2.5 [s :i64 wc :i64 ps :i64] :i64
+  (let [x (u32 wc)]
+    (cond (= s 0) 1
+          (> x 127) (let [z (ic-errno! 84)] -1)
+          :else (let [z (s8 s x)] 1))))
+(defn- cx-wctomb-GLIBC_2.2.5 [s :i64 wc :i64] :i64 (if (= s 0) 0 (cx-wcrtomb-GLIBC_2.2.5 s wc 0)))
+;; mbsnrtowcs: at most nms bytes of *src, at most len wide characters to dst (dst 0: only count)
+(defn- cx-mbsnrtowcs-GLIBC_2.2.5 [dst :i64 src :i64 nms :i64 len :i64 ps :i64] :i64
+  (let [p (l64 src)]
+    (loop [i 0 k 0]
+      (cond (and (not= dst 0) (>= k len)) (let [z (s64 src (+ p i))] k)
+            (>= i nms) (let [z (if (= dst 0) 0 (s64 src (+ p i)))] k)
+            :else (let [c (l8 (+ p i))]
+                    (cond (> c 127) (let [z (ic-errno! 84) y (if (= dst 0) 0 (s64 src (+ p i)))] -1)
+                          (= c 0) (let [z (if (= dst 0) 0 (let [w (s32 (+ dst (* 4 k)) 0)] (s64 src 0)))] k)
+                          :else (let [z (if (= dst 0) 0 (s32 (+ dst (* 4 k)) c))] (recur (inc i) (inc k)))))))))
+(defn- cx-__mbsnrtowcs_chk-GLIBC_2.4 [dst :i64 src :i64 nms :i64 len :i64 ps :i64 dl :i64] :i64
+  (cx-mbsnrtowcs-GLIBC_2.2.5 dst src nms len ps))
+(defn- cx-mbsrtowcs-GLIBC_2.2.5 [dst :i64 src :i64 len :i64 ps :i64] :i64 (cx-mbsnrtowcs-GLIBC_2.2.5 dst src 9223372036854775807 len ps))
+(defn- cx-__mbsrtowcs_chk-GLIBC_2.4 [dst :i64 src :i64 len :i64 ps :i64 dl :i64] :i64 (cx-mbsrtowcs-GLIBC_2.2.5 dst src len ps))
+(defn- cx-wcsnrtombs-GLIBC_2.2.5 [dst :i64 src :i64 nwc :i64 len :i64 ps :i64] :i64
+  (let [p (l64 src)]
+    (loop [i 0 k 0]
+      (cond (and (not= dst 0) (>= k len)) (let [z (s64 src (+ p (* 4 i)))] k)
+            (>= i nwc) (let [z (if (= dst 0) 0 (s64 src (+ p (* 4 i))))] k)
+            :else (let [c (l32 (+ p (* 4 i)))]
+                    (cond (> c 127) (let [z (ic-errno! 84) y (if (= dst 0) 0 (s64 src (+ p (* 4 i))))] -1)
+                          (= c 0) (let [z (if (= dst 0) 0 (let [w (s8 (+ dst k) 0)] (s64 src 0)))] k)
+                          :else (let [z (if (= dst 0) 0 (s8 (+ dst k) c))] (recur (inc i) (inc k)))))))))
+(defn- cx-wcslen-GLIBC_2.2.5 [p :i64] :i64 (loop [i 0] (if (= (l32 (+ p (* 4 i))) 0) i (recur (inc i)))))
+(defn- cx-wmemcpy-GLIBC_2.2.5 [d :i64 s :i64 n :i64] :i64 (cx-memmove-GLIBC_2.2.5 d s (* 4 n)))
+(defn- cx-wmemmove-GLIBC_2.2.5 [d :i64 s :i64 n :i64] :i64 (cx-memmove-GLIBC_2.2.5 d s (* 4 n)))
+(defn- cx-__wmemcpy_chk-GLIBC_2.4 [d :i64 s :i64 n :i64 dl :i64] :i64 (cx-memmove-GLIBC_2.2.5 d s (* 4 n)))
+(defn- cx-wmemset-GLIBC_2.2.5 [d :i64 c :i64 n :i64] :i64
+  (loop [i 0] (if (>= i n) d (let [z (s32 (+ d (* 4 i)) (u32 c))] (recur (inc i))))))
+(defn- cx-__wmemset_chk-GLIBC_2.4 [d :i64 c :i64 n :i64 dl :i64] :i64 (cx-wmemset-GLIBC_2.2.5 d c n))
+(defn- cx-wmemchr-GLIBC_2.2.5 [p :i64 c :i64 n :i64] :i64
+  (let [x (u32 c)] (loop [i 0] (cond (>= i n) 0 (= (l32 (+ p (* 4 i))) x) (+ p (* 4 i)) :else (recur (inc i))))))
+(defn- cx-wmemcmp-GLIBC_2.2.5 [a :i64 b :i64 n :i64] :i64
+  (loop [i 0] (if (>= i n) 0 (let [x (l32 (+ a (* 4 i))) y (l32 (+ b (* 4 i)))] (cond (< x y) -1 (> x y) 1 :else (recur (inc i)))))))
+;; collation in the C locale is byte order; strxfrm copies
+(defn- cx-strcoll-GLIBC_2.2.5 [a :i64 b :i64] :i64 (cx-strcmp-GLIBC_2.2.5 a b))
+(defn- cx-__strcoll_l-GLIBC_2.2.5 [a :i64 b :i64 l :i64] :i64 (cx-strcmp-GLIBC_2.2.5 a b))
+(defn- cx-__strxfrm_l-GLIBC_2.2.5 [d :i64 s :i64 n :i64 l :i64] :i64
+  (let [k (c-strlen s) z (if (< k n) (c-copy d s (inc k)) 0)] k))
+(defn- cx-__wcscoll_l-GLIBC_2.2.5 [a :i64 b :i64 l :i64] :i64
+  (loop [i 0] (let [x (l32 (+ a (* 4 i))) y (l32 (+ b (* 4 i)))] (cond (< x y) -1 (> x y) 1 (= x 0) 0 :else (recur (inc i))))))
+(defn- cx-__wcsxfrm_l-GLIBC_2.2.5 [d :i64 s :i64 n :i64 l :i64] :i64
+  (let [k (cx-wcslen-GLIBC_2.2.5 s) z (if (< k n) (cx-memmove-GLIBC_2.2.5 d s (* 4 (inc k))) 0)] k))
+
+;; ---- numbers -------------------------------------------------------------------------------------------------
+(defn- ic-digit [c :i64] :i64
+  (cond (and (>= c 48) (<= c 57)) (- c 48) (and (>= c 97) (<= c 122)) (- c 87) (and (>= c 65) (<= c 90)) (- c 55) :else 99))
+;; strtoul / strtoull: unsigned 64-bit; a leading minus negates; an overflow gives ULONG_MAX and ERANGE; c23 also
+;; takes a 0b prefix for base 0 or 2
+(defn- ic-strtou [nptr :i64 endptr :i64 base0 :i64 c23 :bool] :i64
+  (let [b0 (i32 base0)
+        z (if (or (< b0 0) (= b0 1) (> b0 36)) (refuse "strtoul" "invalid base") 0)
+        s (loop [q nptr] (if (str-space? (l8 q)) (recur (inc q)) q))
+        neg (= (l8 s) 45) s1 (if (or (= (l8 s) 45) (= (l8 s) 43)) (inc s) s)
+        hex (and (= (l8 s1) 48) (or (= (l8 (inc s1)) 120) (= (l8 (inc s1)) 88)) (< (ic-digit (l8 (+ s1 2))) 16))
+        bin (and c23 (= (l8 s1) 48) (or (= (l8 (inc s1)) 98) (= (l8 (inc s1)) 66)) (< (ic-digit (l8 (+ s1 2))) 2))
+        b (cond (= b0 0) (cond hex 16 bin 2 (= (l8 s1) 48) 8 :else 10) :else b0)
+        s2 (cond (and hex (= b 16)) (+ s1 2) (and bin (= b 2)) (+ s1 2) :else s1)]
+    (loop [q s2 v 0 any false over false]
+      (let [d (ic-digit (l8 q))]
+        (if (< d b)
+          (let [nv (+ (* v b) d)
+                ;; v * b + d overflows 64 unsigned bits when v > (ULONG_MAX - d) / b
+                ov (or over (str-ult (ic-udiv (- -1 d) b) v))]
+            (recur (inc q) nv true ov))
+          (let [e (if (= endptr 0) 0 (s64 endptr (if any q nptr)))]
+            (cond over (let [x (ic-errno! 34)] -1)
+                  neg (- 0 v)
+                  :else v)))))))
+(defn- cx-strtoul-GLIBC_2.2.5 [p :i64 e :i64 b :i64] :i64 (ic-strtou p e b false))
+(defn- cx-strtoull-GLIBC_2.2.5 [p :i64 e :i64 b :i64] :i64 (ic-strtou p e b false))
+(defn- cx-__isoc23_strtoul-GLIBC_2.38 [p :i64 e :i64 b :i64] :i64 (ic-strtou p e b true))
+(defn- cx-__isoc23_strtoull-GLIBC_2.38 [p :i64 e :i64 b :i64] :i64 (ic-strtou p e b true))
+(defn- cx-__isoc23_strtoumax-GLIBC_2.38 [p :i64 e :i64 b :i64] :i64 (ic-strtou p e b true))
+(defn- cx-strtol-GLIBC_2.2.5 [p :i64 e :i64 b :i64] :i64 (cx-__isoc23_strtol-GLIBC_2.38 p e b))
+(defn- cx-strtoll-GLIBC_2.2.5 [p :i64 e :i64 b :i64] :i64 (cx-__isoc23_strtol-GLIBC_2.38 p e b))
+(defn- cx-__isoc23_strtoll-GLIBC_2.38 [p :i64 e :i64 b :i64] :i64 (cx-__isoc23_strtol-GLIBC_2.38 p e b))
+(defn- cx-__isoc23_strtoimax-GLIBC_2.38 [p :i64 e :i64 b :i64] :i64 (cx-__isoc23_strtol-GLIBC_2.38 p e b))
+(defn- cx-atol-GLIBC_2.2.5 [p :i64] :i64 (cx-__isoc23_strtol-GLIBC_2.38 p 0 10))
+
+;; ---- paths, directories, the loader ------------------------------------------------------------------------------
+;; realpath: open the path (O_PATH) and read the kernel's name of the descriptor
+(defn- cx-realpath-GLIBC_2.3 [p :i64 out :i64] :i64
+  (let [fd (sys4 SYS-OPENAT AT-FDCWD p 2621440 0)]
+    (if (< fd 0) (let [z (ic-errno! (- 0 fd))] 0)
+      (let [b (if (= out 0) (malloc-alloc 4096) out) lk (malloc-alloc 64)
+            z (put-str lk (string-concat "/proc/self/fd/" (dec-str fd)))
+            n (sys-readlink lk b 4095) y (sys1 SYS-CLOSE fd) w (malloc-free lk)]
+        (if (< n 0) (let [x (ic-errno! (- 0 n)) v (if (= out 0) (malloc-free b) 0)] 0)
+          (let [x (s8 (+ b n) 0)] b))))))
+(defn- cx-__realpath_chk-GLIBC_2.4 [p :i64 out :i64 n :i64] :i64 (cx-realpath-GLIBC_2.3 p out))
+;; dladdr: the loaded object that holds addr (no symbol names: dli_sname and dli_saddr are 0)
+(defn- cx-dladdr-GLIBC_2.34 [a :i64 info :i64] :i64
+  (loop [l (st ST-LIBS)]
+    (cond (= l 0) 0
+          (and (>= a (l64 (+ l ELF-BASE))) (< a (+ (l64 (+ l ELF-BASE)) (l64 (+ l ELF-SPAN)))))
+            (let [x (s64 info (l64 (+ l ELF-PATH))) y (s64 (+ info 8) (l64 (+ l ELF-BASE))) z (s64 (+ info 16) 0) w (s64 (+ info 24) 0)] 1)
+          :else (recur (l64 (+ l ELF-NEXT))))))
+(defn- cx-readdir64-GLIBC_2.2.5 [d :i64] :i64 (cx-readdir-GLIBC_2.2.5 d))
+(defn- cx-dirfd-GLIBC_2.2.5 [d :i64] :i64 (l64 d))
+(defn- cx-fdopendir-GLIBC_2.4 [fd :i64] :i64
+  (let [d (malloc-alloc 32) buf (malloc-alloc DIR-BUF) a (s64 d (i32 fd)) b (s64 (+ d 8) buf) c (s64 (+ d 16) 0) e (s64 (+ d 24) 0)] d))
+;; scandir: the entries filter accepts, as malloc'd copies, sorted with compar by qsort
+(defn- cx-scandir64-GLIBC_2.2.5 [dir :i64 out :i64 filter :i64 compar :i64] :i64
+  (let [d (cx-opendir-GLIBC_2.2.5 dir)]
+    (if (= d 0) (let [z (ic-errno! 2)] -1)
+      (let [cap 1024 v (malloc-alloc (* 8 cap))
+            n (loop [k 0]
+                (let [e (cx-readdir-GLIBC_2.2.5 d)]
+                  (cond (= e 0) k
+                        (and (not= filter 0) (= (i32 (call-c filter e 0 0 0 0 0)) 0)) (recur k)
+                        (>= k cap) (refuse "scandir" "more than 1024 entries")
+                        :else (let [m (malloc-alloc (l16 (+ e 16))) z (c-copy m e (l16 (+ e 16))) y (s64 (+ v (* 8 k)) m)] (recur (inc k))))))
+            c (cx-closedir-GLIBC_2.2.5 d)
+            q (if (and (not= compar 0) (> n 1)) (cx-qsort-GLIBC_2.2.5 v n 8 compar) 0)
+            w (s64 out v)]
+        n))))
+(defn- cx-scandir-GLIBC_2.2.5 [dir :i64 out :i64 filter :i64 compar :i64] :i64 (cx-scandir64-GLIBC_2.2.5 dir out filter compar))
+(defn- cx-alphasort64-GLIBC_2.2.5 [a :i64 b :i64] :i64 (cx-strcmp-GLIBC_2.2.5 (+ (l64 a) 19) (+ (l64 b) 19)))
+(defn- cx-alphasort-GLIBC_2.2.5 [a :i64 b :i64] :i64 (cx-alphasort64-GLIBC_2.2.5 a b))
+
+;; ---- more system calls ---------------------------------------------------------------------------------------
+(defn- cx-getrandom-GLIBC_2.25 [b :i64 n :i64 fl :i64] :i64 (ic-ret (sys3 SYS-GETRANDOM b n (u32 fl))))
+(defn- cx-getentropy-GLIBC_2.25 [b :i64 n :i64] :i64 (let [r (sys3 SYS-GETRANDOM b n 0)] (if (< r 0) (ic-ret r) 0)))
+(defn- cx-arc4random_buf-GLIBC_2.36 [b :i64 n :i64] :i64 (sys3 SYS-GETRANDOM b n 0))
+(defn- cx-arc4random-GLIBC_2.36 [] :i64
+  (let [c (ic IC-STRERR) m (malloc-alloc 8) z (sys3 SYS-GETRANDOM m 4 0) v (l32 m) y (malloc-free m)] v))
+(defn- cx-syscall-GLIBC_2.2.5 [n :i64 a :i64 b :i64 c :i64 d :i64 e :i64 f :i64] :i64 (ic-ret (kxrt-b-syscall n a b c d e f)))
+(defn- cx-mkdir-GLIBC_2.2.5 [p :i64 mode :i64] :i64 (ic-ret (sys2 83 p (u32 mode))))
+(defn- cx-unlink-GLIBC_2.2.5 [p :i64] :i64 (ic-ret (sys1 87 p)))
+(defn- cx-rename-GLIBC_2.2.5 [a :i64 b :i64] :i64 (ic-ret (sys2 82 a b)))
+(defn- cx-flock-GLIBC_2.2.5 [fd :i64 op :i64] :i64 (ic-ret (sys2 73 (i32 fd) (i32 op))))
+(defn- cx-ftruncate-GLIBC_2.2.5 [fd :i64 n :i64] :i64 (ic-ret (sys2 77 (i32 fd) n)))
+(defn- cx-posix_fallocate-GLIBC_2.2.5 [fd :i64 off :i64 n :i64] :i64 (let [r (sys4 285 (i32 fd) 0 off n)] (if (< r 0) (- 0 r) 0)))
+(defn- cx-futimens-GLIBC_2.6 [fd :i64 ts :i64] :i64 (ic-ret (sys4 280 (i32 fd) 0 ts 0)))
+(defn- cx-utimensat-GLIBC_2.6 [d :i64 p :i64 ts :i64 fl :i64] :i64 (ic-ret (sys4 280 (i32 d) p ts (i32 fl))))
+;; the unsigned quotient of x by b (0 < b < 2^62)
+(defn- ic-udiv [x :i64 b :i64] :i64
+  (if (>= x 0) (quot x b)
+    (let [q (i64-shift-left (quot (u64-shift-right x 1) b) 1) r (- x (* q b))]
+      (if (str-ult r b) q (inc q)))))
+
+;; ---- regular expressions: a subset of POSIX ERE ---------------------------------------------------------------
+;; Literals, ., bracket expressions ([a-z0-9.], [^...]), the repeats * + ? after one atom, ^ and $, and alternation
+;; at the top level (a|b). Groups, intervals and back-references refuse at regcomp by name. regex_t (64 bytes):
+;; word 0 the malloc'd alternatives (each NUL-ended, one after the other), word 1 the cflags, word 2 how many. regexec searches the whole string; with REG_NOSUB (8) or nmatch 0 it fills nothing,
+;; otherwise pmatch[0] gets the leftmost-longest-at-that-start match and the rest -1.
+(defn- ic-re-check [p :i64] :i64
+  (loop [i 0 inb false]
+    (let [c (l8 (+ p i))]
+      (cond (= c 0) (if inb 7 0)
+            inb (recur (inc i) (not (and (= c 93) (> i 0) (not= (l8 (+ p (dec i))) 91) (not= (l8 (+ p (dec i))) 94))))
+            (= c 91) (recur (inc i) true)
+            (or (= c 40) (= c 41) (= c 123) (= c 92)) (refuse "regcomp" (string-concat "unsupported regular expression: " (c-str p)))
+            :else (recur (inc i) false)))))
+(defn- cx-regcomp-GLIBC_2.2.5 [re :i64 p :i64 fl :i64] :i64
+  (let [e (ic-re-check p)]
+    (if (not= e 0) e
+      ;; the copy with each top-level | (outside a bracket expression) made a NUL
+      (let [z (c-zero re 64) q (c-dup p) a (s64 re q) b (s64 (+ re 8) (i32 fl))
+            n (loop [i 0 inb false k 1]
+                (let [c (l8 (+ q i))]
+                  (cond (= c 0) k
+                        inb (recur (inc i) (not (and (= c 93) (not= (l8 (+ q (dec i))) 91) (not= (l8 (+ q (dec i))) 94))) k)
+                        (= c 91) (recur (inc i) true k)
+                        (= c 124) (let [y (s8 (+ q i) 0)] (recur (inc i) false (inc k)))
+                        :else (recur (inc i) false k))))]
+        (let [w (s64 (+ re 16) n)] 0)))))
+(defn- cx-regfree-GLIBC_2.2.5 [re :i64] :i64 (let [z (if (= (l64 re) 0) 0 (malloc-free (l64 re)))] (s64 re 0)))
+;; the end of the atom at p (one past it)
+(defn- ic-re-atom-end [p :i64] :i64
+  (if (not= (l8 p) 91) (inc p)
+    (let [s (if (= (l8 (inc p)) 94) (+ p 2) (inc p)) s2 (if (= (l8 s) 93) (inc s) s)]
+      (loop [q s2] (if (= (l8 q) 93) (inc q) (recur (inc q)))))))
+;; the character c matches the atom at p
+(defn- ic-re-atom? [p :i64 c :i64] :bool
+  (cond (= c 0) false
+        (= (l8 p) 46) true
+        (not= (l8 p) 91) (= (l8 p) c)
+        :else (let [neg (= (l8 (inc p)) 94) s (if neg (+ p 2) (inc p))
+                    hit (loop [q s first true]
+                          (let [x (l8 q)]
+                            (cond (and (= x 93) (not first)) false
+                                  (and (= (l8 (inc q)) 45) (not= (l8 (+ q 2)) 93) (not= (l8 (+ q 2)) 0))
+                                    (if (and (>= c x) (<= c (l8 (+ q 2)))) true (recur (+ q 3) false))
+                                  (= x c) true
+                                  :else (recur (inc q) false))))]
+                (if neg (not hit) hit))))
+;; the end of a match of the pattern at p against the string at s, or -1 (backtracking; repeats are greedy)
+(defn- ic-re-here [p :i64 s :i64] :i64
+  (let [c (l8 p)]
+    (cond (= c 0) s
+          (and (= c 36) (= (l8 (inc p)) 0)) (if (= (l8 s) 0) s -1)
+          :else
+            (let [e (ic-re-atom-end p) op (l8 e)]
+              (cond (or (= op 42) (= op 43))
+                      (let [n (loop [k 0] (if (ic-re-atom? p (l8 (+ s k))) (recur (inc k)) k))
+                            lo (if (= op 43) 1 0)]
+                        (loop [k n] (if (< k lo) -1 (let [r (ic-re-here (inc e) (+ s k))] (if (>= r 0) r (recur (dec k)))))))
+                    (= op 63)
+                      (let [r (if (ic-re-atom? p (l8 s)) (ic-re-here (inc e) (inc s)) -1)] (if (>= r 0) r (ic-re-here (inc e) s)))
+                    :else (if (ic-re-atom? p (l8 s)) (ic-re-here e (inc s)) -1))))))
+;; the end of the leftmost match of one alternative in s, its start in the state word IC-RE-START; -1 when none
+(def IC-RE-START 28856)
+(defn- ic-re-search [p0 :i64 s :i64 n :i64] :i64
+  (let [anch (= (l8 p0) 94) pat (if anch (inc p0) p0)]
+    (loop [i 0]
+      (if (> i n) -1
+        (let [r (ic-re-here pat (+ s i))]
+          (cond (>= r 0) (let [z (st! IC-RE-START i)] r)
+                anch -1
+                :else (recur (inc i))))))))
+(defn- cx-regexec-GLIBC_2.3.4 [re :i64 s :i64 nm :i64 pm :i64 ef :i64] :i64
+  (let [n (c-strlen s) nosub (not= (bit-and (l64 (+ re 8)) 8) 0)]
+    (loop [k 0 p (l64 re)]
+      (if (>= k (l64 (+ re 16))) 1
+        (let [r (ic-re-search p s n)]
+          (if (< r 0) (recur (inc k) (+ p (inc (c-strlen p))))
+            (let [z (if (or nosub (= nm 0) (= pm 0)) 0
+                      (let [a (s32 pm (st IC-RE-START)) b (s32 (+ pm 4) (- r s))]
+                        (loop [j 1] (if (>= j nm) 0 (let [x (s32 (+ pm (* 8 j)) -1) y (s32 (+ pm (+ 4 (* 8 j))) -1)] (recur (inc j)))))))]
+              0)))))))
+
+;; ---- asprintf: measure, allocate, format (a va_list is copied first, as va_copy does on x86_64: 24 bytes) -------
+(defn- cx-vasprintf-GLIBC_2.2.5 [out :i64 fmt :i64 ap :i64] :i64
+  (let [cp (malloc-alloc 32) z (c-copy cp ap 24)
+        n (cx-vsnprintf-GLIBC_2.2.5 0 0 fmt cp) y (malloc-free cp)]
+    (if (< n 0) -1
+      (let [b (malloc-alloc (inc n)) r (cx-vsnprintf-GLIBC_2.2.5 b (inc n) fmt ap) w (s64 out b)] r))))
+(defn- cx-__vasprintf_chk-GLIBC_2.8 [out :i64 flag :i64 fmt :i64 ap :i64] :i64 (cx-vasprintf-GLIBC_2.2.5 out fmt ap))
+(defn- cx-asprintf-GLIBC_2.2.5 [out :i64 fmt :i64 a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64 a8 :i64 a9 :i64 a10 :i64 a11 :i64 a12 :i64] :i64
+  (let [n (cx-snprintf-GLIBC_2.2.5 0 0 fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12)]
+    (if (< n 0) -1
+      (let [b (malloc-alloc (inc n)) r (cx-snprintf-GLIBC_2.2.5 b (inc n) fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12) w (s64 out b)] r))))
+(defn- cx-__asprintf_chk-GLIBC_2.8 [out :i64 flag :i64 fmt :i64 a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64 a8 :i64 a9 :i64 a10 :i64 a11 :i64] :i64
+  (let [n (cx-snprintf-GLIBC_2.2.5 0 0 fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 0)]
+    (if (< n 0) -1
+      (let [b (malloc-alloc (inc n)) r (cx-snprintf-GLIBC_2.2.5 b (inc n) fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 0) w (s64 out b)] r))))
+(defn- cx-__sprintf_chk-GLIBC_2.3.4 [s :i64 flag :i64 sl :i64 fmt :i64 a0 :i64 a1 :i64 a2 :i64 a3 :i64 a4 :i64 a5 :i64 a6 :i64 a7 :i64 a8 :i64 a9 :i64 a10 :i64] :i64
+  (let [n (cx-snprintf-GLIBC_2.2.5 s (if (= sl -1) 9223372036854775807 sl) fmt a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 0 0)]
+    (if (and (not= sl -1) (>= n sl)) (refuse "buffer overflow detected" "__sprintf_chk") n)))
+(defn- cx-__vsprintf_chk-GLIBC_2.3.4 [s :i64 flag :i64 sl :i64 fmt :i64 ap :i64] :i64
+  (let [n (cx-vsnprintf-GLIBC_2.2.5 s (if (= sl -1) 9223372036854775807 sl) fmt ap)]
+    (if (and (not= sl -1) (>= n sl)) (refuse "buffer overflow detected" "__vsprintf_chk") n)))
+
+;; ---- stdio reading: one byte per read (unbuffered, as 40-stdio's FILE); word 24 of a FILE holds an ungetc byte
+;; + 1 (bits 0..8)
+(defn- cx-fopen64-GLIBC_2.2.5 [p :i64 m :i64] :i64 (cx-fopen-GLIBC_2.2.5 p m))
+(defn- cx-fdopen-GLIBC_2.2.5 [fd :i64 m :i64] :i64 (file-new (i32 fd)))
+(defn- cx-fgetc-GLIBC_2.2.5 [f :i64] :i64
+  (let [u (bit-and (l64 (+ f 24)) 511)]
+    (if (not= u 0) (let [z (s64 (+ f 24) (bit-and (l64 (+ f 24)) -512))] (dec u))
+      (let [b (+ (kxrt-b-state) (+ ST-DATA 88)) r (file-read f (+ b 4) 1)]
+        (if (= r 1) (l8 (+ b 4)) -1)))))
+(defn- cx-getc-GLIBC_2.2.5 [f :i64] :i64 (cx-fgetc-GLIBC_2.2.5 f))
+(defn- cx-ungetc-GLIBC_2.2.5 [c :i64 f :i64] :i64
+  (let [x (i32 c)] (if (< x 0) -1 (let [z (s64 (+ f 24) (bit-or (bit-and (l64 (+ f 24)) -512) (inc (bit-and x 255)))) y (s64 (+ f 8) 0)] (bit-and x 255)))))
+(defn- cx-fgets-GLIBC_2.2.5 [b :i64 n :i64 f :i64] :i64
+  (let [m (i32 n)]
+    (if (< m 1) 0
+      (loop [k 0]
+        (if (>= k (dec m)) (let [z (s8 (+ b k) 0)] b)
+          (let [c (cx-fgetc-GLIBC_2.2.5 f)]
+            (cond (< c 0) (if (= k 0) 0 (let [z (s8 (+ b k) 0)] b))
+                  (= c 10) (let [z (s8 (+ b k) 10) y (s8 (+ b (inc k)) 0)] b)
+                  :else (let [z (s8 (+ b k) c)] (recur (inc k))))))))))
+(defn- cx-__getdelim-GLIBC_2.2.5 [lp :i64 np :i64 delim :i64 f :i64] :i64
+  (let [d (bit-and delim 255)
+        z (if (or (= (l64 lp) 0) (< (l64 np) 2)) (let [b (malloc-realloc (l64 lp) 128) y (s64 lp b)] (s64 np 128)) 0)]
+    (loop [k 0]
+      (let [y (if (>= (+ k 2) (l64 np)) (let [nn (* 2 (l64 np)) b (malloc-realloc (l64 lp) nn) x (s64 lp b)] (s64 np nn)) 0)
+            c (cx-fgetc-GLIBC_2.2.5 f)]
+        (cond (< c 0) (if (= k 0) -1 (let [w (s8 (+ (l64 lp) k) 0)] k))
+              (= c d) (let [w (s8 (+ (l64 lp) k) c) v (s8 (+ (l64 lp) (inc k)) 0)] (inc k))
+              :else (let [w (s8 (+ (l64 lp) k) c)] (recur (inc k))))))))
+(defn- cx-getline-GLIBC_2.2.5 [lp :i64 np :i64 f :i64] :i64 (cx-__getdelim-GLIBC_2.2.5 lp np 10 f))
+(defn- cx-rewind-GLIBC_2.2.5 [f :i64] :i64 (let [z (cx-fseek-GLIBC_2.2.5 f 0 0) y (s64 (+ f 24) 0) x (s64 (+ f 16) 0)] 0))
+(defn- cx-fseeko-GLIBC_2.2.5 [f :i64 off :i64 wh :i64] :i64 (let [z (s64 (+ f 24) 0)] (cx-fseek-GLIBC_2.2.5 f off wh)))
+(defn- cx-fseeko64-GLIBC_2.2.5 [f :i64 off :i64 wh :i64] :i64 (cx-fseeko-GLIBC_2.2.5 f off wh))
+(defn- cx-ftello-GLIBC_2.2.5 [f :i64] :i64 (cx-ftell-GLIBC_2.2.5 f))
+(defn- cx-ftello64-GLIBC_2.2.5 [f :i64] :i64 (cx-ftell-GLIBC_2.2.5 f))
+;; fscanf reads up to 4095 bytes of the stream, scans them as sscanf does, and gives back (lseek) what the scan did
+;; not consume
+(def IC-SCN-USED 28864)
+(defn- ic-sscanf-n [s :i64 fmt :i64 p0 :i64 p1 :i64 p2 :i64 p3 :i64 p4 :i64 p5 :i64 p6 :i64 p7 :i64 p8 :i64 p9 :i64 p10 :i64 p11 :i64 p12 :i64 p13 :i64] :i64
+  (let [f (fmt-enter)
+        z0 (scn-words f p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13)
+        z1 (fmt-set f SCN-IP s) z2 (fmt-set f SCN-STR s) z3 (fmt-set f SCN-FP fmt) z4 (fmt-set f SCN-DONE 0)
+        z5 (fmt-set f SCN-ARGI 0) z6 (fmt-set f SCN-SUP 0) z7 (fmt-set f SCN-W -1) z8 (fmt-set f SCN-LM 0)
+        r (scn-run f)
+        u (st! IC-SCN-USED (- (fmt-get f SCN-IP) s))
+        z9 (fmt-leave)]
+    r))
+(defn- cx-__isoc23_fscanf-GLIBC_2.38 [f :i64 fmt :i64 p0 :i64 p1 :i64 p2 :i64 p3 :i64 p4 :i64 p5 :i64 p6 :i64 p7 :i64 p8 :i64 p9 :i64 p10 :i64 p11 :i64 p12 :i64 p13 :i64] :i64
+  (let [b (malloc-alloc 4096)
+        n (loop [k 0] (if (>= k 4095) k (let [c (cx-fgetc-GLIBC_2.2.5 f)] (if (< c 0) k (let [z (s8 (+ b k) c)] (recur (inc k)))))))
+        z (s8 (+ b n) 0)
+        r (if (= n 0) -1 (ic-sscanf-n b fmt p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13))
+        back (if (= n 0) 0 (- n (min2 n (st IC-SCN-USED))))
+        y (if (> back 0) (let [q (sys3 SYS-LSEEK (file-fd f) (- 0 back) 1) e (s64 (+ f 8) 0)] q) 0)
+        w (malloc-free b)]
+    r))
+(defn- cx-__isoc99_fscanf-GLIBC_2.7 [f :i64 fmt :i64 p0 :i64 p1 :i64 p2 :i64 p3 :i64 p4 :i64 p5 :i64 p6 :i64 p7 :i64 p8 :i64 p9 :i64 p10 :i64 p11 :i64 p12 :i64 p13 :i64] :i64
+  (cx-__isoc23_fscanf-GLIBC_2.38 f fmt p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13))
+(defn- cx-__isoc99_sscanf-GLIBC_2.7 [s :i64 fmt :i64 p0 :i64 p1 :i64 p2 :i64 p3 :i64 p4 :i64 p5 :i64 p6 :i64 p7 :i64 p8 :i64 p9 :i64 p10 :i64 p11 :i64 p12 :i64 p13 :i64] :i64
+  (cx-__isoc23_sscanf-GLIBC_2.38 s fmt p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13))
+
+;; ---- signal sets (sigset_t: 128 bytes; the kernel's 64 signals are the first word) -----------------------------
+(defn- cx-sigemptyset-GLIBC_2.2.5 [s :i64] :i64 (let [z (c-zero s 128)] 0))
+(defn- cx-sigfillset-GLIBC_2.2.5 [s :i64] :i64 (let [z (c-zero s 128) y (s64 s -1)] 0))
+(defn- cx-sigaddset-GLIBC_2.2.5 [s :i64 n :i64] :i64
+  (let [k (dec (i32 n))] (if (or (< k 0) (> k 63)) (let [z (ic-errno! 22)] -1) (let [z (s64 s (bit-or (l64 s) (i64-shift-left 1 k)))] 0))))
+(defn- cx-sigdelset-GLIBC_2.2.5 [s :i64 n :i64] :i64
+  (let [k (dec (i32 n))] (if (or (< k 0) (> k 63)) (let [z (ic-errno! 22)] -1) (let [z (s64 s (bit-and (l64 s) (bit-xor -1 (i64-shift-left 1 k))))] 0))))
+(defn- cx-sigprocmask-GLIBC_2.2.5 [how :i64 set :i64 old :i64] :i64 (ic-ret (sys4 14 (i32 how) set old 8)))

@@ -14,6 +14,19 @@
           "run": "node --test tools/*.test.mts"
         }
       ]
+    },
+    {
+      "id": "b2-route",
+      "steps": [
+        {
+          "id": "b2-image",
+          "run": "python3 scripts/seed/check-b2-image.py all --compiler bin/amu-linux-x86_64 --output /tmp/awai-b2-image"
+        },
+        {
+          "id": "b2-libc-loader",
+          "run": "python3 scripts/seed/check-b2-libc.py --compiler bin/amu-linux-x86_64 --output /tmp/awai-b2-libc"
+        }
+      ]
     }
   ]
 }
