@@ -118,6 +118,8 @@ export const R_X86_64_JUMP_SLOT = 7;
 export const R_X86_64_RELATIVE = 8;
 export const R_X86_64_GOTPCREL = 9;
 export const R_X86_64_TPOFF64 = 18;
+export const R_X86_64_DTPMOD64 = 16;
+export const R_X86_64_DTPOFF64 = 17;
 export const R_X86_64_GOTTPOFF = 22;
 export const R_X86_64_TPOFF32 = 23;
 export const R_X86_64_GOTPCRELX = 41;
@@ -138,6 +140,8 @@ export const R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC = 542;
 export const R_AARCH64_GLOB_DAT = 1025;
 export const R_AARCH64_JUMP_SLOT = 1026;
 export const R_AARCH64_RELATIVE = 1027;
+export const R_AARCH64_TLS_DTPMOD = 1028;
+export const R_AARCH64_TLS_DTPREL = 1029;
 export const R_AARCH64_TLS_TPREL = 1030;
 
 export type SupportedMachine = typeof EM_AARCH64 | typeof EM_X86_64;
@@ -211,6 +215,15 @@ export interface ParsedEtRel {
   readonly relasBySection: ReadonlyMap<number, readonly EtRelRela[]>;
 }
 
+export interface GdTlsAccessorSpec {
+  /** Exported STT_TLS symbol inside PT_TLS (must have size >= 8). */
+  readonly tlsSymbol: string;
+  /** Exported x86_64 function symbol returning current i64 value via __tls_get_addr. */
+  readonly getName: string;
+  /** Exported x86_64 function symbol atomically adding arg0 (rdi) and returning new i64 value. */
+  readonly addName: string;
+}
+
 export interface TlsEmitOptions {
   /** Initialized TLS template bytes (.tdata). Appended after any ET_REL .tdata. */
   readonly tdata?: Uint8Array;
@@ -220,6 +233,8 @@ export interface TlsEmitOptions {
   readonly align?: number;
   /** Extra STT_TLS exported symbols (offset is within TLS template). */
   readonly symbols?: readonly { readonly name: string; readonly offset: bigint; readonly size: bigint }[];
+  /** Optional x86_64 General-Dynamic (__tls_get_addr) i64 accessor functions emitted into .text/.got. */
+  readonly gdI64Accessors?: readonly GdTlsAccessorSpec[];
 }
 
 export interface SymbolVersionDefSpec {
@@ -374,6 +389,7 @@ export interface EmitElf64EtDynResult {
   readonly pltSlots: ReadonlyMap<string, { readonly pltAddr: bigint; readonly gotPltAddr: bigint }>;
   readonly gotSlots: ReadonlyMap<string, bigint>;
   readonly tlsGotSlots: ReadonlyMap<string, bigint>;
+  readonly tlsGdSlots: ReadonlyMap<string, bigint>;
 }
 
 export interface VerifiedEtDynReport {
@@ -1254,7 +1270,7 @@ export function emitElf64EtDyn(
     bssSize += sec.size;
   }
 
-  const textBuf = Buffer.from(textSec.data);
+  let textBuf = Buffer.from(textSec.data);
   const textAlign = textSec.align > 16n ? textSec.align : 16n;
 
   // Analyze relocations to discover PLT imports, GOT imports, TLS GOT imports, and .rela.dyn data relocations
@@ -1395,6 +1411,7 @@ export function emitElf64EtDyn(
     readonly other: number;
     readonly sourceSym: EtRelSymbol | null;
     readonly syntheticTls?: { readonly offset: bigint; readonly size: bigint };
+    readonly syntheticText?: { readonly offset: bigint; readonly size: bigint };
   }
   const exportedInputSyms: ExportPlanSym[] = [];
   const definedByName = new Map<string, ExportPlanSym>();
@@ -1438,6 +1455,89 @@ export function emitElf64EtDyn(
       exportedInputSyms.push(rec);
       definedByName.set(extraTls.name, rec);
     }
+  }
+
+  interface PlannedGdTlsAccessor {
+    readonly tlsSymbol: string;
+    readonly getName: string;
+    readonly getOffset: bigint;
+    readonly addName: string;
+    readonly addOffset: bigint;
+  }
+  const plannedGdTlsAccessors: PlannedGdTlsAccessor[] = [];
+  const tlsGdSymbols: string[] = [];
+  const tlsGdSymbolSet = new Set<string>();
+  const requestedGdAccessors = options.tls?.gdI64Accessors ?? [];
+  if (requestedGdAccessors.length > 0) {
+    if (machine !== EM_X86_64) {
+      fail("EELF_UNSUPPORTED_MACHINE", "gdI64Accessors currently requires EM_X86_64");
+    }
+    if (!hasTls) {
+      fail("EELF_INVALID_TLS", "gdI64Accessors requires PT_TLS");
+    }
+    pltImportSet.add("__tls_get_addr");
+    let synthTextCursor = alignUp(BigInt(textBuf.length), 16n);
+    for (const acc of requestedGdAccessors) {
+      if (!acc.tlsSymbol || acc.tlsSymbol.includes("\0")) {
+        fail("EELF_INVALID_TLS", `invalid gdI64Accessors tlsSymbol "${acc.tlsSymbol}"`);
+      }
+      if (!acc.getName || acc.getName.includes("\0") || !acc.addName || acc.addName.includes("\0")) {
+        fail("EELF_INVALID_TLS", "gdI64Accessors getName and addName must be non-empty without NUL");
+      }
+      if (acc.getName === acc.addName) {
+        fail("EELF_INVALID_TLS", `gdI64Accessors getName and addName must be distinct ("${acc.getName}")`);
+      }
+      const tlsSym = definedByName.get(acc.tlsSymbol);
+      if (!tlsSym || tlsSym.type !== STT_TLS) {
+        fail("EELF_INVALID_TLS", `gdI64Accessors symbol "${acc.tlsSymbol}" is not a defined STT_TLS export`);
+      }
+      const tlsSymSize = tlsSym.syntheticTls ? tlsSym.syntheticTls.size : tlsSym.sourceSym!.size;
+      if (tlsSymSize < 8n) {
+        fail("EELF_INVALID_TLS", `gdI64Accessors TLS symbol "${acc.tlsSymbol}" size ${tlsSymSize} < 8`);
+      }
+      if (definedByName.has(acc.getName) || definedByName.has(acc.addName)) {
+        fail(
+          "EELF_INVALID_TLS",
+          `gdI64Accessors names ("${acc.getName}", "${acc.addName}") collide with existing exported symbols`,
+        );
+      }
+      if (!tlsGdSymbolSet.has(acc.tlsSymbol)) {
+        tlsGdSymbolSet.add(acc.tlsSymbol);
+        tlsGdSymbols.push(acc.tlsSymbol);
+      }
+      const getOffset = synthTextCursor;
+      const addOffset = synthTextCursor + 32n;
+      synthTextCursor += 64n;
+      plannedGdTlsAccessors.push({
+        tlsSymbol: acc.tlsSymbol,
+        getName: acc.getName,
+        getOffset,
+        addName: acc.addName,
+        addOffset,
+      });
+      const getRec: ExportPlanSym = {
+        name: acc.getName,
+        bind: STB_GLOBAL,
+        type: STT_FUNC,
+        other: 0,
+        sourceSym: null,
+        syntheticText: { offset: getOffset, size: 24n },
+      };
+      const addRec: ExportPlanSym = {
+        name: acc.addName,
+        bind: STB_GLOBAL,
+        type: STT_FUNC,
+        other: 0,
+        sourceSym: null,
+        syntheticText: { offset: addOffset, size: 24n },
+      };
+      exportedInputSyms.push(getRec, addRec);
+      definedByName.set(acc.getName, getRec);
+      definedByName.set(acc.addName, addRec);
+    }
+    const expanded = Buffer.alloc(Number(synthTextCursor), 0x90);
+    textBuf.copy(expanded, 0);
+    textBuf = expanded;
   }
 
   // Collect all undefined dynamic imports (ordered deterministically)
@@ -1746,7 +1846,10 @@ export function emitElf64EtDyn(
   //     slots 3..3+pltImports.length-1: one 8-byte slot per pltImport (R_*_JUMP_SLOT)
   const emitContextRelative = options.emitContextRelativeSlot !== false;
   const gotRelativeSlotCount = emitContextRelative ? 1 : 0;
-  const gotSlotCount = Math.max(1, gotRelativeSlotCount + gotImports.length + tlsGotImports.length);
+  const gotSlotCount = Math.max(
+    1,
+    gotRelativeSlotCount + gotImports.length + tlsGotImports.length + tlsGdSymbols.length * 2,
+  );
   const gotSize = BigInt(gotSlotCount * 8);
 
   const hasPlt = pltImports.length > 0;
@@ -1761,11 +1864,13 @@ export function emitElf64EtDyn(
   //   1. leading R_*_RELATIVE entries (gotRelativeSlot + defined .data abs64 relas)
   //   2. R_*_GLOB_DAT entries (gotImports)
   //   3. R_X86_64_TPOFF64 / R_AARCH64_TLS_TPREL entries (tlsGotImports)
-  //   4. undefined .data R_*_ABS64 / R_*_64 entries
+  //   4. R_X86_64_DTPMOD64 + R_X86_64_DTPOFF64 pairs (tlsGdSymbols)
+  //   5. undefined .data R_*_ABS64 / R_*_64 entries
   const dataDefinedRelas = dataRelas.filter(({ rela }) => parsed.symbols[rela.symIndex].shndx !== SHN_UNDEF);
   const dataUndefRelas = dataRelas.filter(({ rela }) => parsed.symbols[rela.symIndex].shndx === SHN_UNDEF);
   const relativeCount = gotRelativeSlotCount + dataDefinedRelas.length;
-  const relaDynCount = relativeCount + gotImports.length + tlsGotImports.length + dataUndefRelas.length;
+  const relaDynCount =
+    relativeCount + gotImports.length + tlsGotImports.length + tlsGdSymbols.length * 2 + dataUndefRelas.length;
   const relaDynSize = BigInt(relaDynCount * 24);
   const relaPltSize = BigInt(pltImports.length * 24);
 
@@ -1774,7 +1879,10 @@ export function emitElf64EtDyn(
   const emitDwarf = options.emitDwarf !== undefined && options.emitDwarf !== false;
   const dwarfOpts: DwarfDebugOptions = typeof options.emitDwarf === "object" ? options.emitDwarf : {};
   const exportedFuncCount = sortedExports.filter(
-    (s) => s.type === STT_FUNC && s.sourceSym !== null && inputSecRelOffset.get(s.sourceSym.shndx)?.bucket === "text",
+    (s) =>
+      s.type === STT_FUNC &&
+      ((s.sourceSym !== null && inputSecRelOffset.get(s.sourceSym.shndx)?.bucket === "text") ||
+        s.syntheticText !== undefined),
   ).length;
   const ehFrameFdeCount = emitEhFrame ? Math.max(1, exportedFuncCount) : 0;
   const ehFrameSize = emitEhFrame ? computeEhFrameByteSize(ehFrameFdeCount) : 0n;
@@ -1969,6 +2077,11 @@ export function emitElf64EtDyn(
   for (let i = 0; i < tlsGotImports.length; i++) {
     tlsGotSlots.set(tlsGotImports[i], gotOff + BigInt((gotRelativeSlotCount + gotImports.length + i) * 8));
   }
+  const tlsGdSlots = new Map<string, bigint>();
+  const tlsGdBaseIdx = gotRelativeSlotCount + gotImports.length + tlsGotImports.length;
+  for (let i = 0; i < tlsGdSymbols.length; i++) {
+    tlsGdSlots.set(tlsGdSymbols[i], gotOff + BigInt((tlsGdBaseIdx + i * 2) * 8));
+  }
   const pltSlots = new Map<string, { readonly pltAddr: bigint; readonly gotPltAddr: bigint }>();
   for (let i = 0; i < pltImports.length; i++) {
     const pltAddr =
@@ -2085,6 +2198,83 @@ export function emitElf64EtDyn(
     }
   }
 
+  // Emit x86_64 General-Dynamic (__tls_get_addr) accessor stubs if configured
+  if (plannedGdTlsAccessors.length > 0) {
+    const tlsGetAddrPlt = pltSlots.get("__tls_get_addr")?.pltAddr;
+    if (tlsGetAddrPlt === undefined) {
+      fail("EELF_INVALID_TLS", "missing __tls_get_addr PLT slot for gdI64Accessors");
+    }
+    for (const acc of plannedGdTlsAccessors) {
+      const tlsIndexVaddr = tlsGdSlots.get(acc.tlsSymbol)!;
+
+      // getName() -> i64 (24 bytes):
+      //   sub rsp, 8
+      //   lea rdi, [rip + disp32(tls_index)]
+      //   call __tls_get_addr@PLT
+      //   mov rax, [rax]
+      //   add rsp, 8
+      //   ret
+      const gOff = Number(acc.getOffset);
+      const gVaddr = textOff + acc.getOffset;
+      const gLeaDisp = tlsIndexVaddr - (gVaddr + 11n);
+      const gCallRel = tlsGetAddrPlt - (gVaddr + 16n);
+      checkSignedRange(gLeaDisp, 32, `GD TLS get(${acc.getName}) lea tls_index`);
+      checkSignedRange(gCallRel, 32, `GD TLS get(${acc.getName}) call __tls_get_addr`);
+      textBuf[gOff] = 0x48;
+      textBuf[gOff + 1] = 0x83;
+      textBuf[gOff + 2] = 0xec;
+      textBuf[gOff + 3] = 0x08;
+      textBuf[gOff + 4] = 0x48;
+      textBuf[gOff + 5] = 0x8d;
+      textBuf[gOff + 6] = 0x3d;
+      textBuf.writeInt32LE(Number(gLeaDisp), gOff + 7);
+      textBuf[gOff + 11] = 0xe8;
+      textBuf.writeInt32LE(Number(gCallRel), gOff + 12);
+      textBuf[gOff + 16] = 0x48;
+      textBuf[gOff + 17] = 0x8b;
+      textBuf[gOff + 18] = 0x00;
+      textBuf[gOff + 19] = 0x48;
+      textBuf[gOff + 20] = 0x83;
+      textBuf[gOff + 21] = 0xc4;
+      textBuf[gOff + 22] = 0x08;
+      textBuf[gOff + 23] = 0xc3;
+
+      // addName(delta: i64) -> i64 (24 bytes):
+      //   push rbx
+      //   mov rbx, rdi
+      //   lea rdi, [rip + disp32(tls_index)]
+      //   call __tls_get_addr@PLT
+      //   add [rax], rbx
+      //   mov rax, [rax]
+      //   pop rbx
+      //   ret
+      const aOff = Number(acc.addOffset);
+      const aVaddr = textOff + acc.addOffset;
+      const aLeaDisp = tlsIndexVaddr - (aVaddr + 11n);
+      const aCallRel = tlsGetAddrPlt - (aVaddr + 16n);
+      checkSignedRange(aLeaDisp, 32, `GD TLS add(${acc.addName}) lea tls_index`);
+      checkSignedRange(aCallRel, 32, `GD TLS add(${acc.addName}) call __tls_get_addr`);
+      textBuf[aOff] = 0x53;
+      textBuf[aOff + 1] = 0x48;
+      textBuf[aOff + 2] = 0x89;
+      textBuf[aOff + 3] = 0xfb;
+      textBuf[aOff + 4] = 0x48;
+      textBuf[aOff + 5] = 0x8d;
+      textBuf[aOff + 6] = 0x3d;
+      textBuf.writeInt32LE(Number(aLeaDisp), aOff + 7);
+      textBuf[aOff + 11] = 0xe8;
+      textBuf.writeInt32LE(Number(aCallRel), aOff + 12);
+      textBuf[aOff + 16] = 0x48;
+      textBuf[aOff + 17] = 0x01;
+      textBuf[aOff + 18] = 0x18;
+      textBuf[aOff + 19] = 0x48;
+      textBuf[aOff + 20] = 0x8b;
+      textBuf[aOff + 21] = 0x00;
+      textBuf[aOff + 22] = 0x5b;
+      textBuf[aOff + 23] = 0xc3;
+    }
+  }
+
   // --- Synthesize .plt, .got, .got.plt, .rela.dyn, .rela.plt ---
   const pltBuf = hasPlt
     ? machine === EM_AARCH64
@@ -2191,7 +2381,30 @@ export function emitElf64EtDyn(
     }
   }
 
-  // 4. Undefined .data absolute 64-bit relocations
+  // 4. R_X86_64_DTPMOD64 + R_X86_64_DTPOFF64 General-Dynamic TLS pairs
+  for (const tlsSymName of tlsGdSymbols) {
+    const slotVaddr = tlsGdSlots.get(tlsSymName)!;
+    const symIdx = dynSymIndexByName.get(tlsSymName);
+    if (symIdx === undefined) {
+      fail("EELF_INVALID_TLS", `GD TLS symbol "${tlsSymName}" missing from .dynsym`);
+    }
+    relaDynRecords.push({
+      offset: slotVaddr,
+      symIndex: symIdx,
+      symName: tlsSymName,
+      type: R_X86_64_DTPMOD64,
+      addend: 0n,
+    });
+    relaDynRecords.push({
+      offset: slotVaddr + 8n,
+      symIndex: symIdx,
+      symName: tlsSymName,
+      type: R_X86_64_DTPOFF64,
+      addend: 0n,
+    });
+  }
+
+  // 5. Undefined .data absolute 64-bit relocations
   for (const { secIndex, rela } of dataUndefRelas) {
     const mapping = inputSecRelOffset.get(secIndex)!;
     const slotVaddr = dataOff + mapping.offset + rela.offset;
@@ -2494,6 +2707,10 @@ export function emitElf64EtDyn(
             : allocSecIndexByName.get(".tbss") ?? allocSecIndexByName.get(".tdata")!;
         value = plan.exportPlan.syntheticTls.offset;
         size = plan.exportPlan.syntheticTls.size;
+      } else if (plan.exportPlan.syntheticText) {
+        shndx = allocSecIndexByName.get(".text")!;
+        value = textOff + plan.exportPlan.syntheticText.offset;
+        size = plan.exportPlan.syntheticText.size;
       } else {
         const src = plan.exportPlan.sourceSym!;
         if (src.shndx === SHN_ABS) {
@@ -2862,6 +3079,7 @@ export function emitElf64EtDyn(
     pltSlots,
     gotSlots,
     tlsGotSlots,
+    tlsGdSlots,
   };
 }
 
@@ -3315,11 +3533,27 @@ export function verifyElf64EtDyn(
 
   const allowedDynTypes =
     eMachine === EM_AARCH64
-      ? new Set([R_AARCH64_RELATIVE, R_AARCH64_GLOB_DAT, R_AARCH64_ABS64, R_AARCH64_TLS_TPREL])
-      : new Set([R_X86_64_RELATIVE, R_X86_64_GLOB_DAT, R_X86_64_64, R_X86_64_TPOFF64]);
+      ? new Set([
+          R_AARCH64_RELATIVE,
+          R_AARCH64_GLOB_DAT,
+          R_AARCH64_ABS64,
+          R_AARCH64_TLS_DTPMOD,
+          R_AARCH64_TLS_DTPREL,
+          R_AARCH64_TLS_TPREL,
+        ])
+      : new Set([
+          R_X86_64_RELATIVE,
+          R_X86_64_GLOB_DAT,
+          R_X86_64_64,
+          R_X86_64_DTPMOD64,
+          R_X86_64_DTPOFF64,
+          R_X86_64_TPOFF64,
+        ]);
   const expectedRelativeType = eMachine === EM_AARCH64 ? R_AARCH64_RELATIVE : R_X86_64_RELATIVE;
   const expectedJumpSlotType = eMachine === EM_AARCH64 ? R_AARCH64_JUMP_SLOT : R_X86_64_JUMP_SLOT;
   const expectedTlsTprelType = eMachine === EM_AARCH64 ? R_AARCH64_TLS_TPREL : R_X86_64_TPOFF64;
+  const expectedTlsDtpmodType = eMachine === EM_AARCH64 ? R_AARCH64_TLS_DTPMOD : R_X86_64_DTPMOD64;
+  const expectedTlsDtprelType = eMachine === EM_AARCH64 ? R_AARCH64_TLS_DTPREL : R_X86_64_DTPOFF64;
 
   const relaDyn: DynamicRelaRecord[] = [];
   if (dynamicTags.has(DT_RELA)) {
@@ -3358,6 +3592,19 @@ export function verifyElf64EtDyn(
         }
         if (symIndex === 0 && tlsSegment && (rAddend < 0n || rAddend >= tlsSegment.memsz)) {
           fail("EELF_INVALID_TLS", `.rela.dyn[${i}] TLS addend ${rAddend} outside PT_TLS memsz ${tlsSegment.memsz}`);
+        }
+      } else if (type === expectedTlsDtpmodType || type === expectedTlsDtprelType) {
+        const symRec = dynsym[symIndex];
+        if (symIndex === 0 || symRec.shndx !== SHN_UNDEF) {
+          if (!tlsSegment) {
+            fail("EELF_INVALID_TLS", `.rela.dyn[${i}] local GD TLS relocation requires PT_TLS`);
+          }
+          if (symIndex !== 0 && symRec.type !== STT_TLS) {
+            fail(
+              "EELF_INVALID_TLS",
+              `.rela.dyn[${i}] GD TLS symbol "${symRec.name}" must be STT_TLS (got type ${symRec.type})`,
+            );
+          }
         }
       }
       relaDyn.push({
@@ -3505,6 +3752,9 @@ export function verifyElf64EtDyn(
           fail("EELF_INVALID_VERSIONING", `malformed Elf64_Verneed[${i}]`);
         }
         const libName = readCStr(dynstrSlice, vnFile, `verneed[${i}].vn_file`);
+        if (!libName || !needed.includes(libName)) {
+          fail("EELF_INVALID_VERSIONING", `verneed[${i}] library "${libName}" missing from DT_NEEDED`);
+        }
         const entries: { readonly index: number; readonly name: string; readonly hash: number }[] = [];
         let auxVaddr = curVaddr + BigInt(vnAux);
         for (let j = 0; j < vnCnt; j++) {
@@ -3543,7 +3793,7 @@ export function verifyElf64EtDyn(
       }
       symbolVersions.set(dynsym[i].name, {
         index: rawIdx,
-        versionName: verNameByIndex.get(rawIdx) ?? null,
+        versionName: rawIdx <= 1 ? null : (verNameByIndex.get(rawIdx) ?? null),
       });
     }
     versioning = { symbolVersions, verdefs, verneeds };

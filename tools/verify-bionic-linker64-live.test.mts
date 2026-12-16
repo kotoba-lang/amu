@@ -1,5 +1,5 @@
 // Offline + fail-closed safety-guard tests for tools/verify-bionic-linker64-live.mts
-// (KOTOBA-1045 / KOTOBA-1047, Wave 5B).
+// (KOTOBA-1045 / KOTOBA-1047, Wave 6 Multi-Module Bionic linker64).
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -16,38 +16,50 @@ import {
   runBionicLinker64Verification,
   validateProbePayload,
 } from "./verify-bionic-linker64-live.mts";
-import type { BionicLiveVerificationReceipt, ProbeExecutionPayload } from "./verify-bionic-linker64-live.mts";
+import type {
+  BionicMultiModVerificationReceipt,
+  MultiModProbeExecutionPayload,
+} from "./verify-bionic-linker64-live.mts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
-describe("Bionic linker64 live execution verifier", () => {
-  it("runs --mode dry-run cleanly offline with real Amu x86_64 ET_REL -> ET_DYN .so (PT_TLS + Versioning + DWARF + .eh_frame)", () => {
+describe("Bionic linker64 multi-module live execution verifier", () => {
+  it("runs --mode dry-run cleanly offline with real Amu x86_64 libamu_math.so + libamu_app.so (DT_NEEDED + DT_VERNEED + PT_TLS GD)", () => {
     const receipt = runBionicLinker64Verification({ mode: "dry-run" });
-    assert.equal(receipt.schema, "amu.bionic.linker64.live.v1");
+    assert.equal(receipt.schema, "amu.bionic.linker64.multimod.v1");
     assert.equal(receipt.mode, "dry-run");
     assert.equal(receipt.status, "passed");
+    assert.equal(receipt.hardwareValidationSignoff, 0);
     assert.equal(receipt.liveExecution, null);
-    assert.equal(receipt.artifacts.etDynSoname, "libamu_x64_bionic.so");
-    assert.equal(receipt.artifacts.wxViolations, 0);
-    assert.equal(receipt.artifacts.textRelocations, 0);
-    assert.equal(receipt.artifacts.hasPtTls, true);
-    assert.equal(receipt.artifacts.hasSymbolVersioning, true);
-    assert.equal(receipt.artifacts.hasEhFrame, true);
-    assert.equal(receipt.artifacts.hasDwarfV4, true);
-    assert.deepEqual(receipt.artifacts.exports, [
-      "add1",
-      "amu_ticks",
-      "amu_tls_magic",
-      "bionic_abs",
-      "bump_ticks",
-      "mul2",
-      "sum6",
+
+    assert.equal(receipt.modules.math.soname, "libamu_math.so");
+    assert.deepEqual(receipt.modules.math.needed, ["libc.so"]);
+    assert.equal(receipt.modules.math.hasPtTls, true);
+    assert.equal(receipt.modules.math.hasGdTlsRelocs, true);
+    assert.deepEqual(receipt.modules.math.verdef, ["AMU_MATH_1.0"]);
+    assert.equal(receipt.modules.math.wxViolations, 0);
+    assert.equal(receipt.modules.math.textRelocations, 0);
+    assert.ok(receipt.modules.math.exports.includes("amu_tls_acc"));
+    assert.ok(receipt.modules.math.exports.includes("amu_tls_acc_get"));
+    assert.ok(receipt.modules.math.exports.includes("amu_tls_acc_add"));
+
+    assert.equal(receipt.modules.app.soname, "libamu_app.so");
+    assert.deepEqual(receipt.modules.app.needed, ["libamu_math.so", "libc.so"]);
+    assert.deepEqual(receipt.modules.app.verneed, [
+      { library: "libamu_math.so", versions: ["AMU_MATH_1.0"] },
     ]);
-    assert.deepEqual(receipt.artifacts.imports, ["llabs"]);
+    assert.equal(receipt.modules.app.wxViolations, 0);
+    assert.equal(receipt.modules.app.textRelocations, 0);
+    assert.ok(receipt.modules.app.imports.includes("llabs"));
+    assert.ok(receipt.modules.app.imports.includes("math_add1"));
+
+    assert.equal(receipt.offlineGraphResolution.ok, true);
+    assert.equal(receipt.offlineGraphResolution.internalBindingCount, 5);
+    assert.equal(receipt.offlineGraphResolution.negativeBadVerCode, "EELF_INVALID_VERSIONING");
+    assert.equal(receipt.offlineGraphResolution.negativeMissingDepCode, "EELF_INVALID_DYNAMIC");
   });
 
   it("enforces fail-closed Cuttlefish device identity guard and strictly refuses non-Cuttlefish serials (e.g. MQ physical device)", () => {
-    // Allowed exact triad
     assert.doesNotThrow(() =>
       assertAllowedAdbDevice(
         REQUIRED_CUTTLEFISH_SERIAL,
@@ -90,39 +102,63 @@ describe("Bionic linker64 live execution verifier", () => {
     );
   });
 
-  it("validates probe execution payload fail-closed on symbol mismatch, dlerror, or RWX /proc/self/maps violation", () => {
-    const good: ProbeExecutionPayload = {
+  it("validates multi-module probe payload fail-closed on cross-DSO mismatch, TLS thread leak, RWX violation, or unrejected negative control", () => {
+    const good: MultiModProbeExecutionPayload = {
       ok: true,
       dlerror: null,
-      add1_41: 42,
-      mul2_6_7: 42,
-      sum6_1_to_6: 21,
-      bump_ticks_10: 10,
-      bump_ticks_32: 42,
-      amu_ticks: 42,
-      bionic_abs_neg1337: 1337,
+      app_compute_13_3: 42,
+      app_abs_diff_100_1437: 1337,
+      app_bump_shared_17: 17,
+      app_bump_shared_25: 42,
+      tls: {
+        mainInit: 100,
+        mainBump1: 107,
+        mainBump2: 112,
+        threadAInit: 100,
+        threadABump1: 1100,
+        threadABump2: 1123,
+        threadBInit: 100,
+        threadBBump1: 50,
+        threadBBump2: 42,
+        mainAfterJoin: 112,
+      },
       maps: {
-        soSegments: 3,
-        hasRo: true,
-        hasRx: true,
-        hasRw: true,
-        rwxViolations: 0,
+        app: { segments: 4, hasRo: true, hasRx: true, hasRw: true, rwxViolations: 0 },
+        math: { segments: 4, hasRo: true, hasRx: true, hasRw: true, rwxViolations: 0 },
         linker64Mapped: true,
       },
       dlcloseRc: 0,
+      negativeControls: {
+        badVersionRejected: true,
+        badVersionDlerror: "dlopen failed: version not found",
+        missingDepRejected: true,
+        missingDepDlerror: "dlopen failed: library not found",
+      },
     };
     assert.doesNotThrow(() => validateProbePayload(good));
 
     assert.throws(
-      () => validateProbePayload({ ...good, add1_41: 41 }),
+      () => validateProbePayload({ ...good, app_compute_13_3: 41 }),
       (err: unknown) => err instanceof BionicVerifyError && err.code === "EBIONIC_PROBE_ASSERTION_FAILED",
     );
     assert.throws(
-      () => validateProbePayload({ ...good, bionic_abs_neg1337: -1337 }),
+      () => validateProbePayload({ ...good, tls: { ...good.tls, mainAfterJoin: 1123 } }),
       (err: unknown) => err instanceof BionicVerifyError && err.code === "EBIONIC_PROBE_ASSERTION_FAILED",
     );
     assert.throws(
-      () => validateProbePayload({ ...good, maps: { ...good.maps, rwxViolations: 1 } }),
+      () =>
+        validateProbePayload({
+          ...good,
+          maps: { ...good.maps, math: { ...good.maps.math, rwxViolations: 1 } },
+        }),
+      (err: unknown) => err instanceof BionicVerifyError && err.code === "EBIONIC_PROBE_ASSERTION_FAILED",
+    );
+    assert.throws(
+      () =>
+        validateProbePayload({
+          ...good,
+          negativeControls: { ...good.negativeControls, badVersionRejected: false },
+        }),
       (err: unknown) => err instanceof BionicVerifyError && err.code === "EBIONIC_PROBE_ASSERTION_FAILED",
     );
     assert.throws(
@@ -134,7 +170,7 @@ describe("Bionic linker64 live execution verifier", () => {
   it("supports standalone CLI --mode dry-run --write-evidence", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "amu-bionic-cli-"));
     try {
-      const evidencePath = path.join(dir, "dry-run-receipt.json");
+      const evidencePath = path.join(dir, "dry-run-multimod-receipt.json");
       const stdout = execFileSync(
         process.execPath,
         [
@@ -146,10 +182,11 @@ describe("Bionic linker64 live execution verifier", () => {
         ],
         { encoding: "utf8" },
       );
-      const parsed = JSON.parse(stdout) as BionicLiveVerificationReceipt;
-      const onDisk = JSON.parse(readFileSync(evidencePath, "utf8")) as BionicLiveVerificationReceipt;
+      const parsed = JSON.parse(stdout) as BionicMultiModVerificationReceipt;
+      const onDisk = JSON.parse(readFileSync(evidencePath, "utf8")) as BionicMultiModVerificationReceipt;
       assert.equal(parsed.status, "passed");
-      assert.equal(onDisk.artifacts.etDynSha256, parsed.artifacts.etDynSha256);
+      assert.equal(onDisk.modules.app.etDynSha256, parsed.modules.app.etDynSha256);
+      assert.equal(onDisk.modules.math.etDynSha256, parsed.modules.math.etDynSha256);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
