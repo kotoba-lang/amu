@@ -125,12 +125,11 @@
 ;; table, so a guest definition of an R1 head the runtime uses (inc, dec, not=;
 ;; 20-names lets a definition shadow it) would otherwise become the runtime's
 ;; callee (JUN-336). The runtime reaches main only through kxrt-call-main.
-(defn- xs-scalar-op? [op :i64] :bool
-  (or (and (>= op OP-FN) (<= op OP-CALL)) (= op OP-FUEL) (= op OP-RET) (= op OP-TRAP)))
 (defn- xs-check [M :vector-i64 i :i64 f :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
-    (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) g (if (= op OP-FN) a f) rt (xs-rt? M g)]
-      (cond (and rt (not (xs-scalar-op? op))) (xg-err M 7101 op)
+    (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) g (if (= op OP-FN) a f) rt (xs-rt? M g)
+          scalar? (or (and (>= op OP-FN) (<= op OP-CALL)) (= op OP-FUEL) (= op OP-RET) (= op OP-TRAP))]
+      (cond (and rt (not scalar?)) (xg-err M 7101 op)
             (and rt (= op OP-CALL) (not (xs-rt? M a))) (xg-err M 7101 op)
             (and (not rt)
                  (or (and (= op OP-CALL) (xs-rt? M a) (not (xs-plat? M)))
@@ -241,11 +240,6 @@
                 a (vector-at st (+ sb SF-START)) b (vector-at st (+ sb SF-END))]
             (recur (inc f) (out-put (xs-out-str st S a b) 0)))
           (recur (inc f) st))))))
-(defn- xs-dbg-count-local [M :vector-i64 S :string] :i64
-  (let [n (vector-at M MM-FN-N)]
-    (loop [f 1 c 0]
-      (if (>= f n) c
-        (recur (inc f) (if (and (xs-dbg-fn? M f S) (not= (xg-f M f FF-EXPORT) 1)) (inc c) c))))))
 (defn- xs-dbg-symtab-pass [M :vector-i64 S :string globals :bool str-pos :i64] :vector-i64
   (let [n (vector-at M MM-FN-N) info (if globals 18 2)]
     (loop [f 1 sp str-pos st M]
@@ -257,32 +251,12 @@
                 sz (xs-dbg-fn-size st f)]
             (recur (inc f) (+ sp (- b a) 1) (xs-out-sym st sp info 1 val sz)))
           (recur (inc f) sp st))))))
-(defn- xs-dbg-local-str-bytes [M :vector-i64 S :string] :i64
-  (let [n (vector-at M MM-FN-N)]
-    (loop [f 1 total 0]
-      (if (>= f n) total
-        (if (and (xs-dbg-fn? M f S) (not= (xg-f M f FF-EXPORT) 1))
-          (let [sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))]
-            (recur (inc f) (+ total (- (vector-at M (+ sb SF-END)) (vector-at M (+ sb SF-START))) 1)))
-          (recur (inc f) total))))))
 (defn- xs-dbg-dline-addr [M :vector-i64 addr :i64] :vector-i64
   (-> M (out-put 0) (out-put 9) (out-put 2) (xg-out addr 8)))
 (defn- xs-dbg-dline-row [M :vector-i64 addr :i64 delta :i64] :vector-i64
   (let [m1 (xs-dbg-dline-addr M addr)
         m2 (if (= delta 0) m1 (xs-out-sleb (out-put m1 3) delta))]
     (out-put m2 1)))
-(defn- xs-dbg-dline-rows [M :vector-i64 S :string] :vector-i64
-  (let [n (vector-at M MM-FN-N)
-        m0 (xs-dbg-dline-row M 0x401000 0)]
-    (loop [f 1 prev-line 1 scan-pos 0 scan-line 1 st m0]
-      (if (or (>= f n) (not= (vector-at st MM-ERR) 0))
-        (-> st (xs-dbg-dline-addr (+ 0x401000 (xg-pos st))) (out-put 0) (out-put 1) (out-put 1))
-        (if (xs-dbg-fn? st f S)
-          (let [pos (xs-def-start st f)
-                line (if (< pos scan-pos) (xs-dbg-scan-line S 0 1 pos) (xs-dbg-scan-line S scan-pos scan-line pos))
-                addr (+ 0x401000 (dec (xg-f st f FF-CODE)))]
-            (recur (inc f) line pos line (xs-dbg-dline-row st addr (- line prev-line))))
-          (recur (inc f) prev-line scan-pos scan-line st))))))
 (defn- xs-eh-cie [M :vector-i64 ret :i64 cfa :i64] :vector-i64
   (-> M (xg-out 20 4) (xg-out 0 4) (out-put 1) (out-put 122) (out-put 82) (out-put 0)
         (out-put 1) (out-put 120) (out-put ret) (out-put 1) (out-put 27)
@@ -293,39 +267,26 @@
         pc-rel (- pc-va (+ eh-va (- cur eh-off) 8))]
     (-> M (xg-out 20 4) (xg-out cie-ptr 4) (xg-out (bit-and pc-rel 4294967295) 4)
           (xg-out sz 4) (xg-out 0 8))))
-(defn- xs-dbg-vars [M :vector-i64 f :i64 bt-off :i64] :vector-i64
-  (let [np (xg-f M f FF-NPARAMS) ns (xg-f M f FF-NSLOTS)]
-    (loop [j 0 st M]
-      (if (>= j ns) (out-put st 0)
-        (let [prm (< j np)
-              nm (string-concat (if prm "p" "v") (mem-u2dec j))
-              m1 (-> st (out-put (if prm 4 5)) (xs-out-str nm 0 (string-length nm)) (out-put 0) (xg-out bt-off 4))
-              lp (dec (vector-at m1 MM-OUT-N))
-              m2 (xs-out-sleb (-> m1 (out-put 0) (out-put 0x91)) (- 0 (* 8 (inc j))))]
-          (recur (inc j) (xs-out-patch m2 lp (- (dec (vector-at m2 MM-OUT-N)) (inc lp)) 1)))))))
-(defn- xs-dbg-cu-body [M :vector-i64 S :string di-off :i64 bt-off :i64] :vector-i64
-  (let [n (vector-at M MM-FN-N)]
-    (loop [f 1 st M]
-      (cond (>= f n) (out-put st 0)
-            (and (xs-dbg-fn? st f S) (> (xs-dbg-fn-size st f) 0))
-            (let [sb (+ MM-SYM-BASE (* (xg-f st f FF-SYM) MM-SYM-W))
-                  a (vector-at st (+ sb SF-START)) b (vector-at st (+ sb SF-END))
-                  pc (+ 0x401000 (dec (xg-f st f FF-CODE)))
-                  sz (xs-dbg-fn-size st f)
-                  m1 (-> st (out-put 3) (xs-out-str S a b) (out-put 0) (xg-out pc 8) (xg-out sz 4) (out-put 1) (out-put 0x56))]
-              (recur (inc f) (xs-dbg-vars m1 f bt-off)))
-            :else (recur (inc f) st)))))
 
 (defn- xs-elf-debug [M :vector-i64 S :string] :vector-i64
-  (let [dwarf? (and (= (xg-get M 2) 0) (= (drv-pj-has 1 (io-argc) "--dwarf") 1))
+  (let [dwarf? (and (= (xg-get M 2) 0)
+                    (loop [i 1] (cond (>= i (io-argc)) false (string=? (io-arg i) "--dwarf") true :else (recur (inc i)))))
+        nfn (vector-at M MM-FN-N)
         strtab-off (dec (vector-at M MM-OUT-N))
         m1 (-> M (out-put 0) (xs-out-str "_start" 0 6) (out-put 0)
                (xs-dbg-strtab-pass S false) (xs-dbg-strtab-pass S true))
         strtab-size (- (dec (vector-at m1 MM-OUT-N)) strtab-off)
         m2 (xs-out-pad8 m1)
         symtab-off (dec (vector-at m2 MM-OUT-N))
-        local-n (xs-dbg-count-local m2 S)
-        local-str (xs-dbg-local-str-bytes m2 S)
+        local-n (loop [f 1 c 0]
+                  (if (>= f nfn) c
+                    (recur (inc f) (if (and (xs-dbg-fn? m2 f S) (not= (xg-f m2 f FF-EXPORT) 1)) (inc c) c))))
+        local-str (loop [f 1 total 0]
+                    (if (>= f nfn) total
+                      (if (and (xs-dbg-fn? m2 f S) (not= (xg-f m2 f FF-EXPORT) 1))
+                        (let [sb (+ MM-SYM-BASE (* (xg-f m2 f FF-SYM) MM-SYM-W))]
+                          (recur (inc f) (+ total (- (vector-at m2 (+ sb SF-END)) (vector-at m2 (+ sb SF-START))) 1)))
+                        (recur (inc f) total))))
         m3 (-> m2 (xs-out-sym 0 0 0 0 0)
                (xs-dbg-symtab-pass S false 8)
                (xs-out-sym 1 18 1 0x401000 (xs-dbg-next-code m2 0 0))
@@ -340,13 +301,21 @@
                (out-put 0) (xs-out-str fname 0 (string-length fname))
                (out-put 0) (out-put 0) (out-put 0) (out-put 0) (out-put 0))
         hdr-len (- (dec (vector-at m4 MM-OUT-N)) (+ dbgline-off 10))
-        m5 (-> m4 (xs-out-patch (+ dbgline-off 6) hdr-len 4) (xs-dbg-dline-rows S))
+        m5 (let [r0 (xs-dbg-dline-row (xs-out-patch m4 (+ dbgline-off 6) hdr-len 4) 0x401000 0)]
+             (loop [f 1 prev-line 1 scan-pos 0 scan-line 1 st r0]
+               (if (or (>= f nfn) (not= (vector-at st MM-ERR) 0))
+                 (-> st (xs-dbg-dline-addr (+ 0x401000 (xg-pos st))) (out-put 0) (out-put 1) (out-put 1))
+                 (if (xs-dbg-fn? st f S)
+                   (let [pos (xs-def-start st f)
+                         line (if (< pos scan-pos) (xs-dbg-scan-line S 0 1 pos) (xs-dbg-scan-line S scan-pos scan-line pos))
+                         addr (+ 0x401000 (dec (xg-f st f FF-CODE)))]
+                     (recur (inc f) line pos line (xs-dbg-dline-row st addr (- line prev-line))))
+                   (recur (inc f) prev-line scan-pos scan-line st)))))
         dbgline-size (- (dec (vector-at m5 MM-OUT-N)) dbgline-off)
         m6 (xs-out-patch m5 dbgline-off (- dbgline-size 4) 4)
         md (if (not dwarf?) m6
              (let [m6b (xs-out-pad8 m6)
                    eh-off (dec (vector-at m6b MM-OUT-N))
-                   nfn (vector-at m6b MM-FN-N)
                    m-eh (loop [f 1 st (xs-eh-cie m6b 16 7)]
                           (cond (>= f nfn) (xg-out st 0 4)
                                 (and (xs-dbg-fn? st f S) (> (xs-dbg-fn-size st f) 0))
@@ -367,7 +336,25 @@
                                  (xg-out 0x401000 8) (xg-out (xg-pos m-da) 4))
                    bt-off (- (dec (vector-at m-cu MM-OUT-N)) di-off)
                    m-bt (-> m-cu (out-put 2) (xs-out-str "i64" 0 3) (out-put 0) (out-put 5) (out-put 8))
-                   m-di (xs-dbg-cu-body m-bt S di-off bt-off)
+                   m-di (loop [f 1 st m-bt]
+                          (cond (>= f nfn) (out-put st 0)
+                                (and (xs-dbg-fn? st f S) (> (xs-dbg-fn-size st f) 0))
+                                (let [sb (+ MM-SYM-BASE (* (xg-f st f FF-SYM) MM-SYM-W))
+                                      a (vector-at st (+ sb SF-START)) b (vector-at st (+ sb SF-END))
+                                      pc (+ 0x401000 (dec (xg-f st f FF-CODE)))
+                                      sz (xs-dbg-fn-size st f)
+                                      np (xg-f st f FF-NPARAMS) ns (xg-f st f FF-NSLOTS)
+                                      s1 (-> st (out-put 3) (xs-out-str S a b) (out-put 0) (xg-out pc 8) (xg-out sz 4) (out-put 1) (out-put 0x56))
+                                      s2 (loop [j 0 vs s1]
+                                           (if (>= j ns) (out-put vs 0)
+                                             (let [prm (< j np)
+                                                   nm (string-concat (if prm "p" "v") (mem-u2dec j))
+                                                   v1 (-> vs (out-put (if prm 4 5)) (xs-out-str nm 0 (string-length nm)) (out-put 0) (xg-out bt-off 4))
+                                                   lp (dec (vector-at v1 MM-OUT-N))
+                                                   v2 (xs-out-sleb (-> v1 (out-put 0) (out-put 0x91)) (- 0 (* 8 (inc j))))]
+                                               (recur (inc j) (xs-out-patch v2 lp (- (dec (vector-at v2 MM-OUT-N)) (inc lp)) 1)))))]
+                                  (recur (inc f) s2))
+                                :else (recur (inc f) st)))
                    di-sz (- (dec (vector-at m-di MM-OUT-N)) di-off)]
                (-> (xs-out-patch m-di di-off (- di-sz 4) 4)
                    (mem-set MM-R0 eh-off) (mem-set MM-R1 eh-sz) (mem-set MM-R2 da-off) (mem-set MM-R3 da-sz)
@@ -413,11 +400,10 @@
 ;; standard start; seed/76); 2 = --format packed (an embedded KSEED main).
 ;; --format host-entry
 ;; (xs-command 6, KOTOBA-174) builds with mode 0 and the host start of seed/76.
-(defn- xs-page [M :vector-i64] :vector-i64
-  (loop [g M] (if (or (= (bit-and (xg-pos g) 4095) 0) (not= (vector-at g MM-ERR) 0)) g
-    (recur (xg-byte g 0x90)))))
 (defn- xs-payload [M :vector-i64 V :vector-i64 cs :i64 cl :i64 off :i64] :vector-i64
-  (let [g (xs-page M) at (xg-pos g)
+  (let [g (loop [g M] (if (or (= (bit-and (xg-pos g) 4095) 0) (not= (vector-at g MM-ERR) 0)) g
+                        (recur (xg-byte g 0x90))))
+        at (xg-pos g)
         h (loop [h g i 0] (if (or (= i cl) (not= (vector-at h MM-ERR) 0)) h
           (recur (xg-byte h (vector-at V (+ cs i))) (inc i))))]
     (-> h (mem-set 252 (+ 0x401000 at)) (mem-set 253 cl) (mem-set 254 off))))
@@ -435,7 +421,6 @@
                     (xs-elf (xg-fix (xg-set g 3 data) 1) S))))))
 (defn- xs-build [M :vector-i64 S :string rt :i64 mode :i64] :vector-i64
   (xs-build-payload M S rt mode (vector-alloc 1) 0 0 0))
-(defn- xs-format-name [mode :i64] :string (case mode 1 ":kx64-runner" 2 ":packed" 4 ":launcher" 5 ":b2" ":static"))
 (defn- xs-write [M :vector-i64 out :string] :i64 (xs-write-profile M out -1))
 (defn- xs-profile-note [profile :i64] :string
   (if (< profile 0) ""
@@ -450,7 +435,7 @@
         h (string-concat g (xs-profile-note profile))]
     (string-concat h "}\n")))
 (defn- xs-write-profile [M :vector-i64 out :string profile :i64] :i64
-  (xs-write-named M out profile (xs-format-name (xg-get M 2))))
+  (xs-write-named M out profile (case (xg-get M 2) 1 ":kx64-runner" 2 ":packed" 4 ":launcher" 5 ":b2" ":static")))
 (defn- xs-write-named [M :vector-i64 out :string profile :i64 format :string] :i64
   (let [n (dec (vector-at M MM-OUT-N)) written (out-write-v M out (+ MM-OUT-BASE 1) n)
         w (io-out (xs-write-record ":x86_64-linux" format (xg-pos M) n profile))]
