@@ -1,0 +1,26 @@
+;; tools/b2/85-boot.kotoba -- the program boot function on route B2 (ADR 0375; kusanagi amu-vulkan-profile).
+;; ADR 0405's contract for a program that reaches native code through one primitive (the engine's base module):
+;;   boot(op, a, b): 0 the word at a; 1 store b at a; 2 store the byte b at a; 3 call a with the eight words at b
+;;   (the six SysV argument registers, then two stack words); 4 the scratch: 16 KiB whose word 0 is a C-callable
+;;   dlsym (this image's: RTLD_DEFAULT finds the image's libc subset first, then the loaded objects).
+;; On macOS the profile amu-program-metal hands it out through wire 42; here the flattened unit (95-flatten) gets it from
+;; b2-boot-fn. Like that profile, it grants the whole authority of the process.
+
+(def ST-BOOT 18496)       ;; the boot scratch (16 KiB), made on first use
+
+(defn- boot-scratch [] :i64
+  (if (not= (st ST-BOOT) 0) (st ST-BOOT)
+    (let [m (malloc-alloc 16384) z (c-zero m 16384) d (exp-named "dlsym")]
+      (if (= d 0) (refuse "boot" "this image exports no dlsym")
+        (let [w (s64 m d)] (st! ST-BOOT m))))))
+(defn- b2-boot [op :i64 a :i64 b :i64] :i64
+  (case op
+    0 (l64 a)
+    1 (let [z (s64 a b)] 0)
+    2 (let [z (s8 a b)] 0)
+    3 (let [v (+ (kxrt-b-state) ST-CALL)
+            z (loop [i 0] (if (= i 8) 0 (let [w (s64 (+ v (* 8 i)) (l64 (+ b (* 8 i))))] (recur (inc i)))))]
+        (kxrt-b-ccall a v))
+    4 (boot-scratch)
+    (refuse "boot" (string-concat "unknown op " (dec-str op)))))
+(defn- b2-boot-fn [] [:fn [[:i64 :i64 :i64] :i64]] (fn [op a b] (b2-boot op a b)))

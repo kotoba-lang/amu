@@ -1,0 +1,51 @@
+(ns b2t.vk
+  (:require [b2t.base :as b]))
+
+;; vkCreateInstance, vkEnumeratePhysicalDevices and the first device's name, through the boot function only
+(defn- helper [f [:fn [[:i64 :i64 :i64] :i64]] n :i64] :i64
+  (let [m (b/cc f (b/sym f "malloc") n 0 0 0 0) z (b/cc f (b/sym f "memset") m 0 n 0 0)] m))
+(defn- printable [] :string " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
+(defn- cname [f [:fn [[:i64 :i64 :i64] :i64]] p :i64] :string
+  (loop [i 0 acc ""]
+    (let [c (bit-and (b/peek f (+ p i)) 255)]
+      (cond (or (= c 0) (> i 255)) acc
+            (or (< c 32) (> c 126)) (recur (+ i 1) (string-concat acc "?"))
+            :else (recur (+ i 1) (string-concat acc (string-substring (printable) (- c 32) (- c 31))))))))
+(defn- vk [f [:fn [[:i64 :i64 :i64] :i64]] lib :i64 nm :i64 name :string] :i64
+  (let [w (b/put-text f nm name) s (b/cc f (b/sym f "dlsym") lib nm 0 0 0)] (if (= s 0) (vector-at [0] 1) s)))
+(defn probe [f [:fn [[:i64 :i64 :i64] :i64]] path :string] :i64
+  (let [lp (helper f 512) u (b/put-text f lp path)
+        lib (b/cc f (b/sym f "dlopen") lp 2 0 0 0)
+        z (if (= lib 0) (vector-at [0] 1) 0)
+        nm (helper f 64)
+        ci (helper f 64) c1 (b/poke f ci 1)
+        ip (helper f 16)
+        r1 (bit-and (b/cc f (vk f lib nm "vkCreateInstance") ci 0 ip 0 0) 4294967295)
+        w1 (b/say-num f "vkCreateInstance result=" r1)
+        cp (helper f 16) c2 (b/poke f cp 1) dp (helper f 16)
+        r2 (bit-and (b/cc f (vk f lib nm "vkEnumeratePhysicalDevices") (b/peek f ip) cp dp 0 0) 4294967295)
+        w2 (b/say-num f "vkEnumeratePhysicalDevices result=" r2)
+        pp (helper f 1024)
+        r3 (b/cc f (vk f lib nm "vkGetPhysicalDeviceProperties") (b/peek f dp) pp 0 0 0)
+        w3 (b/out f (string-concat "device " (string-concat (cname f (+ pp 20)) "\n")))
+        d (b/cc f (vk f lib nm "vkDestroyInstance") (b/peek f ip) 0 0 0 0)
+        m1 (b/say-num f "maps libc.so.6 " (maps-count f "libc.so.6"))
+        m2 (b/say-num f "maps ld-linux " (maps-count f "ld-linux"))
+        m3 (b/say-num f "maps libvulkan " (maps-count f "libvulkan"))]
+    (if (and (= r1 0) (or (= r2 0) (= r2 5))) 0 1)))
+
+;; the number of /proc/self/maps lines that contain needle, read through open(2) and read(2) found with dlsym
+(defn- has-at [f [:fn [[:i64 :i64 :i64] :i64]] p :i64 needle :string] :bool
+  (loop [k 0] (cond (= k (string-length needle)) true
+                    (not= (bit-and (b/peek f (+ p k)) 255) (string-code-point-at needle k)) false
+                    :else (recur (+ k 1)))))
+(defn maps-count [f [:fn [[:i64 :i64 :i64] :i64]] needle :string] :i64
+  (let [path (helper f 32) u (b/put-text f path "/proc/self/maps")
+        fd (b/cc f (b/sym f "open") path 0 0 0 0)
+        cap 1048576 buf (helper f (+ cap 64))
+        n (loop [k 0] (let [r (b/cc f (b/sym f "read") fd (+ buf k) (- cap k) 0 0)] (if (and (> r 0) (< r 4294967296)) (recur (+ k r)) k)))
+        c (b/cc f (b/sym f "close") fd 0 0 0 0)]
+    (loop [i 0 start 0 hits 0 hit false]
+      (cond (>= i n) hits
+            (= (bit-and (b/peek f (+ buf i)) 255) 10) (recur (+ i 1) (+ i 1) (if hit (+ hits 1) hits) false)
+            :else (recur (+ i 1) start hits (or hit (has-at f (+ buf i) needle)))))))

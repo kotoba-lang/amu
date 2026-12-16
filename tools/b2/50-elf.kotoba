@@ -633,10 +633,17 @@
             (let [g (lib-by-name f)]
               (if (not= g 0) g
                 (let [n (elf-open (c-str f) f) i (elf-init n)] n)))))))))
+;; RTLD_DEFAULT (0; and -2, macOS's, for a program written against ADR 0405's boot function) and RTLD_NEXT (-1):
+;; the image first (its data objects, its exports at any version, setjmp/longjmp), then the loaded objects in load order
+(defn- dl-image-sym [name :i64] :i64
+  (let [d (data-sym name)]
+    (if (not= d 0) d (let [t (exp-find name 0)] (if (> t 0) t (code-sym name))))))
 (defn- cx-dlsym-GLIBC_2.34 [handle :i64 name :i64] :i64
-  (let [s (if (or (= handle 0) (= handle -1))
-            (loop [l (st ST-LIBS)]
-              (if (= l 0) 0 (let [a (elf-sym l name)] (if (not= a 0) a (recur (l64 (+ l ELF-NEXT)))))))
+  (let [s (if (or (= handle 0) (= handle -1) (= handle -2))
+            (let [i (dl-image-sym name)]
+              (if (not= i 0) i
+                (loop [l (st ST-LIBS)]
+                  (if (= l 0) 0 (let [a (elf-sym l name)] (if (not= a 0) a (recur (l64 (+ l ELF-NEXT)))))))))
             (elf-sym handle name))]
     (if (not= s 0) s
       (let [z (dl-fail (string-concat (c-str name) ": undefined symbol"))] 0))))

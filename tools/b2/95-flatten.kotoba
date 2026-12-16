@@ -1,0 +1,274 @@
+;; tools/b2/95-flatten.kotoba -- route B2 for a multi-module program (ADR 0375; kusanagi amu-vulkan-profile).
+;; The x86_64-linux and aarch64-linux compilers take one namespace. This program (a B2 image: MANIFEST without
+;; 90-vk-probe, then this file) turns a project into one:
+;;   image ARCH AMU-ROOT OUT ENTRY.kotoba ROOT [ROOT...]
+;; ENTRY's (:require [a.b.c :as x] ...) are found depth first under the ROOTs (a.b.c -> ROOT/a/b/c.kotoba), as
+;; the project route of seed/60-proj finds them; post-order gives the order, dependencies first. OUT is
+;;   (ns g (:export [main]))  the files of AMU-ROOT/tools/b2/MANIFEST with @ARCH@ = ARCH, without 90-vk-probe
+;;   every module's text after its ns form, with each top-level name N of module a.b.c written a-b-c--N, both where
+;;   it is defined and where it is used (alias/N for a required module, N inside its own module)
+;;   (defn main [] :i64 (let [i (b2-init)] (ENTRY-PREFIX--main)))
+;; Renaming every occurrence of N inside the module is an alpha-renaming: a local that shadows N is renamed with it.
+;; `(typed-cap-call :gpu/compute :string :string "")` (ADR 0405's wire 42) becomes `(b2-boot-fn)` (85-boot).
+;; Refused by name: a cycle, a missing module, an ns name that is not the file's, :refer, :use, an alias/name whose
+;; name the required module does not define, more than 256 modules.
+
+;; ---- the state: one malloc'd record G (FL-*), its address in a state word ----------------------------------------
+(def ST-FL 18504)
+(def FL-OUT 0) (def FL-OUTN 8) (def FL-MODS 16) (def FL-NMODS 24) (def FL-ORDER 32) (def FL-NORDER 40)
+(def FL-ROOTS 48) (def FL-NROOTS 56) (def FL-HASH 64) (def FL-TS 72) (def FL-TE 80) (def FL-TK 88)
+(def FL-OUT-CAP 67108864)
+(def FL-MAXMOD 256)
+;; a module record (128 bytes): name, path, source, its length, body offset, prefix, state (1 visiting, 2 done),
+;; requires (count, then {alias ptr, alias len, module index} x 64)
+(def M-NAME 0) (def M-PATH 8) (def M-SRC 16) (def M-LEN 24) (def M-BODY 32) (def M-PREFIX 40) (def M-STATE 48)
+(def M-REQ 56) (def M-REC 128)
+(def FL-HSLOTS 131072)    ;; hash slots of top-level names: {ptr, len, module + 1}
+(defn- fl-g [] :i64 (st ST-FL))
+(defn- gw [k :i64] :i64 (l64 (+ (fl-g) k)))
+(defn- gw! [k :i64 v :i64] :i64 (s64 (+ (fl-g) k) v))
+(defn- mod-rec [i :i64] :i64 (+ (gw FL-MODS) (* M-REC i)))
+(defn- mw [i :i64 k :i64] :i64 (l64 (+ (mod-rec i) k)))
+(defn- mw! [i :i64 k :i64 v :i64] :i64 (s64 (+ (mod-rec i) k) v))
+(defn- fl-fail [why :string] :i64 (refuse "flatten" why))
+
+;; ---- bytes --------------------------------------------------------------------------------------------------------
+(defn- delim? [c :i64] :bool
+  (or (<= c 32) (= c 40) (= c 41) (= c 91) (= c 93) (= c 123) (= c 125) (= c 34) (= c 59) (= c 44)))
+(defn- open? [c :i64] :bool (or (= c 40) (= c 91) (= c 123)))
+(defn- close? [c :i64] :bool (or (= c 41) (= c 93) (= c 125)))
+(defn- bytes-eq? [a :i64 an :i64 b :i64 bn :i64] :bool
+  (and (= an bn) (loop [i 0] (cond (= i an) true (not= (l8 (+ a i)) (l8 (+ b i))) false :else (recur (inc i))))))
+(defn- bytes-is? [a :i64 an :i64 s :string] :bool
+  (and (= an (string-length s)) (loop [i 0] (cond (= i an) true (not= (l8 (+ a i)) (string-code-point-at s i)) false :else (recur (inc i))))))
+(defn- c-from [p :i64 n :i64] :i64 (let [d (malloc-alloc (+ n 1)) z (c-copy d p n) w (s8 (+ d n) 0)] d))
+
+;; ---- files --------------------------------------------------------------------------------------------------------
+;; the whole file at the C string path: a buffer, its length in *lenp
+(defn- fl-read [path :i64 lenp :i64] :i64
+  (let [fd (sys4 SYS-OPENAT AT-FDCWD path 524288 0)]
+    (if (< fd 0) (fl-fail (string-concat "cannot open " (c-str path)))
+      (let [size (sys3 SYS-LSEEK fd 0 2) back (sys3 SYS-LSEEK fd 0 0)
+            u (if (or (< size 0) (> size 16777216)) (fl-fail (string-concat (c-str path) " is not a file of at most 16 MiB")) 0)
+            cap (+ size 1) buf (malloc-alloc cap)
+            n (loop [k 0] (let [r (sys3 SYS-READ fd (+ buf k) (- cap k))] (cond (< r 0) (fl-fail "read failed") (= r 0) k :else (recur (+ k r)))))
+            c (sys1 SYS-CLOSE fd)]
+        (if (not= n size) (fl-fail (string-concat (c-str path) " changed while it was read")) (let [z (s64 lenp n)] buf))))))
+(defn- emit [p :i64 n :i64] :i64
+  (let [o (gw FL-OUTN)]
+    (if (> (+ o n) FL-OUT-CAP) (fl-fail "the output passes 64 MiB")
+      (let [z (c-copy (+ (gw FL-OUT) o) p n)] (gw! FL-OUTN (+ o n))))))
+(defn- emit-str [s :string] :i64
+  (let [o (gw FL-OUTN) n (string-length s)]
+    (if (> (+ o (+ n 1)) FL-OUT-CAP) (fl-fail "the output passes 64 MiB")
+      (let [z (put-str (+ (gw FL-OUT) o) s)] (gw! FL-OUTN (+ o n))))))
+(defn- emit-c [p :i64] :i64 (emit p (c-strlen p)))
+
+;; ---- tokens: skip white space, commas and comments; then one token from pos ----------------------------------------
+;; FL-TS/FL-TE: the token's bytes; FL-TK: 0 end, 1 open, 2 close, 3 symbol or keyword, 4 string. Returns the next pos.
+(defn- skip-blank [b :i64 pos :i64 end :i64] :i64
+  (loop [i pos]
+    (cond (>= i end) i
+          (or (<= (l8 (+ b i)) 32) (= (l8 (+ b i)) 44)) (recur (inc i))
+          (= (l8 (+ b i)) 59) (recur (loop [j i] (if (or (>= j end) (= (l8 (+ b j)) 10)) j (recur (inc j)))))
+          :else i)))
+(defn- string-end [b :i64 pos :i64 end :i64] :i64
+  (loop [i (inc pos)]
+    (cond (>= i end) (fl-fail "an unterminated string")
+          (= (l8 (+ b i)) 92) (recur (+ i 2))
+          (= (l8 (+ b i)) 34) (inc i)
+          :else (recur (inc i)))))
+(defn- sym-end [b :i64 pos :i64 end :i64] :i64
+  (loop [i pos] (if (or (>= i end) (delim? (l8 (+ b i)))) i (recur (inc i)))))
+(defn- tok [b :i64 pos :i64 end :i64] :i64
+  (let [i (skip-blank b pos end) z (gw! FL-TS i)]
+    (if (>= i end) (let [a (gw! FL-TE i) k (gw! FL-TK 0)] i)
+      (let [c (l8 (+ b i))]
+        (cond (open? c) (let [a (gw! FL-TE (inc i)) k (gw! FL-TK 1)] (inc i))
+              (close? c) (let [a (gw! FL-TE (inc i)) k (gw! FL-TK 2)] (inc i))
+              (= c 34) (let [e (string-end b i end) a (gw! FL-TE e) k (gw! FL-TK 4)] e)
+              :else (let [e (sym-end b i end) a (gw! FL-TE e) k (gw! FL-TK 3)] e))))))
+(defn- tok-is? [b :i64 s :string] :bool (and (= (gw FL-TK) 3) (bytes-is? (+ b (gw FL-TS)) (- (gw FL-TE) (gw FL-TS)) s)))
+;; the position after the form whose open bracket is at pos
+(defn- form-end [b :i64 pos :i64 end :i64] :i64
+  (loop [i (inc pos) d 1]
+    (if (= d 0) i
+      (let [n (tok b i end) k (gw FL-TK)]
+        (cond (= k 0) (fl-fail "an unbalanced form") (= k 1) (recur n (inc d)) (= k 2) (recur n (dec d)) :else (recur n d))))))
+
+;; ---- top-level names: a hash of {bytes, module} -----------------------------------------------------------------
+(defn- hash-of [p :i64 n :i64 m :i64] :i64
+  (loop [i 0 h (+ 1469598103934665603 m)]
+    (if (= i n) (bit-and (u64-shift-right (* h 1099511628211) 17) (- FL-HSLOTS 1))
+      (recur (inc i) (* (bit-xor h (l8 (+ p i))) 1099511628211)))))
+(defn- slot [i :i64] :i64 (+ (gw FL-HASH) (* 24 i)))
+;; the slot holding (p, n, m), or the empty slot where it would go
+(defn- name-slot [p :i64 n :i64 m :i64] :i64
+  (loop [i (hash-of p n m) k 0]
+    (let [s (slot i)]
+      (cond (>= k FL-HSLOTS) (fl-fail "too many top-level names")
+            (= (l64 (+ s 16)) 0) s
+            (and (= (l64 (+ s 16)) (inc m)) (bytes-eq? (l64 s) (l64 (+ s 8)) p n)) s
+            :else (recur (bit-and (inc i) (- FL-HSLOTS 1)) (inc k))))))
+(defn- defines? [m :i64 p :i64 n :i64] :bool (not= (l64 (+ (name-slot p n m) 16)) 0))
+(defn- add-name [m :i64 p :i64 n :i64] :i64
+  (let [s (name-slot p n m)]
+    (if (not= (l64 (+ s 16)) 0) (fl-fail (string-concat "two top-level definitions of " (str-at p n)))
+      (let [a (s64 s p) b (s64 (+ s 8) n)] (s64 (+ s 16) (inc m))))))
+;; module m's top-level (def|def-|defn|defn- NAME ...) forms
+(defn- collect-names [m :i64] :i64
+  (let [b (mw m M-SRC) end (mw m M-LEN)]
+    (loop [pos (mw m M-BODY) k 0]
+      (let [n (tok b pos end) kind (gw FL-TK) s (gw FL-TS)]
+        (cond (= kind 0) k
+              (= kind 1) (let [h (tok b n end)
+                               named (or (tok-is? b "defn") (tok-is? b "defn-") (tok-is? b "def") (tok-is? b "def-"))
+                               a (if named (let [x (tok b h end)] (if (= (gw FL-TK) 3) (add-name m (+ b (gw FL-TS)) (- (gw FL-TE) (gw FL-TS))) (fl-fail "a definition without a name"))) 0)]
+                           (recur (form-end b s end) (if named (inc k) k)))
+              :else (recur n k))))))
+
+;; ---- modules ------------------------------------------------------------------------------------------------------
+(defn- find-mod [p :i64 n :i64] :i64
+  (loop [i 0] (cond (= i (gw FL-NMODS)) -1 (bytes-eq? (mw i M-NAME) (c-strlen (mw i M-NAME)) p n) i :else (recur (inc i)))))
+;; ROOT/a/b/c.kotoba for a.b.c under the first root that has it
+(defn- mod-path [p :i64 n :i64] :i64
+  (loop [r 0]
+    (if (>= r (gw FL-NROOTS)) (fl-fail (string-concat "module " (string-concat (str-at p n) " is under no root")))
+      (let [root (l64 (+ (gw FL-ROOTS) (* 8 r))) rn (c-strlen root)
+            f (malloc-alloc (+ rn n 9)) a (c-copy f root rn) sl (s8 (+ f rn) 47)
+            c (loop [i 0] (if (= i n) 0 (let [x (l8 (+ p i))] (let [w (s8 (+ f (+ rn (+ 1 i))) (if (= x 46) 47 x))] (recur (inc i))))))
+            e (put-str (+ f (+ rn (+ 1 n))) ".kotoba")]
+        (if (file-exists? f) f (recur (inc r)))))))
+(defn- prefix-of [p :i64 n :i64] :i64
+  (let [f (malloc-alloc (+ n 3))
+        c (loop [i 0] (if (= i n) 0 (let [x (l8 (+ p i))] (let [w (s8 (+ f i) (if (= x 46) 45 x))] (recur (inc i))))))
+        e (put-str (+ f n) "--")]
+    f))
+;; parse module m's ns form: its name must be want (when want is given), its requires go to M-REQ; sets M-BODY
+(defn- parse-ns [m :i64 want :i64 wn :i64] :i64
+  (let [b (mw m M-SRC) end (mw m M-LEN)
+        p0 (tok b 0 end) z0 (if (not= (gw FL-TK) 1) (fl-fail (string-concat (c-str (mw m M-PATH)) ": no ns form")) 0)
+        f0 (gw FL-TS)
+        p1 (tok b p0 end) z1 (if (not (tok-is? b "ns")) (fl-fail (string-concat (c-str (mw m M-PATH)) ": the first form is not ns")) 0)
+        p2 (tok b p1 end) ns (+ b (gw FL-TS)) nn (- (gw FL-TE) (gw FL-TS))
+        z2 (if (and (> wn 0) (not (bytes-eq? ns nn want wn)))
+             (fl-fail (string-concat (c-str (mw m M-PATH)) (string-concat ": ns " (string-concat (str-at ns nn) " is not the file's name")))) 0)
+        nm (mw! m M-NAME (c-from ns nn)) pr (mw! m M-PREFIX (prefix-of ns nn))
+        fe (form-end b f0 end) bd (mw! m M-BODY fe)
+        req (malloc-alloc (+ 8 (* 24 64))) rz (s64 req 0) rq (mw! m M-REQ req)]
+    ;; the clauses: (:require [x.y :as a] x.z ...) (:export [...]); a docstring or an attr-map is skipped
+    (loop [pos p2 depth 0 inreq false invec 0 cur 0 asnext false]
+      (let [n (tok b pos fe) k (gw FL-TK) s (gw FL-TS) e (gw FL-TE)]
+        (cond (or (= k 0) (>= s (- fe 1))) 0
+              (= k 1) (recur n (inc depth) inreq (if inreq (inc invec) invec) 0 false)
+              (= k 2) (let [d (dec depth)] (recur n d (if (= d 0) false inreq) (if (and inreq (> invec 0)) (dec invec) invec) 0 false))
+              (and (= k 3) (= depth 1) (bytes-is? (+ b s) (- e s) ":require")) (recur n depth true 0 0 false)
+              (and (= k 3) (or (bytes-is? (+ b s) (- e s) ":refer") (bytes-is? (+ b s) (- e s) ":use")))
+                (fl-fail (string-concat (c-str (mw m M-PATH)) ": :refer and :use are not supported"))
+              (and (= k 3) inreq (bytes-is? (+ b s) (- e s) ":as")) (recur n depth inreq invec cur true)
+              (and (= k 3) inreq asnext) (let [z (s64 (+ cur 8) (c-from (+ b s) (- e s)))] (recur n depth inreq invec cur false))
+              (and (= k 3) inreq (= cur 0) (not= (l8 (+ b s)) 58))
+                ;; a module name: a new require {name, alias (0 until :as), index -1}
+                (let [c (l64 req) z (if (>= c 64) (fl-fail "more than 64 requires") 0)
+                      r (+ req (+ 8 (* 24 c))) a (s64 r (c-from (+ b s) (- e s))) w (s64 (+ r 8) 0) x (s64 (+ r 16) -1)
+                      y (s64 req (inc c))]
+                  (recur n depth inreq invec (if (> invec 0) r 0) false))
+              :else (recur n depth inreq invec cur asnext))))))
+;; load the module in file path (want: its expected ns name, or wn = 0 for the entry) and everything it requires
+(defn- visit [path :i64 want :i64 wn :i64] :i64
+  (let [m (gw FL-NMODS) z (if (>= m FL-MAXMOD) (fl-fail "more than 256 modules") (gw! FL-NMODS (inc m)))
+        a (mw! m M-PATH path) lenp (malloc-alloc 8) src (fl-read path lenp) b (mw! m M-SRC src) c (mw! m M-LEN (l64 lenp))
+        st1 (mw! m M-STATE 1)
+        ns (parse-ns m want wn)
+        req (mw m M-REQ)
+        r (loop [i 0]
+            (if (= i (l64 req)) 0
+              (let [rec (+ req (+ 8 (* 24 i))) nm (l64 rec) nn (c-strlen nm) k (find-mod nm nn)
+                    t (cond (< k 0) (visit (mod-path nm nn) nm nn)
+                            (= (mw k M-STATE) 1) (fl-fail (string-concat "a require cycle through " (c-str nm)))
+                            :else k)
+                    w (s64 (+ rec 16) t)]
+                (recur (inc i)))))
+        names (collect-names m)
+        st2 (mw! m M-STATE 2)
+        o (gw FL-NORDER) ow (s64 (+ (gw FL-ORDER) (* 8 o)) m) on (gw! FL-NORDER (inc o))]
+    m))
+
+;; ---- the rewrite ----------------------------------------------------------------------------------------------------
+(defn- req-of [m :i64 p :i64 n :i64] :i64
+  (let [req (mw m M-REQ)]
+    (loop [i 0]
+      (if (= i (l64 req)) -1
+        (let [rec (+ req (+ 8 (* 24 i))) al (l64 (+ rec 8)) nm (l64 rec)]
+          (if (or (and (not= al 0) (bytes-eq? al (c-strlen al) p n)) (bytes-eq? nm (c-strlen nm) p n)) (l64 (+ rec 16)) (recur (inc i))))))))
+(defn- slash-at [p :i64 n :i64] :i64 (loop [i 1] (cond (>= i (- n 1)) -1 (= (l8 (+ p i)) 47) i :else (recur (inc i)))))
+(defn- wire42? [b :i64 i :i64 end :i64] :bool
+  (let [s "typed-cap-call :gpu/compute :string :string \"\"" n (string-length s)]
+    (and (<= (+ i n) end) (bytes-is? (+ b i) n s))))
+;; one symbol of module m at [i, e): emitted renamed or as it is
+(defn- emit-sym [m :i64 p :i64 n :i64] :i64
+  (let [c (l8 p) sl (slash-at p n)]
+    (cond (or (= c 58) (and (>= c 48) (<= c 57)) (and (or (= c 45) (= c 43)) (> n 1) (>= (l8 (+ p 1)) 48) (<= (l8 (+ p 1)) 57))) (emit p n)
+          (> sl 0) (let [t (req-of m p sl)]
+                     (if (< t 0) (emit p n)
+                       (if (not (defines? t (+ p (inc sl)) (- n (inc sl))))
+                         (fl-fail (string-concat (c-str (mw m M-PATH)) (string-concat ": " (string-concat (str-at p n) " names nothing its module defines"))))
+                         (let [a (emit-c (mw t M-PREFIX))] (emit (+ p (inc sl)) (- n (inc sl)))))))
+          (defines? m p n) (let [a (emit-c (mw m M-PREFIX))] (emit p n))
+          :else (emit p n))))
+(defn- emit-module [m :i64] :i64
+  (let [b (mw m M-SRC) end (mw m M-LEN)
+        h (emit-str (string-concat "\n;; ---- module " (string-concat (c-str (mw m M-NAME)) "\n")))]
+    (loop [i (mw m M-BODY)]
+      (if (>= i end) 0
+        (let [c (l8 (+ b i))]
+          (cond (= c 59) (let [j (loop [j i] (if (or (>= j end) (= (l8 (+ b j)) 10)) j (recur (inc j)))) w (emit (+ b i) (- j i))] (recur j))
+                (= c 34) (let [j (string-end b i end) w (emit (+ b i) (- j i))] (recur j))
+                (delim? c) (let [w (emit (+ b i) 1)] (recur (inc i)))
+                (wire42? b i end) (let [w (emit-str "b2-boot-fn")] (recur (+ i (string-length "typed-cap-call :gpu/compute :string :string \"\""))))
+                :else (let [j (sym-end b i end) w (emit-sym m (+ b i) (- j i))] (recur j))))))))
+
+;; ---- the B2 files of MANIFEST ------------------------------------------------------------------------------------------
+(defn- emit-manifest [root :i64 arch :string] :i64
+  (let [rn (c-strlen root) mp (malloc-alloc (+ rn 32)) a (c-copy mp root rn) b (put-str (+ mp rn) "/tools/b2/MANIFEST")
+        lenp (malloc-alloc 8) buf (fl-read mp lenp) n (l64 lenp)]
+    (loop [i 0 files 0]
+      (if (>= i n) files
+        (let [j (loop [j i] (if (or (>= j n) (= (l8 (+ buf j)) 10)) j (recur (inc j))))
+              ln (- j i) c (if (> ln 0) (l8 (+ buf i)) 35)]
+          (if (or (= c 35) (= ln 0) (bytes-is? (+ buf i) ln "tools/b2/90-vk-probe.kotoba")) (recur (inc j) files)
+            ;; ROOT/line with @ARCH@ replaced
+            (let [line (str-at (+ buf i) ln)
+                  at (loop [k 0] (cond (> (+ k 6) ln) -1 (bytes-is? (+ buf (+ i k)) 6 "@ARCH@") k :else (recur (inc k))))
+                  rel (if (< at 0) line (string-concat (string-substring line 0 at) (string-concat arch (string-substring line (+ at 6) ln))))
+                  f (malloc-alloc (+ rn (+ (string-length rel) 2))) x (c-copy f root rn) y (s8 (+ f rn) 47) w (put-str (+ f (inc rn)) rel)
+                  fl (malloc-alloc 8) fb (fl-read f fl) e1 (emit fb (l64 fl)) e2 (emit-str "\n")]
+              (recur (inc j) (inc files)))))))))
+
+(defn main [] :i64
+  (let [i (b2-init)
+        argc (kxrt-b-argc) argv (kxrt-b-argv)
+        u (if (< argc 5) (refuse "usage" "image ARCH AMU-ROOT OUT ENTRY.kotoba ROOT [ROOT...]") 0)
+        arch (c-str (l64 argv))
+        ua (if (not (or (string=? arch "x86_64") (string=? arch "aarch64"))) (refuse "usage" "ARCH is x86_64 or aarch64") 0)
+        gr (malloc-alloc 128) gz (c-zero gr 128) gs (st! ST-FL gr)
+        o1 (gw! FL-OUT (malloc-alloc FL-OUT-CAP))
+        o2 (gw! FL-MODS (malloc-alloc (* M-REC FL-MAXMOD)))
+        o3 (gw! FL-ORDER (malloc-alloc (* 8 FL-MAXMOD)))
+        hs (malloc-alloc (* 24 FL-HSLOTS)) hz (c-zero hs (* 24 FL-HSLOTS)) o4 (gw! FL-HASH hs)
+        o5 (gw! FL-ROOTS (+ argv 32)) o6 (gw! FL-NROOTS (- argc 4))
+        h (emit-str "(ns g (:export [main]))\n")
+        files (emit-manifest (l64 (+ argv 8)) arch)
+        entry (visit (l64 (+ argv 24)) 0 0)
+        mods (loop [k 0] (if (= k (gw FL-NORDER)) k (let [w (emit-module (l64 (+ (gw FL-ORDER) (* 8 k))))] (recur (inc k)))))
+        z (if (not (defines? entry (st-str "main") 4)) (fl-fail "the entry defines no main") 0)
+        mn (emit-str "\n;; ---- the image's main: the B2 runtime, then the entry's\n(defn main [] :i64 (let [i (b2-init)] (")
+        mp (emit-c (mw entry M-PREFIX)) me (emit-str "main)))\n")
+        fd (sys4 SYS-OPENAT AT-FDCWD (l64 (+ argv 16)) 577 420)
+        wr (if (< fd 0) (fl-fail "cannot create OUT")
+             (loop [k 0] (if (>= k (gw FL-OUTN)) k
+                           (let [r (sys3 SYS-WRITE fd (+ (gw FL-OUT) k) (- (gw FL-OUTN) k))] (if (<= r 0) (fl-fail "write failed") (recur (+ k r)))))))
+        c (sys1 SYS-CLOSE fd)
+        s (say (string-concat "flatten: " (string-concat (dec-str mods) (string-concat " modules, " (string-concat (dec-str files)
+                 (string-concat " B2 files, " (string-concat (dec-str (gw FL-OUTN)) " bytes")))))))]
+    0))
