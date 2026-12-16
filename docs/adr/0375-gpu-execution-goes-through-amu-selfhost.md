@@ -2,7 +2,7 @@
 
 - Status: **accepted direction** (the owner, 2026-10-24). The owner set the
   order the same day: B, then W, then C. Route B2's slice 1 is implemented
-  (JUN-377, below), and slices 2 and 3 on RADV (2026-12-16, below); nothing else here is.
+  (JUN-377, below), slices 2 and 3 on RADV and multi-module programs (2026-12-16, below); nothing else here is.
 - Date: 2026-10-24
 - Amends: ADR 0374 (where GPU execution lives) and ADR 0371 (the provider
   route).
@@ -254,6 +254,26 @@ comparison only). With `VK_LOADER_DEBUG`, the loader is seen reading eight manif
 TPOFF/DTPMOD/DTPOFF), the C++ runtime's initialization and GNU_UNIQUE symbols, floating-point arguments (E5), loading
 a dependency from disk, and threads (E3: a context and a fuel word per thread). Everything that is not there refuses
 by name.
+
+### A multi-module program on route B2 (2026-12-16, kusanagi amu-vulkan-profile)
+
+The x86_64-linux and aarch64-linux compilers take one namespace, and kusanagi's engine is 18 modules that reach
+native code through ADR 0405's boot function. Two files of tools/b2, no seed change:
+* `85-boot.kotoba`: `boot(op, a, b)` with ADR 0405's five operations (load, store, store byte, a C call with the eight
+  words at b, the scratch whose word 0 is a C-callable `dlsym`), handed out as a fn value by `b2-boot-fn`. The loader's
+  `dlsym` now treats RTLD_DEFAULT (0, and macOS's -2 that the engine passes) as glibc does: the image (its data objects
+  and exports) first, then the loaded objects.
+* `95-flatten.kotoba`: a B2 program that finds a project's modules as the project route does (depth-first requires
+  under the roots, post-order), prefixes every module's top-level names with the module's name where they are defined
+  and used (an alpha-renaming, so a local that shadows a top-level name is renamed with it), points alias/name at the
+  prefixed names, replaces wire 42 with `(b2-boot-fn)`, and writes one unit with the B2 files first and a main that
+  runs `b2-init`, then the entry's. A cycle, a missing module, an undefined alias/name, `:refer`/`:use` and an ns name
+  that is not the file's are refused by name.
+
+Receipt `docs/evidence/b2-project-radv-20261216/` (`scripts/seed/check-b2-project.py`): a three-module test project
+written as the engine is reaches `vkCreateInstance` on gad RADV through the boot function only, equal to the system
+loader's device, with no libc.so.6 or ld-linux mapped; the `cpu` mode runs in CI. kusanagi's engine flattens and
+compiles (it does not run yet: its host calls are macOS's).
 
 ### Slice 3 on RADV: one dispatch (2026-12-16, kusanagi s-vulkan)
 

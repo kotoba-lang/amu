@@ -26,6 +26,8 @@ lines). A later slice replaces them with the provider.
 | `80-libc-icd-x86_64.kotoba` | slice 2: what a Vulkan ICD's closure (RADV, libLLVM, libstdc++, libdrm, ...) calls on the way to a physical device: errno, one-thread pthread, the C locale, files and memory, `sysconf`, `strtoul`, `realpath`, `scandir`, a POSIX ERE subset, `asprintf`, `fscanf`, signal sets, `dl_iterate_phdr`, `dladdr`; `80-libc-icd-aarch64.kotoba` is empty for now |
 | `90-vk-probe.kotoba` | slice 1: load libvulkan, run its initializers, call `vkEnumerateInstanceVersion` and `vkEnumerateInstanceExtensionProperties` |
 | `91-icd-probe.kotoba` | slice 2: `closure`/`init` of an ICD, or `instance` through libvulkan: `vkCreateInstance`, `vkEnumeratePhysicalDevices`, `vkGetPhysicalDeviceProperties`; `dispatch` is slice 3's |
+| `85-boot.kotoba` | the program boot function of ADR 0405 on route B2: `boot(op, a, b)` loads, stores, C calls and a scratch whose word 0 is the image's `dlsym`; `b2-boot-fn` hands it out |
+| `95-flatten.kotoba` | a program (MANIFEST without 90, then this file): a multi-module project (`--source-path` style) to one B2 unit, with module-prefixed names and wire 42 replaced by `b2-boot-fn` |
 | `92-dispatch.kotoba` | slice 3: a logical device, four host-visible storage buffers, the KIR v2 module `dot_rows` built in this process, a compute pipeline, one `vkCmdDispatch` and the read-back |
 
 ## Conventions
@@ -59,6 +61,9 @@ lines). A later slice replaces them with the provider.
   against the same calls through the system loader (GPU hosts only: gad, RADV; `docs/evidence/b2-slice2-radv-20261216/`),
   and slice 3, one dispatch of KIR v2 `dot_rows` whose module and output bytes equal the provider route's receipt
   (`docs/evidence/b2-slice3-radv-20261216/`).
-* `.awai/ci.json` job `b2-route` runs `check-b2-image.py all` and `check-b2-libc.py` on the Awai CI plane (gad).
+* `scripts/seed/check-b2-project.py`: a multi-module project through 95-flatten and 85-boot (`cpu` anywhere, `gpu` on gad:
+  vkCreateInstance through the boot function only), with negative controls (`docs/evidence/b2-project-radv-20261216/`).
+* `.awai/ci.json` job `b2-route` runs `check-b2-image.py all`, `check-b2-libc.py` and `check-b2-project.py cpu` on the
+  Awai CI plane (gad).
 * `scripts/seed/check-b2-libc.py` runs the x86_64 units only: its tests hold x86_64 machine code and system call
   numbers. aarch64 has the image checks and the libvulkan run.

@@ -1,0 +1,15 @@
+(ns b2t.main
+  (:require [b2t.base :as b]
+            [b2t.vk :as v])
+  (:export [main]))
+
+;; The route-B2 project test of 95-flatten and 85-boot: image cpu | image gpu LIBVULKAN-PATH
+(defn main [] :i64
+  (let [f (__r6-as [:fn [[:i64 :i64 :i64] :i64]] (typed-cap-call :gpu/compute :string :string ""))
+        argc (kxrt-b-argc)
+        mode (if (> argc 0) (b/peek f (kxrt-b-argv)) 0)
+        gpu (and (> argc 1) (= (bit-and (b/peek f mode) 255) 103))
+        w (b/out f "b2 project: boot function ready\n")
+        r (if gpu (v/probe f "/usr/lib/x86_64-linux-gnu/libvulkan.so.1") 0)
+        x (b/say-num f "dlsym(RTLD_DEFAULT, write) nonzero=" (if (= (b/sym f "write") 0) 0 1))]
+    r))
