@@ -42,3 +42,6 @@ The last two also passed inside `awai-ci-node24:20261216` with `--network none` 
   and the Xavier receipt of slice 1 was not re-run.
 
 `SHA256SUMS` lists every file of this directory.
+
+Host paths in the JSON receipts were redacted with `scripts/coverage/receipt_privacy.py`
+(`publication_bytes`) before publication; SHA256SUMS covers the redacted files.
