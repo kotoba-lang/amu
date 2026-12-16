@@ -1,14 +1,14 @@
-#!/usr/bin/env python3
-"""Route B2, slice 2 (ADR 0375): a Vulkan ICD and its whole DT_NEEDED closure through the Kotoba loader, up to an
-instance and the physical devices. GPU hosts only: an x86_64 Linux host with the ICD's GPU (gad: RADV on the Radeon
-8060S, GFX1151).
+"""Route B2, slices 2 and 3 (ADR 0375): a Vulkan ICD and its whole DT_NEEDED closure through the Kotoba loader, up to
+an instance and the physical devices (slice 2), then one compute dispatch of a KIR v2 module (slice 3). GPU hosts
+only: an x86_64 Linux host with the ICD's GPU (gad: RADV on the Radeon 8060S, GFX1151).
 
-The unit tools/b2 (MANIFEST, with 91-icd-probe.kotoba in place of the slice-1 program 90-vk-probe.kotoba) is
-compiled with --compiler (--format b2) and the image is run on this host. No ld.so and no glibc are loaded into the
-image: it maps libvulkan.so.1, which dlopen's the ICD through the Kotoba loader, which maps the ICD's closure from
-disk (DT_NEEDED, DT_RUNPATH with $ORIGIN, the library directories), applies the relocations (with static TLS:
-DTPMOD64, DTPOFF64, TPOFF64, TLSDESC), runs the initializers dependencies first, and binds every libc import to the
-libc subset of tools/b2 (or to a stub that refuses by name when it is called).
+The unit tools/b2 (MANIFEST, with 91-icd-probe.kotoba and 92-dispatch.kotoba in place of the slice-1 program
+90-vk-probe.kotoba, then the KIR v2 builder KERNEL_MODULES without their ns lines) is compiled with --compiler
+(--format b2) and the image is run on this host. No ld.so and no glibc are loaded into the image: it maps
+libvulkan.so.1, which dlopen's the ICD through the Kotoba loader, which maps the ICD's closure from disk (DT_NEEDED,
+DT_RUNPATH with $ORIGIN, the library directories), applies the relocations (with static TLS: DTPMOD64, DTPOFF64,
+TPOFF64, TLSDESC), runs the initializers dependencies first, and binds every libc import to the libc subset of
+tools/b2 (or to a stub that refuses by name when it is called).
 
 Checked, with the receipt written to --output/b2-icd.json:
 * closure: the image's list of loaded objects equals the closure computed here from the files (breadth-first over
@@ -19,6 +19,11 @@ Checked, with the receipt written to --output/b2-icd.json:
   type, vendor and device ids, API and driver versions and pipeline-cache UUID equal an independent oracle: the same
   calls through the system's own ld.so and glibc (Python ctypes) under the same environment (a comparison only, not
   part of the product route); /proc/self/maps of the image has no line of libc.so.6 or ld-linux-x86-64.so.2;
+* dispatch: the image builds the KIR v2 module dot_rows in its own process (tools/gpu_kernels_v2.kotoba) and runs
+  it once on device 0 (64 rows of 1000, W and x from the LCG of check-gpu-kernel-spirv.py, 66 workgroups). The
+  module's bytes and the output's bytes must equal the ones the ADR 0371 provider route recorded on the same GPU
+  (KIR2_RECEIPT: modules["kir2-dot-rows.spv"], gpu.rows.dot_rows.outputSHA256), and the output is within 1e-4 of
+  an f64 reference computed here;
 * the environment sets MESA_SHADER_CACHE_DISABLE=true: Mesa's shader disk cache starts a thread, and the image has
   one thread (ADR 0375 E3). The negative control runs without it and must stop with exit 127 and
   `b2: refused: pthread_create`.
@@ -78,9 +83,31 @@ def pin(path):
     return {"path": str(path), "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+KERNEL_MODULES = ["tools/spirv_encode.kotoba", "tools/gpu_kernel_kir2.kotoba", "tools/gpu_kernels_v2.kotoba"]
+KIR2_RECEIPT = "docs/evidence/gpu-kernel-kir2-kdot-20261023/gad-radv.json"
+
+
 def unit_files():
     files = [l.replace("@ARCH@", "x86_64") for l in (B2 / "MANIFEST").read_text().splitlines() if l and not l.startswith("#")]
-    return [f for f in files if not f.endswith("90-vk-probe.kotoba")] + ["tools/b2/91-icd-probe.kotoba"]
+    return [f for f in files if not f.endswith("90-vk-probe.kotoba")] + ["tools/b2/91-icd-probe.kotoba", "tools/b2/92-dispatch.kotoba"]
+
+
+def unit_text():
+    """the b2 files as they are, then the kernel modules without their ns lines"""
+    parts = [(ROOT / f).read_text() + "\n" for f in unit_files()]
+    for m in KERNEL_MODULES:
+        first, rest = (ROOT / m).read_text().split("\n", 1)
+        assert first.startswith("(ns ") and first.count("(") == first.count(")"), (m, first)
+        parts.append(rest + "\n")
+    return NS + "".join(parts)
+
+
+def lcg(n, seed):
+    out, x = [], seed
+    for _ in range(n):
+        x = (x * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+        out.append((x >> 40) / float(1 << 23) - 1.0)
+    return out
 
 
 def elf_dynamic(path):
@@ -148,7 +175,7 @@ def main(compiler, output, icd_json):
     producer.write_bytes(compiler.read_bytes())
     producer.chmod(0o755)
     src, img = art / "b2-icd-probe.kotoba", art / "b2-icd-probe.elf"
-    src.write_text(NS + "".join((ROOT / f).read_text() + "\n" for f in unit_files()))
+    src.write_text(unit_text())
     z = subprocess.run([str(producer), "compile", str(src), "--target", "x86_64-linux", "--output", str(img), "--format", "b2"],
                        cwd=art, env={"PATH": "/usr/bin:/bin", "KEXE_CAP_RESOURCES_35": str(art)}, capture_output=True, timeout=900)
     assert z.returncode == 0 and not z.stderr and b":format :b2" in z.stdout, (z.returncode, z.stderr[-400:])
@@ -201,6 +228,26 @@ def main(compiler, output, icd_json):
                                api=f"{(v >> 22) & 127}.{(v >> 12) & 1023}.{v & 4095}", driver=m[7], uuid=m[8]))
     assert devices == oracle, (devices, oracle)
 
+    # slice 3: one dispatch of the in-process KIR v2 module, against the provider route's receipt and f64
+    kir2 = json.loads((ROOT / KIR2_RECEIPT).read_text())
+    want_mod, want_out = kir2["modules"]["kir2-dot-rows.spv"], kir2["gpu"]["rows"]["dot_rows"]["outputSHA256"]
+    rc, out, err = run(img, ["dispatch", str(libvulkan)], env)
+    (output / "dispatch.stdout").write_text(out)
+    (output / "dispatch.stderr").write_text(err)
+    assert rc == 0 and re.search(r"^dispatch done$", out, re.M), (rc, err[-600:])
+    mod = bytes.fromhex("".join(re.findall(r"^module ([0-9a-f]+)$", out, re.M)))
+    assert len(mod) == want_mod["bytes"] and hashlib.sha256(mod).hexdigest() == want_mod["sha256"], ("module", len(mod))
+    got_out = bytes.fromhex(re.search(r"^out ([0-9a-f]+)$", out, re.M)[1])
+    assert len(got_out) == 256, len(got_out)
+    wm, xv = lcg(64 * 1000, 52), lcg(1000, 53)
+    vals = struct.unpack("<64f", got_out)
+    derr = max(abs(g - sum(wm[r * 1000 + k] * xv[k] for k in range(1000))) for r, g in enumerate(vals))
+    assert derr < 1e-4, ("dot_rows against f64", derr)
+    out_sha = hashlib.sha256(got_out).hexdigest()
+    assert out_sha == want_out, ("dot_rows output differs from the provider route's", out_sha, want_out)
+    dispatch = dict(kernel="kir2-dot-rows", module=dict(bytes=len(mod), sha256=hashlib.sha256(mod).hexdigest()), rows=64, cols=1000,
+                    groups=[66, 1, 1], outputSHA256=out_sha, maxAbsErrVsF64=derr, equalsReceipt=KIR2_RECEIPT)
+
     # negative control: the shader cache's thread
     rc_n, out_n, err_n = run(img, ["instance", str(libvulkan)], dict(base_env, VK_DRIVER_FILES=str(icd_json)))
     (output / "with-cache.stdout").write_text(out_n)
@@ -208,13 +255,14 @@ def main(compiler, output, icd_json):
     assert rc_n == 127 and "b2: refused: pthread_create" in err_n, (rc_n, err_n[-300:])
 
     report = dict(status="PASS_B2_ICD", arch="x86_64", compiler=pin(compiler), image=pin(img),
-                  unit={f: pin(ROOT / f) for f in unit_files()}, libvulkan=pin(libvulkan.resolve()), icd_manifest=pin(icd_json),
+                  unit={f: pin(ROOT / f) for f in unit_files() + KERNEL_MODULES}, libvulkan=pin(libvulkan.resolve()), icd_manifest=pin(icd_json),
                   closure=[pin(Path(w).resolve()) for w in want], tls_modules=[str(x) for x in tls_got], stubs_bound=len(stubs),
-                  devices=devices, oracle_equal=True, maps=dict(libc=0, ld_linux=0, icd=int(maps[3]), llvm=int(maps[4])),
+                  devices=devices, oracle_equal=True, dispatch=dispatch, maps=dict(libc=0, ld_linux=0, icd=int(maps[3]), llvm=int(maps[4])),
                   environment=dict(VK_DRIVER_FILES=str(icd_json), MESA_SHADER_CACHE_DISABLE="true"),
                   negative_control=dict(environment="without MESA_SHADER_CACHE_DISABLE", exit=rc_n, stderr=err_n.strip().splitlines()[-1][:200]))
     (output / "b2-icd.json").write_text(json.dumps(report, indent=1) + "\n")
-    print("PASS_B2_ICD", len(want), "objects", len(tls_got), "TLS modules;", ", ".join(str(d["name"]) for d in devices))
+    print("PASS_B2_ICD", len(want), "objects", len(tls_got), "TLS modules;", ", ".join(str(d["name"]) for d in devices),
+          "; dispatch dot_rows", out_sha[:16], "max err", f"{derr:.3g}")
 
 
 if __name__ == "__main__":
