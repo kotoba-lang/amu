@@ -54,7 +54,7 @@ export const PROBES: Record<string, string> = {
 };
 export const REFUSED: Record<string, string> = {
   "runtime-internal": "(defn main [] :i64 (kxrt-wx-open 0 0))\n",
-  "wasi-stub": "(defn main [] :i64 (kxrt-wasi-fd-close 1))\n",
+  "wasi-stub": "(defn main [] :i64 (kxrt-wasi-fd_close 1))\n",
 };
 const WASI_IMPORTS = ["fd_write", "fd_read", "fd_pread", "path_open", "fd_close", "args_sizes_get", "args_get",
   "clock_time_get", "proc_exit", "fd_filestat_get"];

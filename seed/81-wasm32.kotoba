@@ -33,9 +33,10 @@
 ;; --target wasm32-wasi (ADR 0414): M cell 204 = 1 (free in this phase; xs-clear zeroes it), the imports are the 10
 ;; wasi_snapshot_preview1 functions of seed/82's xw-rt-head-w (kxrt-wasi-*), kotoba:host is Kotoba code over them,
 ;; the export is _start, and a guest may call the runtime's kxrt-w- functions (xw-check-api-w).
-(def XW-NIMPORT-WASI 10)
+;; (The x86_64-linux static self-build of the full compiler is within ~12 functions of MM-FN-CAP, so this route
+;; adds as few functions as it can.)
 (defn- xw-wasi? [M :vector-i64] :bool (= (vector-at M 204) 1))
-(defn- xw-nimp [M :vector-i64] :i64 (if (xw-wasi? M) XW-NIMPORT-WASI XW-NIMPORT))
+(defn- xw-nimp [M :vector-i64] :i64 (if (xw-wasi? M) 10 XW-NIMPORT))
 
 ;; ---- bytes and LEB128 into CODE ----
 (defn- xw-uleb [M :vector-i64 v :i64] :vector-i64
@@ -63,23 +64,18 @@
     (string-substring S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END)))))
 ;; host imports and inline intrinsics of seed/82, by name: [kind index arity] packed as
 ;; kind*256 + index*16 + arity (kind 1 import, 2 inline), 0 otherwise
-(defn- xw-wasi-arity [k :i64] :i64 (case k 0 4 1 4 2 5 3 9 4 1 5 2 6 2 7 3 8 1 2))
-;; the i32 parameters of WASI import k (bit j = parameter j); the others are i64
-(defn- xw-wasi-mask [k :i64] :i64 (case k 2 23 3 415 7 5 511))
+;; WASI import k: its signature, arity * 1024 + the mask of its i32 parameters (bit j = parameter j; the others are
+;; i64), and its field name; seed/82's stub for it is kxrt-wasi-FIELD
+(defn- xw-wasi-sig [k :i64] :i64 (case k 0 4111 1 4111 2 5143 3 9631 4 1025 5 2051 6 2051 7 3077 8 1025 2051))
 (defn- xw-wasi-field [k :i64] :string
   (case k 0 "fd_write" 1 "fd_read" 2 "fd_pread" 3 "path_open" 4 "fd_close" 5 "args_sizes_get" 6 "args_get"
           7 "clock_time_get" 8 "proc_exit" "fd_filestat_get"))
-(defn- xw-wasi-stub [k :i64] :string
-  (case k 0 "kxrt-wasi-fd-write" 1 "kxrt-wasi-fd-read" 2 "kxrt-wasi-fd-pread" 3 "kxrt-wasi-path-open"
-          4 "kxrt-wasi-fd-close" 5 "kxrt-wasi-args-sizes-get" 6 "kxrt-wasi-args-get" 7 "kxrt-wasi-clock-time-get"
-          8 "kxrt-wasi-proc-exit" 9 "kxrt-wasi-fd-filestat-get" ""))
-(defn- xw-special-w [name :string k :i64] :i64
-  (cond (= k XW-NIMPORT-WASI) 0
-        (string=? name (xw-wasi-stub k)) (+ 256 (* k 16) (xw-wasi-arity k))
-        :else (xw-special-w name (inc k))))
 (defn- xw-special [name :string wasi :bool] :i64
   (cond (string=? name "kxrt-wasm-grow") (+ 512 16 1) (string=? name "kxrt-wasm-size") (+ 512 32)
-        wasi (xw-special-w name 0)
+        wasi (loop [k 0]
+               (cond (= k 10) 0
+                     (string=? name (string-concat "kxrt-wasi-" (xw-wasi-field k))) (+ 256 (* k 16) (quot (xw-wasi-sig k) 1024))
+                     :else (recur (inc k))))
         (string=? name "kxrt-host-write") (+ 256 3) (string=? name "kxrt-host-cap") (+ 256 16 3)
         (string=? name "kxrt-host-now") (+ 256 32) (string=? name "kxrt-host-exit") (+ 256 48 1)
         (string=? name "kxrt-host-input") (+ 256 64 6)
@@ -314,17 +310,18 @@
 (defn- xw-args [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
   (if (= i n) M (xw-args (xw-get M (+ t i)) t (inc i) n)))
 (defn- xw-zeros [M :vector-i64 n :i64] :vector-i64 (if (<= n 0) M (xw-zeros (xw-i64 M 0) (dec n))))
-(defn- xw-wargs [M :vector-i64 t :i64 i :i64 n :i64 mask :i64] :vector-i64
-  (if (= i n) M
-    (xw-wargs (if (= (bit-and (u64-shift-right mask i) 1) 1) (xg-byte (xw-get M (+ t i)) 0xa7) (xw-get M (+ t i))) t (inc i) n mask)))
 (defn- xw-call [M :vector-i64 i :i64 f :i64 t :i64 c :i64] :vector-i64
   ;; the buffer is written in place: push the arguments only on the branches that pass them on the stack
   (let [k (xw-inline M f)]
     (cond (= k 1) (-> M (xw-addr t) (xg-byte 0x40) (xg-byte 0) (xg-byte 0xac) (xw-put t))
           (= k 2) (-> M (xg-byte 0x3f) (xg-byte 0) (xg-byte 0xac) (xw-put t))
           ;; a WASI import: i32 parameters wrapped, the i32 errno sign-extended (proc_exit has no result)
-          (and (xw-wasi? M) (< (xw-idx M f) XW-NIMPORT-WASI))
-            (let [ix (xw-idx M f) g (xw-op (xw-wargs M t 0 c (xw-wasi-mask ix)) 0x10 ix)]
+          (and (xw-wasi? M) (< (xw-idx M f) 10))
+            (let [ix (xw-idx M f) mask (bit-and (xw-wasi-sig ix) 1023)
+                  a (loop [g M j 0]
+                      (if (= j c) g
+                        (recur (if (= (bit-and (u64-shift-right mask j) 1) 1) (xg-byte (xw-get g (+ t j)) 0xa7) (xw-get g (+ t j))) (inc j))))
+                  g (xw-op a 0x10 ix)]
               (xw-put (if (= ix 8) (xw-i64 g 0) (xg-byte g 0xac)) t))
           (and (<= c 5) (xg-tail? M (inc i) t 64)) (xw-op (xw-args M t 0 c) 0x12 (xw-idx M f))
           :else (xw-put (xw-op (xw-args M t 0 c) 0x10 (xw-idx M f)) t))))
@@ -746,25 +743,17 @@
   (if (> k 16) M
     (xw-types (-> (loop [g (-> M (xg-byte 0x60) (xw-uleb k)) j 0] (if (= j k) g (recur (xg-byte g 0x7e) (inc j))))
                   (xg-byte 1) (xg-byte 0x7e)) (inc k))))
-;; WASI: types 17 + k for import k, then 27 = [] -> [] (_start)
-(defn- xw-wty [M :vector-i64 n :i64 mask :i64 res :bool] :vector-i64
-  (let [g (loop [g (-> M (xg-byte 0x60) (xw-uleb n)) j 0]
-            (if (= j n) g (recur (xg-byte g (if (= (bit-and (u64-shift-right mask j) 1) 1) 0x7f 0x7e)) (inc j))))]
-    (if res (-> g (xg-byte 1) (xg-byte 0x7f)) (xg-byte g 0))))
+;; WASI: types 17 + k for import k (k < 10), then 27 = [] -> [] (_start)
 (defn- xw-types-w [M :vector-i64 k :i64] :vector-i64
-  (if (= k XW-NIMPORT-WASI) (xw-wty M 0 0 false)
-    (xw-types-w (xw-wty M (xw-wasi-arity k) (xw-wasi-mask k) (not= k 8)) (inc k))))
+  (let [sg (if (= k 10) 0 (xw-wasi-sig k)) n (quot sg 1024)
+        g (loop [g (-> M (xg-byte 0x60) (xw-uleb n)) j 0]
+            (if (= j n) g (recur (xg-byte g (if (= (bit-and (u64-shift-right sg j) 1) 1) 0x7f 0x7e)) (inc j))))]
+    (cond (= k 10) (xg-byte g 0)
+          (= k 8) (xw-types-w (xg-byte g 0) (inc k))
+          :else (xw-types-w (-> g (xg-byte 1) (xg-byte 0x7f)) (inc k)))))
 (defn- xw-name-bytes [M :vector-i64 s :string] :vector-i64
   (let [n (string-length s)]
     (loop [g (xw-uleb M n) i 0] (if (= i n) g (recur (xg-byte g (string-code-point-at s i)) (inc i))))))
-(defn- xw-imports-w [M :vector-i64 k :i64] :vector-i64
-  (if (= k XW-NIMPORT-WASI) M
-    (xw-imports-w (-> M (xw-name-bytes "wasi_snapshot_preview1") (xw-name-bytes (xw-wasi-field k)) (xg-byte 0)
-                      (xw-uleb (+ 17 k))) (inc k))))
-(defn- xw-uleb-len [v :i64] :i64 (if (< v 128) 1 (inc (xw-uleb-len (u64-shift-right v 7)))))
-;; _start: kxrt-start(0) (no fuel limit), which ends the run with proc_exit
-(defn- xw-start-w [M :vector-i64 at :i64] :vector-i64
-  (-> M (xw-uleb (+ 6 (xw-uleb-len at))) (xg-byte 0) (xw-i64 0) (xw-op 0x10 at) (xg-byte 0x1a) (xg-byte 0x0b)))
 (defn- xw-body? [M :vector-i64 k :i64] :bool (or (= (xw-fix M k 1) 30) (= (xw-fix M k 1) 32)))
 ;; function types in body order: defined functions (kind 30), then thunks (kind 32, type 5)
 (defn- xw-ftypes [M :vector-i64 k :i64 n :i64] :vector-i64
@@ -783,9 +772,12 @@
 (defn- xw-sections [M :vector-i64] :vector-i64
   (let [nt (vector-at M 203) nf (xg-get M 3) plen (xg-get M 2)
         pages (quot (+ XW-POOL plen 65535) 65536)
-        w (xw-wasi? M) ns (if w 1 0) si (+ XW-NIMPORT-WASI nf nt)
+        w (xw-wasi? M) ns (if w 1 0) si (+ 10 nf nt)
         a1 (xg-pos M) m1 (xw-section (if w (xw-types-w (xw-types (xw-uleb M 28) 0) 0) (xw-types (xw-uleb M 17) 0)) 1 a1)
-        a2 (xg-pos m1) m2 (xw-section (if w (xw-imports-w (xw-uleb m1 XW-NIMPORT-WASI) 0)
+        a2 (xg-pos m1) m2 (xw-section (if w (loop [g (xw-uleb m1 10) k 0]
+                                               (if (= k 10) g
+                                                 (recur (-> g (xw-name-bytes "wasi_snapshot_preview1") (xw-name-bytes (xw-wasi-field k))
+                                                            (xg-byte 0) (xw-uleb (+ 17 k))) (inc k))))
                                         (-> m1 (xw-uleb 5) (xw-host-name 0) (xw-host-name 1) (xw-host-name 2) (xw-host-name 3) (xw-host-name 4))) 2 a2)
         nrec (vector-at m2 MM-FIX-N)
         a3 (xg-pos m2) m3 (xw-section (let [g (xw-ftypes (xw-uleb m2 (+ nf (+ nt ns))) 1 nrec)] (if w (xw-uleb g 27) g)) 3 a3)
@@ -799,7 +791,11 @@
         a9 (xg-pos m7) m9 (if (= nt 0) m7
                             (xw-section (-> m7 (xw-uleb 1) (xg-byte 0) (xw-i32 0) (xg-byte 0x0b) (xw-uleb nt) (xw-elems 0 nt)) 9 a9))
         a10 (xg-pos m9) m10 (xw-section (let [g (xw-bodies (xw-uleb m9 (+ nf (+ nt ns))) 1 nrec)]
-                                          (if w (xw-start-w g (xw-idx g (vector-at g 199))) g)) 10 a10)
+                                          ;; _start: kxrt-start(0) (no fuel limit), which ends the run with proc_exit
+                                          (if w (let [at (xw-idx g (vector-at g 199))]
+                                                  (-> g (xw-uleb (+ 6 (cond (< at 128) 1 (< at 16384) 2 :else 3))) (xg-byte 0) (xw-i64 0)
+                                                      (xw-op 0x10 at) (xg-byte 0x1a) (xg-byte 0x0b)))
+                                            g)) 10 a10)
         a11 (xg-pos m10)
         m11 (-> m10 (xw-uleb 2) (xg-byte 0) (xw-i32 XW-POOL) (xg-byte 0x0b) (xw-uleb plen) (xw-copy 0 plen)
                 (xg-byte 0) (xw-i32 (+ XW-CTX 384)) (xg-byte 0x0b) (xw-uleb 16) (xg-bytes XW-POOL 8) (xg-bytes plen 8))]
@@ -917,10 +913,8 @@
 ;;   [--source-lock LOCK --source-lock-sha256 DIGEST]
 ;; The optional lock is currently the single-source KSL form, not a project
 ;; linker. Never accept and discard roots or any unsupported flags.
-(defn- xw-command [] :i64 (xw-command-for false))
-;; compile SRC --target wasm32-wasi --output NEW (ADR 0414); a project is refused as for wasm32-browser (E7107)
-(defn- xw-command-w [] :i64 (xw-command-for true))
-(defn- xw-command-for [wasi :bool] :i64
+;; wasi: compile SRC --target wasm32-wasi --output NEW (ADR 0414); a project is refused as for wasm32-browser (E7107)
+(defn- xw-command [wasi :bool] :i64
   (let [src (io-arg 1) out (io-arg 5) count (io-argc)
         project (or (= (drv-pj-has 1 count "--source-path") 1) (xw-mapped-project?))
         locked (and (= count 10) (string=? (io-arg 6) "--source-lock")
@@ -932,13 +926,13 @@
                               "seed-wasm32-browser: E7100 expected compile SOURCE --target wasm32-browser --output NEW_WASM [--source-lock LOCK --source-lock-sha256 DIGEST]\n"))] 2)
           project (xw-project-check src)
           (= (io-exists src) 0) (drv-fail0 E-READ)
-          (= (string-length (xw-rt-src-for wasi)) 0)
+          (= (string-length (xw-rt-src wasi)) 0)
             (let [w (io-err "seed-wasm32-browser: E7106 a section marker of the seed/77 runtime text is missing\n")] 1)
           :else (let [original (drv-read src)]
                   (if (and locked (not (drv-single-lock? original src)))
                     (drv-fail0 E-PROJ-UNPINNED)
                     (let [guest (string-concat original (ck-r6b-lib original))
-                          s (string-concat guest (xw-rt-src-for wasi))]
+                          s (string-concat guest (xw-rt-src wasi))]
                       (xw-report (xw-build (xg-front s) s (string-length guest) wasi) src out)))))))
 
 ;; ---- Standalone --target wasm32 (0 imports, multi-export, Node WebAssembly.instantiate) ----

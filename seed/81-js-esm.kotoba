@@ -260,8 +260,8 @@
     (cond (or (not= (io-argc) 6) (not (string=? (io-arg 4) "--output")) (= (string-length out) 0) (= (io-exists out) 1))
             (let [w (io-err "seed-js-browser: E7100 expected compile SOURCE --target js-browser --output NEW_MJS\n")] 2)
           (= (io-exists src) 0) (drv-fail0 E-READ)
-          (= (string-length (xw-rt-src)) 0)
+          (= (string-length (xw-rt-src false)) 0)
             (let [w (io-err "seed-js-browser: E7106 a section marker of the seed/77 runtime text is missing\n")] 1)
           :else (let [original (drv-read src) guest (string-concat original (ck-r6b-lib original))
-                      s (string-concat guest (xw-rt-src))]
+                      s (string-concat guest (xw-rt-src false))]
                   (xj-report (xj-build (xg-front s) s (string-length guest)) src out)))))
