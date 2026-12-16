@@ -1,0 +1,565 @@
+#!/usr/bin/env python3
+"""Route B2 for the kusanagi engine's kernels (ADR 0375; kusanagi amu-spirv-engine-abi): tools/gpu_kernels_v2.kotoba's
+kir2-eng-* kernels with the engine's buffer ABI (0 W weight bytes, 1 A f32 arena, 2 P = 16 u32 fields a..q, the
+same fields as the engine's Metal kernels mvq / mv2 / mv_bf16, rms1, swiglu, embq and argmax), built in the image's
+own process and dispatched through tools/b2/93-engine-dispatch.kotoba on the device the ICD gives. GPU hosts only
+(gad: RADV on the Radeon 8060S, GFX1151).
+
+  check-b2-engine-kernels.py cpu --compiler F.elf --output OUT        (any x86_64 Linux: the CI job b2-route)
+  check-b2-engine-kernels.py gpu --compiler F.elf --model M.gguf --model-sha256 HEX --output OUT [--reps N]   (gad)
+
+Both modes build the unit (MANIFEST without 90-vk-probe, then 92-dispatch and 93-engine-dispatch, then the KIR v2
+builder without its ns lines) with --format b2 and run `image modules`, which writes every engine kernel's SPIR-V
+without Vulkan; each module's bytes must equal MODULES below (the modules gpu mode ran on RADV), and spirv-val
+(--target-env vulkan1.1) must accept them where it is installed. gpu mode then runs:
+
+Two plans, each one command buffer of dispatches with compute-to-compute barriers between them:
+* kernels: synthetic tensors (fixed seed) for every dtype the engine's matvec takes (Q8_0, Q4_K, Q5_K, Q6_K, BF16):
+  mv of 67 rows of 512, mv2 (two tokens, field h), mv with flag e = 2 (adds into y), emb with the token as field b
+  and as the u32 word at e; rms1 (two tokens, field b), swiglu (two tokens), argmax (a tie, and the remap of an
+  index >= i to index - i + j);
+* model: real tensors of the GGUF read in place (W is the tensor data from the GGUF's data offset through
+  blk.0.ssm_out.weight, so P.a is the tensor's own offset): token_embd (Q6_K) emb of one token, blk.0's attn_norm
+  rms1, attn_qkv (Q5_K), attn_gate (Q4_K), ssm_alpha and ssm_beta (Q8_0), ssm_out (Q5_K, adding into a copy of the
+  embedding), post_attention_norm rms1, ffn_gate and ffn_up (Q4_K), swiglu, ffn_down (Q6_K, adding into another
+  copy), output_norm rms1, the tied output matvec over all 248320 rows of token_embd (Q6_K) and argmax. This is a
+  slice of kernels on the model's tensors with the model's shapes, not the model's forward pass (the DeltaNet mixer
+  is not run: ssm_out's input is the first 4096 values of attn_qkv's output).
+
+Oracle: an f64 reference here (GGUF's dequantization of each dtype, then the kernel's arithmetic) on the same inputs
+the GPU read; every stage is checked against the GPU's own input to it (the arena after the run), all rows where a
+stage has at most 130, else 128 rows from a fixed seed plus the first and last; argmax over all of the GPU's logits.
+Bounds: matvec |gpu - ref| <= 1e-4 sum|w x| + 1e-6, emb 1e-6 |ref| + 1e-7, rms1 and swiglu 2e-5 |ref| + 1e-6.
+
+Bench: the model plan is submitted --reps more times (CLOCK_MONOTONIC in the image around vkQueueSubmit ..
+vkQueueWaitIdle), and a plan of the output matvec alone; the raw per-run nanoseconds go to OUT/bench.json.
+"""
+import argparse
+import hashlib
+import json
+import os
+import platform
+import random
+import statistics
+import struct
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+B2 = ROOT / "tools/b2"
+NS = "(ns g (:export [main]))\n"
+KERNEL_MODULES = ["tools/spirv_encode.kotoba", "tools/gpu_kernel_kir2.kotoba", "tools/gpu_kernels_v2.kotoba"]
+PROGRAM = ["tools/b2/92-dispatch.kotoba", "tools/b2/93-engine-dispatch.kotoba"]
+ICD_JSON = "/usr/share/vulkan/icd.d/radeon_icd.json"
+LIBVULKAN = ["/usr/lib/x86_64-linux-gnu/libvulkan.so.1", "/lib/x86_64-linux-gnu/libvulkan.so.1"]
+# engine kernel ids (kusanagi engine/src/kusanagi/engine/kernels.kotoba)
+MV = {8: 0, 12: 1, 13: 2, 14: 3, 30: 18}
+MV2 = {8: 14, 12: 15, 13: 16, 14: 17, 30: 19}
+EMB = {8: 4, 12: 5, 13: 6, 14: 7}
+RMS1, SWIGLU, ARGMAX = 8, 9, 13
+SPAN = {8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210), 30: (1, 2)}  # values, bytes per block
+EPS = struct.unpack("<I", struct.pack("<f", 1e-6))[0]
+
+
+# engine kernel id -> the module (bytes, sha256) of tools/gpu_kernels_v2.kotoba's kir2-eng-* kernels
+MODULES = {
+    0: dict(bytes=27528, sha256="25a675e2bc17ac6e98f3a7c5a187b9f6b6e230e86e86e059230748d4ac3cd9e0"),  # mv Q8_0
+    1: dict(bytes=27528, sha256="c829f873e10031b642192690c5d0f71750980f0325ef86e0aeb3f140ae816e11"),  # mv Q4_K
+    2: dict(bytes=27528, sha256="7355b12e8a6535c3381be1e421a4c9de67fc56c851f303c1536aa3647981802e"),  # mv Q5_K
+    3: dict(bytes=27544, sha256="f577fd0a8252cc2ff3fd6a5ecc6cc94424b6d82183a7231f188a81ba7a4c8ede"),  # mv Q6_K
+    4: dict(bytes=95040, sha256="4e301091787b35598538788183189b01f8521da8e2796c50e918aac2e0b49c3b"),  # emb Q8_0
+    5: dict(bytes=95040, sha256="ce1d5249c497fd01852b094d173351b3b5c2caa966c8de2e32db4773ebf1cbb6"),  # emb Q4_K
+    6: dict(bytes=95040, sha256="2255aca10723c302beffd113e11af4369d83fa5d493357264af3835c2d166dfe"),  # emb Q5_K
+    7: dict(bytes=95056, sha256="ec9340cf3b551931984fa95f68b6dc03b9aff7cc627b959312c8a6f4260c19a9"),  # emb Q6_K
+    8: dict(bytes=3520, sha256="7bd7538228eff7ebddcb9a7428cf8404b8d3329c8abe5dd86f4ea3da55f0a8b7"),  # rms1
+    9: dict(bytes=2116, sha256="83990d51f46caf8b75ba6d6a8ecff2301e7ef9b7c5f8aa097db496ac74fdbc73"),  # swiglu
+    13: dict(bytes=3908, sha256="8420a720945fdb1e3e4ada2112706a5e34622fcbf7d13b01fd1a90b1a929e53e"),  # argmax
+    18: dict(bytes=27528, sha256="92de6cc7b8ecf6da1ccedbfb6cd407b87efacad4092f6d6f7210885d2b05419a"),  # mv BF16
+}
+
+
+def pin(path):
+    h, n = hashlib.sha256(), 0
+    with open(path, "rb") as f:
+        while b := f.read(1 << 24):
+            h.update(b)
+            n += len(b)
+    return dict(bytes=n, sha256=h.hexdigest())
+
+
+# ---- GGUF (read-only) ----
+def gguf_tensors(path):
+    def rd(f, fmt):
+        return struct.unpack("<" + fmt, f.read(struct.calcsize("<" + fmt)))
+
+    def rstr(f):
+        n, = rd(f, "Q")
+        return f.read(n).decode("utf-8", "replace")
+    size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+    def skip(f, t):
+        if t == 8:
+            rstr(f)
+        elif t == 9:
+            et, n = rd(f, "IQ")
+            for _ in range(n):
+                skip(f, et)
+        else:
+            f.read(size[t])
+    with open(path, "rb") as f:
+        magic, ver, nt, nkv = rd(f, "4sIQQ")
+        assert magic == b"GGUF" and ver == 3, (magic, ver)
+        align = 32
+        for _ in range(nkv):
+            k = rstr(f)
+            t, = rd(f, "I")
+            if k == "general.alignment":
+                align, = rd(f, "I")
+            else:
+                skip(f, t)
+        ts = {}
+        for _ in range(nt):
+            name = rstr(f)
+            nd, = rd(f, "I")
+            dims = rd(f, "Q" * nd)
+            t, off = rd(f, "IQ")
+            ts[name] = dict(dims=dims, type=t, offset=off)
+        data = (f.tell() + align - 1) // align * align
+    return data, ts
+
+
+def row_bytes(tt, cols):
+    if tt == 0:
+        return 4 * cols
+    v, b = SPAN[tt]
+    return cols // v * b
+
+
+# ---- dequantization (GGUF's block layouts, f64) ----
+def f16(b, o):
+    return struct.unpack_from("<e", b, o)[0]
+
+
+def k4_scale_min(q, j):
+    if j < 4:
+        return q[j] & 63, q[j + 4] & 63
+    return (q[j + 4] & 15) | ((q[j - 4] >> 6) << 4), (q[j + 4] >> 4) | ((q[j] >> 6) << 4)
+
+
+def dequant_row(tt, b, o, cols):
+    out = []
+    if tt == 0:
+        return list(struct.unpack_from(f"<{cols}f", b, o))
+    if tt == 30:
+        return [struct.unpack("<f", struct.pack("<I", v << 16))[0] for v in struct.unpack_from(f"<{cols}H", b, o)]
+    nv, nb = SPAN[tt]
+    for k in range(cols // nv):
+        bl = o + k * nb
+        if tt == 8:
+            d = f16(b, bl)
+            out += [d * v for v in struct.unpack_from("<32b", b, bl + 2)]
+        elif tt in (12, 13):
+            d, dm = f16(b, bl), f16(b, bl + 2)
+            sc = b[bl + 4: bl + 16]
+            qh = b[bl + 16: bl + 48] if tt == 13 else None
+            qs = b[bl + (48 if tt == 13 else 16): bl + (48 if tt == 13 else 16) + 128]
+            for c in range(4):
+                s1, m1 = k4_scale_min(sc, 2 * c)
+                s2, m2 = k4_scale_min(sc, 2 * c + 1)
+                q = qs[32 * c: 32 * c + 32]
+                lo = [x & 15 for x in q]
+                hi = [x >> 4 for x in q]
+                if qh is not None:
+                    lo = [v + (16 if qh[l] & (1 << (2 * c)) else 0) for l, v in enumerate(lo)]
+                    hi = [v + (16 if qh[l] & (2 << (2 * c)) else 0) for l, v in enumerate(hi)]
+                out += [d * s1 * v - dm * m1 for v in lo]
+                out += [d * s2 * v - dm * m2 for v in hi]
+        else:  # Q6_K
+            ql, qh = b[bl: bl + 128], b[bl + 128: bl + 192]
+            sc = struct.unpack_from("<16b", b, bl + 192)
+            d = f16(b, bl + 208)
+            for h in range(2):
+                y = [0.0] * 128
+                for l in range(32):
+                    a, c, e = ql[64 * h + l], ql[64 * h + l + 32], qh[32 * h + l]
+                    i = l // 16
+                    y[l] = d * sc[8 * h + i] * (((a & 15) | ((e & 3) << 4)) - 32)
+                    y[l + 32] = d * sc[8 * h + i + 2] * (((c & 15) | (((e >> 2) & 3) << 4)) - 32)
+                    y[l + 64] = d * sc[8 * h + i + 4] * (((a >> 4) | (((e >> 4) & 3) << 4)) - 32)
+                    y[l + 96] = d * sc[8 * h + i + 6] * (((c >> 4) | (((e >> 6) & 3) << 4)) - 32)
+                out += y
+    return out
+
+
+def synth_tensor(rng, tt, rows, cols):
+    """rows of random blocks with finite, small scales (fp16 d fields overwritten)"""
+    nv, nb = SPAN[tt]
+    if tt == 30:
+        return b"".join(struct.pack("<H", struct.unpack("<I", struct.pack("<f", rng.uniform(-1, 1)))[0] >> 16) for _ in range(rows * cols))
+    out = bytearray()
+    for _ in range(rows * cols // nv):
+        blk = bytearray(rng.getrandbits(8) for _ in range(nb))
+        if tt == 8:
+            struct.pack_into("<e", blk, 0, rng.uniform(0.002, 0.01))
+        elif tt in (12, 13):
+            struct.pack_into("<ee", blk, 0, rng.uniform(0.001, 0.004), rng.uniform(0.001, 0.004))
+        else:
+            struct.pack_into("<e", blk, 208, rng.uniform(0.0005, 0.002))
+        out += blk
+    return bytes(out)
+
+
+# ---- the arena and the plan ----
+class Plan:
+    def __init__(self):
+        self.recs, self.size = [], 0
+
+    def alloc(self, n):
+        o = self.size
+        self.size += (n + 63) // 64 * 64
+        return o
+
+    def add(self, k, gx, gy, **p):
+        f = [p.get(c, 0) for c in "abcdefghijklmnoq"]
+        self.recs.append([k, gx, gy, 1] + f)
+
+    def bytes(self):
+        return struct.pack("<I", len(self.recs)) + b"".join(struct.pack("<20I", *r) for r in self.recs)
+
+
+def f32s(a, o, n):
+    return list(struct.unpack_from(f"<{n}f", a, 4 * o))
+
+
+def u32(a, o):
+    return struct.unpack_from("<I", a, 4 * o)[0]
+
+
+class Checks:
+    def __init__(self):
+        self.stages = {}
+
+    def mv(self, name, W, wo, tt, rows, cols, x, y, base=None, sample=None):
+        """y[r] = W[r] . x (+ base[r]) for the rows checked"""
+        rb = row_bytes(tt, cols)
+        rs = list(range(rows)) if rows <= 130 else sorted(set([0, rows - 1] + sample.sample(range(rows), 128)))
+        worst = 0.0
+        for r in rs:
+            w = dequant_row(tt, W, wo + r * rb, cols)
+            ref = sum(a * b for a, b in zip(w, x)) + (base[r] if base else 0.0)
+            mag = sum(abs(a * b) for a, b in zip(w, x)) + (abs(base[r]) if base else 0.0)
+            e = abs(y[r] - ref) / (1e-4 * mag + 1e-6)
+            assert e <= 1.0, (name, r, y[r], ref, mag)
+            worst = max(worst, e)
+        self.stages[name] = dict(rows_checked=len(rs), of=rows, cols=cols, dtype=tt, worst_ratio_to_bound=round(worst, 6))
+
+    def ew(self, name, got, ref, rel):
+        worst = 0.0
+        for g, r in zip(got, ref):
+            e = abs(g - r) / (rel * abs(r) + (1e-7 if rel < 1e-5 else 1e-6))
+            assert e <= 1.0, (name, g, r)
+            worst = max(worst, e)
+        self.stages[name] = dict(values_checked=len(ref), worst_ratio_to_bound=round(worst, 6))
+
+
+def rms_ref(x, w):
+    r = 1.0 / (sum(v * v for v in x) / len(x) + 1e-6) ** 0.5
+    return [v * r * ww for v, ww in zip(x, w)]
+
+
+def silu_mul(g, u):
+    import math
+    return [a / (1.0 + math.exp(-a)) * b for a, b in zip(g, u)]
+
+
+def argmax_ref(v, i=0, j=0):
+    best = max(range(len(v)), key=lambda k: (v[k], -k))
+    return best - i + j if i > 0 and best >= i else best
+
+
+# ---- the kernels plan (synthetic) ----
+def kernels_plan(rng):
+    W, P, A0, want = bytearray(), Plan(), {}, []
+    R, C, H = 67, 512, 1024
+    wofs = {}
+    for tt in (8, 12, 13, 14, 30):
+        wofs[tt] = len(W)
+        W += synth_tensor(rng, tt, R, C)
+        while len(W) % 64:
+            W.append(0)
+    wn = len(W)
+    W += struct.pack("<1000f", *[rng.uniform(0.5, 1.5) for _ in range(1000)])
+    regions = {}
+    for tt in (8, 12, 13, 14, 30):
+        x0, y0 = P.alloc(C), P.alloc(R)
+        x1, y1 = P.alloc(2 * H), P.alloc(2 * H)
+        y2 = P.alloc(R)
+        A0[x0] = [rng.uniform(-1, 1) for _ in range(C)]
+        A0[x1] = [rng.uniform(-1, 1) for _ in range(C)]
+        A0[x1 + H] = [rng.uniform(-1, 1) for _ in range(C)]
+        A0[y2] = [rng.uniform(-1, 1) for _ in range(R)]
+        P.add(MV[tt], R, 1, a=wofs[tt], b=R, c=C, f=x0, g=y0)
+        P.add(MV2[tt], R, 2, a=wofs[tt], b=R, c=C, f=x1, g=y1, h=H)
+        P.add(MV[tt], R, 1, a=wofs[tt], b=R, c=C, e=2, f=x0, g=y2)
+        regions[tt] = dict(x0=x0, y0=y0, x1=x1, y1=y1, y2=y2)
+        if tt in EMB:
+            e0, e1, tw = P.alloc(C), P.alloc(C), P.alloc(1)
+            A0[tw] = [struct.unpack("<f", struct.pack("<I", 61))[0]]
+            P.add(EMB[tt], C // 256, 1, a=wofs[tt], b=5, c=C, g=e0)
+            P.add(EMB[tt], C // 256, 1, a=wofs[tt], b=0, c=C, d=1, e=tw, g=e1)
+            regions[tt].update(e0=e0, e1=e1)
+    # rms1: n 1000 (not a multiple of 256), two tokens 1024 apart
+    rx, ry = P.alloc(2048), P.alloc(2048)
+    A0[rx] = [rng.uniform(-2, 2) for _ in range(1000)]
+    A0[rx + 1024] = [rng.uniform(-0.01, 0.01) for _ in range(1000)]
+    P.add(RMS1, 1, 2, a=wn, b=1024, c=1000, f=rx, g=ry, h=EPS)
+    # swiglu: 3000 values, two tokens 3072 apart
+    sf, se, sg = P.alloc(6144), P.alloc(6144), P.alloc(6144)
+    for t in range(2):
+        A0[sf + 3072 * t] = [rng.uniform(-6, 6) for _ in range(3000)]
+        A0[se + 3072 * t] = [rng.uniform(-2, 2) for _ in range(3000)]
+    P.add(SWIGLU, (3000 + 63) // 64, 2, b=3072, c=3000, e=se, f=sf, g=sg)
+    # argmax: 50000 logits, token 0 with a tie (first index wins), token 1's best past i = 40000 (-> best - i + j)
+    lg, lo, ll = P.alloc(100000), P.alloc(2), P.alloc(8)
+    l0 = [rng.uniform(-10, 10) for _ in range(50000)]
+    l0[777] = l0[31337] = 25.0
+    l1 = [rng.uniform(-10, 10) for _ in range(50000)]
+    l1[45678] = 30.0
+    A0[lg], A0[lg + 50000] = l0, l1
+    P.add(ARGMAX, 1, 2, b=50000, c=50000, e=3, f=lg, g=lo, h=ll, i=40000, j=7)
+    A = bytearray(4 * P.size)
+    for o, v in A0.items():
+        struct.pack_into(f"<{len(v)}f", A, 4 * o, *v)
+    return bytes(W), P, bytes(A), dict(R=R, C=C, H=H, wofs=wofs, wn=wn, regions=regions, rms=(rx, ry), swiglu=(sf, se, sg),
+                                       argmax=(lg, lo, ll, l0, l1))
+
+
+def kernels_check(W, A0, A, m):
+    ck, rng = Checks(), random.Random(7)
+    R, C, H = m["R"], m["C"], m["H"]
+    for tt, g in m["regions"].items():
+        wo = m["wofs"][tt]
+        ck.mv(f"mv/{tt}", W, wo, tt, R, C, f32s(A, g["x0"], C), f32s(A, g["y0"], R), sample=rng)
+        for t in range(2):
+            ck.mv(f"mv2/{tt}/token{t}", W, wo, tt, R, C, f32s(A, g["x1"] + t * H, C), f32s(A, g["y1"] + t * H, R), sample=rng)
+        ck.mv(f"mv-add/{tt}", W, wo, tt, R, C, f32s(A, g["x0"], C), f32s(A, g["y2"], R), base=f32s(A0, g["y2"], R), sample=rng)
+        if "e0" in g:
+            rb = row_bytes(tt, C)
+            ck.ew(f"emb/{tt}/b", f32s(A, g["e0"], C), dequant_row(tt, W, wo + 5 * rb, C), 1e-6)
+            ck.ew(f"emb/{tt}/word", f32s(A, g["e1"], C), dequant_row(tt, W, wo + 61 * rb, C), 1e-6)
+    rx, ry = m["rms"]
+    w = list(struct.unpack_from("<1000f", W, m["wn"]))
+    for t in range(2):
+        ck.ew(f"rms1/token{t}", f32s(A, ry + 1024 * t, 1000), rms_ref(f32s(A, rx + 1024 * t, 1000), w), 2e-5)
+    sf, se, sg = m["swiglu"]
+    for t in range(2):
+        ck.ew(f"swiglu/token{t}", f32s(A, sg + 3072 * t, 3000), silu_mul(f32s(A, sf + 3072 * t, 3000), f32s(A, se + 3072 * t, 3000)), 2e-5)
+    lg, lo, ll, l0, l1 = m["argmax"]
+    got = [u32(A, lo), u32(A, lo + 1)]
+    want = [argmax_ref(f32s(A, lg, 50000), 40000, 7), argmax_ref(f32s(A, lg + 50000, 50000), 40000, 7)]
+    assert got == want == [777, 45678 - 40000 + 7], (got, want)
+    assert [u32(A, ll + 3), u32(A, ll + 4)] == got, "argmax's second word"
+    ck.stages["argmax"] = dict(tokens=2, got=got, tie_first_index=777, remapped=got[1])
+    return ck.stages
+
+
+# ---- the model plan (real tensors) ----
+TOKEN = 9419
+
+
+def model_plan(ts, logits_only=False):
+    P = Plan()
+    t = lambda n: ts[n]["offset"]
+    D, FF, V, QKV, GATE, SSI = 2560, 9216, ts["token_embd.weight"]["dims"][1], 8192, 4096, 4096
+    tw = P.alloc(1)
+    X0, X1, X2 = P.alloc(D), P.alloc(D), P.alloc(D)
+    XN, Q, G, AL, BE = P.alloc(D), P.alloc(QKV), P.alloc(GATE), P.alloc(32), P.alloc(32)
+    XN2, FG, FU, S, XO = P.alloc(D), P.alloc(FF), P.alloc(FF), P.alloc(FF), P.alloc(D)
+    LOG, OW, LW = P.alloc(V), P.alloc(1), P.alloc(1)
+    L = dict(D=D, FF=FF, V=V, tw=tw, X0=X0, X1=X1, X2=X2, XN=XN, Q=Q, G=G, AL=AL, BE=BE, XN2=XN2, FG=FG, FU=FU, S=S, XO=XO,
+             LOG=LOG, OW=OW, LW=LW)
+    if logits_only:
+        P.add(MV[14], V, 1, a=t("token_embd.weight"), b=V, c=D, f=XO, g=LOG)
+        return P, L
+    for X in (X0, X1, X2):
+        P.add(EMB[14], D // 256, 1, a=t("token_embd.weight"), c=D, d=1, e=tw, g=X)
+    P.add(RMS1, 1, 1, a=t("blk.0.attn_norm.weight"), c=D, f=X0, g=XN, h=EPS)
+    P.add(MV[13], QKV, 1, a=t("blk.0.attn_qkv.weight"), b=QKV, c=D, f=XN, g=Q)
+    P.add(MV[12], GATE, 1, a=t("blk.0.attn_gate.weight"), b=GATE, c=D, f=XN, g=G)
+    P.add(MV[8], 32, 1, a=t("blk.0.ssm_alpha.weight"), b=32, c=D, f=XN, g=AL)
+    P.add(MV[8], 32, 1, a=t("blk.0.ssm_beta.weight"), b=32, c=D, f=XN, g=BE)
+    P.add(MV[13], D, 1, a=t("blk.0.ssm_out.weight"), b=D, c=SSI, e=2, f=Q, g=X1)
+    P.add(RMS1, 1, 1, a=t("blk.0.post_attention_norm.weight"), c=D, f=X1, g=XN2, h=EPS)
+    P.add(MV[12], FF, 1, a=t("blk.0.ffn_gate.weight"), b=FF, c=D, f=XN2, g=FG)
+    P.add(MV[12], FF, 1, a=t("blk.0.ffn_up.weight"), b=FF, c=D, f=XN2, g=FU)
+    P.add(SWIGLU, FF // 64, 1, c=FF, e=FU, f=FG, g=S)
+    P.add(MV[14], D, 1, a=t("blk.0.ffn_down.weight"), b=D, c=FF, e=2, f=S, g=X2)
+    P.add(RMS1, 1, 1, a=t("output_norm.weight"), c=D, f=X2, g=XO, h=EPS)
+    P.add(MV[14], V, 1, a=t("token_embd.weight"), b=V, c=D, f=XO, g=LOG)
+    P.add(ARGMAX, 1, 1, c=V, f=LOG, g=OW, h=LW)
+    return P, L
+
+
+def model_check(W, ts, A, L):
+    ck, rng = Checks(), random.Random(11)
+    t = lambda n: ts[n]["offset"]
+    D, FF, V = L["D"], L["FF"], L["V"]
+    emb = dequant_row(14, W, t("token_embd.weight") + TOKEN * row_bytes(14, D), D)
+    for k in ("X0",):
+        ck.ew("emb/token_embd", f32s(A, L[k], D), emb, 1e-6)
+    x0 = f32s(A, L["X0"], D)
+    w = lambda n, c: dequant_row(0, W, t(n), c)
+    ck.ew("rms1/attn_norm", f32s(A, L["XN"], D), rms_ref(x0, w("blk.0.attn_norm.weight", D)), 2e-5)
+    xn = f32s(A, L["XN"], D)
+    ck.mv("mv/attn_qkv", W, t("blk.0.attn_qkv.weight"), 13, 8192, D, xn, f32s(A, L["Q"], 8192), sample=rng)
+    ck.mv("mv/attn_gate", W, t("blk.0.attn_gate.weight"), 12, 4096, D, xn, f32s(A, L["G"], 4096), sample=rng)
+    ck.mv("mv/ssm_alpha", W, t("blk.0.ssm_alpha.weight"), 8, 32, D, xn, f32s(A, L["AL"], 32), sample=rng)
+    ck.mv("mv/ssm_beta", W, t("blk.0.ssm_beta.weight"), 8, 32, D, xn, f32s(A, L["BE"], 32), sample=rng)
+    ck.mv("mv-add/ssm_out", W, t("blk.0.ssm_out.weight"), 13, D, 4096, f32s(A, L["Q"], 4096), f32s(A, L["X1"], D), base=x0, sample=rng)
+    x1 = f32s(A, L["X1"], D)
+    ck.ew("rms1/post_attention_norm", f32s(A, L["XN2"], D), rms_ref(x1, w("blk.0.post_attention_norm.weight", D)), 2e-5)
+    xn2 = f32s(A, L["XN2"], D)
+    ck.mv("mv/ffn_gate", W, t("blk.0.ffn_gate.weight"), 12, FF, D, xn2, f32s(A, L["FG"], FF), sample=rng)
+    ck.mv("mv/ffn_up", W, t("blk.0.ffn_up.weight"), 12, FF, D, xn2, f32s(A, L["FU"], FF), sample=rng)
+    ck.ew("swiglu/ffn", f32s(A, L["S"], FF), silu_mul(f32s(A, L["FG"], FF), f32s(A, L["FU"], FF)), 2e-5)
+    ck.mv("mv-add/ffn_down", W, t("blk.0.ffn_down.weight"), 14, D, FF, f32s(A, L["S"], FF), f32s(A, L["X2"], D), base=x0, sample=rng)
+    x2 = f32s(A, L["X2"], D)
+    ck.ew("rms1/output_norm", f32s(A, L["XO"], D), rms_ref(x2, w("output_norm.weight", D)), 2e-5)
+    xo = f32s(A, L["XO"], D)
+    logits = f32s(A, L["LOG"], V)
+    ck.mv("mv/output", W, t("token_embd.weight"), 14, V, D, xo, logits, sample=rng)
+    best = argmax_ref(logits)
+    got = u32(A, L["OW"])
+    assert got == best == u32(A, L["LW"]), (got, best)
+    # the argmax row's logit against the reference too
+    ck.mv("mv/output-argmax-row", W, t("token_embd.weight") + best * row_bytes(14, D), 14, 1, D, xo, [logits[best]], sample=rng)
+    ck.stages["argmax/output"] = dict(token_in=TOKEN, token_out=got, logits=V)
+    return ck.stages
+
+
+def build(compiler, art):
+    producer = art / "compiler.elf"
+    producer.write_bytes(compiler.read_bytes())
+    producer.chmod(0o755)
+    files = [l.replace("@ARCH@", "x86_64") for l in (B2 / "MANIFEST").read_text().splitlines() if l and not l.startswith("#")]
+    files = [f for f in files if not f.endswith("90-vk-probe.kotoba")] + PROGRAM
+    parts = [(ROOT / f).read_text() + "\n" for f in files]
+    for m in KERNEL_MODULES:
+        first, rest = (ROOT / m).read_text().split("\n", 1)
+        assert first.startswith("(ns "), (m, first)
+        parts.append(rest + "\n")
+    src, img = art / "b2-engine.kotoba", art / "b2-engine.elf"
+    src.write_text(NS + "".join(parts))
+    z = subprocess.run([str(producer), "compile", str(src), "--target", "x86_64-linux", "--output", str(img), "--format", "b2"],
+                       cwd=art, env={"PATH": "/usr/bin:/bin", "KEXE_CAP_RESOURCES_35": str(art)}, capture_output=True, timeout=1800)
+    assert z.returncode == 0 and not z.stderr and b":format :b2" in z.stdout, (z.returncode, z.stderr[-400:])
+    img.chmod(0o755)
+    return {f: pin(ROOT / f) for f in files + KERNEL_MODULES}, img
+
+
+def run(img, libvulkan, d, plan, w_file, w_off, w_len, a_bytes, reps, env):
+    d.mkdir(parents=True)
+    (d / "plan.bin").write_bytes(plan.bytes())
+    (d / "a.bin").write_bytes(a_bytes)
+    args = [str(img), libvulkan, str(d / "plan.bin"), str(w_file), str(w_off), str(w_len), str(d / "a.bin"), str(d / "out.bin"), str(reps)]
+    r = subprocess.run(args, env=env, capture_output=True, timeout=1800)
+    (d / "stdout").write_bytes(r.stdout)
+    (d / "stderr").write_bytes(r.stderr)
+    lines = r.stdout.decode().splitlines()
+    assert r.returncode == 0 and "engine dispatch done" in lines, (r.returncode, r.stdout[-400:], r.stderr[-400:])
+    runs = [int(l.split()[2]) for l in lines if l.startswith("run ")]
+    dev = next(l[7:] for l in lines if l.startswith("device "))
+    return (d / "out.bin").read_bytes(), runs, dev
+
+
+def summary(ns):
+    return dict(runs=len(ns), median_ns=int(statistics.median(ns)), min_ns=min(ns), max_ns=max(ns))
+
+
+def modules(img, out):
+    d = out / "modules"
+    d.mkdir()
+    r = subprocess.run([str(img), "modules", str(d)], env={"PATH": "/usr/bin:/bin"}, capture_output=True, timeout=600)
+    assert r.returncode == 0 and b"engine modules done" in r.stdout, (r.returncode, r.stdout[-300:], r.stderr[-300:])
+    got = {int(p.stem[4:]): pin(p) for p in sorted(d.glob("eng-*.spv"))}
+    val = None
+    if subprocess.run(["sh", "-c", "command -v spirv-val"], capture_output=True).returncode == 0:
+        for k, p in sorted((int(p.stem[4:]), p) for p in d.glob("eng-*.spv")):
+            z = subprocess.run(["spirv-val", "--target-env", "vulkan1.1", str(p)], capture_output=True, timeout=120)
+            assert z.returncode == 0, (k, z.stderr[-300:])
+        val = "spirv-val --target-env vulkan1.1: all accepted"
+    assert {k: v["sha256"] for k, v in got.items()} == {k: v["sha256"] for k, v in MODULES.items()}, ("the modules differ from MODULES", got)
+    return {str(k): v for k, v in got.items()}, val
+
+
+def main(a):
+    assert platform.system() == "Linux" and platform.machine() == "x86_64", "an x86_64 Linux host"
+    out = a.output
+    out.mkdir(parents=True, exist_ok=False)
+    art = out / "artifacts"
+    art.mkdir()
+    sources, img = build(a.compiler, art)
+    mods, val = modules(img, out)
+    if a.mode == "cpu":
+        report = dict(status="PASS_B2_ENGINE_MODULES", compiler=pin(a.compiler), image=pin(img), sources=sources, modules=mods, spirv_val=val)
+        (out / "b2-engine-kernels.json").write_text(json.dumps(report, indent=1) + "\n")
+        print(report["status"], len(mods), "modules", val or "(no spirv-val on this host)")
+        return
+    libvulkan = next(p for p in LIBVULKAN if os.path.exists(p))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("VK_", "MESA_", "LD_", "RADV_", "AMD_"))}
+    env.update(VK_DRIVER_FILES=ICD_JSON, MESA_SHADER_CACHE_DISABLE="true")
+    # kernels: synthetic
+    W, P, A0, m = kernels_plan(random.Random(20261216))
+    (art / "kernels-w.bin").write_bytes(W)
+    A, _, dev = run(img, libvulkan, out / "kernels", P, art / "kernels-w.bin", 0, len(W), A0, 0, env)
+    kst = kernels_check(W, A0, A, m)
+    print("kernels: PASS", len(kst), "stages")
+    # model: real tensors, read in place
+    model_pin = pin(a.model)
+    assert model_pin["sha256"] == a.model_sha256, ("the model is not the pinned one", model_pin["sha256"])
+    data, ts = gguf_tensors(a.model)
+    last = ts["blk.0.ssm_out.weight"]
+    w_len = last["offset"] + row_bytes(last["type"], last["dims"][0]) * last["dims"][1]
+    with open(a.model, "rb") as f:
+        f.seek(data)
+        Wm = f.read(w_len)
+    Pm, L = model_plan(ts)
+    A0m = bytearray(4 * Pm.size)
+    struct.pack_into("<I", A0m, 4 * L["tw"], TOKEN)
+    Am, runs, dev2 = run(img, libvulkan, out / "model", Pm, a.model, data, w_len, bytes(A0m), a.reps, env)
+    mst = model_check(Wm, ts, Am, L)
+    print("model: PASS", len(mst), "stages, token", TOKEN, "->", mst["argmax/output"]["token_out"])
+    # bench: the output matvec alone, its input the model run's output_norm
+    Po, Lo = model_plan(ts, logits_only=True)
+    A0o = bytearray(4 * Po.size)
+    A0o[4 * Lo["XO"]: 4 * (Lo["XO"] + Lo["D"])] = Am[4 * L["XO"]: 4 * (L["XO"] + L["D"])]
+    Ao, runs_o, _ = run(img, libvulkan, out / "output-mv", Po, a.model, data, w_len, bytes(A0o), a.reps, env)
+    assert Ao[4 * Lo["LOG"]: 4 * (Lo["LOG"] + Lo["V"])] == Am[4 * L["LOG"]: 4 * (L["LOG"] + L["V"])], "the output matvec alone gave other logits"
+    out_bytes = ts["token_embd.weight"]["dims"][1] * row_bytes(14, 2560)
+    bench = dict(device=dev, environment=dict(VK_DRIVER_FILES=ICD_JSON, MESA_SHADER_CACHE_DISABLE="true"),
+                 method="CLOCK_MONOTONIC in the image around vkQueueSubmit .. vkQueueWaitIdle of one command buffer; run 0 (the checked run) is excluded",
+                 model_plan=dict(dispatches=len(Pm.recs), weight_bytes_bound=w_len, **summary(runs[1:]), raw_ns=runs),
+                 output_mv=dict(dispatches=1, rows=Lo["V"], cols=2560, dtype="Q6_K", weight_bytes_read=out_bytes, **summary(runs_o[1:]),
+                                weight_gb_per_s_at_median=round(out_bytes / statistics.median(runs_o[1:]), 3), raw_ns=runs_o))
+    (out / "bench.json").write_text(json.dumps(bench, indent=1) + "\n")
+    report = dict(status="PASS_B2_ENGINE_KERNELS", device=dev, compiler=pin(a.compiler), image=pin(img), sources=sources, modules=mods, spirv_val=val,
+                  model=dict(name=a.model.name, **model_pin, data_offset=data, w_bytes=w_len, token_in=TOKEN),
+                  kernels=kst, model_slice=mst, bench=dict(model_plan_median_ns=bench["model_plan"]["median_ns"],
+                                                           output_mv_median_ns=bench["output_mv"]["median_ns"]))
+    (out / "b2-engine-kernels.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(report["status"], dev, "model plan median", bench["model_plan"]["median_ns"], "ns; output mv median", bench["output_mv"]["median_ns"], "ns")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("mode", choices=["cpu", "gpu"])
+    ap.add_argument("--compiler", type=Path, required=True)
+    ap.add_argument("--model", type=Path)
+    ap.add_argument("--model-sha256")
+    ap.add_argument("--output", type=Path, required=True)
+    ap.add_argument("--reps", type=int, default=20)
+    a = ap.parse_args()
+    assert a.mode == "cpu" or (a.model and a.model_sha256), "gpu mode needs --model and --model-sha256"
+    a.compiler, a.output = a.compiler.resolve(), a.output.resolve()
+    a.model = a.model.resolve() if a.model else None
+    main(a)

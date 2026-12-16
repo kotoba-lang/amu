@@ -1,4 +1,4 @@
-(ns gpu-kernels-v2 (:export [kir2-ewise kir2-attn-copy-dense kir2-nex-op kir2-nex-variant kir2-nex-op-name kir2-dot-rows kir2-kdot-f32-r1 kir2-kdot-f32-r8 kir2-kdot-x8 kir2-kdot-i8-x8 kir2-deltanet-step kir2-deltanet-fused kir2-deltanet-fused-variant kir2-embed kir2-embed-variant kir2-kdot-h2-r1 kir2-kdot-h2-q8 kir2-kdot-h2-qkv kir2-kdot-h2-qkvr]))
+(ns gpu-kernels-v2 (:export [kir2-ewise kir2-attn-copy-dense kir2-nex-op kir2-nex-variant kir2-nex-op-name kir2-dot-rows kir2-kdot-f32-r1 kir2-kdot-f32-r8 kir2-kdot-x8 kir2-kdot-i8-x8 kir2-deltanet-step kir2-deltanet-fused kir2-deltanet-fused-variant kir2-embed kir2-embed-variant kir2-kdot-h2-r1 kir2-kdot-h2-q8 kir2-kdot-h2-qkv kir2-kdot-h2-qkvr kir2-eng-mv kir2-eng-rms1 kir2-eng-swiglu kir2-eng-emb kir2-eng-argmax]))
 
 ;; Kernels written with KIR v2 (tools/gpu_kernel_kir2.kotoba, ADR 0372 step 3).
 ;; Each is the Kotoba form of a GLSL kernel of kotoba-lang/inference; the
@@ -2778,3 +2778,186 @@
         w1 (h2-store-sel B os sel r1 (kb-fadd B (kb-fmul B x0 sn) (kb-fmul B x1 cs)))
         oz (kb-end-if B)]
     (kb-module B 64 1 1)))
+
+;; ---------------------------------------------------------------------
+;; The kusanagi engine's kernel ABI (kotoba-lang/kusanagi engine/src/kusanagi/engine/kernels.kotoba): binding 0 W
+;; (the weights' bytes, read here as u32 words, read-only), 1 A (the f32 arena: activations, logits, token words),
+;; 2 P (struct P {a b c d e f g h i j k l m n o q : u32}, read-only). These are the Vulkan forms of the engine's
+;; Metal kernels mvq / mv2 / mv_bf16 (one kernel per dtype), rms1, swiglu, embq and argmax, with the same P fields;
+;; the workgroup shapes are this file's (the engine's Metal dispatch picks simdgroup counts, field d of mvq, which
+;; these kernels do not read). dtype is GGUF's: 8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K, 30 BF16; another gives an empty
+;; module. A row length must be a multiple of 256 (as the engine's mvq requires).
+
+(defn- ke-dtype? [tt :i64] :bool (or (= tt 8) (= tt 12) (= tt 13) (= tt 14) (= tt 30)))
+;; bytes of the 256 values of a row that one kd-block call reads (Q8_0: eight 34-byte blocks)
+(defn- ke-span-bytes [tt :i64] :i64 (case tt 8 272 12 144 13 176 14 210 512))
+;; the 256-value tree over part (64 lanes): for (st = 32; st > 0; st >>= 1) { if (t < st) part[t] += part[t + st];
+;; barrier(); }
+(defn- ke-tree64 [B :vector-i64 part :i64 t :i64 vst :i64] :i64
+  (let [tu (kb-tu32 B) tf (kb-tf32 B)
+        p2 (kb-store B vst (ku B 32))
+        l (kb-loop B)
+        w (kb-while B (kb-ugt B (kb-load B tu vst) (ku B 0)))
+        st (kb-load B tu vst)
+        h (kb-if B (kb-ult B t st))
+        hs (kb-store B (kb-shared-at B part tf t) (kb-fadd B (kb-load B tf (kb-shared-at B part tf t)) (kb-load B tf (kb-shared-at B part tf (kb-iadd B t st)))))
+        he (kb-end-if B)
+        hb (kb-barrier B)
+        hc (kb-continue B)
+        hn (kb-store B vst (kb-shr B (kb-load B tu vst) (ku B 1)))]
+    (kb-end-loop B)))
+
+;; mv: y = W x for token j (a weight off in bytes, b rows, c cols, e flags: 2 adds into y, f x off, g y off, h token
+;; stride: token j's x at f + j h, its y at g + j h). LocalSize 64, one row per workgroup: dispatch (rows, tokens, 1);
+;; lane t takes values 4 t .. 4 t + 3 of every 256-value span (kd-block, kdot_f32_r1's dot), the lanes meet in the
+;; tree.
+(defn kir2-eng-mv [tt :i64] :vector-i64
+  (if (not (ke-dtype? tt)) (spv-new 0)
+    (let [B (kb-new) f (kb-main B) tu (kb-tu32 B) tf (kb-tf32 B)
+          W (kb-buffer B 0 tu 4 true) A (kb-buffer B 1 tf 4 false) P (kb-meta B 2 16 0)
+          part (kb-shared B tf 64)
+          vacc (kb-var B tf) vmin (kb-var B tf) vblk (kb-var B tu) vst (kb-var B tu) vq (kb-var B (kd-tiv4 B))
+          u0 (ku B 0) u1 (ku B 1) f0 (kb-f32 B 0)
+          row (kb-builtin-at B 26 0) j (kb-builtin-at B 26 1) t (kb-builtin-at B 27 0)
+          T (ku B tt)
+          pa (kb-meta-at B P tu 0) rows (kb-meta-at B P tu 1) cols (kb-meta-at B P tu 2) pe (kb-meta-at B P tu 4)
+          pf (kb-meta-at B P tu 5) pg (kb-meta-at B P tu 6) ph (kb-meta-at B P tu 7)
+          blocks (kb-udiv B cols (ku B 256))
+          bbytes (ku B (ke-span-bytes tt))
+          row-bytes (kb-imul B blocks bbytes)
+          index (kb-imul B t (ku B 4))
+          xo (kb-iadd B pf (kb-imul B j ph))
+          a0 (kb-store B vacc f0) m0 (kb-store B vmin f0)
+          g (kb-if B (kb-ult B row rows))
+          rowbase (kb-iadd B pa (kb-imul B row row-bytes))
+          blk (k2-for B vblk u0 blocks)
+          xb (kb-iadd B (kb-iadd B xo (kb-imul B blk (ku B 256))) index)
+          y (kb-construct4 B (kd-tv4 B) (kb-load B tf (kb-at B A tf xb)) (kb-load B tf (kb-at B A tf (kb-iadd B xb u1)))
+                           (kb-load B tf (kb-at B A tf (kb-iadd B xb (ku B 2)))) (kb-load B tf (kb-at B A tf (kb-iadd B xb (ku B 3)))))
+          wb (kb-iadd B rowbase (kb-imul B blk bbytes))
+          d (kd-block B W T wb index y vacc vmin vq true 0)
+          e (k2-end-for B vblk u1)
+          z (kb-end-if B)
+          p0 (kb-store B (kb-shared-at B part tf t) (kb-fsub B (kb-load B tf vacc) (kb-load B tf vmin)))
+          p1 (kb-barrier B)
+          tr (ke-tree64 B part t vst)
+          o0 (kb-if B (kb-land B (kb-ieq B t u0) (kb-ult B row rows)))
+          yi (kb-iadd B (kb-iadd B pg (kb-imul B j ph)) row)
+          sum (kb-load B tf (kb-shared-at B part tf u0))
+          ga (kb-if B (kb-ine B (kb-band B pe (ku B 2)) u0))
+          s1 (kb-store B (kb-at B A tf yi) (kb-fadd B (kb-load B tf (kb-at B A tf yi)) sum))
+          ge (kb-else B)
+          s2 (kb-store B (kb-at B A tf yi) sum)
+          gz (kb-end-if B)
+          o2 (kb-end-if B)]
+      (kb-module B 64 1 1))))
+
+;; rms1: the RMSNorm of one row (a weight off in bytes, F32 in W; c n; f x off; g out off; h epsilon bits; b token
+;; stride). LocalSize 256, dispatch (1, tokens, 1): y = x / sqrt(mean(x^2) + eps) * w.
+(defn kir2-eng-rms1 [] :vector-i64
+  (let [B (kb-new) f (kb-main B) tu (kb-tu32 B) tf (kb-tf32 B)
+        W (kb-buffer B 0 tu 4 true) A (kb-buffer B 1 tf 4 false) P (kb-meta B 2 16 0)
+        red (kb-shared B tf 256)
+        vss (kb-var B tf) vk (kb-var B tu) vst (kb-var B tu)
+        u0 (ku B 0) f0 (kb-f32 B 0)
+        ty (kb-builtin-at B 26 1) t (kb-builtin-at B 27 0)
+        pa (kb-meta-at B P tu 0) pb (kb-meta-at B P tu 1) n (kb-meta-at B P tu 2)
+        pf (kb-meta-at B P tu 5) pg (kb-meta-at B P tu 6) eps (kb-bitcast B tf (kb-meta-at B P tu 7))
+        xo (kb-iadd B pf (kb-imul B ty pb)) yo (kb-iadd B pg (kb-imul B ty pb)) wo (kb-shr B pa (ku B 2))
+        s0 (kb-store B vss f0)
+        k (k2-for B vk t n)
+        v (kb-load B tf (kb-at B A tf (kb-iadd B xo k)))
+        a (k2-acc B vss (kb-fmul B v v))
+        ke (k2-end-for B vk (ku B 256))
+        tot (k2-wg-sum B red t vst (kb-load B tf vss))
+        r (kb-finvsqrt B (kb-fadd B (kb-fdiv B tot (kb-u2f B n)) eps))
+        k2 (k2-for B vk t n)
+        x (kb-load B tf (kb-at B A tf (kb-iadd B xo k2)))
+        w (kb-bitcast B tf (kd-w B W (kb-iadd B wo k2)))
+        s (kb-store B (kb-at B A tf (kb-iadd B yo k2)) (kb-fmul B (kb-fmul B x r) w))
+        k2e (k2-end-for B vk (ku B 256))]
+    (kb-module B 256 1 1)))
+
+;; swiglu: g[i] = silu(f[i]) e[i] for i < c (b token stride). LocalSize 64, dispatch (ceil(c / 64), tokens, 1).
+(defn kir2-eng-swiglu [] :vector-i64
+  (let [B (kb-new) f (kb-main B) tu (kb-tu32 B) tf (kb-tf32 B)
+        W (kb-buffer B 0 tu 4 true) A (kb-buffer B 1 tf 4 false) P (kb-meta B 2 16 0)
+        i (kb-builtin-at B 28 0) ty (kb-builtin-at B 26 1)
+        pb (kb-meta-at B P tu 1) n (kb-meta-at B P tu 2) pe (kb-meta-at B P tu 4)
+        pf (kb-meta-at B P tu 5) pg (kb-meta-at B P tu 6)
+        g (kb-if B (kb-ult B i n))
+        o (kb-iadd B (kb-imul B ty pb) i)
+        x (kb-load B tf (kb-at B A tf (kb-iadd B pf o)))
+        u (kb-load B tf (kb-at B A tf (kb-iadd B pe o)))
+        s (kb-store B (kb-at B A tf (kb-iadd B pg o)) (kb-fmul B (k2-silu B x) u))
+        z (kb-end-if B)]
+    (kb-module B 64 1 1)))
+
+;; emb: the embedding row of a token into g (a table off in bytes, b token, c row length, d 1: the token is the u32
+;; word at e). LocalSize 64, dispatch (ceil(c / 256), 1, 1): thread i takes values 4 i .. 4 i + 3, each kd-block's
+;; dot with a unit vector.
+(defn kir2-eng-emb [tt :i64] :vector-i64
+  (if (not (ke-dtype? tt)) (spv-new 0)
+    (let [B (kb-new) f (kb-main B) tu (kb-tu32 B) tf (kb-tf32 B)
+          W (kb-buffer B 0 tu 4 true) A (kb-buffer B 1 tf 4 false) P (kb-meta B 2 16 0)
+          vacc (kb-var B tf) vmin (kb-var B tf) vq (kb-var B (kd-tiv4 B)) vtok (kb-var B tu)
+          u0 (ku B 0) f0 (kb-f32 B 0) f1 (kb-f32 B F-ONE)
+          gi (kb-builtin-at B 28 0)
+          T (ku B tt)
+          pa (kb-meta-at B P tu 0) n (kb-meta-at B P tu 2) pg (kb-meta-at B P tu 6)
+          i (kb-imul B gi (ku B 4))
+          g (kb-if B (kb-ult B i n))
+          t0 (kb-store B vtok (kb-meta-at B P tu 1))
+          t1 (kb-if B (kb-ieq B (kb-meta-at B P tu 3) (ku B 1)))
+          t2 (kb-store B vtok (kb-bitcast B tu (kb-load B tf (kb-at B A tf (kb-meta-at B P tu 4)))))
+          t3 (kb-end-if B)
+          tok (kb-load B tu vtok)
+          bbytes (ku B (ke-span-bytes tt))
+          row-bytes (kb-imul B (kb-udiv B n (ku B 256)) bbytes)
+          wb (kb-iadd B (kb-iadd B pa (kb-imul B tok row-bytes)) (kb-imul B (kb-udiv B i (ku B 256)) bbytes))
+          index (kb-umod B i (ku B 256))
+          z (loop [k 0]
+              (if (= k 4) 0
+                (let [y (kb-construct4 B (kd-tv4 B) (if (= k 0) f1 f0) (if (= k 1) f1 f0) (if (= k 2) f1 f0) (if (= k 3) f1 f0))
+                      a (kb-store B vacc f0) m (kb-store B vmin f0)
+                      d (kd-block B W T wb index y vacc vmin vq true 0)
+                      s (kb-store B (kb-at B A tf (kb-iadd B (kb-iadd B pg i) (ku B k))) (kb-fsub B (kb-load B tf vacc) (kb-load B tf vmin)))]
+                  (recur (inc k)))))
+          e (kb-end-if B)]
+      (kb-module B 64 1 1))))
+
+;; argmax of the logits, first index on ties (c n, f logits off, b token stride, g out word, also at h + e; i > 0:
+;; index k >= i stands for k - i + j). The index is written as a u32 word into A. LocalSize 256, dispatch (1,
+;; tokens, 1).
+(defn kir2-eng-argmax [] :vector-i64
+  (let [B (kb-new) f (kb-main B) tu (kb-tu32 B) tf (kb-tf32 B)
+        W (kb-buffer B 0 tu 4 true) A (kb-buffer B 1 tf 4 false) P (kb-meta B 2 16 0)
+        red (kb-shared B tf 256) redi (kb-shared B tu 256)
+        vbv (kb-var B tf) vbi (kb-var B tu) vk (kb-var B tu) vst (kb-var B tu) vix (kb-var B tu)
+        u0 (ku B 0)
+        ty (kb-builtin-at B 26 1) t (kb-builtin-at B 27 0)
+        pb (kb-meta-at B P tu 1) n (kb-meta-at B P tu 2) pe (kb-meta-at B P tu 4) pf (kb-meta-at B P tu 5)
+        pg (kb-meta-at B P tu 6) ph (kb-meta-at B P tu 7) pi (kb-meta-at B P tu 8) pj (kb-meta-at B P tu 9)
+        xo (kb-iadd B pf (kb-imul B ty pb))
+        b0 (kb-store B vbv (kb-f32 B F-MINUS-1E30)) b1 (kb-store B vbi u0)
+        k (k2-for B vk t n)
+        v (kb-load B tf (kb-at B A tf (kb-iadd B xo k)))
+        h (kb-if B (kb-fgt B v (kb-load B tf vbv)))
+        h1 (kb-store B vbv v) h2 (kb-store B vbi k)
+        he (kb-end-if B)
+        ke (k2-end-for B vk (ku B 256))
+        r0 (kb-store B (kb-shared-at B red tf t) (kb-load B tf vbv))
+        r1 (kb-store B (kb-shared-at B redi tu t) (kb-load B tu vbi))
+        r2 (kb-barrier B)
+        tr (k2-argmax-tree B red redi t vst)
+        o0 (kb-if B (kb-ieq B t u0))
+        bi (kb-load B tu (kb-shared-at B redi tu u0))
+        x0 (kb-store B vix bi)
+        x1 (kb-if B (kb-land B (kb-ugt B pi u0) (kb-uge B bi pi)))
+        x2 (kb-store B vix (kb-iadd B (kb-isub B bi pi) pj))
+        x3 (kb-end-if B)
+        ix (kb-bitcast B tf (kb-load B tu vix))
+        w0 (kb-store B (kb-at B A tf (kb-iadd B pg ty)) ix)
+        w1 (kb-store B (kb-at B A tf (kb-iadd B (kb-iadd B ph pe) ty)) ix)
+        o1 (kb-end-if B)]
+    (kb-module B 256 1 1)))

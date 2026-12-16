@@ -2,7 +2,7 @@
 
 - Status: **accepted direction** (the owner, 2026-10-24). The owner set the
   order the same day: B, then W, then C. Route B2's slice 1 is implemented
-  (JUN-377, below), slices 2 and 3 on RADV and multi-module programs (2026-12-16, below); nothing else here is.
+  (JUN-377, below), slices 2 and 3 on RADV, multi-module programs and the kusanagi engine's kernels (2026-12-16, below); nothing else here is.
 - Date: 2026-10-24
 - Amends: ADR 0374 (where GPU execution lives) and ADR 0371 (the provider
   route).
@@ -254,6 +254,29 @@ comparison only). With `VK_LOADER_DEBUG`, the loader is seen reading eight manif
 TPOFF/DTPMOD/DTPOFF), the C++ runtime's initialization and GNU_UNIQUE symbols, floating-point arguments (E5), loading
 a dependency from disk, and threads (E3: a context and a fuel word per thread). Everything that is not there refuses
 by name.
+
+### The kusanagi engine's kernels on route B2 (2026-12-16, kusanagi amu-spirv-engine-abi)
+
+`tools/gpu_kernels_v2.kotoba` gains `kir2-eng-mv` (Q8_0, Q4_K, Q5_K, Q6_K, BF16), `kir2-eng-emb` (the four quantized
+dtypes), `kir2-eng-rms1`, `kir2-eng-swiglu` and `kir2-eng-argmax`. They use kusanagi's engine ABI: binding 0 W (weight
+bytes), 1 A (the f32 arena), 2 P (16 u32 fields a..q). The P fields mean the same as in the engine's Metal kernels, so
+the engine's plan can drive them unchanged. The workgroup shapes are their own: mv runs one 64-lane workgroup per row
+and reuses `kd-block`, kdot_f32_r1's dot, and Metal's simdgroup field d is not read.
+
+`tools/b2/93-engine-dispatch.kotoba` (with 92-dispatch's helpers, where `vk-fn` now lives) runs a plan of dispatches in
+one command buffer through the mapped libvulkan. W is a byte range of a file, such as a GGUF's tensor data, so P.a is a
+tensor's own offset. The program times each submission. `image modules` writes the modules without Vulkan.
+
+Receipt `docs/evidence/b2-engine-kernels-radv-20261216/` (`scripts/seed/check-b2-engine-kernels.py`). On gad RADV:
+- 33 synthetic stages pass, covering every dtype, mv2, add-into-y, emb with either token source, rms1, swiglu and
+  argmax's tie and remap.
+- 16 stages on Qwen3.5-4B-Q4_K_M's real tensors pass, from blk.0 through the tied output matvec over 248320 rows and
+  argmax.
+- Each stage is checked against an f64 reference on the GPU's own inputs. The largest error was 0.011 of its bound.
+- The bench gives raw nanoseconds: 17 dispatches had a median of 4.05 ms, and the output matvec alone a median of
+  2.77 ms.
+
+The `cpu` mode pins the 12 modules' bytes in CI.
 
 ### A multi-module program on route B2 (2026-12-16, kusanagi amu-vulkan-profile)
 

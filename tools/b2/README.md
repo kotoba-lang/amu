@@ -28,7 +28,8 @@ lines). A later slice replaces them with the provider.
 | `91-icd-probe.kotoba` | slice 2: `closure`/`init` of an ICD, or `instance` through libvulkan: `vkCreateInstance`, `vkEnumeratePhysicalDevices`, `vkGetPhysicalDeviceProperties`; `dispatch` is slice 3's |
 | `85-boot.kotoba` | the program boot function of ADR 0405 on route B2: `boot(op, a, b)` loads, stores, C calls and a scratch whose word 0 is the image's `dlsym`; `b2-boot-fn` hands it out |
 | `95-flatten.kotoba` | a program (MANIFEST without 90, then this file): a multi-module project (`--source-path` style) to one B2 unit, with module-prefixed names and wire 42 replaced by `b2-boot-fn` |
-| `92-dispatch.kotoba` | slice 3: a logical device, four host-visible storage buffers, the KIR v2 module `dot_rows` built in this process, a compute pipeline, one `vkCmdDispatch` and the read-back |
+| `92-dispatch.kotoba` | slice 3: a logical device, four host-visible storage buffers, the KIR v2 module `dot_rows` built in this process, a compute pipeline, one `vkCmdDispatch` and the read-back; `vk-fn` (a libvulkan entry point by name) |
+| `93-engine-dispatch.kotoba` | a program (MANIFEST without 90, then 92 and this file, then the KIR v2 builder): kusanagi's engine kernels (`kir2-eng-*`) with the engine's W / A / P bindings, a plan of dispatches in one command buffer, timed submissions; `image modules DIR` writes the modules without Vulkan |
 
 ## Conventions
 

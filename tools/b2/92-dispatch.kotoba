@@ -7,6 +7,9 @@
 ;; 52 and 53 (24-bit values, exact in f32), Meta = (64, 1000), 66 workgroups (two past the rows: they return).
 ;; Prints "module words N", "module HEX" lines (its bytes, 1 KiB a line: messages are at most 4 KiB), "out HEX" (the 256 output bytes) and "dispatch done".
 
+;; a libvulkan entry point by name (also 91-icd-probe's and 93-engine-dispatch's)
+(defn- vk-fn [lib :i64 name :string] :i64
+  (let [f (elf-sym lib (st-str name))] (if (= f 0) (refuse "libvulkan" (string-concat "no " name)) f)))
 ;; call-c with stack words: the 7th and later arguments are ST-CALL words 6.. (kxrt-b-ccall: 6 registers, 8 stack words)
 (defn- dx-call8 [fp :i64 a :i64 b :i64 c :i64 d :i64 e :i64 f :i64 g :i64 h :i64] :i64
   (let [v (+ (kxrt-b-state) ST-CALL) z6 (s64 (+ v 48) g) z7 (s64 (+ v 56) h)] (call-c fp a b c d e f)))
