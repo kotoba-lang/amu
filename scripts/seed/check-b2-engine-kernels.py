@@ -60,7 +60,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 B2 = ROOT / "tools/b2"
 NS = "(ns g (:export [main]))\n"
-KERNEL_MODULES = ["tools/spirv_encode.kotoba", "tools/gpu_kernel_kir2.kotoba", "tools/gpu_kernels_v2.kotoba"]
+# spirv_to_wgsl: 93-engine-dispatch's `image wgsl` (ADR 0379) translates the same modules
+KERNEL_MODULES = ["tools/spirv_encode.kotoba", "tools/gpu_kernel_kir2.kotoba", "tools/gpu_kernels_v2.kotoba", "tools/spirv_to_wgsl.kotoba"]
 PROGRAM = ["tools/b2/92-dispatch.kotoba", "tools/b2/93-engine-dispatch.kotoba"]
 ICD_JSON = "/usr/share/vulkan/icd.d/radeon_icd.json"
 LIBVULKAN = ["/usr/lib/x86_64-linux-gnu/libvulkan.so.1", "/lib/x86_64-linux-gnu/libvulkan.so.1"]
