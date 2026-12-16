@@ -41,15 +41,18 @@
         j (if (< i 0) -1 (string-index-of (string-substring T i (string-length T)) b))]
     (if (or (< i 0) (< j 0)) "" (string-substring T i (+ i j)))))
 ;; "" when a marker of seed/77 is missing (seed/81 refuses it, E7106)
-(defn- xw-rt-src [] :string
+(defn- xw-rt-src [] :string (xw-rt-src-for false))
+;; wasi: the wasm32-wasi runtime (ADR 0414): xw-rt-head-w in place of xw-rt-head, and the kxrt-w- guest API last
+(defn- xw-rt-src-for [wasi :bool] :string
   (let [T (xa-rt-core)
         a (xw-rt-cut T ";; ---- bytes ----" ";; ---- capabilities:")
         b (xw-rt-cut T "(defn- kxrt-admitted?" ";; wire 41 :io/read")
         c (xw-rt-cut T ";; ---- context slots" ";; ---- hardening")
         d (xw-rt-cut T "(defn- kxrt-report" ";; Context word 408")]
     (if (or (= (string-length a) 0) (= (string-length b) 0) (= (string-length c) 0) (= (string-length d) 0)) ""
-      (string-concat (xw-rt-head) (string-concat a (string-concat b (string-concat (xw-rt-caps)
-        (string-concat c (string-concat (linux-keyword-src) (string-concat d (xw-rt-start)))))))))))
+      (string-concat (if wasi (xw-rt-head-w) (xw-rt-head)) (string-concat a (string-concat b (string-concat (xw-rt-caps)
+        (string-concat c (string-concat (linux-keyword-src) (string-concat d
+          (if wasi (string-concat (xw-rt-start) (xw-rt-api-w)) (xw-rt-start))))))))))))
 (defn- xw-rt-head [] :string
 "
 (defn- kxrt-load64 [a :i64] :i64 0)
@@ -173,4 +176,150 @@
         e2 (if (= (kxrt-flush) 1) 0 (kxrt-fail))
         z (kxrt-report r)]
     (kxrt-exit 0)))
+")
+
+;; ---- wasm32-wasi (ADR 0414) ----
+;; The same runtime over wasi_snapshot_preview1 instead of kotoba:host. seed/81 (--target wasm32-wasi) imports the
+;; kxrt-wasi- stubs by name, in this order, and converts their i32 parameters and results at each call:
+;;   0 fd_write 1 fd_read 2 fd_pread 3 path_open 4 fd_close 5 args_sizes_get 6 args_get 7 clock_time_get
+;;   8 proc_exit 9 fd_filestat_get
+;; kotoba:host is spelled here in Kotoba over them: write is fd_write until every byte is out, exit is proc_exit,
+;; now is the monotonic clock in ns, cap answers -1 (no consent broker), and input grants only 35, 37, 38 and 39:
+;; kind 0 is argument i + 1 of the command line (WASI's argument 0 is the program, as a native argv's), kind 1
+;; opens the named file read-only under the first preopened directory (fd 3) and reads it whole by fd_pread.
+;; Scratch words in linear memory below the context (seed/81 XW-CTX = 4096): 1024 the guest's state page,
+;; 1032 the argument table, 1040 its count, 1048 an iovec, 1064 a result word, 1072 a filestat (size at 1104).
+;; The arena capacities are those of xw-rt-head except vectors: one vector may hold 32M items (KXRT-ITEMS 32M too),
+;; as an inference engine's weight arena does.
+(defn- xw-rt-head-w [] :string
+"
+(defn- kxrt-load64 [a :i64] :i64 0)
+(defn- kxrt-store64 [a :i64 v :i64] :i64 0)
+(defn- kxrt-load8 [a :i64] :i64 0)
+(defn- kxrt-store8 [a :i64 v :i64] :i64 0)
+(defn- kxrt-syscall [n :i64 a :i64 b :i64 c :i64 d :i64 e :i64 f :i64] :i64 0)
+(defn- kxrt-ctx [] :i64 0)
+(defn- kxrt-call-main [ctx :i64] :i64 0)
+(defn- kxrt-trap [code :i64] :i64 0)
+(defn- kxrt-call-at [addr :i64 ctx :i64 argv :i64] :i64 0)
+(defn- kxrt-wasi-fd-write [fd :i64 iov :i64 n :i64 out :i64] :i64 0)
+(defn- kxrt-wasi-fd-read [fd :i64 iov :i64 n :i64 out :i64] :i64 0)
+(defn- kxrt-wasi-fd-pread [fd :i64 iov :i64 n :i64 off :i64 out :i64] :i64 0)
+(defn- kxrt-wasi-path-open [fd :i64 df :i64 p :i64 n :i64 of :i64 rb :i64 ri :i64 ff :i64 out :i64] :i64 0)
+(defn- kxrt-wasi-fd-close [fd :i64] :i64 0)
+(defn- kxrt-wasi-args-sizes-get [c :i64 b :i64] :i64 0)
+(defn- kxrt-wasi-args-get [v :i64 b :i64] :i64 0)
+(defn- kxrt-wasi-clock-time-get [id :i64 pr :i64 out :i64] :i64 0)
+(defn- kxrt-wasi-proc-exit [code :i64] :i64 0)
+(defn- kxrt-wasi-fd-filestat-get [fd :i64 out :i64] :i64 0)
+(defn- kxrt-wasm-grow [pages :i64] :i64 0)
+(defn- kxrt-wasm-size [] :i64 0)
+
+(defn- kxrt-g [] :i64 (+ (kxrt-ctx) 1024))
+(defn- kxrt-gl [k :i64] :i64 (kxrt-load64 (+ (kxrt-g) k)))
+(defn- kxrt-gs [k :i64 v :i64] :i64 (kxrt-store64 (+ (kxrt-g) k) v))
+(def KXRT-PAIRS 4194304)
+(def KXRT-POOL 67108864)
+(def KXRT-VECTORS 524288)
+(def KXRT-REGIONS 524288)
+(def KXRT-ITEMS 33554432)
+(def KXRT-VECTOR-MAX 33554432)
+(def KXRT-VALUE-MAX 8388608)
+(def KXRT-SCOPES 256)
+
+;; ---- host: kotoba:host over WASI ----
+(defn- kxrt-host-exit [code :i64] :i64 (kxrt-wasi-proc-exit code))
+(defn- kxrt-exit [code :i64] :i64 (kxrt-host-exit code))
+;; n bytes, 64 KiB aligned, from the bump pointer; memory.grow zero-fills
+(defn- kxrt-map [n :i64] :i64
+  (let [p (kxrt-gl 760) e (bit-and (+ p n 65535) -65536) have (* (kxrt-wasm-size) 65536)
+        g (if (> e have) (kxrt-wasm-grow (quot (- e have) 65536)) 0)]
+    (if (< g 0) (kxrt-exit 125) (let [z (kxrt-gs 760 e)] p))))
+(defn- kxrt-wx-u32 [a :i64] :i64 (bit-and (kxrt-load64 a) 4294967295))
+(defn- kxrt-wx-iov [a :i64 n :i64] :i64
+  (kxrt-store64 1048 (bit-or (bit-and a 4294967295) (i64-shift-left (if (> n 1073741824) 1073741824 n) 32))))
+;; one fd_write / fd_read / fd_pread: the byte count, or -errno
+(defn- kxrt-wx-write [fd :i64 a :i64 n :i64] :i64
+  (let [v (kxrt-wx-iov a n) e (kxrt-wasi-fd-write fd 1048 1 1064)] (if (= e 0) (kxrt-wx-u32 1064) (- 0 e))))
+(defn- kxrt-wx-read [fd :i64 a :i64 n :i64] :i64
+  (let [v (kxrt-wx-iov a n) e (kxrt-wasi-fd-read fd 1048 1 1064)] (if (= e 0) (kxrt-wx-u32 1064) (- 0 e))))
+(defn- kxrt-wx-pread [fd :i64 a :i64 n :i64 off :i64] :i64
+  (let [v (kxrt-wx-iov a n) e (kxrt-wasi-fd-pread fd 1048 1 off 1064)] (if (= e 0) (kxrt-wx-u32 1064) (- 0 e))))
+;; the n bytes at p named under preopen 3, read-only (fd_read, fd_seek, fd_filestat_get): the fd, or -errno
+(defn- kxrt-wx-open [p :i64 n :i64] :i64
+  (let [e (kxrt-wasi-path-open 3 1 p n 0 2097158 0 0 1064)] (if (= e 0) (kxrt-wx-u32 1064) (- 0 e))))
+(defn- kxrt-wx-size [fd :i64] :i64
+  (let [e (kxrt-wasi-fd-filestat-get fd 1072)] (if (= e 0) (kxrt-load64 1104) (- 0 e))))
+;; exactly n bytes from offset off into a: 0, or -1
+(defn- kxrt-wx-fill [fd :i64 a :i64 n :i64 off :i64] :i64
+  (loop [k 0]
+    (if (>= k n) 0
+      (let [r (kxrt-wx-pread fd (+ a k) (- n k) (+ off k))] (if (<= r 0) -1 (recur (+ k r)))))))
+(defn- kxrt-wx-strlen [p :i64] :i64 (loop [i 0] (if (= (kxrt-load8 (+ p i)) 0) i (recur (inc i)))))
+;; the argument table (8-byte pointers, argument 0 the program, then 0); its count at 1040
+(defn- kxrt-wx-args [] :i64
+  (let [t (kxrt-load64 1032)]
+    (if (not= t 0) t
+      (let [e (kxrt-wasi-args-sizes-get 1064 1072)
+            c (if (= e 0) (kxrt-wx-u32 1064) 0) bs (if (= e 0) (kxrt-wx-u32 1072) 0)
+            p (kxrt-map (+ (* 16 (+ c 1)) (+ bs 8))) q (+ p (* 8 (+ c 1))) b (+ q (* 8 (+ c 1)))
+            g (if (= c 0) 0 (kxrt-wasi-args-get p b))
+            w (loop [k 0] (if (= k c) 0 (let [z (kxrt-store64 (+ q (* 8 k)) (if (= g 0) (kxrt-wx-u32 (+ p (* 4 k))) b))] (recur (inc k)))))
+            s (kxrt-store64 1040 (if (= g 0) c 0))]
+        (let [z (kxrt-store64 1032 q)] q)))))
+(defn- kxrt-wx-argc [] :i64 (let [t (kxrt-wx-args)] (kxrt-load64 1040)))
+;; kind 0: argument i + 1 (i = -1: the count after the program)
+(defn- kxrt-wx-arg [i :i64 dst :i64 cap :i64] :i64
+  (let [t (kxrt-wx-args) c (kxrt-load64 1040)]
+    (cond (< i 0) (if (> c 0) (dec c) 0)
+          (>= (inc i) c) -1
+          :else (let [p (kxrt-load64 (+ t (* 8 (inc i)))) n (kxrt-wx-strlen p)]
+                  (if (>= cap n) (loop [k 0] (if (= k n) n (let [z (kxrt-store8 (+ dst k) (kxrt-load8 (+ p k)))] (recur (inc k))))) n)))))
+;; kind 1: the whole file named by [a, a+n)
+(defn- kxrt-wx-file [a :i64 n :i64 dst :i64 cap :i64] :i64
+  (let [fd (kxrt-wx-open a n)]
+    (if (< fd 0) -1
+      (let [sz (kxrt-wx-size fd) r (if (or (< sz 0) (< cap sz)) 0 (kxrt-wx-fill fd dst sz 0)) c (kxrt-wasi-fd-close fd)]
+        (if (or (< sz 0) (< r 0)) -1 sz)))))
+(defn- kxrt-host-write [fd :i64 a :i64 n :i64] :i64
+  (loop [k 0]
+    (if (>= k n) n (let [w (kxrt-wx-write fd (+ a k) (- n k))] (if (<= w 0) -1 (recur (+ k w)))))))
+(defn- kxrt-host-cap [id :i64 a :i64 n :i64] :i64 -1)
+(defn- kxrt-host-now [] :i64 (let [e (kxrt-wasi-clock-time-get 1 1 1064)] (if (= e 0) (kxrt-load64 1064) 0)))
+(defn- kxrt-host-input [kind :i64 i :i64 a :i64 n :i64 dst :i64 cap :i64] :i64
+  (cond (= kind 2) (if (or (= i 35) (= i 37) (= i 38) (= i 39)) 1 0)
+        (= kind 0) (kxrt-wx-arg i dst cap)
+        (= kind 1) (kxrt-wx-file a n dst cap)
+        :else -1))
+(defn- kxrt-write-all [fd :i64 a :i64 n :i64] :i64
+  (if (= n 0) 1 (if (= (kxrt-host-write fd a n) n) 1 0)))
+
+(defn- kxrt-arena-use [] :i64 0)
+
+")
+;; The guest's platform API (seed/81 lets a guest call only these runtime functions, as seed/98 does with kxrt-b-):
+;; raw memory, a zeroed 32 KiB state page, fresh zeroed memory, the command line as a native argv (8-byte pointers,
+;; argument 0 the program), read-only files under preopen 3 (open answers the fd or -errno, pread / read one call's
+;; byte count or -errno, size the file's length), write (flushing the runtime's own output first), the monotonic
+;; clock and exit.
+(defn- xw-rt-api-w [] :string
+"
+;; ---- the kxrt-w- platform API ----
+(defn- kxrt-w-load64 [a :i64] :i64 (kxrt-load64 a))
+(defn- kxrt-w-store64 [a :i64 v :i64] :i64 (kxrt-store64 a v))
+(defn- kxrt-w-load8 [a :i64] :i64 (kxrt-load8 a))
+(defn- kxrt-w-store8 [a :i64 v :i64] :i64 (kxrt-store8 a v))
+(defn- kxrt-w-state [] :i64
+  (let [s (kxrt-load64 1024)] (if (not= s 0) s (let [m (kxrt-map 32768) z (kxrt-store64 1024 m)] m))))
+(defn- kxrt-w-alloc [n :i64] :i64 (kxrt-map n))
+(defn- kxrt-w-argc [] :i64 (kxrt-wx-argc))
+(defn- kxrt-w-argv [] :i64 (kxrt-wx-args))
+(defn- kxrt-w-open [p :i64 n :i64] :i64 (kxrt-wx-open p n))
+(defn- kxrt-w-pread [fd :i64 a :i64 n :i64 off :i64] :i64 (kxrt-wx-pread fd a n off))
+(defn- kxrt-w-read [fd :i64 a :i64 n :i64] :i64 (kxrt-wx-read fd a n))
+(defn- kxrt-w-size [fd :i64] :i64 (kxrt-wx-size fd))
+(defn- kxrt-w-close [fd :i64] :i64 (kxrt-wasi-fd-close fd))
+(defn- kxrt-w-write [fd :i64 a :i64 n :i64] :i64 (let [f (kxrt-flush)] (kxrt-wx-write fd a n)))
+(defn- kxrt-w-now-ns [] :i64 (kxrt-host-now))
+(defn- kxrt-w-exit [code :i64] :i64 (let [f (kxrt-flush)] (kxrt-exit code)))
 ")
