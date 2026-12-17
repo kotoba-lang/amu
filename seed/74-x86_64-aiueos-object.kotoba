@@ -1665,6 +1665,79 @@
                   (= fk 20)
                     (xg-patch st at (bit-or 0x91000129 (i64-shift-left (bit-and (+ data-va tgt) 4095) 10)) 4)
                   :else st)))))))
+;; KOTOBA-1045 amu-s5: --dwarf on the x86_64 ET_DYN route describes every function body (DW_TAG_subprogram with
+;; DW_AT_frame_base rbp and one DW_TAG_formal_parameter per parameter at rbp - 16 - 8i, typed i64 / f64 when the
+;; checker says so) and unwinds it (.eh_frame: one FDE per shim and per body). A body qualifies when it starts with
+;; the xg-fn prologue push rbp; mov rbp,rsp (55 48 89 e5); anything else keeps no FDE and no DIE.
+(defn- xo-dw-body? [M :vector-i64 f :i64] :bool
+  (let [k (xg-f M f FF-KIND) c (xg-f M f FF-CODE)]
+    (and (or (= k FK-DEFN) (= k FK-PRIV)) (<= (xg-f M f FF-EXPORT) 1) (> c 0) (< (+ c 2) (xg-pos M))
+         (= (xg-code-byte M (dec c)) 0x55) (= (xg-code-byte M c) 0x48)
+         (= (xg-code-byte M (inc c)) 0x89) (= (xg-code-byte M (+ c 2)) 0xe5))))
+(defn- xo-dw-nbodies [M :vector-i64] :i64
+  (loop [f 1 n 0] (if (>= f (vector-at M MM-FN-N)) n (recur (inc f) (if (xo-dw-body? M f) (inc n) n)))))
+(defn- xo-dw-end [M :vector-i64 f :i64] :i64
+  (let [s (dec (xg-f M f FF-CODE))]
+    (loop [g 1 e (xg-pos M)]
+      (if (>= g (vector-at M MM-FN-N)) e
+        (let [c (dec (xg-f M g FF-CODE))] (recur (inc g) (if (and (> c s) (< c e)) c e)))))))
+(defn- xo-dw-pvec [M :vector-i64 f :i64] :i64
+  (let [n (xg-f M f FF-NODE)]
+    (if (or (<= n 0) (not= (nm-kind M n) ND-LIST)) 0
+      (loop [c (nm-first M n) k 0]
+        (cond (or (<= c 0) (> k 4)) 0 (= (nm-kind M c) ND-VEC) c :else (recur (nm-next M c) (inc k)))))))
+(defn- xo-dw-psym [M :vector-i64 v :i64 i :i64] :i64
+  (if (<= v 0) -1
+    (loop [c (nm-first M v) j 0]
+      (cond (<= c 0) -1
+            (= (nm-kind M c) ND-SYM) (if (= j i) (nm-sym-of M c) (recur (nm-next M c) (inc j)))
+            :else (recur (nm-next M c) j)))))
+(defn- xo-dw-sleb-len [v :i64] :i64 (cond (>= v -64) 1 (>= v -8192) 2 :else 3))
+;; one 32-byte FDE: CIE pointer, pc-relative start, size, no augmentation data, eight CFA instruction bytes, nops
+(defn- xo-dw-fde [M :vector-i64 eh-off :i64 pc :i64 sz :i64 ins :i64] :vector-i64
+  (let [cur (dec (vector-at M MM-OUT-N))]
+    (-> M (xg-out 28 4) (xg-out (+ (- cur eh-off) 4) 4) (xg-out (bit-and (- pc (+ cur 8)) 4294967295) 4)
+        (xg-out sz 4) (out-put 0) (xg-out ins 8) (xg-out 0 7))))
+;; shims: the five-register shim moves the CFA by its sub rsp,8 ... add rsp,8; the stack-argument shim and every body
+;; use push rbp; mov rbp,rsp (CFA rsp+16 with rbp saved at CFA-16, then CFA rbp+16)
+(def XO-DW-RBP-CFI 0x060d430286100e41)
+(defn- xo-dw-fdes [M :vector-i64 eh-off :i64 text-off :i64 cnt :i64 SH :vector-i64] :vector-i64
+  (let [m1 (loop [i 1 st M]
+             (if (> i cnt) st
+               (let [at (vector-at SH (- (* 2 i) 1)) len (vector-at SH (* 2 i))]
+                 (recur (inc i)
+                   (xo-dw-fde st eh-off (+ text-off at) len
+                              (if (= (vector-at SH (+ (* 2 cnt) i)) 3)
+                                (bit-or 0x080e49100e40 (- len 10)) XO-DW-RBP-CFI))))))]
+    (loop [f 1 st m1]
+      (if (>= f (vector-at M MM-FN-N)) st
+        (recur (inc f)
+          (if (xo-dw-body? M f)
+            (let [b (dec (xg-f M f FF-CODE))] (xo-dw-fde st eh-off (+ text-off b) (- (xo-dw-end M f) b) XO-DW-RBP-CFI))
+            st))))))
+(defn- xo-dw-bodies [M :vector-i64 S :string text-off :i64 cu :i64 t-i64 :i64 t-f64 :i64] :vector-i64
+  (loop [f 1 st M]
+    (if (>= f (vector-at M MM-FN-N)) st
+      (recur (inc f)
+        (if (not (xo-dw-body? M f)) st
+          (let [b (dec (xg-f M f FF-CODE)) sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))
+                v (xo-dw-pvec M f) np (xg-f M f FF-NPARAMS)
+                d0 (-> st (out-put 3) (out-put-span S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END))) (out-put 0)
+                       (xg-out (+ text-off b) 8) (xg-out (- (xo-dw-end M f) b) 4) (out-put 1) (out-put 0x56))]
+            (out-put
+              (loop [i 0 d d0]
+                (if (>= i np) d
+                  (let [ps (xo-dw-psym M v i) ty (ck-pt M f i) off (- -16 (* 8 i))
+                        tref (cond (= ty TY-I64) t-i64 (= ty TY-F64) t-f64 :else 0)
+                        d1 (-> d (out-put (if (> tref 0) 4 6))
+                               (cond-> (>= ps 0) (out-put-span S (vector-at M (+ MM-SYM-BASE (* ps MM-SYM-W) SF-START))
+                                                             (vector-at M (+ MM-SYM-BASE (* ps MM-SYM-W) SF-END))))
+                               (cond-> (< ps 0) (-> (xs-out-str "arg" 0 3) (xs-out-str (mem-u2dec i) 0 (string-length (mem-u2dec i)))))
+                               (out-put 0)
+                               (cond-> (> tref 0) (xg-out tref 4))
+                               (out-put (inc (xo-dw-sleb-len off))) (out-put 0x91) (xs-out-sleb off))]
+                    (recur (inc i) d1))))
+              0)))))))
 (defn- xo-et-dyn [M :vector-i64 S :string NS :vector-i64 cnt :i64 X :vector-i64 NX :vector-i64 D :vector-i64 DX :vector-i64 SH :vector-i64 fuel :i64 mach :i64 dwarf? :bool] :vector-i64
   ;; KOTOBA-1045 amu-s3: --soname NAME replaces libamu.so.1 (DT_SONAME and the verdef base); --needed LIB binds the
   ;; extern-* imports to LIB at version AMU_1.0 instead of libc.so.6 at GLIBC_2.2.5; a tls-load-u64 / tls-add-u64
@@ -1689,7 +1762,9 @@
         rplt-off (cond (> nx 0) (+ vneed-off 32) (> t 0) (+ vdef-off 56) :else 0)
         rdyn-off (if (> t 0) (+ rplt-off (* 24 nimp)) 0)
         eh-off (cond (> t 0) (+ rdyn-off 24) (> nx 0) (+ rplt-off (* 24 nx)) :else (+ vdef-off 56))
-        ro-end (+ eh-off 56)
+        fx (and dwarf? (= mach 62))
+        eh-sz (if fx (+ 32 (* 32 (+ cnt (xo-dw-nbodies M)))) 56)
+        ro-end (+ eh-off eh-sz)
         text-off (bit-and (+ ro-end 4095) -4096)
         acc-off (bit-and (+ text-off tlen 15) -16) code-end (if (> t 0) (+ acc-off 64) (+ text-off tlen))
         code-sz (- code-end text-off)
@@ -1769,7 +1844,9 @@
                           (xg-out 0 8)))))
              m8)
         m10p (-> m9 (xg-pad eh-off) (xs-eh-cie (if (= mach 62) 16 30) (if (= mach 62) 7 31))
-                 (xs-eh-fde eh-off eh-off text-off (max 1 code-sz)) (xg-out 0 8)
+                 (cond-> fx (xo-dw-fdes eh-off text-off cnt SH))
+                 (cond-> (not fx) (xs-eh-fde eh-off eh-off text-off (max 1 code-sz)))
+                 (xg-out 0 8)
                  (xg-pad text-off) (xg-out-code 1)
                  ;; GD accessors: get = sub rsp,8; lea rdi,[tls_index]; call __tls_get_addr; mov rax,[rax]; add rsp,8; ret
                  ;; add = push rbx; mov rbx,rdi; lea rdi,[tls_index]; call __tls_get_addr; add [rax],rbx; mov rax,[rax]; pop rbx; ret
@@ -1831,7 +1908,13 @@
         dbg-ab-off (dec (vector-at m12 MM-OUT-N))
         m13 (if dwarf?
               (-> m12 (xg-out 0x03011101 4) (xg-out 0x082508 3) (xg-out 0x0513 2) (xg-out 0x0111 2) (xg-out 0x0612 2)
-                      (xg-out 0 2) (xg-out 0x002E02 3) (xg-out 0x0803 2) (xg-out 0x0111 2) (xg-out 0x0612 2) (xg-out 0x193F 2) (xg-out 0 3))
+                      (xg-out 0 2) (xg-out 0x002E02 3) (xg-out 0x0803 2) (xg-out 0x0111 2) (xg-out 0x0612 2) (xg-out 0x193F 2) (xg-out 0 2)
+                      ;; amu-s5 (x86_64): 3 body subprogram + frame_base, 4 typed parameter, 5 base type, 6 untyped parameter
+                      (cond-> fx (-> (xg-out 0x012E03 3) (xg-out 0x0803 2) (xg-out 0x0111 2) (xg-out 0x0612 2) (xg-out 0x1840 2) (xg-out 0 2)
+                                     (xg-out 0x000504 3) (xg-out 0x0803 2) (xg-out 0x1349 2) (xg-out 0x1802 2) (xg-out 0 2)
+                                     (xg-out 0x002405 3) (xg-out 0x0803 2) (xg-out 0x0B3E 2) (xg-out 0x0B0B 2) (xg-out 0 2)
+                                     (xg-out 0x000506 3) (xg-out 0x0803 2) (xg-out 0x1802 2) (xg-out 0 2)))
+                      (out-put 0))
               m12)
         dbg-ab-sz (- (dec (vector-at m13 MM-OUT-N)) dbg-ab-off)
         dbg-in-off (dec (vector-at m13 MM-OUT-N))
@@ -1840,10 +1923,15 @@
                     d0 (-> m13 (xg-out 0 4) (xg-out 4 2) (xg-out 0 4) (out-put 8) (out-put 1)
                                (xs-out-str fname 0 (string-length fname)) (out-put 0)
                                (xs-out-str "amu-selfhost" 0 12) (out-put 0)
-                               (xg-out 12 2) (xg-out text-off 8) (xg-out tlen 4))]
-                (loop [i 1 st d0]
+                               (xg-out 12 2) (xg-out text-off 8) (xg-out tlen 4))
+                    t-i64 (- (dec (vector-at d0 MM-OUT-N)) cu)
+                    t-f64 (+ t-i64 7)
+                    d0t (if fx (-> d0 (out-put 5) (xs-out-str "i64" 0 3) (out-put 0) (out-put 5) (out-put 8)
+                                      (out-put 5) (xs-out-str "f64" 0 3) (out-put 0) (out-put 4) (out-put 8))
+                          d0)]
+                (loop [i 1 st d0t]
                   (if (> i cnt)
-                    (let [d1 (out-put st 0) sz (- (- (dec (vector-at d1 MM-OUT-N)) cu) 4)]
+                    (let [d1 (out-put (if fx (xo-dw-bodies st S text-off cu t-i64 t-f64) st) 0) sz (- (- (dec (vector-at d1 MM-OUT-N)) cu) 4)]
                       (xs-out-patch d1 cu sz 4))
                     (let [a (vector-at NS (- (* 2 i) 1)) b (vector-at NS (* 2 i))]
                       (recur (inc i)
@@ -1884,7 +1972,7 @@
         (cond-> (> nx 0) (xo-shdr 51 0x6ffffffe 2 vneed-off vneed-off 32 i-dynstr 1 8 0))
         (cond-> (> nimp 0) (xo-shdr 66 4 0x42 rplt-off rplt-off (* 24 nimp) i-dynsym (dec i-data) 8 24))
         (cond-> (> t 0) (xo-shdr 185 4 2 rdyn-off rdyn-off 24 i-dynsym 0 8 24))
-        (xo-shdr 76 1 2 eh-off eh-off 56 0 0 8 0)
+        (xo-shdr 76 1 2 eh-off eh-off eh-sz 0 0 8 0)
         (xo-shdr 86 1 6 text-off text-off code-sz 0 0 16 0)
         (cond-> (> nimp 0) (xo-shdr 92 1 6 plt-off plt-off plt-sz 0 0 16 16))
         (xo-shdr 97 1 0x403 tdata-off tdata-off 8 0 0 8 0)
