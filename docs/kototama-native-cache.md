@@ -157,7 +157,7 @@ and compile deadlines, tamper/capacity/concurrency, failure cleanup and fresh
 admission afterward remain native-verdict gates.
 
 The static NODE786432 profile is inherited from main7eb (MM-WORDS was31064064
-there; it is now32505856 with TOK1048576, JUN-737), and reproduced by its native generator. Normal18 core source,
+there; it is now32768000 with TOK1048576, JUN-737, and SIR655360, KOTOBA-1045), and reproduced by its native generator. Normal18 core source,
 heap1765120 words and all guest fuel/authority/arena/stack limits are unchanged.
 All14 kernel packaging suites, memory guards and new static/live/user/desktop
 admission gates pass locally on x86. Their guest/live exclusions are retained.

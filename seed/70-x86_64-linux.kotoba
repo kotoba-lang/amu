@@ -1449,6 +1449,87 @@
         m1 (-> (xg-emit-cmp-pair m0 S t) (xg-rel (+ 0x0f (* 256 jcc)) 2 2 final))
         z0 (xg-clear-t S t) z1 (xg-clear-t S (inc t))]
     m1))
+;; every branch to label l is a BRZ (the exit of an and-chain, where the value is 0)
+(defn- xg-brz-only? [M :vector-i64 l :i64] :bool
+  (let [sf (xg-f M (xg-get M 0) FF-SIR)]
+    (loop [k (inc sf)]
+      (if (>= k (vector-at M MM-SIR-N)) true
+        (let [op (xg-si M k IF-OP)]
+          (cond (= op OP-END) true
+                (and (= op OP-BR) (= (xg-si M k IF-A) l)) false
+                (and (= op OP-BRNZ) (= (xg-si M k IF-B) l)) false
+                :else (recur (inc k))))))))
+;; KOTOBA-1045 (round 2): a recur diamond. ci is a BRZ/BRNZ on t to le, followed by
+;;   THEN (L ops, the last BR hd) ; BR lend ; LABEL le ; ELSE (L ops, the last BR hd) ; LABEL lend
+;; where both arms are LGET/CONST/BIN/LSET/FUEL ops that are equal except at LGET u X (THEN) / LGET u D (ELSE): the
+;; ELSE reads D where THEN reads X. Every LSET follows every read, no X is a D and no equal read reads a D, so ELSE run
+;; after D = cond ? X : D (a cmov per D) computes THEN's values when cond holds: only ELSE is emitted. Returns L, or 0.
+(defn- xg-rdia-len [M :vector-i64 ci :i64] :i64
+  (let [n (vector-at M MM-SIR-N)
+        e (loop [k (inc ci)]
+            (if (or (>= k n) (> (- k ci) 48)) 0
+              (let [op (xg-si M k IF-OP)]
+                (cond (= op OP-BR) k
+                      (or (= op OP-LGET) (= op OP-CONST) (= op OP-LSET) (= op OP-FUEL) (and (= op OP-BIN) (< (xg-si M k IF-A) 8) (not= (xg-si M k IF-A) 4))) (recur (inc k))
+                      :else 0))))
+        L (- e ci)]
+    (if (and (> e 0) (> L 1) (< (+ e L 3) n)
+             (= (xg-si M (inc e) IF-OP) OP-BR)
+             (= (xg-si M (+ e 2) IF-OP) OP-LABEL) (= (xg-si M (+ e 2) IF-A) (xg-si M ci IF-B))
+             (= (xg-si M (+ e L 2) IF-OP) OP-BR) (= (xg-si M (+ e L 2) IF-A) (xg-si M e IF-A))
+             (= (xg-si M (+ e L 3) IF-OP) OP-LABEL) (= (xg-si M (+ e L 3) IF-A) (xg-si M (inc e) IF-A))
+             (= (xg-lrefs M (xg-si M ci IF-B)) 1) (= (xg-lrefs M (xg-si M (inc e) IF-A)) 1)
+             (xg-rdia-ok? M ci L))
+      L 0)))
+;; the D mask of the arms (bit D per differing LGET), -1 when an arm pair does not match the shape
+(defn- xg-rdia-ok? [M :vector-i64 ci :i64 L :i64] :bool
+  (let [dm (loop [p 1 dm 0]
+             (if (>= p L) dm
+               (let [a (+ ci p) b (+ ci L 2 p)
+                     same (and (= (xg-si M a IF-OP) (xg-si M b IF-OP)) (= (xg-si M a IF-A) (xg-si M b IF-A))
+                               (= (xg-si M a IF-B) (xg-si M b IF-B)) (= (xg-si M a IF-C) (xg-si M b IF-C)))]
+                 (cond (< dm 0) dm
+                       same (recur (inc p) dm)
+                       (and (= (xg-si M a IF-OP) OP-LGET) (= (xg-si M b IF-OP) OP-LGET) (= (xg-si M a IF-A) (xg-si M b IF-A))
+                            (>= (xg-si M b IF-B) 0) (< (xg-si M b IF-B) 62) (>= (xg-si M a IF-B) 0) (< (xg-si M a IF-B) 62))
+                       (recur (inc p) (bit-or dm (i64-shift-left 1 (xg-si M b IF-B))))
+                       :else -1))))]
+    (and (> dm 0)
+         (loop [p 1 lset false]
+           (if (>= p L) true
+             (let [a (+ ci p) b (+ ci L 2 p) op (xg-si M a IF-OP)]
+               (cond (= op OP-LSET) (recur (inc p) true)
+                     (and (= op OP-LGET) lset) false   ; every LSET after every read
+                     (and (= op OP-LGET) (not= (xg-si M a IF-B) (xg-si M b IF-B)))   ; a differing read: X not a D
+                     (if (pos? (bit-and dm (i64-shift-left 1 (xg-si M a IF-B)))) false (recur (inc p) lset))
+                     (and (= op OP-LGET) (pos? (bit-and dm (i64-shift-left 1 (bit-and (xg-si M a IF-B) 63))))) false   ; an equal read of a D
+                     :else (recur (inc p) lset))))))))
+;; the compare at i (operands t, t + 1), then per differing slot D: D = cond ? X : D (cmov), flags kept
+(defn- xg-rdia-emit [M :vector-i64 S :vector-i64 i :i64 ci :i64 L :i64] :vector-i64
+  (let [cc (xg-si M i IF-A) t (xg-si M i IF-B)
+        bo (xg-si M ci IF-OP)
+        has-not (and (= ci (+ i 2)) (= (xg-si M (inc i) IF-OP) OP-UN))
+        mf (xg-flush-fuel M S)
+        m0 (xg-flush-except mf S t (inc t))
+        swap? (and (not (and (= (xg-tkind S (inc t)) 1) (xg-s32? (xg-tval S (inc t)))))
+                   (or (and (= (xg-tkind S t) 1) (xg-s32? (xg-tval S t))) (= (xg-tkind S (inc t)) 3)))
+        eff (if swap? (case cc 1 1 2 3 3 2 4 5 5 4 0) cc)
+        inv (not= (= bo OP-BRZ) has-not)
+        jthen (bit-xor (- (xg-cc eff) 16) (if inv 0 1))
+        m1 (xg-emit-cmp-pair m0 S t)
+        z0 (xg-clear-t S t) z1 (xg-clear-t S (inc t))
+        m2 (loop [p 1 cur m1]
+             (if (>= p L) cur
+               (let [a (+ ci p) b (+ ci L 2 p)]
+                 (if (and (= (xg-si M a IF-OP) OP-LGET) (not= (xg-si M a IF-B) (xg-si M b IF-B)))
+                   (let [x (xg-si M a IF-B) d (xg-si M b IF-B) dr (xg-lreg S d) xr (xg-lreg S x)
+                         c1 (if (>= xr 0) cur (xg-rbp-op cur 0x8b 10 (xg-local x)))
+                         sr (if (>= xr 0) xr 10)]
+                     (recur (inc p) (if (>= dr 0) (xg-cmov c1 jthen dr sr)
+                                      (-> c1 (xg-rbp-op 0x8b 0 (xg-local d)) (xg-cmov jthen 0 sr) (xg-rbp-op 0x89 0 (xg-local d))))))
+                   (recur (inc p) cur)))))
+        za (xg-clear-all S)]
+    m2))
 (defn- xg-code-run [M :vector-i64 S :vector-i64 i :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
@@ -1634,6 +1715,10 @@
                                 m4 (xg-cmov m3 jcc 0 1)
                                 z0 (xg-clear-t S (inc b)) z1 (xg-set-t S b 3 0)]
                             (xg-code-run m4 S (inc dia-lp2)))
+                        (and andor-ok (> (xg-rdia-len M andor-ci) 0) (xg-brz-only? M (xg-si M (inc i) IF-A)))
+                          (let [L (xg-rdia-len M andor-ci)
+                                m1 (-> (xg-rdia-emit M S i andor-ci L) (xg-label (xg-si M (inc i) IF-A)))]
+                            (xg-code-run m1 S (+ andor-ci L 2)))
                         andor-ok
                           (let [bl (xg-si M andor-ci IF-B)
                                 final (xg-thread-lbl M bl b andor-bo 8)
@@ -1645,6 +1730,8 @@
                                 z (xg-clear-all S)
                                 mp (xg-put-byte m1 (dec jskip) (- (xg-pos m1) jskip))]
                             (xg-code-run mp S (inc andor-ci)))
+                        (and (> bi 0) (> (xg-rdia-len M bi) 0))
+                          (let [L (xg-rdia-len M bi)] (xg-code-run (xg-rdia-emit M S i bi L) S (+ bi L 2)))
                         (> bi 0) (xg-code-run (xg-emit-cmp-br M S i bi) S (inc bi))
                         :else (xg-code-run (xg-cmp-opt M S a b) S (inc i))))))
             (= op OP-UN)
