@@ -307,6 +307,61 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
       rmSync(work, { recursive: true, force: true });
     }
   });
+
+  it("accepts nth / first / into on typed sets, keyword sets in the reference's text order (KOTOBA-1045, kotoba-lang#986)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-k1045-setseq-"));
+    try {
+      const H = "(ns s (:export [main]))\n";
+      const KS = "(typed-set-new [:set :keyword] :zeta :alpha :mid)";
+      const positives: readonly { readonly id: string; readonly src: string; readonly out: string }[] = [
+        // keyword sets are ordered by printed text, as the reference orders them (not by the hash the set stores)
+        { id: "kw_nth", src: `${H}(defn main [] :i64 (let [s ${KS}] (if (and (= (nth s 0) :alpha) (= (nth s 1) :mid) (= (nth s 2) :zeta)) 1 0)))\n`, out: "1" },
+        { id: "kw_first", src: `${H}(defn main [] :i64 (if (= (first ${KS}) :alpha) 1 0))\n`, out: "1" },
+        { id: "kw_into", src: `${H}(defn main [] :i64 (let [u (into (typed-set-new [:set :keyword] :a) (typed-set-new [:set :keyword] :b :a))] (if (and (= (count u) 2) (contains? u :b) (= (nth u 1) :b)) 1 0)))\n`, out: "1" },
+        { id: "kw_param", src: `${H}(defn- f [s [:set :keyword]] :keyword (nth s 1))\n(defn main [] :i64 (if (= (f (typed-set-new [:set :keyword] :c :b :a)) :b) 1 0))\n`, out: "1" },
+        // the generic set library shape of kotoba-lang's stdlib_set (union* over [:set :any]), now without typed-set-nth
+        { id: "kw_generic_union", src: `${H}(defn- union* [a [:set :any] b [:set :any]] [:set :any] (loop [i 0 acc a] (if (>= i (count b)) acc (recur (+ i 1) (conj acc (nth b i))))))\n(defn main [] :i64 (let [u (union* (typed-set-new [:set :keyword] :x) (typed-set-new [:set :keyword] :y :x))] (if (= (first u) :x) (count u) 0)))\n`, out: "2" },
+        { id: "i64_first_into", src: `${H}(defn main [] :i64 (+ (first (typed-set-new [:set :i64] 5)) (count (into (typed-set-new [:set :i64] 1 2) (typed-set-new [:set :i64] 2 3)))))\n`, out: "8" },
+        { id: "string_first", src: `${H}(defn main [] :i64 (string-length (first (typed-set-new [:set :string] "abc"))))\n`, out: "3" },
+        // the existing :vector-i64 into and typed-set-nth keep their meaning
+        { id: "vector_into", src: `${H}(defn main [] :i64 (vector-count (into [1 2] [3])))\n`, out: "3" },
+        { id: "typed_set_nth", src: `${H}(defn main [] :i64 (if (= (typed-set-nth [:set :keyword] ${KS} 0) :alpha) 1 0))\n`, out: "1" },
+      ];
+      for (const pos of positives) {
+        const p = path.join(work, `${pos.id}.kotoba`);
+        writeFileSync(p, pos.src);
+        const r = runCmd(AMU_CLI, ["run", p], work);
+        assert.equal(r.status, 0, `${pos.id} must run: ${r.stderr}`);
+        assert.equal(r.stdout.trim(), pos.out, pos.id);
+      }
+      const negatives: readonly { readonly id: string; readonly src: string; readonly err: RegExp }[] = [
+        { id: "into_mixed_elements", src: `${H}(defn main [] :i64 (count (into (typed-set-new [:set :i64] 1) (typed-set-new [:set :string] "a"))))\n`, err: /E2104 type mismatch in 'into'/ },
+        { id: "into_set_vector", src: `${H}(defn main [] :i64 (count (into (typed-set-new [:set :i64] 1) [2])))\n`, err: /E2104 type mismatch in 'into'/ },
+        { id: "first_arity", src: `${H}(defn main [] :i64 (first (typed-set-new [:set :i64] 1) 2))\n`, err: /E2103/ },
+        { id: "nth_kw_default", src: `${H}(defn main [] :i64 (if (= (nth (typed-set-new [:set :keyword] :a) 0 :b) :a) 1 0))\n`, err: /E2104/ },
+        { id: "nth_kw_string_index", src: `${H}(defn main [] :i64 (if (= (nth (typed-set-new [:set :keyword] :a) "0") :a) 1 0))\n`, err: /E2104 type mismatch in 'nth'/ },
+        // a keyword set the module never spells as [:set :keyword] (here a literal) stays refused
+        { id: "nth_kw_literal_unspelled", src: `${H}(defn main [] :i64 (if (= (nth #{:b :a} 0) :a) 1 0))\n`, err: /E2101 unknown or unsupported form 'nth'/ },
+        { id: "first_kw_as_i64", src: `${H}(defn main [] :i64 (+ 1 (first (typed-set-new [:set :keyword] :a))))\n`, err: /E2104 type mismatch in '\+'/ },
+      ];
+      for (const neg of negatives) {
+        const p = path.join(work, `${neg.id}.kotoba`);
+        writeFileSync(p, neg.src);
+        const r = runCmd(AMU_CLI, ["check", p], work);
+        assert.notEqual(r.status, 0, `${neg.id} must be refused`);
+        assert.match(r.stderr, neg.err, `${neg.id}: ${r.stderr}`);
+      }
+      // an absent item traps, as nth past the end does: (first) of an empty set and (nth s 1) of a one-item keyword set
+      for (const [id, body] of [["first_empty", "(first (typed-set-new [:set :i64]))"], ["kw_nth_past_end", "(if (= (nth (typed-set-new [:set :keyword] :a) 1) :a) 1 0)"]]) {
+        const p = path.join(work, `${id}.kotoba`);
+        writeFileSync(p, `${H}(defn main [] :i64 ${body})\n`);
+        assert.equal(runCmd(AMU_CLI, ["check", p], work).status, 0, `${id} must check`);
+        assert.notEqual(runCmd(AMU_CLI, ["run", p], work).status, 0, `${id} must trap`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-ios & bin/amu cache", () => {
@@ -720,8 +775,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba987-f1-f2-f3-fixedpoint-20261218.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba987-f1-f2-f3-fixedpoint-20261218.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-setseq-f1-f2-f3-fixedpoint-20261218.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-setseq-f1-f2-f3-fixedpoint-20261218.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;

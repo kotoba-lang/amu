@@ -2706,11 +2706,32 @@
         (ck-call-args M1 nx fi (+ k 1) fx h)
         (ck-err (if (= want TY-I64) (ck-r6m-refine (ck-row-note M1 fi k ty) fi k (ck-r6m-fnsig-np M1 ty)) M1) E-CHECK-TYPE h want)))))   ; R6M; JUN-733: a row
 
+;; KOTOBA-1045: the library `first` (:document, hash -8514075438229807807) and `into` (:vector-i64, hash
+;; -745687937792843357) also take typed sets. For a call of one of those library defns with its own arity, the first
+;; argument is checked once; a typed set routes the call to the library generic __r6-sfirst (hash -5496342397889184341:
+;; the rank-0 item, a trap when empty) or __r6-sinto (hash 2049931278264687485: a with every item of b added, b of the same
+;; set type, else E2104 at the head). Every other call, and any other argument, takes the ordinary call (ck-call2).
+;; (One function and literal hashes: the whole-compiler unity sits close to MM-FN-CAP.)
+(defn- ck-sseq-call [M :vector-i64 n :i64 fi :i64 fx :i64] :vector-i64
+  (let [h (nm-first M n)
+        hh (nm-sf M (nm-ff M fi FF-SYM) SF-HASH)
+        fst? (= hh -8514075438229807807)
+        fh (if fst? -5496342397889184341 2049931278264687485)
+        lib? (and (or fst? (= hh -745687937792843357)) (= (ck-pt M fi 0) (if fst? TY-DOC TY-VEC)))
+        M1 (if lib? (ck-expr M (nm-next M h) fx 0) M)
+        ty (ck-ty M1)]
+    (cond (nm-failed M1) (ck-touch M1)
+          (not (and lib? (= (ck-tcon M1 ty) TC-SET)))
+          (ck-call-abort (ck-call2 (ck-ensure (nm-set-nf M1 h NF-RES (+ (* RES-FN RES-SCALE) fi)) fi) n fi fx) n fi fx)
+          fst? (ck-r6b-nth M1 n fx fh)
+          :else (let [M2 (ck-expr M1 (nm-nth M1 n 2) fx 0)]
+                  (cond (nm-failed M2) (ck-touch M2) (= (ck-ty M2) ty) (ck-r6b-nth M2 n fx fh) :else (ck-err M2 E-CHECK-TYPE h ty))))))
+
 (defn- ck-call [M :vector-i64 n :i64 f0 :i64 fx :i64] :vector-i64
   (let [h (nm-first M n)
         na (- (nm-count M n) 1)
         fi (ck-pick M f0 na)]
-    (cond (pos? fi) (ck-call-abort (ck-call2 (ck-ensure (nm-set-nf M h NF-RES (+ (* RES-FN RES-SCALE) fi)) fi) n fi fx) n fi fx)
+    (cond (pos? fi) (ck-sseq-call M n fi fx)   ; KOTOBA-1045: + (first s) / (into a b) on typed sets
           (ck-multi? M f0) (ck-err M E-CHECK-CLAUSE h na)
           :else (ck-err M E-CHECK-ARITY h (nm-ff M f0 FF-NPARAMS)))))
 (defn- ck-call2 [M :vector-i64 n :i64 fi :i64 fx :i64] :vector-i64
@@ -4500,7 +4521,8 @@
             M3 (ck-g-res M2 hd ty (ck-g-kind M2 ty) na)
             rt (ck-ty M3)]
         (cond (nm-failed M3) (ck-touch M3)
-              (and (zero? rt) (= hd HD-NTH) (= ty TY-DOC) (= na 2)) (ck-r6b-nth M3 n fx ck-r6b-h-__r6-dnth)   ; R6B: (nth d i) on a :document
+              (and (zero? rt) (= hd HD-NTH) (= na 2) (or (= ty TY-DOC) (and (= (ck-tcon M3 ty) TC-SET) (= (ck-ta M3 ty) TY-KW))))
+              (ck-r6b-nth M3 n fx (if (= ty TY-DOC) ck-r6b-h-__r6-dnth 1846147913150219153))   ; R6B: (nth d i) on a :document; KOTOBA-1045: on a [:set :keyword], __r6-kwsnth (the reference's text order)
               (and (zero? rt) (= hd HD-GCOUNT) (= ty TY-DOC) (= na 1)) (ck-r6b-nth M3 n fx ck-r6b-h-document-count)   ; R6B: (count d)
               (and (zero? rt) (= hd HD-KEYS) (= ty TY-DOC) (= na 1)) (ck-r6b-nth M3 n fx ck-r6b-h-__r6-dkeys)   ; R6B: (keys d)
               (and (zero? rt) (= hd HD-CONTAINS) (= ty TY-DOC) (= na 2))   ; R6B: (contains? d k), k a document or keyword
@@ -6049,7 +6071,9 @@
                                    (recur b used defd false (ck-r6b-push st 0))
                                    (recur b (bit-or used (ck-r6b-head-bit S (+ i 1) b)) defd (ck-r6b-defhead? S (+ i 1) b) (ck-r6b-push st 0))))
                       (= c 58) (let [b (ck-r6b-symend S (+ i 1))]
-                                 (recur b (if (ck-r6b-is? S i b ":document") (bit-or used ck-r6b-g-doc) used) defd false st))
+                                 (recur b (bit-or (if (ck-r6b-is? S i b ":document") (bit-or used ck-r6b-g-doc) used)
+                                                  (if (and (>= i 5) (ck-r6b-is? S i b ":keyword") (ck-r6b-is? S (- i 5) i ":set ")) 549755813888 0))   ; KOTOBA-1045
+                                        defd false st))
                       (lx-symch? c) (let [b (ck-r6b-symend S i)]
                                       (recur b (if (and (= c 38) (= b (+ i 1)) (= (bit-and st 3) 3)) (bit-or used ck-r6b-g-vec) used)
                                              (if pd (bit-or defd (bit-or (ck-r6b-name-bit (nm-hash S i b)) (bit-or (ck-r6f-name-bit S i b) (ck-r6m-name-bit S i b)))) defd) false st))
@@ -6057,7 +6081,8 @@
                       (or (= c 41) (= c 93) (= c 125)) (recur (+ i 1) used defd false (quot st 2))
                       :else (recur (+ i (lx-cpw c)) used defd (if (lx-ws? c) pd false) st)))))
         r1 (if (pos? (bit-and r ck-r6m-g-vf64)) (bit-or r ck-r6b-g-vec) r)   ; JUN-846: vector-f64-drop / -take call vector-drop / -take
-        r2 (if (pos? (bit-and r1 (bit-or ck-r6b-g-exi ck-r6f-g-symp))) (bit-or r1 ck-r6b-g-doc) r1)]   ; R6F: symbol? needs doc
+        rs (bit-and (if (and (pos? (bit-and r1 549755813888)) (pos? (bit-and r1 103079215104))) (bit-or r1 ck-r6f-g-kwo) r1) (bit-not 618475290624))   ; KOTOBA-1045
+        r2 (if (pos? (bit-and rs (bit-or ck-r6b-g-exi ck-r6f-g-symp))) (bit-or rs ck-r6b-g-doc) rs)]   ; R6F: symbol? needs doc
     ;; Document f64 and canonical codecs use the existing exact decimal and
     ;; UTF-8 groups. Their source is appended after scanning the user module.
     (let [r3 (if (pos? (bit-and r2 ck-r6b-g-doc))
@@ -6132,6 +6157,8 @@
           (string-concat (ck-r6b-pick m ck-r6b-g-oi64 (ck-r6b-t-oi64)))   ; R6D
           (string-concat (ck-r6b-pick m ck-r6b-g-dec (ck-r6b-t-dec)))   ; R6D
           (string-concat (ck-r6b-pick m ck-r6f-g-kwo (ck-r6f-t-kwo)))
+          (string-concat (ck-r6b-pick m 34359738368 (string-concat "(defn- __r6-sfirst [s [:set :any]] :any (nth s 0))\n"
+                                                         "(defn- __r6-sinto [a [:set :any] b [:set :any]] [:set :any] (loop [i 0 acc a] (if (>= i (count b)) acc (recur (+ i 1) (conj acc (nth b i))))))\n")))   ; KOTOBA-1045
           (string-concat (ck-r6b-pick m ck-kwm-g (ck-kwmkeys-lib)))   ; R6F
           (string-concat (ck-r6b-pick m ck-r6f-g-f32 (ck-r6f-t-f32)))   ; R6F
           (string-concat (ck-r6f-t-str m))   ; R6F
@@ -6569,7 +6596,7 @@
         (= h 3260232402901290521) ck-r6b-g-doc   ; seq?
         (= h 3257417653133638036) ck-r6b-g-doc   ; set?
         (= h 8642969046350357768) ck-r6b-g-doc   ; coll?
-        (= h -8514075438229807807) ck-r6b-g-doc   ; first
+        (= h -8514075438229807807) (bit-or ck-r6b-g-doc 34359738368)   ; first (KOTOBA-1045: + the set generics)
         (= h -6586085717218287427) ck-r6b-g-doc   ; second
         (= h 5527727774794834391) ck-r6b-g-doc   ; rest
         (= h -8509051109125074585) ck-r6b-g-rem   ; rem
@@ -6580,7 +6607,8 @@
         (= h 6494910307221814324) ck-r6b-g-vec   ; vector-drop
         (= h 1733912242534962942) ck-r6b-g-vec   ; vector-take
         (= h 1682895495272856533) ck-r6b-g-vec   ; subvec
-        (= h -745687937792843357) ck-r6b-g-vec   ; into
+        (= h -745687937792843357) (bit-or ck-r6b-g-vec 34359738368)   ; into (KOTOBA-1045: + the set generics)
+        (= h 2379558774785865493) 68719476736   ; nth (KOTOBA-1045: the nth flag)
         (= h 1600856041486620590) ck-r6b-g-f64   ; f64-to-bits
         (= h 7987950950382066285) ck-r6b-g-f64   ; f64-from-bits
         (= h 6932689201082914001) ck-r6b-g-oi64   ; some
