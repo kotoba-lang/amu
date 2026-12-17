@@ -24,11 +24,15 @@ the cause in `seed/21-check.kotoba`. Tests: `scripts/seed/amu-wave7-engineering.
   It returns the rank-0 item and traps when the set is empty.
 - `(into a b)` with `a` and `b` typed sets of the same type is checked as the library generic
   `__r6-sinto`: `a` with every item of `b` added. The result has `a`'s type.
-- The library pre-scan (`ck-r6b-scan`) appends these generics when the module's code spells an `nth`,
-  `first` or `into` head together with a set: a `#{` literal or the keyword `:set`. With a keyword set
-  (a `#{` whose first item is a keyword, or the keyword `:keyword`), it also appends the kwo group. The
-  scan skips strings and comments. An earlier draft searched the whole text, and that pulled the groups
-  into the compiler's own build through its string literals.
+- The library pre-scan (`ck-r6b-scan`) appends the two generics whenever the module spells a `first` or
+  `into` head. They are generics, so they are checked and lowered only when a call specializes them. It
+  appends the kwo group only when the module's code spells an `nth`, `first` or `into` head and the type
+  `[:set :keyword]`. The scan skips strings and comments.
+- Size. The CI gate `check-checked-source-native.py` builds the whole compiler and a test module as one
+  static unity, close to two static capacities: `MM-FN-CAP` (8192 FN records) and `MM-SIR-CAP` (589824
+  SIR instructions). The fix therefore adds one function (`ck-sseq-call`), uses literal hashes and group
+  bits instead of new `def`s, and folds the keyword-set `nth` rule into the existing `:document` `nth`
+  clause. The gate's unity builds with these changes. No capacity changes.
 - Other arguments take the existing path. `(first d)` on a `:document`, `(into v w)` on `:vector-i64`
   and `typed-set-nth` are unchanged.
 
@@ -38,8 +42,10 @@ the cause in `seed/21-check.kotoba`. Tests: `scripts/seed/amu-wave7-engineering.
 - E2103 for `first` with the wrong arity.
 - E2104 for `(nth s i d)` with a default on a set, or for a non-`:i64` index.
 - E2104 when a caller uses the settled element type wrongly, for example `(+ 1 (first ks))`.
-- E2104 for a keyword set whose type the module never spells: it is reached only through a type alias or
-  through an imported signature. The pre-scan does not see such a set, so it stays refused as before.
+- A keyword set whose type the module never spells as `[:set :keyword]` is still refused, as before. This
+  covers a set reached only through a type alias or an imported signature, and a `#{..}` literal in a module
+  that does not spell the type. For `nth` the code is now E2101 instead of E2104, because the kwo
+  group is not appended.
 
 ## Evidence
 

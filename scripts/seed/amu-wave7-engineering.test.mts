@@ -316,7 +316,6 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
       const positives: readonly { readonly id: string; readonly src: string; readonly out: string }[] = [
         // keyword sets are ordered by printed text, as the reference orders them (not by the hash the set stores)
         { id: "kw_nth", src: `${H}(defn main [] :i64 (let [s ${KS}] (if (and (= (nth s 0) :alpha) (= (nth s 1) :mid) (= (nth s 2) :zeta)) 1 0)))\n`, out: "1" },
-        { id: "kw_nth_literal", src: `${H}(defn main [] :i64 (if (= (nth #{:b :a} 0) :a) 1 0))\n`, out: "1" },
         { id: "kw_first", src: `${H}(defn main [] :i64 (if (= (first ${KS}) :alpha) 1 0))\n`, out: "1" },
         { id: "kw_into", src: `${H}(defn main [] :i64 (let [u (into (typed-set-new [:set :keyword] :a) (typed-set-new [:set :keyword] :b :a))] (if (and (= (count u) 2) (contains? u :b) (= (nth u 1) :b)) 1 0)))\n`, out: "1" },
         { id: "kw_param", src: `${H}(defn- f [s [:set :keyword]] :keyword (nth s 1))\n(defn main [] :i64 (if (= (f (typed-set-new [:set :keyword] :c :b :a)) :b) 1 0))\n`, out: "1" },
@@ -341,6 +340,8 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
         { id: "first_arity", src: `${H}(defn main [] :i64 (first (typed-set-new [:set :i64] 1) 2))\n`, err: /E2103/ },
         { id: "nth_kw_default", src: `${H}(defn main [] :i64 (if (= (nth (typed-set-new [:set :keyword] :a) 0 :b) :a) 1 0))\n`, err: /E2104/ },
         { id: "nth_kw_string_index", src: `${H}(defn main [] :i64 (if (= (nth (typed-set-new [:set :keyword] :a) "0") :a) 1 0))\n`, err: /E2104 type mismatch in 'nth'/ },
+        // a keyword set the module never spells as [:set :keyword] (here a literal) stays refused
+        { id: "nth_kw_literal_unspelled", src: `${H}(defn main [] :i64 (if (= (nth #{:b :a} 0) :a) 1 0))\n`, err: /E2101 unknown or unsupported form 'nth'/ },
         { id: "first_kw_as_i64", src: `${H}(defn main [] :i64 (+ 1 (first (typed-set-new [:set :keyword] :a))))\n`, err: /E2104 type mismatch in '\+'/ },
       ];
       for (const neg of negatives) {
