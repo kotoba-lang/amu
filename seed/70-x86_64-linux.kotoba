@@ -1429,6 +1429,11 @@
       (if (= kv 1)
         (-> m0 (xg-rex 1 0 0 reg) (xg-byte 0xff) (xg-byte (bit-or (if (= bop 1) 0xc0 0xc8) (bit-and reg 7))))
         (xg-alu-ri m0 (if (= bop 1) 0 5) reg kv)))))
+(defn- xg-cmov-emit-nf [M :vector-i64 S :vector-i64 j :i64 reg :i64] :vector-i64
+  ;; One-instruction select value that leaves the flags intact (no xor for 0).
+  (if (and (= (xg-si M j IF-OP) OP-CONST) (= (xg-si M j IF-B) 0))
+    (-> M (xg-rex 0 0 0 reg) (xg-byte (+ 0xb8 (bit-and reg 7))) (xg-bytes 0 4))
+    (xg-cmov-emit M S j 1 reg)))
 (defn- xg-emit-cmp-br [M :vector-i64 S :vector-i64 i :i64 bi :i64] :vector-i64
   (let [cc (xg-si M i IF-A) t (xg-si M i IF-B)
         bo (xg-si M bi IF-OP) bl (xg-si M bi IF-B)
@@ -1566,24 +1571,32 @@
                 (let [lk (xg-tkind S b) lv (xg-tval S b) rk (xg-tkind S (inc b)) rv (xg-tval S (inc b))
                       lr (if (= lk 2) (xg-lreg S lv) -1) rr (if (= rk 2) (xg-lreg S rv) -1)
                       n1 (if (< (inc i) (vector-at M MM-SIR-N)) (xg-si M (inc i) IF-OP) 0)
-                      dia-l1 (if (and (or (= n1 OP-BRZ) (= n1 OP-BRNZ)) (= (xg-si M (inc i) IF-A) b))
-                               (xg-si M (inc i) IF-B) 0)
+                      ;; KOTOBA-1045: the select may follow (not ...) of the comparison, and its lhs may be the
+                      ;; value just computed in rax (pre?: compare first, then only flag-preserving moves).
+                      hn (and (= n1 OP-UN) (= (xg-si M (inc i) IF-A) UOP-NOT) (= (xg-si M (inc i) IF-B) b)
+                              (< (+ i 2) (vector-at M MM-SIR-N)))
+                      bx (if hn (+ i 2) (inc i))
+                      bop (if (< bx (vector-at M MM-SIR-N)) (xg-si M bx IF-OP) 0)
+                      pre? (and (= lk 3) (= rk 1) (xg-s32? rv))
+                      dia-l1 (if (and (or (= bop OP-BRZ) (= bop OP-BRNZ)) (= (xg-si M bx IF-A) b))
+                               (xg-si M bx IF-B) 0)
                       dia-lp1 (if (> dia-l1 0) (xg-lpos M dia-l1) 0)
-                      dia-tl (if (and (> dia-lp1 (+ i 2))
+                      dia-tl (if (and (> dia-lp1 (inc bx))
                                       (or (and (= lk 2) (= rk 1) (xg-s32? rv))
                                           (and (= rk 2) (= lk 1) (xg-s32? lv))
-                                          (and (= lk 2) (= rk 2) (>= lr 0))))
-                               (cond (and (= (+ i 3) (dec dia-lp1)) (= (xg-si M (dec dia-lp1) IF-OP) OP-BR)
-                                          (xg-cmov-val? M (+ i 2) 1 b)) 1
-                                     (and (= (+ i 5) (dec dia-lp1)) (= (xg-si M (dec dia-lp1) IF-OP) OP-BR)
-                                          (xg-cmov-val? M (+ i 2) 3 b)) 3
+                                          (and (= lk 2) (= rk 2) (>= lr 0))
+                                          pre?))
+                               (cond (and (= (+ bx 2) (dec dia-lp1)) (= (xg-si M (dec dia-lp1) IF-OP) OP-BR)
+                                          (xg-cmov-val? M (inc bx) 1 b)) 1
+                                     (and (not pre?) (= (+ bx 4) (dec dia-lp1)) (= (xg-si M (dec dia-lp1) IF-OP) OP-BR)
+                                          (xg-cmov-val? M (inc bx) 3 b)) 3
                                      :else 0)
                                0)
                       dia-l2 (if (> dia-tl 0) (xg-si M (dec dia-lp1) IF-A) 0)
                       dia-lp2 (if (> dia-l2 0) (xg-lpos M dia-l2) 0)
                       dia-el (if (> dia-lp2 (inc dia-lp1))
                                (cond (and (= dia-lp2 (+ dia-lp1 2)) (xg-cmov-val? M (inc dia-lp1) 1 b)) 1
-                                     (and (= dia-lp2 (+ dia-lp1 4)) (xg-cmov-val? M (inc dia-lp1) 3 b)) 3
+                                     (and (not pre?) (= dia-lp2 (+ dia-lp1 4)) (xg-cmov-val? M (inc dia-lp1) 3 b)) 3
                                      :else 0)
                                0)
                       diaA? (and (> dia-tl 0) (> dia-el 0)
@@ -1610,12 +1623,14 @@
                   (cond diaA?
                           (let [rt (vector-at S 176)
                                 m0 (if (and (>= rt 0) (< rt b)) (xg-demote-rax M S) M)
-                                m1 (xg-cmov-emit m0 S (inc dia-lp1) dia-el 1)
-                                m2 (xg-cmov-emit m1 S (+ i 2) dia-tl 0)
-                                m3 (xg-emit-cmp-pair m2 S b)
+                                m3 (if pre?
+                                     (-> (xg-emit-cmp-pair m0 S b) (xg-cmov-emit-nf S (inc dia-lp1) 1)
+                                         (xg-cmov-emit-nf S (inc bx) 0))
+                                     (-> m0 (xg-cmov-emit S (inc dia-lp1) dia-el 1) (xg-cmov-emit S (inc bx) dia-tl 0)
+                                         (xg-emit-cmp-pair S b)))
                                 swap? (and (not (and (= rk 1) (xg-s32? rv))) (and (= lk 1) (xg-s32? lv)))
                                 eff (if swap? (case a 1 1 2 3 3 2 4 5 5 4 0) a)
-                                jcc (bit-xor (xg-cc eff) (if (= n1 OP-BRZ) 1 0))
+                                jcc (bit-xor (xg-cc eff) (if (= (= bop OP-BRZ) hn) 0 1))
                                 m4 (xg-cmov m3 jcc 0 1)
                                 z0 (xg-clear-t S (inc b)) z1 (xg-set-t S b 3 0)]
                             (xg-code-run m4 S (inc dia-lp2)))
