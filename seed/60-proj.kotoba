@@ -294,13 +294,18 @@
   (let [nm (pj-next M (pj-first M n))
         d (pj-next M nm)
         a (if (and (= (pj-kind M d) ND-STR) (not= (pj-next M d) 0)) (pj-next M d) d)]
-    (and (= (pj-kind M a) ND-MAP) (not= (pj-next M a) 0)
-         (loop [c (pj-first M a) priv false]
-           (let [v (if (= c 0) 0 (pj-next M c))]
-             (cond (= v 0) priv
-                   (and (= (pj-kind M c) ND-KW) (pj-is M S c ":private"))
-                   (recur (pj-next M v) (and (= (pj-kind M v) ND-SYM) (pj-is M S v "true")))
-                   :else (recur (pj-next M v) priv)))))))
+    (or (pj-caret-priv? M S n nm)
+        (and (= (pj-kind M a) ND-MAP) (not= (pj-next M a) 0)
+             (loop [c (pj-first M a) priv false]
+               (let [v (if (= c 0) 0 (pj-next M c))]
+                 (cond (= v 0) priv
+                       (and (= (pj-kind M c) ND-KW) (pj-is M S c ":private"))
+                       (recur (pj-next M v) (and (= (pj-kind M v) ND-SYM) (pj-is M S v "true")))
+                       :else (recur (pj-next M v) priv))))))))
+;; KOTOBA-987: ^:private / ^{:private true} between the head and the name of form n (the lexer skipped it; 20-names
+;; nm-cp-private? reads the skipped bytes), so such a defn is not counted as public either
+(defn- pj-caret-priv? [M :vector-i64 S :string n :i64 nm :i64] :bool
+  (and (not= nm 0) (= (pj-kind M nm) ND-SYM) (nm-cp-private? S (pj-b M (pj-first M n)) (pj-a M nm))))
 
 ;; number of public defns
 (defn- pj-count-pub [M :vector-i64 S :string] :i64

@@ -148,14 +148,38 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
       assert.equal(run.status, 0, `run failed: ${run.stderr}`);
       assert.equal(run.stdout.trim(), "30");
 
-      // L0 lexer skips ^meta tokens so ^:private does not set private visibility (whereas {:private true} does)
-      const caretExportPath = path.join(work, "caret_compat.kotoba");
+      // KOTOBA-987 (was: the lexer dropped ^meta, so a ^:private function stayed exported): ^:private and
+      // ^{.. :private true ..} now make the function private exactly like {:private true}. Named in :export it is
+      // refused with E2008; it stays callable inside its own module.
+      const caretExportPath = path.join(work, "caret_export.kotoba");
+      writeFileSync(caretExportPath, "(ns compat-a (:export [f]))\n(defn ^:private f [x :i64] :i64 (+ x 1))\n");
+      const caretExport = runCmd(AMU_CLI, ["check", caretExportPath], work);
+      assert.notEqual(caretExport.status, 0, "a ^:private function named in :export must be refused");
+      assert.match(caretExport.stderr, /E2008 export of private function 'f'/);
+      const caretMapPath = path.join(work, "caret_map_export.kotoba");
       writeFileSync(
-        caretExportPath,
-        "(ns compat-a (:export [f]))\n(defn ^:private f [x :i64] :i64 (+ x 1))\n",
+        caretMapPath,
+        "(ns c3 (:export [main f]))\n(defn ^{:doc \"x\" :private true} f [x :i64] :i64 x)\n(defn main [] :i64 (f 1))\n",
       );
-      const caretCompat = runCmd(AMU_CLI, ["check", caretExportPath], work);
-      assert.equal(caretCompat.status, 0, "L0 ^:private metadata skip should keep symbol exported");
+      assert.match(runCmd(AMU_CLI, ["check", caretMapPath], work).stderr, /E2008 export of private function 'f'/);
+      const caretCallPath = path.join(work, "caret_callable.kotoba");
+      writeFileSync(caretCallPath, "(ns caret2 (:export [main]))\n(defn ^:private h [x :i64] :i64 x)\n(defn main [] :i64 (h 4))\n");
+      const caretCall = runCmd(AMU_CLI, ["run", caretCallPath], work);
+      assert.equal(caretCall.status, 0, `^:private callee must stay callable: ${caretCall.stderr}`);
+      assert.equal(caretCall.stdout.trim(), "4");
+      // metadata that does not say private keeps the function public (no accidental narrowing)
+      const stillPublic: readonly { readonly id: string; readonly src: string }[] = [
+        { id: "map_private_false", src: "(ns c4 (:export [main f]))\n(defn ^{:private false} f [x :i64] :i64 x)\n(defn main [] :i64 (f 1))\n" },
+        { id: "no_doc", src: "(ns c5 (:export [main f]))\n(defn ^:no-doc f [x :i64] :i64 x)\n(defn main [] :i64 (f 1))\n" },
+        { id: "comment", src: "(ns c6 (:export [main f]))\n(defn ;; ^:private here is a comment\n f [x :i64] :i64 x)\n(defn main [] :i64 (f 1))\n" },
+        { id: "string_in_meta", src: "(ns c7 (:export [main f]))\n(defn ^{:doc \"^:private :private true\"} f [x :i64] :i64 x)\n(defn main [] :i64 (f 1))\n" },
+      ];
+      for (const pub of stillPublic) {
+        const p = path.join(work, `${pub.id}.kotoba`);
+        writeFileSync(p, pub.src);
+        const r = runCmd(AMU_CLI, ["check", p], work);
+        assert.equal(r.status, 0, `${pub.id} must stay exportable: ${r.stderr}`);
+      }
 
       const negatives: readonly { readonly id: string; readonly src: string }[] = [
         {
@@ -185,7 +209,100 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
         writeFileSync(p, neg.src);
         const r = runCmd(AMU_CLI, ["check", p], work);
         assert.notEqual(r.status, 0, `${neg.id} must be refused fail-closed`);
+        if (neg.id === "export_private_meta") assert.match(r.stderr, /E2008 export of private function 'bad'/);
       }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("admits an :any collection result on a generic, settled per specialization, and keeps E2105 elsewhere (KOTOBA-987)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-k987-any-"));
+    try {
+      const positives: readonly { readonly id: string; readonly src: string; readonly out: string }[] = [
+        {
+          id: "set_ident",
+          src: "(ns gen2 (:export [main]))\n(defn- ident [s [:set :any]] [:set :any] s)\n(defn main [] :i64 (count (ident (typed-set-new [:set :i64] 1 2))))\n",
+          out: "2",
+        },
+        {
+          id: "set_two_element_types",
+          src: "(ns g3 (:export [main]))\n(defn- ident [s [:set :any]] [:set :any] s)\n(defn main [] :i64 (+ (count (ident (typed-set-new [:set :i64] 1 2))) (count (ident (typed-set-new [:set :symbol] (quote x))))))\n",
+          out: "3",
+        },
+        {
+          id: "result_element_type_kept",
+          src: "(ns g4 (:export [main]))\n(defn- ident [s [:set :any]] [:set :any] s)\n(defn main [] :i64 (if (contains? (ident (typed-set-new [:set :i64] 1 2)) 2) 1 0))\n",
+          out: "1",
+        },
+        {
+          id: "bare_any",
+          src: "(ns g5 (:export [main]))\n(defn- id [x :any] :any x)\n(defn main [] :i64 (+ (id 41) (string-length (id \"a\"))))\n",
+          out: "42",
+        },
+      ];
+      for (const pos of positives) {
+        const p = path.join(work, `${pos.id}.kotoba`);
+        writeFileSync(p, pos.src);
+        const r = runCmd(AMU_CLI, ["run", p], work);
+        assert.equal(r.status, 0, `${pos.id} must run: ${r.stderr}`);
+        assert.equal(r.stdout.trim(), pos.out, pos.id);
+      }
+      const negatives: readonly { readonly id: string; readonly src: string; readonly err: RegExp }[] = [
+        // no poly parameter: nothing settles the result, E2105 as before
+        { id: "non_generic", src: "(ns n1 (:export [main]))\n(defn- f [x :i64] [:set :any] (typed-set-new [:set :i64] x))\n(defn main [] :i64 1)\n", err: /E2105/ },
+        { id: "non_generic_bare", src: "(ns n9 (:export [main]))\n(defn- f [x :i64] :any x)\n(defn main [] :i64 1)\n", err: /E2105/ },
+        { id: "unknown_element", src: "(ns n5 (:export [main]))\n(defn- f [s [:set :any]] [:set :nope] s)\n(defn main [] :i64 1)\n", err: /E2105/ },
+        // the body's concrete type must have the declared shape
+        { id: "wrong_shape_i64", src: "(ns n2 (:export [main]))\n(defn- f [s [:set :any]] [:set :any] 42)\n(defn main [] :i64 (f (typed-set-new [:set :i64] 1)))\n", err: /E2121 result of 'f' does not match its declared type \[:set :any\]/ },
+        { id: "wrong_shape_vector", src: "(ns n3 (:export [main]))\n(defn- f [s [:set :any]] [:vector :any] s)\n(defn main [] :i64 (count (f (typed-set-new [:set :i64] 1))))\n", err: /E2121/ },
+        // the settled element type is enforced at the caller
+        { id: "element_type_enforced", src: "(ns n6 (:export [main]))\n(defn- ident [s [:set :any]] [:set :any] s)\n(defn main [] :i64 (if (contains? (ident (typed-set-new [:set :i64] 1 2)) \"x\") 1 0))\n", err: /E2104/ },
+        // a generic has no single interface; a self call cannot settle its own result
+        { id: "exported_generic", src: "(ns n4 (:export [main f]))\n(defn f [s [:set :any]] [:set :any] s)\n(defn main [] :i64 1)\n", err: /E2183/ },
+        { id: "self_recursive", src: "(ns n8 (:export [main]))\n(defn- f [s [:set :any] n :i64] [:set :any] (if (= n 0) s (f s (- n 1))))\n(defn main [] :i64 (count (f (typed-set-new [:set :i64] 1) 2)))\n", err: /E2126/ },
+      ];
+      for (const neg of negatives) {
+        const p = path.join(work, `${neg.id}.kotoba`);
+        writeFileSync(p, neg.src);
+        const r = runCmd(AMU_CLI, ["check", p], work);
+        assert.notEqual(r.status, 0, `${neg.id} must be refused`);
+        assert.match(r.stderr, neg.err, `${neg.id}: ${r.stderr}`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a ^:private function of a dependency out of its interface on the project route (KOTOBA-987)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-k987-proj-"));
+    try {
+      const src = path.join(work, "src");
+      execFileSync("mkdir", ["-p", src]);
+      // ADR 0353 floor 1, as the reference oracle's export_publicity_test: no :export, the public defns are the exports
+      writeFileSync(
+        path.join(src, "lib.kotoba"),
+        "(ns lib)\n(defn- hidden [x :i64] :i64 (* 2 x))\n(defn ^:private also-hidden [x :i64] :i64 (* 3 x))\n" +
+          "(defn twice [x :i64] :i64 (hidden x))\n(defn thrice [x :i64] :i64 (also-hidden x))\n",
+      );
+      const entry = (call: string): string => {
+        const p = path.join(src, "root.kotoba");
+        writeFileSync(p, `(ns root (:require [lib :as l]) (:export [main]))\n(defn main [] :i64 ${call})\n`);
+        return p;
+      };
+      const ok = runCmd(AMU_CLI, ["run", entry("(+ (l/twice 5) (l/thrice 1))"), "--source-path", src], work);
+      assert.equal(ok.status, 0, `public exports must link: ${ok.stderr}`);
+      assert.equal(ok.stdout.trim(), "13");
+      for (const call of ["(l/hidden 1)", "(l/also-hidden 1)"]) {
+        const r = runCmd(AMU_CLI, ["check", entry(call), "--source-path", src], work);
+        assert.notEqual(r.status, 0, `${call} must be refused`);
+        assert.match(r.stderr, /E6004 qualified call is not an admitted exported import/, `${call}: ${r.stderr}`);
+      }
+      // a module whose every defn is private (defn- or ^:private) exports nothing and is refused
+      writeFileSync(path.join(src, "lib.kotoba"), "(ns lib)\n(defn- a [x :i64] :i64 x)\n(defn ^:private b [x :i64] :i64 x)\n");
+      const none = runCmd(AMU_CLI, ["check", entry("(l/b 1)"), "--source-path", src], work);
+      assert.notEqual(none.status, 0);
+      assert.match(none.stderr, /E6009/, none.stderr);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
@@ -603,8 +720,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-f1-f2-f3-fixedpoint-20261218.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-f1-f2-f3-fixedpoint-20261218.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba987-f1-f2-f3-fixedpoint-20261218.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba987-f1-f2-f3-fixedpoint-20261218.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;

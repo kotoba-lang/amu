@@ -3201,18 +3201,24 @@
           (= (ck-is-tform M r) 0) (ck-err M E-CHECK-SIGNATURE nm 0)
           (nm-ne (nm-count M n) 5) (ck-err M E-CHECK-BODY nm 0)
           (= (ck-is-infer M r) 1) (ck-sig-defn2 (nm-put M MM-R0 -1) f p nm)
-          :else (ck-sig-defn2 (ck-tform M r) f p nm))))
-;; R0 = the result type (-1: to infer from the body)
+          ;; KOTOBA-987: a result :any / [:vector|:set|:list :any] / [:map :any :any] reads as its poly code (see ck-sig-defn2)
+          :else (ck-sig-defn2 (ck-poly-form M r) f p nm))))
+;; R0 = the result type (-1: to infer from the body).
+;; KOTOBA-987: a poly result (code 900001..900005) is admitted only on a generic -- a defn with a poly parameter, checked
+;; only as its specializations (ck-row-spec), where ck-body-result settles it to the body's concrete type when that type
+;; has the declared shape (E2121 otherwise). On any other defn there is no specialization to settle it: E2105 as before.
 (defn- ck-sig-defn2 [M :vector-i64 f :i64 p :i64 nm :i64] :vector-i64
   (let [rt (ck-ty M)]
     (cond (nm-failed M) (ck-touch M)
           (= rt 0) (ck-err M E-CHECK-TYPENAME (nm-next M p) 0)
           :else
           (let [b0 (nm-first M p)
-                M1 (ck-sig-params M b0 f 0)
-                M2 (nm-set-ff M1 f FF-RTYPE rt)
-                M3 (nm-set-nf M2 nm NF-RES (+ (* RES-FN RES-SCALE) f))]
-            (ck-sig-export M3 f nm)))))
+                M1 (ck-sig-params M b0 f 0)]
+            (if (and (ck-poly-ty? rt) (not (nm-failed M1)) (not (ck-row-gen? M1 f)))
+              (ck-err M1 E-CHECK-TYPENAME (nm-next M1 p) 0)
+              (let [M2 (nm-set-ff M1 f FF-RTYPE rt)
+                    M3 (nm-set-nf M2 nm NF-RES (+ (* RES-FN RES-SCALE) f))]
+                (ck-sig-export M3 f nm)))))))
 
 ;; 1 when every child of v is an integer literal
 (defn- ck-all-ints [M :vector-i64 v :i64] :i64
@@ -3289,6 +3295,10 @@
         (if (or (= ty 0) (= ty TY-I64)) (nm-set-ff M f FF-RTYPE TY-I64) (ck-err M E-CHECK-INFER nm 0))
         (= (* (nm-eqi rt -1) (nm-eqi ty 0)) 1) (ck-err M E-CHECK-INFER nm 0)
         (= rt -1) (nm-set-ff M f FF-RTYPE ty)   ; R4: f itself (a multi-arity clause is not SF-FN of its name)
+        ;; KOTOBA-987: a specialization's poly result becomes the body's concrete type when it has the declared shape
+        (ck-poly-ty? rt) (if (and (pos? ty) (not (ck-poly-ty? ty)) (ck-poly-match? M ty rt))
+                           (nm-set-ff M f FF-RTYPE ty)
+                           (ck-err M E-CHECK-RESULT nm rt))
         (= ty 0) (ck-touch M)
         (= ty rt) (ck-touch M)
         :else (ck-err M E-CHECK-RESULT nm rt)))
@@ -4369,6 +4379,8 @@
             rt (if (nm-failed M1) 0 (nm-ff M1 sp FF-RTYPE))]
         (cond (nm-failed M1) (ck-touch M1)
               (< rt 1) (ck-err M1 E-CHECK-INFER h 0)
+              ;; KOTOBA-987: a poly result not yet settled (a generic's specialization calling itself) is not inferred
+              (ck-poly-ty? rt) (ck-err M1 E-CHECK-INFER h 0)
               :else (let [M2 (ck-call-args (nm-set-nf M1 h NF-RES (+ (* RES-FN RES-SCALE) sp)) (nm-next M1 h) sp 0 fx h)]
                       (if (nm-failed M2) (ck-touch M2) (ck-mark (ck-fuel M2 (ck-fx-f fx)) n rt HD-CALL))))))))
 ;; ---- (get m :k d) and (:k m d) on a record (ladder :row-get-and-match, :options-map-argument): a field m has reads as
