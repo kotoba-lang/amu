@@ -105,11 +105,11 @@
               (let [r (hc-path-call 4 (mc-join dir (mc-project-name i)))] (recur (+ i 1)))))
         subdir (hc-path-call 5 (mc-join dir "project"))
         w (loop [i 0]
-            (if (= i 13) 0
+            (if (= i 15) 0
               (let [r (hc-path-call 4 (mc-join dir (case i
                 0 "source.kotoba" 1 "source.ksl" 2 "program.kseed" 3 "program.raw"
                 4 "extract.log" 5 "compile.log" 6 "check.log" 7 "program.macho" 8 "run.out"
-                9 "sign.log" 10 "package.log" 11 "source.bundle" "program.wasm")))]
+                9 "sign.log" 10 "package.log" 11 "source.bundle" 12 "program.wasm" 13 "program.out" "source.cljk")))]
                 (recur (+ i 1)))))
         r (hc-path-call 5 dir)] 0))
 ;; Exact adopted lexer/reader/namer/checker and its refinement rounds. This
@@ -688,30 +688,142 @@
           (string=? command "compile") (if (>= (mc-sp-compile-tail e n) -1) 2 0)
           (string=? command "run") (if (mc-sp-run-tail? e n) 3 0)
           :else 0)))
-(defn- mc-wasm32-work [source-path :string output :string info :vector-i64] :i64
+(defn- mc-target-name? [t :string] :bool
+  (or (string=? t "wasm32") (string=? t "x86_64-aiueos-kernel-v1") (string=? t "aarch64-aiueos-kernel-v1")
+      (string=? t "x86_64-windows") (string=? t "arm64-ios")))
+(defn- mc-compile-opt [flag :string] :string
+  (let [n (hc-argc)]
+    (loop [i 2]
+      (cond (>= i n) ""
+            (string=? (hc-arg i) "--dwarf") (recur (+ i 1))
+            (and (< (+ i 1) n) (or (string=? (hc-arg i) "--target") (string=? (hc-arg i) "--artifact")
+                                   (string=? (hc-arg i) "--cache-dir") (string=? (hc-arg i) "-o")
+                                   (string=? (hc-arg i) "--output")))
+              (if (or (string=? (hc-arg i) flag) (and (string=? flag "--output") (string=? (hc-arg i) "-o")))
+                (hc-arg (+ i 1))
+                (recur (+ i 2)))
+            :else ""))))
+(defn- mc-compile-has? [flag :string] :bool
+  (let [n (hc-argc)]
+    (loop [i 2]
+      (cond (>= i n) false
+            (string=? (hc-arg i) flag) true
+            (string=? (hc-arg i) "--dwarf") (recur (+ i 1))
+            (< (+ i 1) n) (recur (+ i 2))
+            :else false))))
+(defn- mc-compile-opts-ok? [] :bool
+  (let [n (hc-argc)]
+    (loop [i 2]
+      (cond (= i n) true
+            (string=? (hc-arg i) "--dwarf") (recur (+ i 1))
+            (and (< (+ i 1) n) (mc-path? (hc-arg (+ i 1)))
+                 (or (string=? (hc-arg i) "--target") (string=? (hc-arg i) "--artifact")
+                     (string=? (hc-arg i) "--cache-dir") (string=? (hc-arg i) "-o")
+                     (string=? (hc-arg i) "--output")))
+              (recur (+ i 2))
+            :else false))))
+(defn- mc-cache-key [tgt :string art :string dwarf? :bool src :vector-i64] :string
+  (let [hdr (string-concat MC-COMPILER-SHA256 (string-concat "\n" (string-concat tgt (string-concat "\n"
+              (string-concat art (string-concat "\n" (string-concat (if dwarf? "dwarf\n" "nodwarf\n") (sh-bytes src))))))))]
+    (sh-bytes (hc-bytes hdr))))
+(defn- mc-target-work [source-path :string tgt :string art :string dwarf? :bool cache-dir :string output :string info :vector-i64] :i64
   (let [root (mc-parent (hc-info-exe info)) compiler (mc-join root "amu-full-root.macho")
         input-reply (hc-read (mc-absolute (hc-info-cwd info) source-path))
         abs-out (mc-absolute (hc-info-cwd info) output)]
+    (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
+          (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
+          :else (let [src (mc-read-data input-reply)]
+                  (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
+                          (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
+                        (> (string-length cache-dir) 0)
+                          (let [abs-cache (mc-absolute (hc-info-cwd info) cache-dir)
+                                key (mc-cache-key tgt art dwarf? src)
+                                bpath (mc-join abs-cache (string-concat key ".bin"))
+                                dpath (mc-join abs-cache (string-concat key ".sha256"))
+                                br (hc-read bpath) dr (hc-read dpath)]
+                            (cond (and (hc-ok? br) (hc-ok? dr))
+                                    (let [bdata (mc-read-data br)]
+                                      (if (string=? (sh-bytes bdata) (hc-text (mc-read-data dr)))
+                                        (if (hc-ok? (hc-write abs-out bdata))
+                                          (hc-out (string-concat "compiled " (string-concat output (string-concat " (cache-hit " (string-concat key ")\n")))))
+                                          (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))
+                                        (mc-error "ECACHE cache artifact digest mismatch" 1)))
+                                  (or (hc-ok? br) (hc-ok? dr))
+                                    (mc-error "ECACHE incomplete cache entry (digest or payload missing)" 1)
+                                  :else
+                                    (let [dir (string-concat "/private/tmp/amu-" (hc-info-random info))
+                                          rc (if (not (hc-ok? (hc-path-call 3 dir)))
+                                               (mc-error "EHOST cannot create private work directory" 70)
+                                               (let [wrote (hc-write (mc-join dir "source.kotoba") src)
+                                                     nargs (+ 7 (if (> (string-length art) 0) 2 0) (if dwarf? 1 0))
+                                                     argv (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
+                                                            (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--target")
+                                                            (string-concat (mc-argv tgt) (string-concat
+                                                              (if (> (string-length art) 0) (string-concat (mc-argv "--artifact") (mc-argv art)) "")
+                                                              (string-concat (if dwarf? (mc-argv "--dwarf") "")
+                                                              (string-concat (mc-argv "--output") (mc-argv "program.out")))))))))
+                                                     st (if (not (hc-ok? wrote))
+                                                          (mc-error "EHOST cannot stage source snapshot" 70)
+                                                          (let [c (hc-spawn 1 dir (mc-join dir "compile.log") compiler nargs argv)
+                                                                ex (mc-exit c)]
+                                                            (if (not= ex 0) (let [l (mc-log-error (mc-join dir "compile.log"))] ex)
+                                                              (let [w (hc-read (mc-join dir "program.out"))]
+                                                                (if (not (hc-ok? w))
+                                                                  (mc-error "EOUTPUT missing compiled artifact" 1)
+                                                                  (let [odata (mc-read-data w)
+                                                                        mkc (hc-path-call 3 abs-cache)
+                                                                        wb (hc-write bpath odata)
+                                                                        wd (hc-write dpath (hc-bytes (sh-bytes odata)))]
+                                                                    (if (hc-ok? (hc-write abs-out odata))
+                                                                      (hc-out (string-concat "compiled " (string-concat output (string-concat " (cache-store " (string-concat key ")\n")))))
+                                                                      (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
+                                                     clean (mc-clean dir)]
+                                                 st))]
+                                      rc)))
+                        :else
+                          (let [dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
+                            (if (not (hc-ok? (hc-path-call 3 dir)))
+                              (mc-error "EHOST cannot create private work directory" 70)
+                              (let [wrote (hc-write (mc-join dir "source.kotoba") src)
+                                    nargs (+ 7 (if (> (string-length art) 0) 2 0) (if dwarf? 1 0))
+                                    argv (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
+                                           (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--target")
+                                           (string-concat (mc-argv tgt) (string-concat
+                                             (if (> (string-length art) 0) (string-concat (mc-argv "--artifact") (mc-argv art)) "")
+                                             (string-concat (if dwarf? (mc-argv "--dwarf") "")
+                                             (string-concat (mc-argv "--output") (mc-argv "program.out")))))))))
+                                    st (if (not (hc-ok? wrote))
+                                         (mc-error "EHOST cannot stage source snapshot" 70)
+                                         (let [c (hc-spawn 1 dir (mc-join dir "compile.log") compiler nargs argv)
+                                               rc (mc-exit c)]
+                                           (if (not= rc 0) (let [l (mc-log-error (mc-join dir "compile.log"))] rc)
+                                             (let [w (hc-read (mc-join dir "program.out"))]
+                                               (if (and (hc-ok? w) (hc-ok? (hc-write abs-out (mc-read-data w))))
+                                                 (hc-out (string-concat "compiled " (string-concat output "\n")))
+                                                 (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))
+                                    clean (mc-clean dir)]
+                                st))))))))
+(defn- mc-defcid-work [source-path :string groups? :bool info :vector-i64] :i64
+  (let [root (mc-parent (hc-info-exe info)) compiler (mc-join root "amu-full-root.macho")
+        input-reply (hc-read (mc-absolute (hc-info-cwd info) source-path))]
     (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
           (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           :else (let [src (mc-read-data input-reply) dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
                   (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
                           (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
                         (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
-                        :else (let [wrote (hc-write (mc-join dir "source.kotoba") src)
+                        :else (let [sfile (if (mc-ends? source-path ".cljk") "source.cljk" "source.kotoba")
+                                    wrote (hc-write (mc-join dir sfile) src)
+                                    nargs (if groups? 4 3)
+                                    argv (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "definition-cids")
+                                           (string-concat (mc-argv (string-concat "/" sfile)) (if groups? (mc-argv "--groups") ""))))
                                     st (if (not (hc-ok? wrote))
                                          (mc-error "EHOST cannot stage source snapshot" 70)
-                                         (let [c (hc-spawn 1 dir (mc-join dir "compile.log") compiler 7
-                                                   (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
-                                                   (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--target")
-                                                   (string-concat (mc-argv "wasm32") (string-concat (mc-argv "--output")
-                                                   (mc-argv "program.wasm"))))))))
-                                               rc (mc-exit c)]
-                                           (if (not= rc 0) (let [l (mc-log-error (mc-join dir "compile.log"))] rc)
-                                             (let [w (hc-read (mc-join dir "program.wasm"))]
-                                               (if (and (hc-ok? w) (hc-ok? (hc-write abs-out (mc-read-data w))))
-                                                 (hc-out (string-concat "compiled " (string-concat output "\n")))
-                                                 (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))
+                                         (let [c (hc-spawn 1 dir (mc-join dir "compile.log") compiler nargs argv)
+                                               rc (mc-exit c) log (hc-read (mc-join dir "compile.log"))]
+                                           (if (not= rc 0)
+                                             (let [e (if (hc-ok? log) (hc-err (hc-text (mc-read-data log))) 0)] rc)
+                                             (if (hc-ok? log) (hc-out (hc-text (mc-read-data log))) 0))))
                                     clean (mc-clean dir)]
                                 st))))))
 (defn- seed-main [] :i64
@@ -810,11 +922,20 @@
               profile (if project-run? project-run-start 0) info)
             (mc-error "EHOST cannot resolve native host context" 70)))
       (not (mc-path? source)) (mc-usage)
-      (and (string=? command "compile") (= n 6) (string=? (hc-arg 2) "--target") (string=? (hc-arg 3) "wasm32")
-           (or (string=? (hc-arg 4) "-o") (string=? (hc-arg 4) "--output"))
-           (mc-path? source) (mc-ends? source ".kotoba") (mc-path? (hc-arg 5)))
+      (and (string=? command "definition-cids")
+           (or (= n 2) (and (= n 3) (string=? (hc-arg 2) "--groups")))
+           (or (mc-ends? source ".kotoba") (mc-ends? source ".cljk")))
         (let [info (hc-call 0 [])]
-          (if (hc-ok? info) (mc-wasm32-work source (hc-arg 5) info)
+          (if (hc-ok? info) (mc-defcid-work source (= n 3) info)
+            (mc-error "EHOST cannot resolve native host context" 70)))
+      (and (string=? command "compile") (mc-compile-opts-ok?)
+           (mc-target-name? (mc-compile-opt "--target"))
+           (mc-ends? source ".kotoba") (mc-path? (mc-compile-opt "--output")))
+        (let [info (hc-call 0 [])]
+          (if (hc-ok? info)
+            (mc-target-work source (mc-compile-opt "--target") (mc-compile-opt "--artifact")
+              (mc-compile-has? "--dwarf") (mc-compile-opt "--cache-dir")
+              (mc-compile-opt "--output") info)
             (mc-error "EHOST cannot resolve native host context" 70)))
       (or (and (string=? command "check") (= n 2) (or (mc-ends? source ".kotoba") (mc-ends? source ".cljk")))
           (and (string=? command "compile") (or (= n 2) output-flag simple-profile? simple-profile-output?)

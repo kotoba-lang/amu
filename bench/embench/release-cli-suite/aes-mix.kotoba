@@ -1,0 +1,119 @@
+(ns bench.aes-mix (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: AES-128 10-round block encryption chaining
+;; (Embench nettle-aes analog). Derives the 256-entry FIPS 197 S-box algebraically in
+;; GF(2^8) (poly 0x11b) at startup, then runs 40,000 chained 10-round 128-bit
+;; AES encryptions with SubBytes, ShiftRows, MixColumns (xtime), and AddRoundKey.
+
+(defn- gf-mul-2 [a :i64] :i64
+  (let [s (i64-shift-left (bit-and a 255) 1)]
+    (if (not= (bit-and a 128) 0)
+      (bit-and (bit-xor s 27) 255)
+      (bit-and s 255))))
+
+(defn- gf-mul [a :i64 b :i64] :i64
+  (loop [i 0 aa (bit-and a 255) bb (bit-and b 255) p 0]
+    (if (= i 8) p
+      (let [np (if (not= (bit-and bb 1) 0) (bit-xor p aa) p)]
+        (recur (+ i 1) (gf-mul-2 aa) (u64-shift-right bb 1) np)))))
+
+(defn- gf-inv-pow [a :i64] :i64
+  (if (= a 0) 0
+    (loop [e 254 cur a acc 1]
+      (if (= e 0) acc
+        (let [nacc (if (not= (bit-and e 1) 0) (gf-mul acc cur) acc)]
+          (recur (u64-shift-right e 1) (gf-mul cur cur) nacc))))))
+
+(defn- rotl8 [x :i64 n :i64] :i64
+  (bit-and (bit-or (i64-shift-left x n) (u64-shift-right x (- 8 n))) 255))
+
+(defn- sbox-entry [x :i64] :i64
+  (let [inv (gf-inv-pow x)]
+    (bit-xor 99
+             (bit-xor inv
+                      (bit-xor (rotl8 inv 1)
+                               (bit-xor (rotl8 inv 2)
+                                        (bit-xor (rotl8 inv 3) (rotl8 inv 4))))))))
+
+(defn- build-sbox [] :vector-i64
+  (loop [i 0 v []]
+    (if (= i 256) v
+      (recur (+ i 1) (vector-conj v (sbox-entry i))))))
+
+(defn- sub-word [sbox :vector-i64 w :i64] :i64
+  (let [b0 (vector-at sbox (bit-and w 255))
+        b1 (vector-at sbox (bit-and (u64-shift-right w 8) 255))
+        b2 (vector-at sbox (bit-and (u64-shift-right w 16) 255))
+        b3 (vector-at sbox (bit-and (u64-shift-right w 24) 255))]
+    (bit-or b0 (bit-or (i64-shift-left b1 8)
+                       (bit-or (i64-shift-left b2 16) (i64-shift-left b3 24))))))
+
+(defn- mix-col [col :i64] :i64
+  (let [s0 (bit-and col 255)
+        s1 (bit-and (u64-shift-right col 8) 255)
+        s2 (bit-and (u64-shift-right col 16) 255)
+        s3 (bit-and (u64-shift-right col 24) 255)
+        x0 (bit-and (bit-xor (i64-shift-left s0 1) (if (not= (bit-and s0 128) 0) 27 0)) 255)
+        x1 (bit-and (bit-xor (i64-shift-left s1 1) (if (not= (bit-and s1 128) 0) 27 0)) 255)
+        x2 (bit-and (bit-xor (i64-shift-left s2 1) (if (not= (bit-and s2 128) 0) 27 0)) 255)
+        x3 (bit-and (bit-xor (i64-shift-left s3 1) (if (not= (bit-and s3 128) 0) 27 0)) 255)
+        t (bit-xor (bit-xor s0 s1) (bit-xor s2 s3))
+        r0 (bit-xor s0 (bit-xor t (bit-xor x0 x1)))
+        r1 (bit-xor s1 (bit-xor t (bit-xor x1 x2)))
+        r2 (bit-xor s2 (bit-xor t (bit-xor x2 x3)))
+        r3 (bit-xor s3 (bit-xor t (bit-xor x3 x0)))]
+    (bit-or r0 (bit-or (i64-shift-left r1 8)
+                       (bit-or (i64-shift-left r2 16) (i64-shift-left r3 24))))))
+
+(defn- aes-block [sbox :vector-i64 c0 :i64 c1 :i64 c2 :i64 c3 :i64
+                  k0 :i64 k1 :i64 k2 :i64 k3 :i64] :i64
+  (loop [rd 1
+         s0 (bit-xor c0 k0)
+         s1 (bit-xor c1 k1)
+         s2 (bit-xor c2 k2)
+         s3 (bit-xor c3 k3)
+         rk0 k0 rk1 k1 rk2 k2 rk3 k3]
+    (let [t0 (sub-word sbox s0)
+          t1 (sub-word sbox s1)
+          t2 (sub-word sbox s2)
+          t3 (sub-word sbox s3)
+          sr0 (bit-or (bit-and t0 255)
+                (bit-or (bit-and t1 65280)
+                  (bit-or (bit-and t2 16711680) (bit-and t3 4278190080))))
+          sr1 (bit-or (bit-and t1 255)
+                (bit-or (bit-and t2 65280)
+                  (bit-or (bit-and t3 16711680) (bit-and t0 4278190080))))
+          sr2 (bit-or (bit-and t2 255)
+                (bit-or (bit-and t3 65280)
+                  (bit-or (bit-and t0 16711680) (bit-and t1 4278190080))))
+          sr3 (bit-or (bit-and t3 255)
+                (bit-or (bit-and t0 65280)
+                  (bit-or (bit-and t1 16711680) (bit-and t2 4278190080))))
+          rcon (bit-and (i64-shift-left 1 (- rd 1)) 255)
+          rw (sub-word sbox (bit-or (u64-shift-right rk3 8) (i64-shift-left (bit-and rk3 255) 24)))
+          nk0 (bit-and (bit-xor rk0 (bit-xor rw rcon)) 4294967295)
+          nk1 (bit-xor nk0 rk1)
+          nk2 (bit-xor nk1 rk2)
+          nk3 (bit-xor nk2 rk3)
+          m0 (if (= rd 10) sr0 (mix-col sr0))
+          m1 (if (= rd 10) sr1 (mix-col sr1))
+          m2 (if (= rd 10) sr2 (mix-col sr2))
+          m3 (if (= rd 10) sr3 (mix-col sr3))
+          n0 (bit-xor m0 nk0)
+          n1 (bit-xor m1 nk1)
+          n2 (bit-xor m2 nk2)
+          n3 (bit-xor m3 nk3)]
+      (if (= rd 10)
+        (bit-xor (bit-xor (i64-shift-left n0 32) n1) (bit-xor (i64-shift-left n2 16) n3))
+        (recur (+ rd 1) n0 n1 n2 n3 nk0 nk1 nk2 nk3)))))
+
+(defn main [] :i64
+  (let [sbox (build-sbox)]
+    (loop [b 0 s0 84281096 s1 16909060 s2 117901063 s3 202050057 acc 0]
+      (if (= b 40000) acc
+        (let [out (aes-block sbox s0 s1 s2 s3
+                             726238597 1452477194 2178715791 2904954388)
+              ns0 (bit-and (bit-xor out (* b 2654435761)) 4294967295)
+              ns1 (bit-and (u64-shift-right out 13) 4294967295)]
+          (recur (+ b 1) ns0 ns1 (bit-xor s2 ns0) (bit-xor s3 ns1)
+                 (bit-xor (+ (* acc 31) out) (u64-shift-right out 19))))))))

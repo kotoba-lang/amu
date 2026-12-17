@@ -1,6 +1,6 @@
 {
   "schemaVersion": "amu.release-cli-embench.manifest.v2",
-  "honestyNotice": "Current release-CLI (bin/amu on aarch64-macos and bin/amu-linux-x86_64 --format static on x86_64-linux) 14-kernel same-algorithm subset benchmark against clang -O2. Not an official Embench score and not the historical M104 61-module 19-workload observation (2026-10-15).",
+  "honestyNotice": "Current release-CLI (bin/amu on aarch64-macos and bin/amu-linux-x86_64 --format static on x86_64-linux) 19-kernel same-algorithm subset benchmark against clang -O2. Not an official Embench score and not the historical M104 61-module 19-workload observation (2026-10-15).",
   "kernels": [
     {
       "id": "crc32",
@@ -127,6 +127,51 @@
       "cFile": "sglib-hash.c",
       "expectedOutput": "3631527364111599415",
       "algorithm": "256-slot open-addressing linear-probe hash table + 256-entry sorted binary search (3,000 x 256 queries)"
+    },
+    {
+      "id": "aes-mix",
+      "category": "crypto",
+      "embenchAnalog": "nettle-aes",
+      "kotobaFile": "aes-mix.kotoba",
+      "cFile": "aes-mix.c",
+      "expectedOutput": "3720516260034246041",
+      "algorithm": "AES-128 10-round block encryption chaining with GF(2^8) S-box, ShiftRows, MixColumns, and key schedule (40,000 blocks)"
+    },
+    {
+      "id": "nsichneu-net",
+      "category": "control",
+      "embenchAnalog": "nsichneu",
+      "kotobaFile": "nsichneu-net.kotoba",
+      "cFile": "nsichneu-net.c",
+      "expectedOutput": "-8267911304292328097",
+      "algorithm": "16-place / 24-transition deterministic Petri-net control firing simulation (800,000 steps)"
+    },
+    {
+      "id": "picojpeg-dct",
+      "category": "image",
+      "embenchAnalog": "picojpeg",
+      "kotobaFile": "picojpeg-dct.kotoba",
+      "cFile": "picojpeg-dct.c",
+      "expectedOutput": "-1148764216358991982",
+      "algorithm": "8x8 fixed-point integer Inverse DCT row+column butterfly over 256-entry coefficient pool (640 blocks)"
+    },
+    {
+      "id": "qrduino-gf",
+      "category": "ecc",
+      "embenchAnalog": "qrduino",
+      "kotobaFile": "qrduino-gf.kotoba",
+      "cFile": "qrduino-gf.c",
+      "expectedOutput": "6520867070145406578",
+      "algorithm": "Reed-Solomon GF(256) (poly 0x11d) 8-root syndrome evaluation over 32-byte windows (12,000 frames)"
+    },
+    {
+      "id": "slre-match",
+      "category": "regex",
+      "embenchAnalog": "slre",
+      "kotobaFile": "slre-match.kotoba",
+      "cFile": "slre-match.c",
+      "expectedOutput": "-1836018825317021975",
+      "algorithm": "Deterministic DFA regular expression matcher for key=[ident|0xhex|dec] across 2,000 x 192-byte packets"
     }
   ]
 }

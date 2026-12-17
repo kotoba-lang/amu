@@ -169,7 +169,7 @@ export interface DryRunReport {
 }
 
 export const HONESTY_NOTICE =
-  "ADR-0410 honesty notice: This receipt measures the current release-CLI subset (bin/amu on aarch64-macos and bin/amu-linux-x86_64 --format static on x86_64-linux) on 14 same-algorithm Embench-class kernels against /usr/bin/clang -O2. It is NOT an official Embench score and MUST NOT be conflated with the historical M104 61-module 19-workload observation (2026-10-15, 0.80x C).";
+  "ADR-0410 honesty notice: This receipt measures the current release-CLI subset (bin/amu on aarch64-macos and bin/amu-linux-x86_64 --format static on x86_64-linux) on 19 same-algorithm Embench-class kernels against /usr/bin/clang -O2. It is NOT an official Embench score and MUST NOT be conflated with the historical M104 61-module 19-workload observation (2026-10-15, 0.80x C).";
 
 export const MIN_REQUIRED_KERNELS = 14;
 export const MIN_REQUIRED_ITERATIONS = 5;
@@ -184,7 +184,7 @@ export const LEGACY_WAVE2_RECEIPT_PATH = resolve(
 );
 export const DEFAULT_RECEIPT_PATH = resolve(
   SCRIPT_DIR,
-  "receipts/20261215-wave5-release-cli-embench.json",
+  "receipts/20261216-wave7-x86opt-embench.json",
 );
 
 export function sha256Buffer(buf: Buffer): string {

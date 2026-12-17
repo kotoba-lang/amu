@@ -290,11 +290,23 @@
   (let [nm (pj-next M (pj-first M n))]
     (if (and (or (pj-head? M S n "defn") (pj-head? M S n "defn-") (pj-head? M S n "def")) (= (pj-kind M nm) ND-SYM)) nm 0)))
 
+(defn- pj-priv-meta? [M :vector-i64 S :string n :i64] :bool
+  (let [nm (pj-next M (pj-first M n))
+        d (pj-next M nm)
+        a (if (and (= (pj-kind M d) ND-STR) (not= (pj-next M d) 0)) (pj-next M d) d)]
+    (and (= (pj-kind M a) ND-MAP) (not= (pj-next M a) 0)
+         (loop [c (pj-first M a) priv false]
+           (let [v (if (= c 0) 0 (pj-next M c))]
+             (cond (= v 0) priv
+                   (and (= (pj-kind M c) ND-KW) (pj-is M S c ":private"))
+                   (recur (pj-next M v) (and (= (pj-kind M v) ND-SYM) (pj-is M S v "true")))
+                   :else (recur (pj-next M v) priv)))))))
+
 ;; number of public defns
 (defn- pj-count-pub [M :vector-i64 S :string] :i64
   (loop [n (pj-first M (vector-at M MM-ROOT)) k 0]
     (cond (= n 0) k
-          (pj-head? M S n "defn") (recur (pj-next M n) (+ k 1))
+          (and (pj-head? M S n "defn") (not (pj-priv-meta? M S n))) (recur (pj-next M n) (+ k 1))
           :else (recur (pj-next M n) k))))
 
 ;; a top-level definition is spelled s
@@ -874,9 +886,8 @@
         d (pj-next M nm)
         dn (pj-next M d)
         defn? (or (pj-head? M S n "defn") (pj-head? M S n "defn-"))
-        M1 (if (and (or defn? (pj-head? M S n "def")) (= (pj-kind M d) ND-STR) (not= dn 0)) (pj-unlink-after M n nm) M)
-        a (pj-next M1 nm)]
-    (if (and defn? (= (pj-kind M1 a) ND-MAP) (not= (pj-next M1 a) 0)) (pj-unlink-after M1 n nm) M1)))
+        M1 (if (and (or defn? (pj-head? M S n "def")) (= (pj-kind M d) ND-STR) (not= dn 0)) (pj-unlink-after M n nm) M)]
+    M1))
 (defn- pj-norm [M :vector-i64 L :vector-i64 S :string] :vector-i64
   (let [root (vector-at M MM-ROOT)
         trail (pj-l L pj-k-trail)]

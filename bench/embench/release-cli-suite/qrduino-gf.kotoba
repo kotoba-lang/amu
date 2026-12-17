@@ -1,0 +1,51 @@
+(ns bench.qrduino-gf (:export [main]))
+
+;; Release-CLI same-algorithm benchmark: Reed-Solomon GF(256) ECC encoding and
+;; syndrome evaluation over primitive polynomial 0x11d (Embench qrduino analog).
+;; Constructs 512-entry gf_exp, 256-entry gf_log, and a 256-byte input pool once,
+;; then computes 12,000 x 8-root 32-byte RS syndromes over sliding windows.
+
+(defn- build-gf-exp [] :vector-i64
+  (loop [i 0 x 1 v []]
+    (if (= i 512) v
+      (let [s (i64-shift-left x 1)
+            nx (if (>= s 256) (bit-xor s 285) s)]
+        (recur (+ i 1) nx (vector-conj v x))))))
+
+(defn- zero-vec [n :i64] :vector-i64
+  (loop [i 0 v []]
+    (if (= i n) v (recur (+ i 1) (vector-conj v 0)))))
+
+(defn- build-gf-log [gf-exp :vector-i64] :vector-i64
+  (loop [i 0 v (zero-vec 256)]
+    (if (= i 255) v
+      (recur (+ i 1) (vector-assoc v (vector-at gf-exp i) i)))))
+
+(defn- build-msg-pool [] :vector-i64
+  (loop [i 0 s 313 v []]
+    (if (= i 256) v
+      (let [ns (bit-and (+ (* s 1103515245) 12345) 2147483647)]
+        (recur (+ i 1) ns (vector-conj v (bit-and (u64-shift-right ns 16) 255)))))))
+
+(defn- rs-syndrome [gf-exp :vector-i64 gf-log :vector-i64 pool :vector-i64
+                    base :i64 alpha-log :i64] :i64
+  (loop [i 0 s 0]
+    (if (= i 32) s
+      (let [m (vector-at pool (bit-and (+ base i) 255))
+            mul (if (= s 0) 0 (vector-at gf-exp (+ (vector-at gf-log s) alpha-log)))]
+        (recur (+ i 1) (bit-xor mul m))))))
+
+(defn- frame-ecc [gf-exp :vector-i64 gf-log :vector-i64 pool :vector-i64 base :i64] :i64
+  (loop [j 0 acc 0]
+    (if (= j 8) acc
+      (let [syn (rs-syndrome gf-exp gf-log pool base j)]
+        (recur (+ j 1) (bit-xor (i64-shift-left acc 8) syn))))))
+
+(defn main [] :i64
+  (let [gf-exp (build-gf-exp)
+        gf-log (build-gf-log gf-exp)
+        pool (build-msg-pool)]
+    (loop [f 0 acc 0]
+      (if (= f 12000) acc
+        (let [s (frame-ecc gf-exp gf-log pool (bit-and (* f 19) 255))]
+          (recur (+ f 1) (bit-xor (+ (* acc 131) s) (u64-shift-right s 17))))))))
