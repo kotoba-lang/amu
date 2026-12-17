@@ -50,6 +50,10 @@
 (defn- lib-dir-2 [] :string "/usr/lib/x86_64-linux-gnu")
 (defn- lib-dir-3 [] :string "/lib64")
 (defn- lib-dir-4 [] :string "/usr/lib64")
+;; Android (Awai OS): the vendor directory first, as for a vendor library such as a Vulkan HAL, then the system one
+;; (55-android.kotoba); neither exists on a glibc system
+(defn- lib-dir-5 [] :string "/vendor/lib64")
+(defn- lib-dir-6 [] :string "/system/lib64")
 ;; the dynamic linker's name, which a DT_NEEDED entry names as part of the C library
 (defn- arch-ld-so? [n :i64] :bool (c-eq? n "ld-linux-x86-64.so.2"))
 ;; glibc's oldest symbol version on this target is GLIBC_2.2.5, the version of every export below that

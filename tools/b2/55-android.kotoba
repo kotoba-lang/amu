@@ -1,0 +1,168 @@
+;; tools/b2/55-android.kotoba -- route B2 on Android (Awai OS, Android 17; bionic): what the Kotoba loader (50-elf) needs
+;; to load a vendor Vulkan HAL and its closure without Android's linker, libc or libvulkan.so.
+;;
+;; Android's libvulkan.so (the system loader) needs the framework (libziparchive, libhidlbase, libbinder, ...), so this
+;; route does not load it. It loads the vendor HAL (/vendor/lib64/hw/vulkan.NAME.so, e.g. Mesa RADV) with its own
+;; dependencies and calls the HAL as Android's loader does: HMI, its open method with "vk0", and the device's
+;; GetInstanceProcAddr. dlopen("libvulkan.so.1") on a system without that file answers this handle (android-vk-open),
+;; and dlsym on it answers the HAL's entry points, so a program written for the glibc route runs unchanged.
+;;
+;; The C library: bionic objects need libc.so, libm.so, libdl.so (and ld-android.so) and import versioned names (LIBC,
+;; LIBC_N, ..., LIBC_36). Those names are this image (android-c-lib?). An import with a bionic version binds to an export
+;; of exactly that version (81-bionic-@ARCH@.kotoba: the functions whose bionic ABI differs from glibc's, or that only
+;; bionic has), or to this image's glibc export of the name when the name is on bionic-same, the list of functions
+;; whose arguments, results and structures were reviewed to be the same in bionic on x86_64. Any other name is a stub that
+;; refuses by name when it is called (STUB-WHY-BIONIC): nothing reaches a function with another argument layout.
+;; liblog.so is this image too: __android_log_write writes the line to stderr (no logd).
+;;
+;; Not loaded (android-skip?): libui.so, libnativewindow.so and libhardware.so, which a compute-only route does not need
+;; (gralloc buffers, AHardwareBuffer, the HAL registry) and whose closures are the framework. Their functions bind to
+;; stubs that refuse by name (STUB-WHY-SKIPPED); their data objects bind to guard addresses in a PROT_NONE region, and
+;; a fault there is reported with the object's name (guard-name, 60-fault).
+;;
+;; Properties: route B2 reads no Android system property. __system_property_get answers every name as unset (the empty
+;; string, length 0), as bionic does for a property that does not exist.
+;;
+;; State: loader table words 18544..18599 (50-elf gives 16384..20479 to the loader).
+
+(def ST-GUARDS 18544)     ;; the guard region (GUARD-SLOTS slots of GUARD-SLOT bytes, PROT_NONE)
+(def ST-NGUARDS 18552)
+(def ST-GUARD-TBL 18560)  ;; per guard slot: the name, the importing object's path (16 bytes; malloc'd)
+(def ST-VK-HAL 18568)     ;; the library record of the Vulkan HAL: the handle dlopen answers for libvulkan.so.1
+(def ST-VK-GIPA 18576)    ;; the HAL device's GetInstanceProcAddr
+(def ST-VK-CREATE 18584)  ;; the HAL device's CreateInstance
+(def ST-VK-INST 18592)    ;; the last instance created through the handle (0 before)
+(def GUARD-SLOTS 4096)
+(def GUARD-SLOT 256)
+
+;; ---- names -------------------------------------------------------------------------------------------------------
+(defn- android-c-lib? [n :i64] :bool
+  (or (c-eq? n "libc.so") (c-eq? n "libm.so") (c-eq? n "libdl.so") (c-eq? n "ld-android.so") (c-eq? n "liblog.so")))
+(defn- android-skip? [n :i64] :bool
+  (or (c-eq? n "libui.so") (c-eq? n "libnativewindow.so") (c-eq? n "libhardware.so")))
+;; bionic's symbol versions: LIBC, LIBC_N, LIBC_O, ..., LIBC_36, LIBC_PRIVATE (libm and libdl use them too)
+(defn- bionic-ver? [v :i64] :bool
+  (and (not= v 0) (= (l8 v) 76) (= (l8 (+ v 1)) 73) (= (l8 (+ v 2)) 66) (= (l8 (+ v 3)) 67)
+       (or (= (l8 (+ v 4)) 0) (= (l8 (+ v 4)) 95))))
+
+;; the functions whose glibc export in this image has bionic's ABI on x86_64 (LP64): the same arguments and results,
+;; and the same layout of every structure they read or write (struct stat, dirent, utsname, timespec, pthread_mutex_t,
+;; pthread_cond_t, pthread_rwlock_t, Dl_info, dl_phdr_info, mbstate_t; FILE and DIR are this image's own), the same
+;; flag values (open, mmap, fcntl, dlopen, clocks: the kernel's or equal), the same va_list. Not on the list, with a
+;; bionic export of their own in 81-bionic-@ARCH@: sigemptyset and sigfillset (bionic's sigset_t is 8 bytes),
+;; regcomp, regexec, regfree (regex_t is 32 bytes, other flag values), sysconf (other names), __fread_chk (other argument
+;; order). One space before and after every name.
+(defn- bionic-same-names [] :string
+  " __ctype_get_mb_cur_max __cxa_atexit __cxa_finalize __cxa_thread_atexit_impl __memcpy_chk __memmove_chk __memset_chk __pread_chk __read_chk __register_atfork __stack_chk_fail __strcat_chk __strcpy_chk __strncat_chk __tls_get_addr __vsnprintf_chk __vsprintf_chk abort access asprintf atoi btowc calloc clock_gettime close closedir dirfd dl_iterate_phdr dladdr dlclose dlerror dlopen dlsym exit fclose fcntl fdopen fdopendir fflush fgets fileno flock fopen fprintf fputc fputs fread free freelocale fseek fseeko fstat fstatat ftell ftello ftruncate fwrite getc getcwd getegid getenv geteuid getgid getline getpagesize getpid getrandom getuid ioctl isatty lseek lstat malloc mbrtowc mbsnrtowcs mbsrtowcs mbtowc memchr memcmp memcpy memmove memrchr memset mkdir mmap mprotect munmap nanosleep newlocale open openat opendir posix_fallocate posix_memalign printf pthread_cond_broadcast pthread_cond_destroy pthread_cond_init pthread_cond_signal pthread_cond_timedwait pthread_cond_wait pthread_condattr_destroy pthread_condattr_init pthread_condattr_setclock pthread_equal pthread_getspecific pthread_key_create pthread_key_delete pthread_mutex_destroy pthread_mutex_init pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock pthread_mutexattr_destroy pthread_mutexattr_init pthread_mutexattr_settype pthread_once pthread_rwlock_destroy pthread_rwlock_init pthread_rwlock_rdlock pthread_rwlock_unlock pthread_rwlock_wrlock pthread_self pthread_setname_np pthread_setspecific pthread_sigmask putchar puts qsort read readdir readlink realloc realpath rename rewind sched_getaffinity sched_yield setlocale sigaddset sigdelset sigprocmask snprintf stat strcasecmp strchr strcmp strcpy strcspn strdup strerror strlen strncasecmp strncmp strncpy strndup strnlen strpbrk strrchr strspn strstr strtok strtok_r strtol strtoll strtoul strtoull syscall time uname ungetc unlink uselocale utimensat vasprintf vfprintf vsnprintf wcrtomb wcslen wcsnrtombs wctob wmemchr wmemcmp write ")
+;; the C string at p (NUL-ended) is one of the space-separated names of s (which starts and ends with a space)
+(defn- c-in-names? [p :i64 s :string] :bool
+  (let [n (c-strlen p) m (string-length s)]
+    (loop [i 0]
+      (cond (> (+ i n 2) m) false
+            (and (= (string-code-point-at s i) 32) (= (string-code-point-at s (+ i n 1)) 32)
+                 (loop [j 0] (cond (= j n) true (= (l8 (+ p j)) (string-code-point-at s (+ i (inc j)))) (recur (inc j)) :else false)))
+              true
+            :else (recur (inc i))))))
+(defn- bionic-same? [name :i64] :bool (c-in-names? name (bionic-same-names)))
+
+;; ---- guard addresses for the data objects of a library that is not loaded -----------------------------------------
+(defn- make-guard [name :i64 lib :i64] :i64
+  (let [g (if (not= (st ST-GUARDS) 0) (st ST-GUARDS)
+            (let [m (sys6 SYS-MMAP 0 (* GUARD-SLOTS GUARD-SLOT) 0 34 -1 0) t (malloc-alloc (* 16 GUARD-SLOTS))]
+              (if (< m 0) (refuse "guards" "mmap failed") (let [z (st! ST-GUARD-TBL t)] (st! ST-GUARDS m)))))
+        n (st ST-NGUARDS)]
+    (if (>= n GUARD-SLOTS) (refuse "guards" "too many data objects of libraries that are not loaded")
+      (let [rec (+ (st ST-GUARD-TBL) (* 16 n)) a (s64 rec name) b (s64 (+ rec 8) (l64 (+ lib ELF-PATH)))
+            c (st! ST-NGUARDS (inc n))]
+        (+ g (* GUARD-SLOT n))))))
+;; the report of a fault address in the guard region, or the empty string
+(defn- guard-name [addr :i64] :string
+  (let [g (st ST-GUARDS)]
+    (if (or (= g 0) (< addr g) (>= addr (+ g (* GUARD-SLOTS GUARD-SLOT)))) ""
+      (let [k (quot (- addr g) GUARD-SLOT)]
+        (if (>= k (st ST-NGUARDS)) ""
+          (let [rec (+ (st ST-GUARD-TBL) (* 16 k))]
+            (string-concat "the data object " (string-concat (c-str (l64 rec)) (string-concat " imported by "
+              (string-concat (c-str (l64 (+ rec 8))) " from an Android library route B2 does not load (android-skip?)"))))))))))
+
+;; ---- the Vulkan HAL ---------------------------------------------------------------------------------------------
+(defn- android-vk-name? [p :i64] :bool (or (c-eq? p "libvulkan.so.1") (c-eq? p "libvulkan.so")))
+(defn- android-hal-dir [] :string "/vendor/lib64/hw")
+;; The HAL: Android chooses /vendor/lib64/hw/vulkan.<ro.hardware.vulkan>.so; this route reads no property, so it takes the
+;; HAL of the DRM driver of the first render node (DRM_IOCTL_VERSION: amdgpu or radeon -> radeon, i915 or xe -> intel,
+;; virtio_gpu -> virtio), and when no render node answers, the only vulkan.*.so of the directory. Anything else fails
+;; with dlerror set (no HAL is guessed).
+(defn- android-drm-driver [] :i64
+  (let [fd (sys4 SYS-OPENAT AT-FDCWD (st-str "/dev/dri/renderD128") 524290 0)]
+    (if (< fd 0) 0
+      (let [v (malloc-alloc 64) z (c-zero v 64) nm (malloc-alloc 64) y (c-zero nm 64)
+            a (s64 (+ v 16) 63) b (s64 (+ v 24) nm)
+            r (sys3 SYS-IOCTL fd 3225445376 v) c (sys1 SYS-CLOSE fd) f (malloc-free v)]
+        (if (< r 0) (let [w (malloc-free nm)] 0) nm)))))
+(defn- android-hal-for [drv :i64] :string
+  (cond (or (c-eq? drv "amdgpu") (c-eq? drv "radeon")) "radeon"
+        (or (c-eq? drv "i915") (c-eq? drv "xe")) "intel"
+        (c-eq? drv "virtio_gpu") "virtio"
+        :else ""))
+(defn- android-vk-find [] :i64
+  (let [drv (android-drm-driver)]
+    (if (not= drv 0)
+      (let [h (android-hal-for drv) dn (c-str drv)]
+        (if (= (string-length h) 0)
+          (let [z (dl-fail (string-concat "libvulkan.so.1: not found, and the render node's DRM driver " (string-concat dn " has no known Vulkan HAL")))] 0)
+          (let [p (malloc-alloc 128) z (put-str p (string-concat (android-hal-dir) (string-concat "/vulkan." (string-concat h ".so"))))]
+            (if (file-exists? p) p
+              (let [z (dl-fail (string-concat "libvulkan.so.1: not found, and there is no " (c-str p)))] 0)))))
+      (android-vk-only))))
+;; the one /vendor/lib64/hw/vulkan.*.so (a malloc'd path), or 0 with dlerror set: none, or more than one
+(defn- android-vk-only [] :i64
+  (let [dir (c-dup (st-str (android-hal-dir))) d (cx-opendir-GLIBC_2.2.5 dir)]
+    (if (= d 0) (let [z (dl-fail (string-concat "libvulkan.so.1: not found, and there is no " (android-hal-dir)))] 0)
+      (let [found (loop [n 0 f 0]
+                    (let [e (cx-readdir-GLIBC_2.2.5 d)]
+                      (if (= e 0) (if (= n 1) f (let [z (if (= f 0) 0 (malloc-free f))] (- 0 n)))
+                        (let [nm (+ e 19) k (c-strlen nm)]
+                          (if (and (c-starts? nm "vulkan.") (> k 10) (= (l8 (+ nm (- k 3))) 46) (= (l8 (+ nm (- k 2))) 115) (= (l8 (+ nm (- k 1))) 111))
+                            (recur (inc n) (if (= f 0) (path-join dir (c-strlen dir) nm) f))
+                            (recur n f))))))
+            c (cx-closedir-GLIBC_2.2.5 d)]
+        (if (> found 0) found
+          (let [z (dl-fail (string-concat "libvulkan.so.1: not found, no render node answered, and " (string-concat (android-hal-dir)
+                    (string-concat " has " (string-concat (dec-str (- 0 found)) " vulkan.*.so HALs (route B2 needs exactly one)")))))] 0))))))
+;; hw_module_t: tag "HWMT" (0), id (8), methods (32); methods->open (0). hw_device_t: tag "HWDT" (0); hwvulkan_device_t
+;; after the 120 bytes of hw_device_t: EnumerateInstanceExtensionProperties (120), CreateInstance (128), GetInstanceProcAddr (136)
+(defn- android-vk-open [name :i64] :i64
+  (if (not= (st ST-VK-HAL) 0) (st ST-VK-HAL)
+    (let [f (android-vk-find)]
+      (if (= f 0) 0
+        (let [lib (elf-open (c-str f) f) i (elf-init lib)
+              hmi (elf-sym lib (st-str "HMI"))
+              path (c-str f)]
+          (cond (= hmi 0) (refuse path "a Vulkan HAL without HMI")
+                (not= (l32 hmi) 0x48574d54) (refuse path "HMI is not a hw_module_t (tag HWMT)")
+                (not (c-eq? (l64 (+ hmi 8)) "vulkan")) (refuse path (string-concat "HMI is the module " (c-str (l64 (+ hmi 8)))))
+                :else
+                  (let [open (l64 (l64 (+ hmi 32))) cell (malloc-alloc 16) z (s64 cell 0)
+                        r (i32 (call-c open hmi (c-dup (st-str "vk0")) cell 0 0 0))
+                        dev (l64 cell)]
+                    (cond (not= r 0) (refuse path (string-concat "the HAL's open(vk0) failed: " (dec-str r)))
+                          (or (= dev 0) (not= (l32 dev) 0x48574454)) (refuse path "the HAL's open(vk0) gave no hw_device_t (tag HWDT)")
+                          :else
+                            (let [a (st! ST-VK-CREATE (l64 (+ dev 128))) b (st! ST-VK-GIPA (l64 (+ dev 136)))
+                                  w (warn (string-concat "b2: android: libvulkan is the HAL " path))]
+                              (st! ST-VK-HAL lib))))))))))
+;; dlsym on the handle: vkCreateInstance is b2_vkCreateInstance (it records the instance), vkGetInstanceProcAddr is the
+;; HAL's, every other name the HAL's GetInstanceProcAddr for the last instance (global commands also for none)
+(defn- android-vk-sym [name :i64] :i64
+  (cond (c-eq? name "vkCreateInstance") (exp-named "b2_vkCreateInstance")
+        (c-eq? name "vkGetInstanceProcAddr") (st ST-VK-GIPA)
+        :else (call-c (st ST-VK-GIPA) (st ST-VK-INST) name 0 0 0 0)))
+(defn- cx-b2_vkCreateInstance [ci :i64 alloc :i64 out :i64] :i64
+  (let [r (i32 (call-c (st ST-VK-CREATE) ci alloc out 0 0 0))]
+    (if (= r 0) (let [z (st! ST-VK-INST (l64 out))] r) r)))
+
+;; ---- liblog and properties --------------------------------------------------------------------------------------
+;; one line "TAG: TEXT" on stderr; the priority is not filtered
+(defn- cx-__android_log_write-LIBLOG [prio :i64 tag :i64 text :i64] :i64
+  (let [w (warn (string-concat "b2: log " (string-concat (if (= tag 0) "" (c-str tag)) (string-concat ": " (if (= text 0) "" (c-str text))))))] 1))
+(defn- cx-__system_property_get-LIBC [name :i64 value :i64] :i64 (let [z (s8 value 0)] 0))

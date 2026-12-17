@@ -7,9 +7,14 @@
 ;; 52 and 53 (24-bit values, exact in f32), Meta = (64, 1000), 66 workgroups (two past the rows: they return).
 ;; Prints "module words N", "module HEX" lines (its bytes, 1 KiB a line: messages are at most 4 KiB), "out HEX" (the 256 output bytes) and "dispatch done".
 
-;; a libvulkan entry point by name (also 91-icd-probe's and 93-engine-dispatch's)
+;; a libvulkan entry point by name (also 91-icd-probe's and 93-engine-dispatch's), through dlsym: on Android the handle
+;; is the Vulkan HAL's (55-android.kotoba)
 (defn- vk-fn [lib :i64 name :string] :i64
-  (let [f (elf-sym lib (st-str name))] (if (= f 0) (refuse "libvulkan" (string-concat "no " name)) f)))
+  (let [f (cx-dlsym-GLIBC_2.34 lib (st-str name))] (if (= f 0) (refuse "libvulkan" (string-concat "no " name)) f)))
+;; libvulkan by dlopen: a path, or a name (libvulkan.so.1: on Android the Vulkan HAL, 55-android.kotoba)
+(defn- vk-open [path :i64] :i64
+  (let [l (cx-dlopen-GLIBC_2.34 path 2)]
+    (if (= l 0) (refuse "libvulkan" (let [e (cx-dlerror-GLIBC_2.34)] (if (= e 0) "dlopen failed" (c-str e)))) l)))
 ;; call-c with stack words: the 7th and later arguments are ST-CALL words 6.. (kxrt-b-ccall: 6 registers, 8 stack words)
 (defn- dx-call8 [fp :i64 a :i64 b :i64 c :i64 d :i64 e :i64 f :i64 g :i64 h :i64] :i64
   (let [v (+ (kxrt-b-state) ST-CALL) z6 (s64 (+ v 48) g) z7 (s64 (+ v 56) h)] (call-c fp a b c d e f)))
@@ -58,8 +63,7 @@
 
 (defn- dispatch-probe [path :i64] :i64
   (let [w0 (say (string-concat "b2 slice 3: loading " (c-str path)))
-        lib (elf-open "libvulkan" path)
-        it (elf-init lib)
+        lib (vk-open path)
         M (kir2-dot-rows) nw (spv-count M)
         code (malloc-alloc (* 4 nw)) cw (loop [k 0] (if (>= k nw) 0 (let [z (s32 (+ code (* 4 k)) (spv-word M k))] (recur (inc k)))))
         w1 (say (string-concat "module words " (dec-str nw)))

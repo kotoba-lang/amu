@@ -26,9 +26,14 @@
 ;;    a module id and a block in the static TLS area next to the thread pointer, with its initialization image
 ;;    copied after relocation; DTPMOD64, DTPOFF64, TPOFF64 and TLSDESC are applied at load, and __tls_get_addr
 ;;    answers from the static blocks. IRELATIVE calls the resolver after the other relocations of the object.
-;; Not yet (each refuses by name): DT_RELR, COPY relocations, a run path with $ other than a leading $ORIGIN, TLS on
-;; aarch64, a second
-;; thread (ADR 0375 E3).
+;;  * relative relocations packed as DT_RELR (also Android's DT_ANDROID_RELR tag) and Android's packed DT_ANDROID_RELA
+;;    (the "APS2" format: groups of SLEB128 fields), decoded and applied as ordinary RELA entries;
+;;  * on Android (Awai OS, bionic; 55-android.kotoba) the C library's names (libc.so, libm.so, libdl.so, ld-android.so,
+;;    and liblog.so) are this image, bionic symbol versions (LIBC, LIBC_N, ...) bind only to exports reviewed for the
+;;    bionic ABI, and the framework libraries a compute-only Vulkan route does not need (android-skip?) are not loaded:
+;;    their functions bind to refusing stubs and their data objects to guard addresses that fault by name.
+;; Not yet (each refuses by name): COPY relocations, DT_ANDROID_REL (the REL form), a run path with $ other than a
+;; leading $ORIGIN, TLS on aarch64, a second thread (ADR 0375 E3).
 ;;
 ;; A library record is 256 bytes (malloc'd); the ELF- constants are its word offsets. Handles are record
 ;; addresses.
@@ -75,6 +80,11 @@
 (def ELF-HDR 312)         ;; the first page of the file, kept from mapping until relocation
 (def ELF-PHDR 320)        ;; the program headers in memory (dl_iterate_phdr), and how many
 (def ELF-PHNUM 328)
+(def ELF-ARELA 336)       ;; DT_ANDROID_RELA: Android's packed relocations ("APS2"), and their size
+(def ELF-ARELASZ 344)
+(def ELF-RELR 352)        ;; DT_RELR or DT_ANDROID_RELR, and the size
+(def ELF-RELRSZ 360)
+(def ELF-SKIPPED 368)     ;; how many DT_NEEDED Android libraries the loader did not load (android-skip?)
 (def ELF-RECORD 512)
 
 ;; loader tables in the state (00-base gives 16384..20479 to this file)
@@ -88,6 +98,8 @@
 (def ST-NLIBS 18480)
 (def ST-JMP 18488)       ;; the setjmp page (jmp-code, 01-arch-*.kotoba): _setjmp at +0, longjmp at +64
 (def ST-MATH 18512)      ;; the libm page (math-code, 01-arch-*.kotoba): fmin +0, fmax +32, fminf +64, fmaxf +96
+(def ST-APS 18528)       ;; the read position of the packed relocation decoder
+(def ST-STUB-WHY 18536)  ;; the reason the next stub records (STUB-WHY-*)
 (def TLS-MAX-MODS 255)
 
 (def ELF-PAGE 4096)
@@ -222,6 +234,12 @@
       0x6fffffff (s64 (+ lib ELF-VERNEEDNUM) val)
       0x6ffffffc (s64 (+ lib ELF-VERDEF) val)
       0x6ffffffd (s64 (+ lib ELF-VERDEFNUM) val)
+      0x60000011 (s64 (+ lib ELF-ARELA) val)
+      0x60000012 (s64 (+ lib ELF-ARELASZ) val)
+      36 (s64 (+ lib ELF-RELR) val)
+      35 (s64 (+ lib ELF-RELRSZ) val)
+      0x6fffe000 (s64 (+ lib ELF-RELR) val)
+      0x6fffe001 (s64 (+ lib ELF-RELRSZ) val)
       15 (if (= (l64 (+ lib ELF-RUNPATH)) 0) (s64 (+ lib ELF-RUNPATH) val) 0)
       29 (s64 (+ lib ELF-RUNPATH) val)
       16 (s64 (+ lib ELF-SYMBOLIC) 1)
@@ -230,7 +248,8 @@
 ;; tags whose value is an address in the object (they get the base added)
 (defn- dyn-addr? [tag :i64] :bool
   (or (= tag 5) (= tag 6) (= tag 7) (= tag 12) (= tag 13) (= tag 23) (= tag 25) (= tag 26)
-      (= tag 0x6ffffef5) (= tag 0x6ffffff0) (= tag 0x6ffffffe) (= tag 0x6ffffffc)))
+      (= tag 0x6ffffef5) (= tag 0x6ffffff0) (= tag 0x6ffffffe) (= tag 0x6ffffffc)
+      (= tag 0x60000011) (= tag 36) (= tag 0x6fffe000)))
 (defn- elf-dynamic [path :string lib :i64] :i64
   (let [base (l64 (+ lib ELF-BASE)) dyn (l64 (+ lib ELF-DYN))]
     (loop [p dyn]
@@ -240,7 +259,7 @@
               (= tag 30) (let [z (if (= (bit-and val 4) 0) 0 (s64 (+ lib ELF-TEXTREL) 1))
                                y (if (= (bit-and val 2) 0) 0 (s64 (+ lib ELF-SYMBOLIC) 1))]
                            (recur (+ p 16)))
-              (= tag 36) (refuse path "DT_RELR (packed relative relocations) is not supported yet")
+              (= tag 0x6000000f) (refuse path "DT_ANDROID_REL (packed REL relocations) is not supported")
               (= tag 14) (let [z (s64 (+ lib ELF-SONAME) val)] (recur (+ p 16)))
               :else (let [z (dyn-set lib tag (if (dyn-addr? tag) (+ base val) val))] (recur (+ p 16))))))))
 
@@ -312,6 +331,17 @@
             (if (or (= ver 0) (= (l8 (l64 (+ r 16))) 0) (c-same? (l64 (+ r 16)) ver) (ver-base-match? ver (l64 (+ r 16))))
               (l64 r) (recur (inc i) 1))
             (recur (inc i) other)))))))
+;; exp-find for an import's version: a bionic version (LIBC, LIBC_N, ...) binds to an export of exactly that version,
+;; or to one of another version only when the name is on the reviewed list (bionic-same?, 55-android.kotoba); a name
+;; this image has for glibc only becomes a stub that refuses when called (STUB-WHY-BIONIC), so a bionic object never
+;; reaches a function whose argument layout it does not share
+(defn- exp-find-ver [name :i64 ver :i64] :i64
+  (if (not (bionic-ver? ver)) (exp-find name ver)
+    (let [t (exp-find name ver)]
+      (cond (> t 0) t
+            (bionic-same? name) (exp-find name 0)
+            (< t 0) (let [z (st! ST-STUB-WHY STUB-WHY-BIONIC)] 0)
+            :else 0))))
 (defn- exp-named [s :string] :i64
   (let [n (exp-n)]
     (loop [i 0] (cond (= i n) 0 (c-eq? (l64 (+ (exp-rec i) 8)) s) (l64 (exp-rec i)) :else (recur (inc i))))))
@@ -326,19 +356,28 @@
 ;; read-write.
 (def STUB-SLOTS 1024)
 (def STUB-NAMES 32768)
+(def STUB-REC 24)        ;; a stub's record: the name, the importing object's path, the reason (STUB-WHY-*)
+(def STUB-WHY-NONE 0)    ;; nothing in this image or the loaded objects defines it
+(def STUB-WHY-BIONIC 1)  ;; this image has the name for glibc only: its bionic ABI is not reviewed (55-android)
+(def STUB-WHY-SKIPPED 2) ;; the importing object needs an Android library the loader does not load (android-skip?)
 (defn- stub-page [] :i64
   (let [p (st ST-STUBS)]
     (if (not= p 0) p
       (let [m (sys6 SYS-MMAP 0 65536 3 34 -1 0)]
         (if (< m 0) (refuse "stubs" "mmap failed") (let [z (st! ST-STUBS m)] m))))))
+(defn- stub-why-text [why :i64] :string
+  (case why
+    1 " (this image has it for glibc only: its bionic ABI is not reviewed)"
+    2 " (nothing loaded implements it: the object needs an Android library route B2 does not load, android-skip?)"
+    " (nothing in this image implements it)"))
 (defn- cx-b2_unresolved [i :i64] :i64
-  (let [rec (+ (st ST-STUBS) (+ STUB-NAMES (* 16 i)))]
+  (let [rec (+ (st ST-STUBS) (+ STUB-NAMES (* STUB-REC i)))]
     (refuse (string-concat "unimplemented import " (c-str (l64 rec)))
-            (string-concat "called from " (string-concat (c-str (l64 (+ rec 8))) " (nothing in this image implements it)")))))
+            (string-concat "called from " (string-concat (c-str (l64 (+ rec 8))) (stub-why-text (l64 (+ rec 16))))))))
 (defn- make-stub [name :i64 lib :i64] :i64
   (let [n (st ST-NSTUBS)]
     (if (>= n STUB-SLOTS) (refuse "stubs" "too many unresolved imports")
-      (let [page (stub-page) slot (+ page (* 32 n)) rec (+ page (+ STUB-NAMES (* 16 n)))
+      (let [page (stub-page) slot (+ page (* 32 n)) rec (+ page (+ STUB-NAMES (* STUB-REC n)))
             thunk (exp-named "b2_unresolved")
             ;; the code page is writable only while the stub is written, then read-execute
             pg (page-down slot) w (sys3 SYS-MPROTECT pg 4096 3)
@@ -346,6 +385,8 @@
             x (sys3 SYS-MPROTECT pg 4096 5)
             y (code-sync slot 32)
             h (s64 rec name) i (s64 (+ rec 8) (l64 (+ lib ELF-PATH)))
+            why (st ST-STUB-WHY)
+            k (s64 (+ rec 16) why) k2 (st! ST-STUB-WHY 0)
             j (st! ST-NSTUBS (inc n))]
         slot))))
 ;; the first definition of name (version ver) in the scope (load order), skipping the record skip: the defining
@@ -371,7 +412,7 @@
       (let [a (st! ST-DEF-LIB lib) b (st! ST-DEF-SYM s)] (sym-value lib s))
       (let [d (data-sym name) j (if (= d 0) (code-sym name) 0)]
         (cond (not= d 0) d (not= j 0) j :else
-          (let [t (exp-find name ver) o (if (< t 0) (lib-def-v 0 name ver) 0)]
+          (let [t (exp-find-ver name ver) o (if (< t 0) (lib-def-v 0 name ver) 0)]
             (cond (> t 0) t
                   ;; the image has the name at another version only: a loaded object may define the version asked for
                   ;; (libbsd's arc4random_buf@LIBBSD_0.2 beside glibc's)
@@ -381,10 +422,13 @@
                   :else (let [o (lib-def-v 0 name ver)]
                           (cond (not= (st ST-DEF-LIB) 0) o
                                 (= bind 2) 0
+                                (and (= (bit-and (l8 (+ s 4)) 15) 1) (> (l64 (+ lib ELF-SKIPPED)) 0)) (make-guard name lib)
                                 (= (bit-and (l8 (+ s 4)) 15) 1)
                                   (refuse (string-concat "data import " (c-str name))
                                           (string-concat "nothing defines this object (needed by " (string-concat (c-str (l64 (+ lib ELF-PATH))) ")")))
-                                :else (make-stub name lib))))))))))
+                                ;; an unversioned import of an object that needs a library the loader skipped: that library's, likely
+                                :else (let [w (if (and (= ver 0) (> (l64 (+ lib ELF-SKIPPED)) 0) (= (st ST-STUB-WHY) 0)) (st! ST-STUB-WHY STUB-WHY-SKIPPED) 0)]
+                                        (make-stub name lib)))))))))))
 ;; the defining record of a TLS symbol i of lib (lib itself for the symbol index 0)
 (defn- tls-def-lib [lib :i64 i :i64] :i64
   (if (= i 0) lib
@@ -417,7 +461,7 @@
         (let [z (math-code m) x (sys3 SYS-MPROTECT m 4096 5) y (code-sync m 128)] (st! ST-MATH m))))))
 (defn- math-sym [k :i64] :i64 (if (math-supported?) (+ (math-page) (* 32 k)) 0))
 (defn- code-sym [name :i64] :i64
-  (cond (c-eq? name "_setjmp") (jmp-page)
+  (cond (or (c-eq? name "_setjmp") (c-eq? name "setjmp")) (jmp-page)
         (or (c-eq? name "__longjmp_chk") (c-eq? name "longjmp") (c-eq? name "_longjmp")) (+ (jmp-page) 64)
         (c-eq? name "fmin") (math-sym 0)
         (c-eq? name "fmax") (math-sym 1)
@@ -467,11 +511,66 @@
                   (if (and (not on) (not= (bit-and flags 1) 0)) (code-sync a n) 0))
                 0)]
         (recur (inc i))))))
+;; DT_RELR: an even word is an address (relative to the base) whose word gets the base added, and the next address is
+;; the word after it; an odd word is a bitmap of the 63 words from the current address (bit i + 1: word i), and the
+;; address then moves on by 63 words
+(defn- elf-relr [lib :i64] :i64
+  (let [base (l64 (+ lib ELF-BASE)) t (l64 (+ lib ELF-RELR)) n (l64 (+ lib ELF-RELRSZ))]
+    (loop [k 0 where 0]
+      (if (>= k n) k
+        (let [e (l64 (+ t k))]
+          (if (= (bit-and e 1) 0)
+            (let [w (+ base e) z (s64 w (+ (l64 w) base))] (recur (+ k 8) (+ w 8)))
+            (let [z (loop [i 0 b (u64-shift-right e 1)]
+                      (if (= b 0) 0
+                        (let [y (if (= (bit-and b 1) 0) 0 (let [w (+ where (* 8 i))] (s64 w (+ (l64 w) base))))]
+                          (recur (inc i) (u64-shift-right b 1)))))]
+              (recur (+ k 8) (+ where (* 8 63))))))))))
+;; Android's packed relocations (bionic's packed_reloc_iterator): "APS2", then SLEB128 numbers: the count, the first
+;; offset, then groups of {size, flags (1 by info, 2 by offset delta, 4 by addend, 8 has addend), the shared fields}
+;; and per entry the fields the group does not share. Each entry is applied as a RELA entry; pass irel applies only the
+;; IRELATIVE ones (after the others, as for the RELA tables)
+(defn- aps-sleb [] :i64
+  (loop [p (st ST-APS) v 0 sh 0]
+    (let [b (l8 p) v2 (bit-or v (i64-shift-left (bit-and b 127) sh))]
+      (if (not= (bit-and b 128) 0) (recur (inc p) v2 (+ sh 7))
+        (let [z (st! ST-APS (inc p))]
+          (if (and (< (+ sh 7) 64) (not= (bit-and b 64) 0)) (bit-or v2 (i64-shift-left -1 (+ sh 7))) v2))))))
+(defn- elf-aps2 [lib :i64 irel :bool] :i64
+  (let [t (l64 (+ lib ELF-ARELA)) path (c-str (l64 (+ lib ELF-PATH)))]
+    (if (or (= t 0) (= (l64 (+ lib ELF-ARELASZ)) 0)) 0
+      (if (not= (l32 t) 0x32535041) (refuse path "DT_ANDROID_RELA is not in the APS2 format")
+        (let [z (st! ST-APS (+ t 4)) n (aps-sleb) off0 (aps-sleb) r (malloc-alloc 24) base (l64 (+ lib ELF-BASE))
+              done (loop [k 0 off off0 info 0 add 0]
+                     (if (>= k n) k
+                       (let [gs (aps-sleb) fl (aps-sleb)
+                             delta (if (= (bit-and fl 2) 0) 0 (aps-sleb))
+                             ginfo (if (= (bit-and fl 1) 0) info (aps-sleb))
+                             gadd (cond (and (not= (bit-and fl 8) 0) (not= (bit-and fl 4) 0)) (+ add (aps-sleb))
+                                        (= (bit-and fl 8) 0) 0
+                                        :else add)
+                             z1 (if (or (<= gs 0) (> (+ k gs) n)) (refuse path "a DT_ANDROID_RELA group is empty or too large") 0)
+                             res (loop [j 0 o off i ginfo a gadd]
+                                   (if (= j gs) (let [y1 (s64 r o) y2 (s64 (+ r 8) i) y3 (s64 (+ r 16) a)] 0)
+                                     (let [o2 (+ o (if (= (bit-and fl 2) 0) (aps-sleb) delta))
+                                           i2 (if (= (bit-and fl 1) 0) (aps-sleb) i)
+                                           a2 (if (and (not= (bit-and fl 8) 0) (= (bit-and fl 4) 0)) (+ a (aps-sleb)) a)
+                                           w1 (s64 r o2) w2 (s64 (+ r 8) i2) w3 (s64 (+ r 16) a2)
+                                           is-irel (= (bit-and i2 4294967295) R-IRELATIVE)
+                                           x (cond (and irel is-irel) (s64 (+ base o2) (call-c (+ base a2) 0 0 0 0 0 0))
+                                                   irel 0
+                                                   :else (elf-reloc lib r))]
+                                       (recur (inc j) o2 i2 a2))))]
+                         (recur (+ k gs) (l64 r) (l64 (+ r 8)) (l64 (+ r 16))))))
+              f (malloc-free r)]
+          done)))))
 (defn- elf-relocate [lib :i64] :i64
-  (let [a (elf-reloc-table lib (l64 (+ lib ELF-RELA)) (l64 (+ lib ELF-RELASZ)))
+  (let [p0 (elf-aps2 lib false)
+        q0 (if (= (l64 (+ lib ELF-RELR)) 0) 0 (elf-relr lib))
+        a (elf-reloc-table lib (l64 (+ lib ELF-RELA)) (l64 (+ lib ELF-RELASZ)))
         b (elf-reloc-table lib (l64 (+ lib ELF-JMPREL)) (l64 (+ lib ELF-PLTRELSZ)))
         c (if (= (l64 (+ lib ELF-IREL)) 0) 0
-            (let [x (elf-irel-table lib (l64 (+ lib ELF-RELA)) (l64 (+ lib ELF-RELASZ)))]
+            (let [w (elf-aps2 lib true) x (elf-irel-table lib (l64 (+ lib ELF-RELA)) (l64 (+ lib ELF-RELASZ)))]
               (elf-irel-table lib (l64 (+ lib ELF-JMPREL)) (l64 (+ lib ELF-PLTRELSZ)))))
         t (tls-copy lib)
         m (s64 (+ lib ELF-RELOCATED) 1)
@@ -479,9 +578,10 @@
     (if (> rs 0) (sys3 SYS-MPROTECT (l64 (+ lib ELF-RELRO)) rs 1) 0)))
 
 ;; ---- needed libraries -----------------------------------------------------------------------------------------
+;; the C library's names: glibc's, and bionic's (android-c-lib?, 55-android.kotoba)
 (defn- c-lib? [n :i64] :bool
   (or (c-eq? n "libc.so.6") (c-eq? n "libm.so.6") (c-eq? n "libdl.so.2") (c-eq? n "libpthread.so.0")
-      (c-eq? n "librt.so.1") (arch-ld-so? n)))
+      (c-eq? n "librt.so.1") (arch-ld-so? n) (android-c-lib? n)))
 (defn- soname-of [lib :i64] :i64
   (let [s (l64 (+ lib ELF-SONAME))] (if (= s 0) 0 (+ (l64 (+ lib ELF-STRTAB)) s))))
 (defn- lib-loaded? [name :i64] :bool
@@ -534,19 +634,28 @@
     (let [rp (l64 (+ lib ELF-RUNPATH))
           a (if (= rp 0) 0 (search-dirs (+ (l64 (+ lib ELF-STRTAB)) rp) name (l64 (+ lib ELF-PATH))))]
       (cond (not= a 0) a
-            :else (let [b (search-one (lib-dir-1) name)]
-                    (if (not= b 0) b
-                      (let [c (search-one (lib-dir-2) name)]
-                        (if (not= c 0) c
-                          (let [d (search-one (lib-dir-3) name)]
-                            (if (not= d 0) d (search-one (lib-dir-4) name)))))))))))
+            :else (search-sys name)))))
+;; a name without a slash in the target's library directories (lib-dir-1..6, 01-arch-*.kotoba), or 0
+(defn- search-sys [name :i64] :i64
+  (let [a (search-one (lib-dir-1) name)]
+    (if (not= a 0) a
+      (let [b (search-one (lib-dir-2) name)]
+        (if (not= b 0) b
+          (let [c (search-one (lib-dir-3) name)]
+            (if (not= c 0) c
+              (let [d (search-one (lib-dir-4) name)]
+                (if (not= d 0) d
+                  (let [e (search-one (lib-dir-5) name)]
+                    (if (not= e 0) e (search-one (lib-dir-6) name))))))))))))
 ;; map every DT_NEEDED object of lib that is not the C library or already loaded
 (defn- elf-needed [path :string lib :i64] :i64
   (loop [p (l64 (+ lib ELF-DYN))]
     (let [tag (l64 p)]
       (cond (= tag 0) 0
             (= tag 1) (let [n (+ (l64 (+ lib ELF-STRTAB)) (l64 (+ p 8)))]
-                        (if (or (c-lib? n) (not= (lib-by-name n) 0)) (recur (+ p 16))
+                        (cond (or (c-lib? n) (not= (lib-by-name n) 0)) (recur (+ p 16))
+                              (android-skip? n) (let [z (s64 (+ lib ELF-SKIPPED) (inc (l64 (+ lib ELF-SKIPPED))))] (recur (+ p 16)))
+                              :else
                           (let [f (find-needed lib n)]
                             (if (= f 0) (refuse path (string-concat "needed library not found: " (c-str n)))
                               (let [z (elf-map-obj (c-str f) f)] (recur (+ p 16)))))))
@@ -636,13 +745,11 @@
   (if (= path 0) (let [z (dl-fail "dlopen(NULL): the main program has no handle in this loader")] 0)
     (let [l (lib-find path)]
       (if (not= l 0) l
-        (let [f (if (c-has? path 47) (if (file-exists? path) (c-dup path) 0)
-                  (let [a (search-one (lib-dir-1) path)]
-                    (if (not= a 0) a
-                      (let [b (search-one (lib-dir-2) path)]
-                        (if (not= b 0) b (let [c (search-one (lib-dir-3) path)] (if (not= c 0) c (search-one (lib-dir-4) path))))))))]
-          (if (= f 0)
+        (let [f (if (c-has? path 47) (if (file-exists? path) (c-dup path) 0) (search-sys path))]
+          (cond (and (= f 0) (android-vk-name? path)) (android-vk-open path)
+                (= f 0)
             (let [z (dl-fail (string-concat (c-str path) ": cannot open shared object file: No such file or directory"))] 0)
+                :else
             (let [g (lib-by-name f)]
               (if (not= g 0) g
                 (let [n (elf-open (c-str f) f) i (elf-init n)] n)))))))))
@@ -657,7 +764,7 @@
               (if (not= i 0) i
                 (loop [l (st ST-LIBS)]
                   (if (= l 0) 0 (let [a (elf-sym l name)] (if (not= a 0) a (recur (l64 (+ l ELF-NEXT)))))))))
-            (elf-sym handle name))]
+            (if (and (not= handle 0) (= handle (st ST-VK-HAL))) (android-vk-sym name) (elf-sym handle name)))]
     (if (not= s 0) s
       (let [z (dl-fail (string-concat (c-str name) ": undefined symbol"))] 0))))
 (defn- cx-dlerror-GLIBC_2.34 [] :i64

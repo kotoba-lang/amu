@@ -516,11 +516,13 @@
             (= c 91) (recur (inc i) true)
             (or (= c 40) (= c 41) (= c 123) (= c 92)) (refuse "regcomp" (string-concat "unsupported regular expression: " (c-str p)))
             :else (recur (inc i) false)))))
-(defn- cx-regcomp-GLIBC_2.2.5 [re :i64 p :i64 fl :i64] :i64
+(defn- cx-regcomp-GLIBC_2.2.5 [re :i64 p :i64 fl :i64] :i64 (ic-regcomp re p (i32 fl) 64))
+;; regcomp into a regex_t of size bytes (glibc's is 64, bionic's 32; 81-bionic) with glibc's flag values
+(defn- ic-regcomp [re :i64 p :i64 fl :i64 size :i64] :i64
   (let [e (ic-re-check p)]
     (if (not= e 0) e
       ;; the copy with each top-level | (outside a bracket expression) made a NUL
-      (let [z (c-zero re 64) q (c-dup p) a (s64 re q) b (s64 (+ re 8) (i32 fl))
+      (let [z (c-zero re size) q (c-dup p) a (s64 re q) b (s64 (+ re 8) fl)
             n (loop [i 0 inb false k 1]
                 (let [c (l8 (+ q i))]
                   (cond (= c 0) k
