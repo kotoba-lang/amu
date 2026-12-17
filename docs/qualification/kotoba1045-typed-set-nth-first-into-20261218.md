@@ -43,4 +43,13 @@ the cause in `seed/21-check.kotoba`. Tests: `scripts/seed/amu-wave7-engineering.
 
 ## Evidence
 
-The evidence is recorded in `kotoba1045-setseq-f1-f2-f3-fixedpoint-20261218.json`.
+- `repin-all-pins.cljc`: PASS_ALL_PINS_FIXED_POINT after 2 rounds, then `--check`: PASS_ALL_PINS_CURRENT.
+  Core adoption was regenerated, because `21-check` is a core module.
+- The six check-safety-*-macos checks pass, and so does PASS_NATIVE_TABLE_HEADROOM.
+- `amu-wave7-engineering.test.mts` 8/8 and `run-release-cli-embench.test.mts` 16/16.
+- F1=F2=F3 is recorded in `kotoba1045-setseq-f1-f2-f3-fixedpoint-20261218.json`:
+  - Mac container: `1925cc8b380d93ec7d4b4330e69c1a564e14211356aafb3389b51b6f1b141a6b`
+  - gad `bin/amu-linux-x86_64`: `d5aaac113127ed96c0eab23d323d73d693f12ea7931404c527725b93935840f9`
+
+Not fixed here: `(first 5)` passes `check` and traps at run time. The pinned CLI before this change does
+the same, so it is not a regression.
