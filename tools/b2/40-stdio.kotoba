@@ -7,6 +7,43 @@
 (def ST-FILES 12288)     ;; three FILE blocks for fd 0, 1, 2 (96 bytes) at ST-FILES, then the stderr cell
 (def ST-STDERR-OBJ 12400) ;; the data object stderr: a cell holding &FILE(fd 2)
 (def AT-FDCWD -100)
+;; the other data objects of the C library a loaded object may import (slice 2): cells at 28672.. of the state
+(def ST-DATA 28672)
+(def DATA-STDIN 0)        ;; FILE* stdin
+(def DATA-STDOUT 8)       ;; FILE* stdout
+(def DATA-ENVIRON 16)     ;; char **environ, __environ
+(def DATA-SINGLE 24)      ;; char __libc_single_threaded = 1
+(def DATA-PROGNAME 32)    ;; char *program_invocation_name, __progname_full
+(def DATA-SHORTNAME 40)   ;; char *program_invocation_short_name, __progname
+(def DATA-OPTIND 48)      ;; int optind = 1
+(def DATA-TZNAME 56)      ;; char *tzname[2] (both "GMT"), 16 bytes
+(def DATA-TIMEZONE 72)    ;; long timezone = 0
+(def DATA-GMT 80)         ;; the string "GMT"
+(def DATA-DAYLIGHT 88)    ;; int daylight = 0
+(defn- data-cell [k :i64] :i64 (+ (kxrt-b-state) (+ ST-DATA k)))
+(defn- data-init [] :i64
+  (let [base (+ (kxrt-b-state) ST-FILES) argv0 (l64 (st ST-ARGV))
+        a (s64 (data-cell DATA-STDIN) base) b (s64 (data-cell DATA-STDOUT) (+ base 32))
+        c (s64 (data-cell DATA-ENVIRON) (st ST-ENVP)) d (s8 (data-cell DATA-SINGLE) 1)
+        e (s64 (data-cell DATA-PROGNAME) argv0)
+        f (s64 (data-cell DATA-SHORTNAME) (if (= argv0 0) 0 (path-base argv0)))
+        g (s32 (data-cell DATA-OPTIND) 1)
+        h (put-str (data-cell DATA-GMT) "GMT")
+        i (s64 (data-cell DATA-TZNAME) (data-cell DATA-GMT)) j (s64 (+ (data-cell DATA-TZNAME) 8) (data-cell DATA-GMT))]
+    0))
+;; the address of the data object name of this libc subset, or 0
+(defn- libc-data-sym [name :i64] :i64
+  (cond (c-eq? name "stdout") (data-cell DATA-STDOUT)
+        (c-eq? name "stdin") (data-cell DATA-STDIN)
+        (or (c-eq? name "environ") (c-eq? name "__environ")) (data-cell DATA-ENVIRON)
+        (c-eq? name "__libc_single_threaded") (data-cell DATA-SINGLE)
+        (or (c-eq? name "program_invocation_name") (c-eq? name "__progname_full")) (data-cell DATA-PROGNAME)
+        (or (c-eq? name "program_invocation_short_name") (c-eq? name "__progname")) (data-cell DATA-SHORTNAME)
+        (c-eq? name "optind") (data-cell DATA-OPTIND)
+        (or (c-eq? name "tzname") (c-eq? name "__tzname")) (data-cell DATA-TZNAME)
+        (or (c-eq? name "timezone") (c-eq? name "__timezone")) (data-cell DATA-TIMEZONE)
+        (or (c-eq? name "daylight") (c-eq? name "__daylight")) (data-cell DATA-DAYLIGHT)
+        :else 0))
 
 (defn- file-init [] :i64
   (let [base (+ (kxrt-b-state) ST-FILES)
@@ -124,14 +161,25 @@
           0)))))
 
 ;; ---- mutexes (one thread) -----------------------------------------------------------------------------------------
-;; pthread_mutex_t is 40 bytes; word 0 is the lock flag. A lock that is already held cannot be released by
-;; anyone else in a single thread: it refuses by name instead of hanging.
-(defn- cx-pthread_mutex_init-GLIBC_2.2.5 [m :i64 attr :i64] :i64 (let [z (c-zero m 40)] 0))
+;; pthread_mutex_t is 40 bytes in glibc's layout: int lock (0), unsigned count (4), int kind (16). A normal lock that
+;; is already held cannot be released by anyone else in a single thread: it refuses by name instead of hanging. A
+;; recursive one (kind 1, also a static PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP) counts (80-libc-icd).
+;; pthread_mutex_t: int lock (0), unsigned count (4), int owner (8), int kind (16), as glibc's layout, so a static
+;; PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP is recursive here too
+(defn- ic-mutex-init [m :i64 attr :i64] :i64
+  (let [z (c-zero m 40) k (if (= attr 0) 0 (l32 attr))] (let [y (s32 (+ m 16) k)] 0)))
+(defn- ic-mutex-lock [m :i64 what :string] :i64
+  (cond (= (l32 m) 0) (let [a (s32 m 1) b (s32 (+ m 4) 1)] 0)
+        (= (bit-and (l32 (+ m 16)) 3) 1) (let [b (s32 (+ m 4) (inc (l32 (+ m 4))))] 0)
+        (= (bit-and (l32 (+ m 16)) 3) 2) 35
+        :else (refuse what "the mutex is already held (one thread: it would never be released)")))
+(defn- ic-mutex-unlock [m :i64] :i64
+  (if (> (l32 (+ m 4)) 1) (let [b (s32 (+ m 4) (dec (l32 (+ m 4))))] 0)
+    (let [a (s32 m 0) b (s32 (+ m 4) 0)] 0)))
+(defn- cx-pthread_mutex_init-GLIBC_2.2.5 [m :i64 attr :i64] :i64 (ic-mutex-init m attr))
 (defn- cx-pthread_mutex_destroy-GLIBC_2.2.5 [m :i64] :i64 0)
-(defn- cx-pthread_mutex_lock-GLIBC_2.2.5 [m :i64] :i64
-  (if (not= (l32 m) 0) (refuse "pthread_mutex_lock" "the mutex is already held (one thread: it would never be released)")
-    (let [z (s32 m 1)] 0)))
-(defn- cx-pthread_mutex_unlock-GLIBC_2.2.5 [m :i64] :i64 (let [z (s32 m 0)] 0))
+(defn- cx-pthread_mutex_lock-GLIBC_2.2.5 [m :i64] :i64 (ic-mutex-lock m "pthread_mutex_lock"))
+(defn- cx-pthread_mutex_unlock-GLIBC_2.2.5 [m :i64] :i64 (ic-mutex-unlock m))
 
 ;; ---- process ----------------------------------------------------------------------------------------------------------
 (defn- cx-getuid-GLIBC_2.2.5 [] :i64 (sys0 SYS-GETUID))

@@ -40,6 +40,20 @@
 (def R-JUMP-SLOT 7)
 (def R-ABS64 1)
 (def R-SLOT-ADDEND 0)
+(def R-DTPMOD64 16)
+(def R-DTPOFF64 17)
+(def R-TPOFF64 18)
+(def R-TLSDESC 36)
+(def R-IRELATIVE 37)
+;; the library directories searched for a DT_NEEDED name or a dlopen of a name without a slash (after DT_RUNPATH)
+(defn- lib-dir-1 [] :string "/lib/x86_64-linux-gnu")
+(defn- lib-dir-2 [] :string "/usr/lib/x86_64-linux-gnu")
+(defn- lib-dir-3 [] :string "/lib64")
+(defn- lib-dir-4 [] :string "/usr/lib64")
+;; Android (Awai OS): the vendor directory first, as for a vendor library such as a Vulkan HAL, then the system one
+;; (55-android.kotoba); neither exists on a glibc system
+(defn- lib-dir-5 [] :string "/vendor/lib64")
+(defn- lib-dir-6 [] :string "/system/lib64")
 ;; the dynamic linker's name, which a DT_NEEDED entry names as part of the C library
 (defn- arch-ld-so? [n :i64] :bool (c-eq? n "ld-linux-x86-64.so.2"))
 ;; glibc's oldest symbol version on this target is GLIBC_2.2.5, the version of every export below that
@@ -52,12 +66,52 @@
 (defn- vk-path-2 [] :string "/lib/x86_64-linux-gnu/libvulkan.so.1")
 (defn- vk-path-3 [] :string "/usr/lib64/libvulkan.so.1")
 
+;; ---- thread-local storage (E4, slice 2) --------------------------------------------------------------------
+;; x86_64 is TLS variant II: the static blocks lie below the thread pointer. A block of memsz bytes aligned to al
+;; starts at tp - off with off = the bytes in use + memsz, rounded up to al; TPOFF is the symbol's offset - off.
+(def TLS-STATIC-BYTES 65536)
+(defn- tls-supported? [] :bool true)
+(defn- tls-block [used :i64 memsz :i64 al :i64] :i64 (align-up (+ used memsz) al))
+(defn- tls-used-after [off :i64 memsz :i64] :i64 off)
+(defn- tls-block-addr [tp :i64 off :i64] :i64 (- tp off))
+(defn- tls-tpoff [off :i64 v :i64] :i64 (- v off))
+;; the TLSDESC function for a static block: the descriptor's second word is the TP offset (mov rax, [rax+8] ; ret)
+(defn- tlsdesc-code [m :i64] :i64
+  (let [a (s8 m 0x48) b (s8 (+ m 1) 0x8b) c (s8 (+ m 2) 0x40) d (s8 (+ m 3) 0x08) e (s8 (+ m 4) 0xc3)] m))
+
+;; ---- setjmp and longjmp ------------------------------------------------------------------------------------
+;; The jmp_buf is the image's own (only this page reads it): rbx rbp r12 r13 r14 r15, the caller's rsp, the return
+;; address. _setjmp (m+0): save them, return 0. longjmp (m+64): eax = val, or 1 for 0; restore them, jump back.
+(defn- put-bytes [m :i64 bs :vector-i64] :i64
+  (loop [i 0] (if (>= i (vector-count bs)) m (let [z (s8 (+ m i) (vector-at bs i))] (recur (inc i))))))
+(defn- jmp-code [m :i64] :i64
+  (let [a (put-bytes m [0x48 0x89 0x1f  0x48 0x89 0x6f 0x08  0x4c 0x89 0x67 0x10  0x4c 0x89 0x6f 0x18
+                        0x4c 0x89 0x77 0x20  0x4c 0x89 0x7f 0x28  0x48 0x8d 0x54 0x24 0x08  0x48 0x89 0x57 0x30
+                        0x48 0x8b 0x14 0x24  0x48 0x89 0x57 0x38  0x31 0xc0  0xc3])
+        b (put-bytes (+ m 64) [0x89 0xf0  0x85 0xc0  0x75 0x05  0xb8 0x01 0x00 0x00 0x00
+                               0x48 0x8b 0x1f  0x48 0x8b 0x6f 0x08  0x4c 0x8b 0x67 0x10  0x4c 0x8b 0x6f 0x18
+                               0x4c 0x8b 0x77 0x20  0x4c 0x8b 0x7f 0x28  0x48 0x8b 0x67 0x30  0xff 0x67 0x38])]
+    m))
+
+;; C99 fmin, fmax, fminf, fmaxf (xmm0, xmm1 -> xmm0; a NaN argument gives the other one) at m + 0, 32, 64, 96:
+;;   ucomis[sd] x0,x0 ; jp ret-y ; ucomis[sd] x1,x1 ; jp ret-x ; min/max[sd] x0,x1 ; ret ; ret-y: movap[sd] x0,x1 ; ret-x: ret
+(defn- math-supported? [] :bool true)
+(defn- math-code [m :i64] :i64
+  (let [d (fn-math-d m 0x5d) e (fn-math-d (+ m 32) 0x5f) f (fn-math-s (+ m 64) 0x5d) g (fn-math-s (+ m 96) 0x5f)] m))
+(defn- fn-math-d [m :i64 op :i64] :i64
+  (put-bytes m [0x66 0x0f 0x2e 0xc0  0x7a 0x0b  0x66 0x0f 0x2e 0xc9  0x7a 0x09  0xf2 0x0f op 0xc1  0xc3
+                0x66 0x0f 0x28 0xc1  0xc3]))
+(defn- fn-math-s [m :i64 op :i64] :i64
+  (put-bytes m [0x0f 0x2e 0xc0  0x7a 0x0a  0x0f 0x2e 0xc9  0x7a 0x08  0xf3 0x0f op 0xc1  0xc3
+                0x0f 0x28 0xc1  0xc3]))
+
 ;; ---- the thread control block (E4) -------------------------------------------------------------------------
 ;; glibc's tcbhead_t: fs:0 holds the thread pointer itself, fs:8 the dtv, fs:0x10 the thread pointer again,
-;; fs:0x28 the stack protector canary. A random canary with a zero low byte, as glibc makes it.
+;; fs:0x28 the stack protector canary. A random canary with a zero low byte, as glibc makes it. The static TLS
+;; area (TLS-STATIC-BYTES) is the mapping below it.
 (defn- tcb-init [] :i64
-  (let [m (sys6 SYS-MMAP 0 4096 3 34 -1 0)]
-    (if (< m 0) (refuse "tcb" "mmap failed")
+  (let [r (sys6 SYS-MMAP 0 (+ TLS-STATIC-BYTES 4096) 3 34 -1 0) m (+ r TLS-STATIC-BYTES)]
+    (if (< r 0) (refuse "tcb" "mmap failed")
       (let [a (s64 m m) b (s64 (+ m 16) m) c (sys3 SYS-GETRANDOM (+ m 40) 8 0)
             d (s8 (+ m 40) 0) e (st! ST-TCB m)
             r (sys2 SYS-ARCH-PRCTL 4098 m)]

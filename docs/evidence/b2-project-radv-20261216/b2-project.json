@@ -1,0 +1,115 @@
+{
+ "status": "PASS_B2_PROJECT_GPU",
+ "compiler": {
+  "bytes": 5565400,
+  "sha256": "7419ad0046eee6509800fde90ac1867f7d23830b67a2a1c74e63b9beba4a1bb7"
+ },
+ "flattener": {
+  "bytes": 409184,
+  "sha256": "37c7da87b2272d0b31cd0dc0315bd0e8513c4a521e2f2b67115378046e43af7f"
+ },
+ "unit": {
+  "bytes": 175774,
+  "sha256": "9bafa7c8564d2e339490242e845fd45f7ea25aa1f1cd092a0b917890d820cf25"
+ },
+ "image": {
+  "bytes": 400176,
+  "sha256": "bf1f38ced9c7593e7d9f4b8144cc729e95a79009cb5d105bd4c589ea3630bc9d"
+ },
+ "sources": {
+  "tools/b2/tests/project/b2t/base.kotoba": {
+   "bytes": 1655,
+   "sha256": "8ca6fc5311fe56b2069fb4a6e39be4ed782fae3e2a31e1cf4a1948e8af0a7a8d"
+  },
+  "tools/b2/tests/project/b2t/vk.kotoba": {
+   "bytes": 3264,
+   "sha256": "476713c4a0a581d450d2a83017606c662c97e21c860a92e8a051d0b2a594ba7d"
+  },
+  "tools/b2/tests/project/main.kotoba": {
+   "bytes": 688,
+   "sha256": "44c2f879cdb7d128327f5203b30d16c13b7567716c7a4534a9b5548ad31c5c62"
+  },
+  "tools/b2/00-base.kotoba": {
+   "bytes": 7636,
+   "sha256": "645b87aa3ddf4f5a67f1dee3de26c1cdf399827143555c7071474d4557474363"
+  },
+  "tools/b2/01-arch-x86_64.kotoba": {
+   "bytes": 7409,
+   "sha256": "09b7f656ad6f7df784d586d97418881da94b18c8d1688f8362b0a61904aaaf1f"
+  },
+  "tools/b2/10-string.kotoba": {
+   "bytes": 13101,
+   "sha256": "3d03e8375204fe42b762b519d5c3dd60c345a2eb04e77d27cc8ce9c9e77f496d"
+  },
+  "tools/b2/20-printf.kotoba": {
+   "bytes": 28289,
+   "sha256": "ae64f9f7051a48dc0d9fd535c931ec4b01cb5b9ec8ce9ad733386108462b0688"
+  },
+  "tools/b2/30-malloc.kotoba": {
+   "bytes": 3330,
+   "sha256": "37b6132933e0b08f56151ce883f51be83466cedc4e46573421e5c2f157a6b5f7"
+  },
+  "tools/b2/40-stdio.kotoba": {
+   "bytes": 12861,
+   "sha256": "6557ebc1e82174a1e1469d7ab6de29db9f6e4e6051ec4a38cf6033fad0778a54"
+  },
+  "tools/b2/50-elf.kotoba": {
+   "bytes": 40628,
+   "sha256": "dc99834d1c3a8253b5dc7bc95d27f5679ac0d9d22f61f06f0761ec0f7455535b"
+  },
+  "tools/b2/60-fault.kotoba": {
+   "bytes": 3503,
+   "sha256": "ae854bf409f43f5c7fe2b53aafdd8cff86b402b0e1d5b112c5bae530b94445f6"
+  },
+  "tools/b2/70-init.kotoba": {
+   "bytes": 1930,
+   "sha256": "51d4c286682bebe71aea5c61b298b84af9f3558dde22ed5c73648b007ec8c9df"
+  },
+  "tools/b2/80-libc-icd-x86_64.kotoba": {
+   "bytes": 49015,
+   "sha256": "fa4a1cad17289b5b2d5f69520428990ad9bfbe734e8a4ac8d8030bf3bb770c33"
+  },
+  "tools/b2/85-boot.kotoba": {
+   "bytes": 1555,
+   "sha256": "2b49b6897ab866cb9801eed1396bdf86b544b554cbd4635f602980f1e0bc0b81"
+  },
+  "tools/b2/95-flatten.kotoba": {
+   "bytes": 18845,
+   "sha256": "9de4212edb5f1b7833d912aac8d2619507276cace09675e1abf2063c824f17e8"
+  }
+ },
+ "negative_controls": {
+  "cycle": {
+   "exit": 127,
+   "stderr": "b2: refused: flatten: a require cycle through c.a"
+  },
+  "missing": {
+   "exit": 127,
+   "stderr": "b2: refused: flatten: module c.nowhere is under no root"
+  },
+  "undefined": {
+   "exit": 127,
+   "stderr": "b2: refused: flatten: <host-temp>/controls/undefined/main.kotoba: a/nope names nothing its module defines"
+  },
+  "refer": {
+   "exit": 127,
+   "stderr": "b2: refused: flatten: <host-temp>/controls/refer/main.kotoba: :refer and :use are not supported"
+  },
+  "ns-name": {
+   "exit": 127,
+   "stderr": "b2: refused: flatten: <host-temp>/controls/ns-name/c/a.kotoba: ns c.other is not the file's name"
+  }
+ },
+ "device": "Radeon 8060S Graphics (RADV GFX1151)",
+ "oracle": "Radeon 8060S Graphics (RADV GFX1151)",
+ "oracle_equal": true,
+ "maps": {
+  "libc.so.6": 0,
+  "ld-linux": 0,
+  "libvulkan": 10
+ },
+ "environment": {
+  "VK_DRIVER_FILES": "/usr/share/vulkan/icd.d/radeon_icd.json",
+  "MESA_SHADER_CACHE_DISABLE": "true"
+ }
+}

@@ -1,0 +1,281 @@
+{
+  "status": "PASS_B2_LIBC",
+  "compiler": {
+    "bytes": 5565400,
+    "sha256": "7419ad0046eee6509800fde90ac1867f7d23830b67a2a1c74e63b9beba4a1bb7"
+  },
+  "host": [
+    "Linux",
+    "x86_64",
+    "7.0.0-38-generic"
+  ],
+  "units": {
+    "00-base.kotoba": {
+      "bytes": 7636,
+      "sha256": "645b87aa3ddf4f5a67f1dee3de26c1cdf399827143555c7071474d4557474363"
+    },
+    "01-arch-aarch64.kotoba": {
+      "bytes": 7961,
+      "sha256": "5028008b0f4ed823674ad965453021d9ee1c45c51030d744cdd580ebac36c2d0"
+    },
+    "01-arch-x86_64.kotoba": {
+      "bytes": 6273,
+      "sha256": "0e433ad0ceb934d40cc8d9186ad1d26381279f23599e3665a439386e87c9814f"
+    },
+    "10-string.kotoba": {
+      "bytes": 13101,
+      "sha256": "3d03e8375204fe42b762b519d5c3dd60c345a2eb04e77d27cc8ce9c9e77f496d"
+    },
+    "20-printf.kotoba": {
+      "bytes": 28289,
+      "sha256": "ae64f9f7051a48dc0d9fd535c931ec4b01cb5b9ec8ce9ad733386108462b0688"
+    },
+    "30-malloc.kotoba": {
+      "bytes": 3330,
+      "sha256": "37b6132933e0b08f56151ce883f51be83466cedc4e46573421e5c2f157a6b5f7"
+    },
+    "40-stdio.kotoba": {
+      "bytes": 12861,
+      "sha256": "6557ebc1e82174a1e1469d7ab6de29db9f6e4e6051ec4a38cf6033fad0778a54"
+    },
+    "50-elf.kotoba": {
+      "bytes": 39187,
+      "sha256": "f4faa5f60a4a66b23f017d9bf3b9f0e34563413fb20880326599582be3c42e58"
+    },
+    "60-fault.kotoba": {
+      "bytes": 3503,
+      "sha256": "ae854bf409f43f5c7fe2b53aafdd8cff86b402b0e1d5b112c5bae530b94445f6"
+    },
+    "70-init.kotoba": {
+      "bytes": 1930,
+      "sha256": "51d4c286682bebe71aea5c61b298b84af9f3558dde22ed5c73648b007ec8c9df"
+    },
+    "80-libc-icd-aarch64.kotoba": {
+      "bytes": 470,
+      "sha256": "4ae12daf6a9b982f64743aea18bf232227f155bce7b4620b7174df3f7be1d767"
+    },
+    "80-libc-icd-x86_64.kotoba": {
+      "bytes": 49015,
+      "sha256": "fa4a1cad17289b5b2d5f69520428990ad9bfbe734e8a4ac8d8030bf3bb770c33"
+    },
+    "90-vk-probe.kotoba": {
+      "bytes": 3109,
+      "sha256": "1b2c7c5d33ce021d65ab385ab63f771eec8bfcf6b9b208975e78aa4d7de66053"
+    },
+    "91-icd-probe.kotoba": {
+      "bytes": 6436,
+      "sha256": "f310de9ead79e2fd57970c8d99a9c6ce2347fa70636c0ea960fc68e9fc614d48"
+    }
+  },
+  "results": {
+    "string": {
+      "image": {
+        "bytes": 238584,
+        "sha256": "d6c5dbfb6e8200d1bdda15b2cc8bee12d3a7866273ba0d1573b6ce1cd573546b"
+      },
+      "source": {
+        "bytes": 58658,
+        "sha256": "9b4533513094b51b4b5251c19474f82a96ebcff400238a074793e2b9ae589a4d"
+      },
+      "checks": 396,
+      "refusals": {
+        "overflow-memcpy": {
+          "exit": 127,
+          "stderr": "b2: refused: buffer overflow detected: __memcpy_chk"
+        },
+        "overflow-memset": {
+          "exit": 127,
+          "stderr": "b2: refused: buffer overflow detected: __memset_chk"
+        },
+        "overflow-strncpy": {
+          "exit": 127,
+          "stderr": "b2: refused: buffer overflow detected: __strncpy_chk"
+        },
+        "overflow-strcat": {
+          "exit": 127,
+          "stderr": "b2: refused: buffer overflow detected: __strcat_chk"
+        },
+        "overflow-strncat": {
+          "exit": 127,
+          "stderr": "b2: refused: buffer overflow detected: __strncat_chk"
+        },
+        "invalid-base": {
+          "exit": 127,
+          "stderr": "b2: refused: __isoc23_strtol: invalid base (EINVAL; there is no errno)"
+        },
+        "invalid-base-1": {
+          "exit": 127,
+          "stderr": "b2: refused: __isoc23_strtol: invalid base (EINVAL; there is no errno)"
+        },
+        "memcpy-huge": {
+          "exit": 127,
+          "stderr": "b2: refused: memcpy: size exceeds the address space"
+        },
+        "strtok-null": {
+          "exit": 127,
+          "stderr": "b2: refused: strtok_r: no string to continue from"
+        }
+      }
+    },
+    "printf": {
+      "image": {
+        "bytes": 291648,
+        "sha256": "50a09508665dbdc4e23e4a5387d4b00d303b79d54304afc9e2d802814cf8c32e"
+      },
+      "source": {
+        "bytes": 77624,
+        "sha256": "16885e7c64d90223f62606412c14b0e9aa3b5553566602495493f1fb90d34ff6"
+      },
+      "checks": 297,
+      "refusals": {
+        "overflow-chk": {
+          "exit": 127,
+          "stderr": "b2: refused: buffer overflow detected: __snprintf_chk"
+        },
+        "vchk": {
+          "exit": 127,
+          "stderr": "b2: refused: buffer overflow detected: __vsnprintf_chk"
+        },
+        "float": {
+          "exit": 127,
+          "stderr": "b2: refused: printf: unsupported conversion %f"
+        },
+        "pct-n": {
+          "exit": 127,
+          "stderr": "b2: refused: printf: unsupported conversion %n"
+        },
+        "positional": {
+          "exit": 127,
+          "stderr": "b2: refused: printf: unsupported conversion: positional arguments (%N$)"
+        },
+        "wide-s": {
+          "exit": 127,
+          "stderr": "b2: refused: printf: unsupported conversion %ls"
+        },
+        "scan-float": {
+          "exit": 127,
+          "stderr": "b2: refused: sscanf: unsupported conversion %f"
+        },
+        "scan-p": {
+          "exit": 127,
+          "stderr": "b2: refused: sscanf: unsupported conversion %p"
+        },
+        "scan-wide": {
+          "exit": 127,
+          "stderr": "b2: refused: sscanf: unsupported conversion %ls"
+        }
+      }
+    },
+    "elf": {
+      "image": {
+        "bytes": 292304,
+        "sha256": "f86be9092ede32345fcdfc20e7b440eff89d87df48285b3acf37f764c3bf55cb"
+      },
+      "source": {
+        "bytes": 121292,
+        "sha256": "3b19a60b78f61496fc87940d187526c16e6544184c4d1bc39d7c6681aa0950ed"
+      },
+      "checks": 19,
+      "refusals": {
+        "variant-etexec": {
+          "exit": 127,
+          "stderr": "b2: refused: fixture: not ET_DYN (a shared object)"
+        },
+        "variant-unknown-reloc": {
+          "exit": 127,
+          "stderr": "b2: refused: <host-temp>/libc/scratch-elf/libfixture-unknown-reloc.so.1: relocation type 99"
+        },
+        "variant-needed": {
+          "exit": 127,
+          "stderr": "b2: refused: <host-temp>/libc/scratch-elf/libfixture-needed.so.1: needed library not found: libnot-there.so.9"
+        },
+        "variant-relr": {
+          "exit": 127,
+          "stderr": "b2: refused: fixture: DT_RELR (packed relative relocations) is not supported yet"
+        },
+        "variant-version": {
+          "exit": 127,
+          "stderr": "b2: refused: import strlen: this image has it at another symbol version than GLIBC_2.99999 (needed by <host-temp>/libc/scratch-elf/libfixture-version.so.1)"
+        },
+        "variant-not-elf": {
+          "exit": 127,
+          "stderr": "b2: refused: fixture: not an ELF file"
+        },
+        "variant-short": {
+          "exit": 127,
+          "stderr": "b2: refused: fixture: file shorter than an ELF header"
+        },
+        "textrel-loads": {
+          "exit": 0,
+          "checks": 20
+        },
+        "tls-loads": {
+          "exit": 0,
+          "checks": 4
+        },
+        "irelative-loads": {
+          "exit": 0,
+          "checks": 1
+        },
+        "call-missing": {
+          "exit": 127,
+          "stderr": "b2: refused: unimplemented import no_such_import: called from <host-temp>/libc/scratch-elf/libfixture.so.1 (nothing in this image implements it)"
+        },
+        "relro-write": {
+          "exit": 139,
+          "stderr": "b2: fatal signal 11 at 0x41bc9f"
+        }
+      },
+      "zeroFileBssChecks": 19,
+      "bssClearMutant": {
+        "image": {
+          "bytes": 292304,
+          "sha256": "a42a16ce344a96770ac1f88be094b056d9dcc48423ecc72769db2545a68d920a"
+        },
+        "source": {
+          "bytes": 121273,
+          "sha256": "d96c16dfedd69702129c2d4a1a46429cdf0b30a5a85189e28785da2664f0ec3b"
+        },
+        "exit": 139
+      }
+    },
+    "libc": {
+      "image": {
+        "bytes": 305200,
+        "sha256": "69d070b004d4145eca38464d1d24011a5e187914d6dcd88f0397d732974380e1"
+      },
+      "source": {
+        "bytes": 129328,
+        "sha256": "f7702fb8ce72e2c30a54ed45fbf9144d5e7709d8af9fb7ebd8107bc10eb5df61"
+      },
+      "checks": 67,
+      "refusals": {
+        "mutex-twice": {
+          "exit": 127,
+          "stderr": "b2: refused: pthread_mutex_lock: the mutex is already held (one thread: it would never be released)"
+        },
+        "fopen-write": {
+          "exit": 127,
+          "stderr": "b2: refused: fopen: only read modes are supported: w"
+        },
+        "abort": {
+          "exit": 134,
+          "stderr": "b2: abort() called by the loaded library"
+        },
+        "stack-chk": {
+          "exit": 134,
+          "stderr": "b2: stack smashing detected in the loaded library"
+        },
+        "free-wild": {
+          "exit": 127,
+          "stderr": "b2: refused: free: invalid pointer 0x774757b00020"
+        },
+        "unresolved": {
+          "exit": 127,
+          "stderr": "b2: refused: unimplemented import no_such_import: called from /test/libfake.so (nothing in this image implements it)"
+        }
+      }
+    }
+  },
+  "cCompilerOrLoader": false
+}

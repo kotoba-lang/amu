@@ -182,7 +182,9 @@
         ;; Standalone 0-import wasm32 module (KOTOBA-1047)
         (= (full-target? "wasm32") 1) (xw-sa-command)
         ;; JUN-353: guest and runtime in a browser Wasm module.
-        (= (full-target? "wasm32-browser") 1) (xw-command)
+        (= (full-target? "wasm32-browser") 1) (xw-command false)
+        ;; ADR 0414: the same runtime over wasi_snapshot_preview1 (_start, preopen 3, the kxrt-w- platform API)
+        (= (full-target? "wasm32-wasi") 1) (xw-command true)
         ;; ADR 0397 (JUN-706): the same SIR as one restricted ES module.
         (= (full-target? "js-browser") 1) (xj-command)
         ;; KOTOBA-174 (ADR 0396): build the public Linux x86_64 host entry, the

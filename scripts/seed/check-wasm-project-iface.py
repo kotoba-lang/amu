@@ -226,12 +226,13 @@ def main():
     lock.write_text(lock_text)
     bad = run_graph(digest(lock_text.encode()))
     assert not bad.stderr and re.search(rb':status :ok :result 33(?:\s|})',bad.stdout) and b'GRAPH-BEGIN' not in bad.stdout, (bad.returncode,bad.stdout,bad.stderr)
-    dep.write_text('(ns dep (:export [dep]))\n(defn dep [x :i64] :i64 (f64-to-bits (f64-add (f64-from-bits x) (f64-from-bits x))))\n')
+    # ADR 0413: float SIR is no longer refused; a dep of float primitives links like an integer one
+    dep.write_text('(ns dep (:export [dep]))\n(defn dep [x :i64] :i64 (__r6-as :i64 (f64-add (__r6-as :f64 x) (__r6-as :f64 x))))\n')
     lock_text = f'KSL1\nentry {entry}\nroot {graph_dir}\n' + ''.join(
         f'file {digest(p.read_bytes())} {p}\n' for p in sorted((entry,dep)))
     lock.write_text(lock_text)
-    bad = run_graph(digest(lock_text.encode()))
-    assert not bad.stderr and re.search(rb':status :ok :result 33(?:\s|})',bad.stdout) and b'GRAPH-BEGIN' not in bad.stdout, (bad.returncode,bad.stdout,bad.stderr)
+    linked_float = run_graph(digest(lock_text.encode()))
+    assert linked_float.returncode == 0 and not linked_float.stderr and re.search(rb':status :ok :result 0(?:\s|})',linked_float.stdout) and b'GRAPH-BEGIN' in linked_float.stdout, (linked_float.returncode,linked_float.stdout,linked_float.stderr)
     dep.write_text('(ns dep (:export [dep]))\n(defn dep [x :i64] :i64 (let [s (keyword-name :cat)] x))\n')
     lock_text = f'KSL1\nentry {entry}\nroot {graph_dir}\n' + ''.join(
         f'file {digest(p.read_bytes())} {p}\n' for p in sorted((entry,dep)))

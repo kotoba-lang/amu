@@ -223,6 +223,7 @@
       (let [f (glsl-fn (spv-word M (+ k 4)))]
         (if (string=? f "") (cat3 "//ERROR unsupported GLSL.std.450 instruction " (string-from-i64 (spv-word M (+ k 4))) "\n")
           (let-as rid (cat5 f "(" (args-from M X k 5) ")" ""))))
+      (or (= op 126) (= op 127)) (let-as rid (cat3 "-(" (ex M X (spv-word M (+ k 3))) ")"))
       (= op 253) "  return;\n"
       (= op 249) ""
       (= op 56) ""
@@ -235,6 +236,24 @@
       :else (cat3 "//ERROR unsupported opcode " (string-from-i64 op) "\n"))))
 
 ;; ---------------------------------------------------------------------
+;; The output buffer: the text's bytes in a vector allocated once (slot 0 the length), so a module's text costs its
+;; length and not, as a string grown by string-concat would, the square of it (an embedding kernel is 24k words).
+
+(defn- bb-new [cap :i64] :vector-i64 (vector-alloc (+ cap 1)))
+(defn- bb-put [V :vector-i64 s :string] :vector-i64
+  (let [b (string-to-utf8 s) w (vector-i64-from-bytes b) n (vector-count w) at (vector-at V 0)]
+    (if (> (+ at n) (- (vector-count V) 1)) (vector-assoc! V 0 -1)
+      (loop [i 0]
+        (if (= i n) (vector-assoc! V 0 (+ at n))
+          (let [z (vector-assoc! V (+ at (+ i 1)) (vector-at w i))] (recur (inc i))))))))
+;; the buffer's text; "//ERROR output buffer full" when it overflowed
+(defn- bb-text [V :vector-i64] :string
+  (let [n (vector-at V 0)]
+    (if (< n 0) "//ERROR output buffer full\n"
+      (let [w (loop [i 0 W (vector-alloc n)] (if (= i n) W (recur (inc i) (vector-assoc! W i (vector-at V (+ i 1))))))]
+        (string-from-utf8 (bytes-from-vector-i64 w))))))
+
+;; ---------------------------------------------------------------------
 ;; Pass 2: the function body. The control stack ST has four slots a frame:
 ;; kind (1 if, 2 loop), merge label, aux (an if's else label, a loop's
 ;; continue label), state (if: 0 awaiting its condition, 1 then, 2 else;
@@ -243,43 +262,43 @@
 (defn- st-set [ST :vector-i64 sp :i64 j :i64 v :i64] :vector-i64 (vector-assoc! ST (+ (* sp 4) j) v))
 (defn- st-get [ST :vector-i64 sp :i64 j :i64] :i64 (vector-at ST (+ (* sp 4) j)))
 
-(defn- spw-body [M :vector-i64 X :vector-i64 start :i64] :string
+(defn- spw-body [M :vector-i64 X :vector-i64 start :i64 out :vector-i64] :vector-i64
   (let [n (spv-count M) ST (vector-alloc 256)]
-    (loop [k start out "" sp 0]
+    (loop [k start sp 0]
       (if (>= k n) out
         (let [h (spv-word M k) wc (u64-shift-right h 16) op (bit-and h 65535) nk (+ k wc)]
           (cond
-            (= wc 0) (string-concat out "//ERROR zero word count\n")
+            (= wc 0) (bb-put out "//ERROR zero word count\n")
             (= op 247)
             (let [S1 (st-set (st-set (st-set (st-set ST sp 0 1) sp 1 (spv-word M (+ k 1))) sp 2 0) sp 3 0)]
-              (recur nk out (+ sp 1)))
+              (recur nk (+ sp 1)))
             (= op 246)
             (let [S1 (st-set (st-set (st-set (st-set ST sp 0 2) sp 1 (spv-word M (+ k 1))) sp 2 (spv-word M (+ k 2))) sp 3 0)]
-              (recur nk (string-concat out "  loop {\n") (+ sp 1)))
+              (let [o (bb-put out "  loop {\n")] (recur nk (+ sp 1))))
             (= op 250)
-            (if (= sp 0) (string-concat out "//ERROR branch outside a construct\n")
+            (if (= sp 0) (bb-put out "//ERROR branch outside a construct\n")
               (let [top (- sp 1) c (ex M X (spv-word M (+ k 1))) f (spv-word M (+ k 3))]
                 (cond
                   (and (= (st-get ST top 0) 1) (= (st-get ST top 3) 0))
                   (let [S1 (st-set (st-set ST top 2 f) top 3 1)]
-                    (recur nk (cat3 out "  if (" (cat3 c ") {\n" "")) sp))
+                    (let [o (bb-put out (cat3 "  if (" c ") {\n"))] (recur nk sp)))
                   (and (= (st-get ST top 0) 2) (= f (st-get ST top 1)))
-                  (recur nk (cat3 out "  if (!(" (cat3 c ")) { break; }\n" "")) sp)
-                  :else (string-concat out "//ERROR unsupported branch shape\n"))))
+                  (let [o (bb-put out (cat3 "  if (!(" c ")) { break; }\n"))] (recur nk sp))
+                  :else (bb-put out "//ERROR unsupported branch shape\n"))))
             (= op 248)
             (let [l (spv-word M (+ k 1))]
-              (if (= sp 0) (recur nk out sp)
+              (if (= sp 0) (recur nk sp)
                 (let [top (- sp 1) kind (st-get ST top 0) merge (st-get ST top 1) aux (st-get ST top 2) state (st-get ST top 3)]
                   (cond
-                    (and (= kind 1) (= l merge)) (recur nk (string-concat out "  }\n") top)
+                    (and (= kind 1) (= l merge)) (let [o (bb-put out "  }\n")] (recur nk top))
                     (and (= kind 1) (= state 1) (= l aux))
-                    (let [S1 (st-set ST top 3 2)] (recur nk (string-concat out "  } else {\n") sp))
+                    (let [S1 (st-set ST top 3 2) o (bb-put out "  } else {\n")] (recur nk sp))
                     (and (= kind 2) (= l merge))
-                    (recur nk (string-concat out (if (= state 1) "  }\n  }\n" "  }\n")) top)
+                    (let [o (bb-put out (if (= state 1) "  }\n  }\n" "  }\n"))] (recur nk top))
                     (and (= kind 2) (= state 0) (= l aux))
-                    (let [S1 (st-set ST top 3 1)] (recur nk (string-concat out "  continuing {\n") sp))
-                    :else (recur nk out sp)))))
-            :else (recur nk (string-concat out (stmt M X k op)) sp)))))))
+                    (let [S1 (st-set ST top 3 1) o (bb-put out "  continuing {\n")] (recur nk sp))
+                    :else (recur nk sp)))))
+            :else (let [o (bb-put out (stmt M X k op))] (recur nk sp))))))))
 
 ;; ---------------------------------------------------------------------
 ;; Module-level declarations and the entry point.
@@ -373,12 +392,12 @@
         X (spw-scan M (vector-alloc (* bound 8)))
         fk (first-fn M)]
     (if (< fk 0) "//ERROR no function\n"
-      (let [body (spw-body M X fk)
-            decls (spw-decls M X)
-            params (spw-params M X)
-            text (cat5 (string-concat (directives M X) decls) "@compute @workgroup_size(" (local-size M) ")\n"
-                       (cat5 "fn main(" params ") {\n" body "}\n"))]
-        text))))
+      (let [out (bb-new (+ 4096 (* 48 (spv-count M))))
+            a (bb-put out (string-concat (directives M X) (spw-decls M X)))
+            b (bb-put out (cat5 "@compute @workgroup_size(" (local-size M) ")\n" (cat3 "fn main(" (spw-params M X) ") {\n") ""))
+            c (spw-body M X fk out)
+            d (bb-put out "}\n")]
+        (bb-text out)))))
 
 ;; ---------------------------------------------------------------------
 ;; The feature report: the opcodes of a module that spw-translate refuses,
@@ -390,7 +409,7 @@
       (or (or (= op 65) (= op 81)) (or (= op 224) (and (>= op 246) (<= op 253))))
       (or (or (= op 12) (= op 80)) (or (= op 124) (= op 148)))
       (or (or (= op 169) (= op 202)) (and (>= op 109) (<= op 112)))
-      (or (= op 4450) (= op 4451))
+      (or (or (= op 4450) (= op 4451)) (or (= op 126) (= op 127)))
       (or (or (= op 3) (= op 4)) (or (= op 5) (= op 6)))
       (or (or (= op 10) (= op 11)) (or (= op 14) (= op 15)))
       (or (or (= op 16) (= op 17)) (or (= op 71) (= op 72)))

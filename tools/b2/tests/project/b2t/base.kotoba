@@ -1,0 +1,26 @@
+(ns b2t.base)
+
+;; The engine's base module in small (kusanagi engine/src/kusanagi/engine/base.kotoba): everything native goes through
+;; the boot function f. helper is private here and in b2t.vk, and peek is a local in say-num: the flattener must keep
+;; them apart.
+
+(defn peek [f [:fn [[:i64 :i64 :i64] :i64]] p :i64] :i64 (f 0 p 0))
+(defn poke [f [:fn [[:i64 :i64 :i64] :i64]] p :i64 v :i64] :i64 (f 1 p v))
+(defn poke8 [f [:fn [[:i64 :i64 :i64] :i64]] p :i64 v :i64] :i64 (f 2 p v))
+(defn scratch [f [:fn [[:i64 :i64 :i64] :i64]]] :i64 (f 4 0 0))
+(defn cc [f [:fn [[:i64 :i64 :i64] :i64]] fn :i64 a :i64 b :i64 c :i64 d :i64 e :i64] :i64
+  (let [s (+ (scratch f) 64)
+        u0 (poke f s a) u1 (poke f (+ s 8) b) u2 (poke f (+ s 16) c) u3 (poke f (+ s 24) d) u4 (poke f (+ s 32) e)]
+    (f 3 fn s)))
+(defn put-text [f [:fn [[:i64 :i64 :i64] :i64]] p :i64 s :string] :i64
+  (let [v (vector-i64-from-bytes (string-to-utf8 s)) n (vector-count v)]
+    (loop [i 0] (if (= i n) (poke8 f (+ p n) 0) (let [u (poke8 f (+ p i) (vector-at v i))] (recur (+ i 1)))))))
+(defn sym [f [:fn [[:i64 :i64 :i64] :i64]] name :string] :i64
+  (let [base (scratch f) u (put-text f (+ base 256) name) p (cc f (peek f base) -2 (+ base 256) 0 0 0)]
+    (if (= p 0) (vector-at [0] 1) p)))
+(defn- helper [s :string] :i64 (string-length s))
+(defn out [f [:fn [[:i64 :i64 :i64] :i64]] s :string] :i64
+  (let [m (cc f (sym f "malloc") (+ (helper s) 1) 0 0 0 0) u (put-text f m s)]
+    (cc f (sym f "write") 1 m (helper s) 0 0)))
+(defn say-num [f [:fn [[:i64 :i64 :i64] :i64]] label :string peek :i64] :i64
+  (out f (string-concat label (string-concat (string-from-i64 peek) "\n"))))
