@@ -51,8 +51,8 @@ TESTS = [
       ("positional", 127, "b2: refused: printf: unsupported conversion"), ("wide-s", 127, "b2: refused: printf: unsupported conversion"),
       ("scan-float", 127, "b2: refused: sscanf: unsupported conversion"), ("scan-p", 127, "b2: refused: sscanf: unsupported conversion"),
       ("scan-wide", 127, "b2: refused: sscanf: unsupported conversion")]),
-    ("elf", "elf_t.kotoba", ["00-base", "01-arch-x86_64", "10-string", "20-printf", "30-malloc", "40-stdio", "50-elf", "60-fault", "70-init"], {}, []),
-    ("libc", "libc_t.kotoba", ["00-base", "01-arch-x86_64", "10-string", "20-printf", "30-malloc", "40-stdio", "50-elf", "60-fault", "70-init"],
+    ("elf", "elf_t.kotoba", ["00-base", "01-arch-x86_64", "10-string", "20-printf", "30-malloc", "40-stdio", "50-elf", "55-android", "60-fault", "70-init"], {}, []),
+    ("libc", "libc_t.kotoba", ["00-base", "01-arch-x86_64", "10-string", "20-printf", "30-malloc", "40-stdio", "50-elf", "55-android", "60-fault", "70-init"],
      {"B2_TEST_VAR": "value=with=equals", "B2_TEST_VAR2x": "no", "B2_TEST_EMPTY": ""},
      [("mutex-twice", 127, "pthread_mutex_lock: the mutex is already held"), ("fopen-write", 127, "only read modes are supported"),
       ("abort", 134, "abort() called"), ("stack-chk", 134, "stack smashing detected"),
@@ -158,6 +158,29 @@ def main(compiler, output):
             assert z2.returncode == 0 and not [l for l in tl if "FAIL" in l] and sum(l.endswith(" ok") for l in tl) == 20, (z2.returncode, z2.stderr[-300:])
             assert re.findall(r"^maps \S+ (\S+) ([0-9a-f]+) ", z2.stdout.decode(), re.M)[0] == ("r-xp", "00000000"), "the text is read-execute again"
             refusals["textrel-loads"] = dict(exit=0, checks=20)
+            # Android (55-android): the bionic fixture loads with every check and its own 7; a read of its guard address
+            # faults with the data object's name; calling the glibc-only import refuses with the bionic reason; DT_RELR loads
+            z2 = subprocess.run([str(img), str(fixtures["bionic"]), "bionic"], env=env, capture_output=True, timeout=600)
+            (output / "elf-bionic.stdout").write_bytes(z2.stdout)
+            (output / "elf-bionic.stderr").write_bytes(z2.stderr)
+            bl = z2.stdout.decode().splitlines()
+            assert z2.returncode == 0 and not [l for l in bl if "FAIL" in l] and sum(l.endswith(" ok") for l in bl) == 26, (z2.returncode, bl, z2.stderr[-300:])
+            refusals["bionic-loads"] = dict(exit=0, checks=26)
+            z2 = subprocess.run([str(img), str(fixtures["bionic"]), "bionic-touch"], env=env, capture_output=True, timeout=600)
+            (output / "elf-bionic-touch.stdout").write_bytes(z2.stdout)
+            (output / "elf-bionic-touch.stderr").write_bytes(z2.stderr)
+            assert z2.returncode == 139 and b"fault address: the data object ui_datum imported by " in z2.stderr, (z2.returncode, z2.stderr[-400:])
+            refusals["bionic-guard"] = dict(exit=139, stderr=[l for l in z2.stderr.decode(errors="replace").splitlines() if "data object" in l][0][:200])
+            z2 = subprocess.run([str(img), str(fixtures["bionic"]), "call-missing"], env=env, capture_output=True, timeout=600)
+            (output / "elf-bionic-call-missing.stdout").write_bytes(z2.stdout)
+            (output / "elf-bionic-call-missing.stderr").write_bytes(z2.stderr)
+            assert z2.returncode == 127 and b"unimplemented import __fread_chk: called from " in z2.stderr and b"bionic ABI is not reviewed" in z2.stderr, z2.stderr[-300:]
+            refusals["bionic-call-unreviewed"] = dict(exit=127, stderr=z2.stderr.decode(errors="replace").strip().splitlines()[-1][:200])
+            z2 = subprocess.run([str(img), str(fixtures["relr"])], env=env, capture_output=True, timeout=600)
+            (output / "elf-relr.stdout").write_bytes(z2.stdout)
+            (output / "elf-relr.stderr").write_bytes(z2.stderr)
+            assert z2.returncode == 0 and b"FAIL" not in z2.stdout and sum(ln.endswith(b" ok") for ln in z2.stdout.splitlines()) == 19, (z2.returncode, z2.stderr[-300:])
+            refusals["relr-loads"] = dict(exit=0, checks=19)
             # PT_TLS and IRELATIVE load (ADR 0375 slice 2)
             for variant, n_ok in (("tls", 4), ("irelative", 1)):
                 z2 = subprocess.run([str(img), str(fixtures[variant]), variant], env=env, capture_output=True, timeout=600)

@@ -49,6 +49,10 @@
 (defn- lib-dir-2 [] :string "/usr/lib/aarch64-linux-gnu")
 (defn- lib-dir-3 [] :string "/lib64")
 (defn- lib-dir-4 [] :string "/usr/lib64")
+;; Android (Awai OS): the vendor directory first, as for a vendor library such as a Vulkan HAL, then the system one
+;; (55-android.kotoba); neither exists on a glibc system
+(defn- lib-dir-5 [] :string "/vendor/lib64")
+(defn- lib-dir-6 [] :string "/system/lib64")
 ;; thread-local storage is not supported on aarch64 yet (variant I, the TLS relocations): PT_TLS refuses by name
 (def TLS-STATIC-BYTES 0)
 (defn- tls-supported? [] :bool false)

@@ -1,0 +1,143 @@
+;; tools/b2/81-bionic-x86_64.kotoba -- the bionic exports of route B2 on Android x86_64 (Awai OS; 55-android.kotoba):
+;; the functions a vendor Vulkan HAL's closure (Mesa RADV, libdrm, libdrm_amdgpu, libz, libc++, libsync) imports with a
+;; bionic version whose bionic ABI differs from glibc's, or that only bionic has. Every other bionic import binds to
+;; this image's glibc export only when 55-android's bionic-same list names it, otherwise to a stub that refuses by name.
+;; One thread, as the rest of this libc subset: a C11 lock held twice refuses, cnd_wait refuses, thrd_create refuses
+;; (not exported: its stub names it).
+;;
+;; State: the cells at 29184..29247 (80-libc-icd ends at 29183); aligned_alloc's result cell is 29192.
+
+;; ---- errno, the program name --------------------------------------------------------------------------------------
+(defn- cx-__errno-LIBC [] :i64 (ic IC-ERRNO))
+(defn- cx-getprogname-LIBC [] :i64 (l64 (data-cell DATA-SHORTNAME)))
+
+;; ---- signal sets: bionic's sigset_t on LP64 is the kernel's 64 bits (8 bytes) -------------------------------------
+(defn- cx-sigemptyset-LIBC [s :i64] :i64 (let [z (s64 s 0)] 0))
+(defn- cx-sigfillset-LIBC [s :i64] :i64 (let [z (s64 s -1)] 0))
+
+;; ---- sysconf: bionic's names (bits/sysconf.h) ---------------------------------------------------------------------
+;; _SC_CLK_TCK 6, _SC_OPEN_MAX 11, _SC_PAGESIZE 39, _SC_PAGE_SIZE 40, _SC_NPROCESSORS_CONF 96, _SC_NPROCESSORS_ONLN 97
+;; (one CPU: one thread, ADR 0375 E3), _SC_PHYS_PAGES 98 (sysinfo's totalram); any other name refuses by its number
+(defn- bi-phys-pages [] :i64
+  (let [b (malloc-alloc 128) z (c-zero b 128) r (sys1 99 b)
+        v (if (< r 0) (refuse "sysconf" "sysinfo failed") (quot (* (l64 (+ b 32)) (max2 1 (l32 (+ b 104)))) 4096))
+        f (malloc-free b)]
+    v))
+(defn- cx-sysconf-LIBC [name :i64] :i64
+  (let [n (i32 name)]
+    (cond (= n 6) 100
+          (= n 11) 1024
+          (or (= n 39) (= n 40)) 4096
+          (or (= n 96) (= n 97)) 1
+          (= n 98) (bi-phys-pages)
+          :else (refuse "sysconf" (string-concat "bionic name " (string-concat (dec-str n) " is not supported"))))))
+
+;; ---- the fortified functions bionic's headers call (FORTIFY: refuse when the object is too small) ------------------
+(defn- bi-chk [bad :bool what :string] :i64 (if bad (refuse "buffer overflow detected" what) 0))
+;; bionic: __fread_chk(buf, size, count, stream, buf_size), __fwrite_chk(buf, size, count, stream, buf_size)
+(defn- cx-__fread_chk-LIBC_N [buf :i64 size :i64 n :i64 f :i64 bl :i64] :i64
+  (let [z (bi-chk (and (not= bl -1) (> (* size n) bl)) "__fread_chk")] (cx-fread-GLIBC_2.2.5 buf size n f)))
+(defn- cx-__fwrite_chk-LIBC_N [buf :i64 size :i64 n :i64 f :i64 bl :i64] :i64
+  (let [z (bi-chk (and (not= bl -1) (> (* size n) bl)) "__fwrite_chk")] (cx-fwrite-GLIBC_2.2.5 buf size n f)))
+(defn- cx-__write_chk-LIBC_N [fd :i64 buf :i64 n :i64 bl :i64] :i64
+  (let [z (bi-chk (and (not= bl -1) (str-ult bl n)) "__write_chk")] (cx-write-GLIBC_2.2.5 fd buf n)))
+(defn- cx-__readlink_chk-LIBC [path :i64 buf :i64 n :i64 bl :i64] :i64
+  (let [z (bi-chk (and (not= bl -1) (str-ult bl n)) "__readlink_chk")] (cx-readlink-GLIBC_2.2.5 path buf n)))
+;; __open_2(path, flags): open without O_CREAT (the header checked that), so no mode
+(defn- cx-__open_2-LIBC [path :i64 fl :i64] :i64 (cx-open-GLIBC_2.2.5 path fl 0))
+(defn- cx-__strlen_chk-LIBC [s :i64 bl :i64] :i64
+  (let [n (c-strlen s) z (bi-chk (and (not= bl -1) (not (str-ult n bl))) "__strlen_chk")] n))
+(defn- cx-__strchr_chk-LIBC [s :i64 c :i64 bl :i64] :i64
+  (let [r (cx-strchr-GLIBC_2.2.5 s c) z (bi-chk (and (not= bl -1) (not= r 0) (not (str-ult (- r s) bl))) "__strchr_chk")] r))
+(defn- cx-__strrchr_chk-LIBC [s :i64 c :i64 bl :i64] :i64
+  (let [z (bi-chk (and (not= bl -1) (not (str-ult (c-strlen s) bl))) "__strrchr_chk")] (cx-strrchr-GLIBC_2.2.5 s c)))
+;; strlcpy and strlcat (BSD): the length of the string they tried to make
+(defn- bi-strlcpy [d :i64 s :i64 n :i64] :i64
+  (let [k (c-strlen s)]
+    (if (= n 0) k (let [m (min2 k (dec n)) z (c-copy d s m) y (s8 (+ d m) 0)] k))))
+(defn- bi-strlcat [d :i64 s :i64 n :i64] :i64
+  (let [dl (loop [i 0] (if (or (>= i n) (= (l8 (+ d i)) 0)) i (recur (inc i))))]
+    (if (= dl n) (+ n (c-strlen s)) (+ dl (bi-strlcpy (+ d dl) s (- n dl))))))
+(defn- cx-strlcpy-LIBC [d :i64 s :i64 n :i64] :i64 (bi-strlcpy d s n))
+(defn- cx-strlcat-LIBC [d :i64 s :i64 n :i64] :i64 (bi-strlcat d s n))
+(defn- cx-__strlcpy_chk-LIBC [d :i64 s :i64 n :i64 bl :i64] :i64
+  (let [z (bi-chk (and (not= bl -1) (str-ult bl n)) "__strlcpy_chk")] (bi-strlcpy d s n)))
+(defn- cx-__strlcat_chk-LIBC [d :i64 s :i64 n :i64 bl :i64] :i64
+  (let [z (bi-chk (and (not= bl -1) (str-ult bl n)) "__strlcat_chk")] (bi-strlcat d s n)))
+;; __strncpy_chk2(dst, src, n, dst_len, src_len)
+(defn- cx-__strncpy_chk2-LIBC [d :i64 s :i64 n :i64 dl :i64 sl :i64] :i64
+  (let [z (bi-chk (and (not= dl -1) (str-ult dl n)) "__strncpy_chk2")] (cx-strncpy-GLIBC_2.2.5 d s n)))
+
+;; ---- C11 threads: bionic's mtx_t is pthread_mutex_t, cnd_t pthread_cond_t, thrd_t pthread_t -----------------------
+;; mtx_plain 1, mtx_recursive 2, mtx_timed 4; thrd_success 0, thrd_busy 1, thrd_error 2
+(defn- cx-mtx_init-LIBC_R [m :i64 type :i64] :i64
+  (let [z (c-zero m 40) k (if (= (bit-and (i32 type) 2) 0) 0 1) y (s32 (+ m 16) k)] 0))
+(defn- cx-mtx_lock-LIBC_R [m :i64] :i64 (if (= (ic-mutex-lock m "mtx_lock") 0) 0 2))
+(defn- cx-mtx_trylock-LIBC_R [m :i64] :i64 (if (= (cx-pthread_mutex_trylock-GLIBC_2.34 m) 0) 0 1))
+(defn- cx-mtx_unlock-LIBC_R [m :i64] :i64 (let [z (ic-mutex-unlock m)] 0))
+(defn- cx-mtx_destroy-LIBC_R [m :i64] :i64 0)
+(defn- cx-cnd_init-LIBC_R [c :i64] :i64 (let [z (c-zero c 48)] 0))
+(defn- cx-cnd_destroy-LIBC_R [c :i64] :i64 0)
+(defn- cx-cnd_signal-LIBC_R [c :i64] :i64 0)
+(defn- cx-cnd_broadcast-LIBC_R [c :i64] :i64 0)
+(defn- cx-cnd_wait-LIBC_R [c :i64 m :i64] :i64 (refuse "cnd_wait" "one thread: nothing could signal the condition"))
+(defn- cx-thrd_current-LIBC_R [] :i64 (st ST-TCB))
+(defn- cx-thrd_yield-LIBC_R [] :i64 0)
+;; thrd_sleep: 0, -1 when interrupted, another negative value on an error
+(defn- cx-thrd_sleep-LIBC_R [ts :i64 rem :i64] :i64
+  (let [r (sys2 35 ts rem)] (cond (= r 0) 0 (= r -4) -1 :else -2)))
+
+;; ---- CPU sets, search, allocation ----------------------------------------------------------------------------------
+;; pthread_setaffinity_np(thread, size, set): the one thread's, sched_setaffinity(0); 0 or an error number
+(defn- cx-pthread_setaffinity_np-LIBC_36 [t :i64 n :i64 set :i64] :i64
+  (let [r (sys3 203 0 n set)] (if (< r 0) (- 0 r) 0)))
+;; pthread_getaffinity_np(thread, size, set): the one thread's, sched_getaffinity(0); 0 or an error number
+(defn- cx-pthread_getaffinity_np-LIBC_36 [t :i64 n :i64 set :i64] :i64
+  (let [r (sys3 204 0 n set)] (if (< r 0) (- 0 r) (let [z (c-zero (+ set r) (- n r))] 0))))
+;; __sched_cpucount(setsize, set): the bits set in the setsize bytes (CPU_COUNT)
+(defn- cx-__sched_cpucount-LIBC [n :i64 set :i64] :i64
+  (loop [i 0 c 0]
+    (if (>= i n) c
+      (recur (inc i) (+ c (loop [b (l8 (+ set i)) k 0] (if (= b 0) k (recur (bit-and b (dec b)) (inc k)))))))))
+(defn- cx-bsearch-LIBC [key :i64 base :i64 n :i64 size :i64 cmp :i64] :i64
+  (loop [lo 0 hi n]
+    (if (>= lo hi) 0
+      (let [mid (+ lo (quot (- hi lo) 2)) p (+ base (* mid size)) r (i32 (call-c cmp key p 0 0 0 0))]
+        (cond (= r 0) p (< r 0) (recur lo mid) :else (recur (inc mid) hi))))))
+(defn- cx-aligned_alloc-LIBC_P [al :i64 n :i64] :i64
+  (let [cell (+ (kxrt-b-state) 29192) r (cx-posix_memalign-GLIBC_2.2.5 cell (max2 al 8) n)]
+    (if (= r 0) (l64 cell) (let [z (ic-errno! r)] 0))))
+(defn- cx-sscanf-LIBC [s :i64 fmt :i64 p0 :i64 p1 :i64 p2 :i64 p3 :i64 p4 :i64 p5 :i64 p6 :i64 p7 :i64 p8 :i64 p9 :i64 p10 :i64 p11 :i64 p12 :i64 p13 :i64] :i64
+  (cx-__isoc23_sscanf-GLIBC_2.38 s fmt p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13))
+
+;; ---- regular expressions: bionic's regex_t is 32 bytes, regmatch_t two 8-byte offsets, and the flags differ --------
+;; bionic: REG_EXTENDED 1, REG_ICASE 2, REG_NOSUB 4, REG_NEWLINE 8; glibc (80-libc-icd): NEWLINE 4, NOSUB 8
+(defn- cx-regcomp-LIBC [re :i64 p :i64 fl :i64] :i64
+  (let [f (i32 fl) g (bit-or (bit-and f 3) (bit-or (if (= (bit-and f 4) 0) 0 8) (if (= (bit-and f 8) 0) 0 4)))]
+    (ic-regcomp re p g 32)))
+(defn- cx-regfree-LIBC [re :i64] :i64 (cx-regfree-GLIBC_2.2.5 re))
+(defn- cx-regexec-LIBC [re :i64 s :i64 nm :i64 pm :i64 ef :i64] :i64
+  (if (or (= nm 0) (= pm 0)) (cx-regexec-GLIBC_2.3.4 re s 0 0 ef)
+    (let [t (malloc-alloc (* 8 nm)) r (cx-regexec-GLIBC_2.3.4 re s nm t ef)
+          z (if (or (not= r 0) (not= (bit-and (l64 (+ re 8)) 8) 0)) 0
+              (loop [j 0] (if (>= j nm) 0
+                (let [a (s64 (+ pm (* 16 j)) (i32 (l32 (+ t (* 8 j))))) b (s64 (+ pm (+ 8 (* 16 j))) (i32 (l32 (+ t (+ 4 (* 8 j))))))]
+                  (recur (inc j))))))
+          f (malloc-free t)]
+      r)))
+
+;; ---- stdio and paths libdrm calls while it reads sysfs ---------------------------------------------------------------
+(defn- cx-fscanf-LIBC [f :i64 fmt :i64 p0 :i64 p1 :i64 p2 :i64 p3 :i64 p4 :i64 p5 :i64 p6 :i64 p7 :i64 p8 :i64 p9 :i64 p10 :i64 p11 :i64 p12 :i64 p13 :i64] :i64
+  (cx-__isoc23_fscanf-GLIBC_2.38 f fmt p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13))
+;; bionic's basename(const char*): the last component without trailing slashes, in a buffer of this image (the path is
+;; not modified); "" or NULL gives ".", a path of slashes "/"
+(defn- cx-basename-LIBC [p :i64] :i64
+  (let [buf (+ (kxrt-b-state) 29200)]
+    (if (or (= p 0) (= (l8 p) 0)) (let [z (put-str buf ".")] buf)
+      (let [n (c-strlen p) e (loop [i (dec n)] (if (and (> i 0) (= (l8 (+ p i)) 47)) (recur (dec i)) i))
+            s (loop [i e] (cond (< i 0) 0 (= (l8 (+ p i)) 47) (inc i) :else (recur (dec i))))
+            k (min2 (- (inc e) s) 0)]
+        (if (and (= e 0) (= (l8 p) 47)) (let [z (put-str buf "/")] buf)
+          (let [m (- (inc e) s) big (> m 40)]
+            (if big (refuse "basename" "a component longer than 40 bytes")
+              (let [z (c-copy buf (+ p s) m) y (s8 (+ buf m) 0)] buf))))))))

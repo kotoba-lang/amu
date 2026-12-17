@@ -83,8 +83,7 @@
         plen (ed-size plan-path) plan (dx-zalloc (+ plen 8)) pr (ed-read plan-path 0 plen plan)
         n (l32 plan)
         pz (if (or (= n 0) (< plen (* 4 (+ 1 (* 20 n))))) (refuse "engine" "the plan is empty or short") 0)
-        lib (elf-open "libvulkan" path)
-        it (elf-init lib)
+        lib (vk-open path)
         ;; instance, device 0, the first compute queue family
         app (dx-zalloc 64) an (dx-cstr "amu-b2-engine-dispatch")
         a1 (s32 app 0) a2 (s64 (+ app 16) an) a3 (s32 (+ app 24) 1) a4 (s64 (+ app 32) an) a5 (s32 (+ app 40) 1) a6 (s32 (+ app 44) 4202496)

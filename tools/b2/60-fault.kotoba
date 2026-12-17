@@ -40,6 +40,7 @@
   (let [pc (uc-pc uc) sp (uc-sp uc) addr (l64 (+ info 16))
         w0 (warn (string-concat "b2: fatal signal " (string-concat (dec-str (i32 sig)) (string-concat " at " (where-is pc)))))
         w1 (warn (string-concat "b2:   fault address 0x" (string-concat (hex-str addr) (string-concat ", " (string-concat (sp-name) (string-concat " 0x" (hex-str sp)))))))
+        wg (let [g (guard-name addr)] (if (= (string-length g) 0) 0 (warn (string-concat "b2:   fault address: " g))))
         w2 (warn (string-concat "b2:   " (uc-args uc)))
         w3 (frames (uc-fp uc) sp)
         w4 (stack-hits sp)]

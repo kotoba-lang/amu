@@ -16,8 +16,9 @@
 (defn- show-stubs [] :i64
   (loop [i 0]
     (if (>= i (st ST-NSTUBS)) i
-      (let [rec (+ (st ST-STUBS) (+ STUB-NAMES (* 16 i)))
-            z (say (string-concat "stub " (string-concat (c-str (l64 rec)) (string-concat " " (c-str (path-base (l64 (+ rec 8))))))))]
+      (let [rec (+ (st ST-STUBS) (+ STUB-NAMES (* STUB-REC i)))
+            z (say (string-concat "stub " (string-concat (c-str (l64 rec)) (string-concat " " (string-concat (c-str (path-base (l64 (+ rec 8))))
+                 (case (l64 (+ rec 16)) 1 " bionic-unreviewed" 2 " android-skipped" ""))))))]
         (recur (inc i))))))
 
 ;; vk-fn (a libvulkan entry point by name) is in 92-dispatch.kotoba, which every unit of this file carries
@@ -27,8 +28,7 @@
   (loop [i 0 s ""] (if (= i 16) s (recur (inc i) (string-concat s (let [b (l8 (+ p i))] (string-concat (if (< b 16) "0" "") (hex-str b))))))))
 (defn- instance-probe [path :i64] :i64
   (let [w0 (say (string-concat "b2 slice 2: loading " (c-str path)))
-        lib (elf-open "libvulkan" path)
-        it (elf-init lib)
+        lib (vk-open path)
         w1 (say "initializers done")
         app (malloc-alloc 64) z1 (c-zero app 64)
         an (malloc-alloc 32) z2 (put-str an "amu-b2-icd-probe")

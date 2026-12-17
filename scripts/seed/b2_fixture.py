@@ -14,11 +14,17 @@ and a RELATIVE relocation into a word of the read-execute segment, which fx_text
 8 bytes and an R_X86_64_TPOFF64 of the module's offset 4 into the word fx_tpcell reads; ADR 0375 slice 2); irelative (an
 R_X86_64_IRELATIVE into the word fx_ptr reads, whose resolver is fx_add: the loader calls it with zero arguments after
 the object's other relocations, so the word ends 0 although a RELATIVE relocation also writes it).
+Variant bionic is the object as Android builds it (tools/b2/55-android.kotoba): DT_NEEDED libc.so, libm.so and libui.so (a
+library the loader does not load), the verneed version LIBC, the imports strlen@LIBC (a reviewed glibc export),
+__fread_chk@LIBC in place of the import nothing implements (glibc only: a stub why "bionic ABI not reviewed") and an
+unversioned data object ui_datum (a guard address, fx_uidatum), the .rela.dyn entries packed as DT_ANDROID_RELA ("APS2", three
+groups that use all four group flags) and two relative relocations as DT_RELR (an address entry for fx_ptr's word and a
+bitmap entry for fx_tpcell's).
 """
 import struct
 
 BASE_FUNCS = ["fx_add", "fx_strlen", "fx_stderr", "fx_weak", "fx_flag", "fx_flag2", "fx_ptr", "fx_ref64", "fx_bss", "fx_missing",
-              "fx_textcell", "fx_tpcell"]
+              "fx_textcell", "fx_tpcell", "fx_uidatum"]
 VARIANTS = {
     "base": None,
     "zero-file-bss": None,
@@ -28,7 +34,8 @@ VARIANTS = {
     "unknown-reloc": "relocation type 99",
     "needed": "needed library not found: libnot-there.so.9",
     "textrel": None,
-    "relr": "DT_RELR",
+    "relr": None,
+    "bionic": None,
     "version": "this image has it at another symbol version than GLIBC_2.99999",
     "not-elf": "not an ELF file",
     "short": "file shorter than an ELF header",
@@ -60,7 +67,8 @@ def build(variant="base"):
         return b"\x7fELF\x02\x01"
     # --- addresses (file offset = virtual address throughout)
     text = 0x600
-    got_stderr, got_weak, gotplt_strlen, gotplt_missing = 0x1200, 0x1208, 0x1210, 0x1218
+    got_stderr, got_weak, gotplt_strlen, gotplt_missing, got_ui = 0x1200, 0x1208, 0x1210, 0x1218, 0x1220
+    bionic = variant == "bionic"
     flag, flag2, ptrcell, ref64, string, bss = 0x2000, 0x2008, 0x2010, 0x2018, 0x2020, 0x2800
     tpcell = 0x2038  # relocated only by the tls variant (TPOFF64)
     if variant == "zero-file-bss":
@@ -98,14 +106,19 @@ def build(variant="base"):
     func("fx_missing", jump(gotplt_missing))
     func("fx_textcell", load(textcell))
     func("fx_tpcell", load(tpcell))
+    func("fx_uidatum", load(got_ui))
     text_end = text + len(code)
     assert text_end < 0x1000
     # --- symbols: null, imports, then the definitions ordered by hash bucket
     nbuckets = 3
     imports = [("strlen", 2, 2, 1), ("no_such_import", 2, 0, 1), ("weak_thing", 0, 0, 2), ("stderr", 1, 1, 1)]  # name, type, versym, bind
+    if bionic:
+        imports = [("strlen", 2, 2, 1), ("__fread_chk", 2, 2, 1), ("weak_thing", 0, 0, 2), ("stderr", 1, 2, 1), ("ui_datum", 1, 0, 1)]
+    missing = imports[1][0]
     defs = [(n, 2, addr_of[n], 5) for n in BASE_FUNCS] + [("fx_datum", 1, string, 19)]
     defs.sort(key=lambda d: gnu_hash(d[0]) % nbuckets)
-    names = ["", "libc.so.6", "libm.so.6", "libfixture.so.1", "GLIBC_2.2.5"] + ([] if variant != "needed" else ["libnot-there.so.9"]) \
+    libc, libm = ("libc.so", "libm.so") if bionic else ("libc.so.6", "libm.so.6")
+    names = ["", libc, libm, "libfixture.so.1", "LIBC" if bionic else "GLIBC_2.2.5", "libui.so"] + ([] if variant != "needed" else ["libnot-there.so.9"]) \
         + (["GLIBC_2.99999"] if variant == "version" else []) + [i[0] for i in imports] + [d[0] for d in defs]
     strtab, off = bytearray(), {}
     for n in names:
@@ -132,8 +145,8 @@ def build(variant="base"):
         chain.append((h & ~1) | (1 if last else 0))
     gnuhash = struct.pack("<IIII", nbuckets, first_def, 1, 6) + struct.pack("<Q", 0xFFFFFFFFFFFFFFFF) \
         + struct.pack("<%dI" % nbuckets, *buckets) + struct.pack("<%dI" % len(chain), *chain)
-    ver_name = "GLIBC_2.99999" if variant == "version" else "GLIBC_2.2.5"
-    verneed = struct.pack("<HHIII", 1, 1, off["libc.so.6"], 16, 0) + struct.pack("<IHHII", elf_hash(ver_name), 0, 2, off[ver_name], 0)
+    ver_name = "GLIBC_2.99999" if variant == "version" else "LIBC" if bionic else "GLIBC_2.2.5"
+    verneed = struct.pack("<HHIII", 1, 1, off[libc], 16, 0) + struct.pack("<IHHII", elf_hash(ver_name), 0, 2, off[ver_name], 0)
     # --- relocations
     sym_index = {n: i for i, n in enumerate([""] + [i[0] for i in imports] + [d[0] for d in defs])}
     rela = [(ptrcell, 8, 0, string), (init_array, 8, 0, addr_of["fx_init"]), (ref64, 1, sym_index["fx_add"], 0x10),
@@ -146,30 +159,46 @@ def build(variant="base"):
         rela.insert(0, (ptrcell, 99, 0, 0))
     if variant == "textrel":
         rela.append((textcell, 8, 0, string))
-    pltrela = [(gotplt_strlen, 7, sym_index["strlen"], 0), (gotplt_missing, 7, sym_index["no_such_import"], 0)]
+    pltrela = [(gotplt_strlen, 7, sym_index["strlen"], 0), (gotplt_missing, 7, sym_index[missing], 0)]
+    relr = []
+    if bionic:
+        # fx_ptr's RELATIVE moves to DT_RELR (its addend is the word in the file), and fx_tpcell's word too (a bitmap
+        # entry: bit 1 + 4 for the fifth word after the address entry's word, 0x2038 = 0x2010 + 8 + 4 * 8)
+        rela = [r for r in rela if r[0] != ptrcell]
+        relr = [ptrcell, 1 | (1 << (1 + 4))]
+        rela.append((got_ui, 6, sym_index["ui_datum"], 0))
     rela_b = b"".join(struct.pack("<QQq", o, (s << 32) | t, a) for o, t, s, a in rela)
+    if bionic:
+        rela_b = aps2(rela)
+    if variant in ("relr", "bionic") and not relr:
+        relr = [ptrcell]
+    relr_b = b"".join(struct.pack("<Q", e) for e in relr)
     plt_b = b"".join(struct.pack("<QQq", o, (s << 32) | t, a) for o, t, s, a in pltrela)
     # --- layout of the tables in page 0 (after the program headers)
     nph = 6 if variant in ("tls", "zero-file-bss") else 5
     pos = 64 + 56 * nph
     layout = {}
     for name, blob, align in (("gnuhash", gnuhash, 8), ("dynsym", dynsym, 8), ("dynstr", bytes(strtab), 1), ("versym", versym, 2),
-                              ("verneed", verneed, 8), ("rela", rela_b, 8), ("plt", plt_b, 8)):
+                              ("verneed", verneed, 8), ("rela", rela_b, 8), ("plt", plt_b, 8), ("relr", relr_b, 8)):
         pos = (pos + align - 1) & -align
         layout[name] = (pos, blob)
         pos += len(blob)
     assert pos <= textcell, hex(pos)
     # --- dynamic section
-    dyn = [(1, off["libc.so.6"]), (1, off["libm.so.6"]), (14, off["libfixture.so.1"]), (12, addr_of["_init"]), (25, init_array), (27, 8),
+    relocs = [(0x60000011, layout["rela"][0]), (0x60000012, len(rela_b))] if bionic else [(7, layout["rela"][0]), (8, len(rela_b)), (9, 24)]
+    dyn = [(1, off[libc]), (1, off[libm]), (14, off["libfixture.so.1"]), (12, addr_of["_init"]), (25, init_array), (27, 8),
            (0x6FFFFEF5, layout["gnuhash"][0]), (5, layout["dynstr"][0]), (6, layout["dynsym"][0]), (10, len(strtab)), (11, 24),
-           (7, layout["rela"][0]), (8, len(rela_b)), (9, 24), (23, layout["plt"][0]), (2, len(plt_b)), (20, 7),
+           *relocs, (23, layout["plt"][0]), (2, len(plt_b)), (20, 7),
            (0x6FFFFFF0, layout["versym"][0]), (0x6FFFFFFE, layout["verneed"][0]), (0x6FFFFFFF, 1), (30, 8)]
     if variant == "needed":
         dyn.insert(2, (1, off["libnot-there.so.9"]))
     if variant == "textrel":
         dyn.insert(0, (22, 0))
-    if variant == "relr":
-        dyn.insert(0, (36, 0))
+    if relr:
+        # DT_RELR, DT_RELRSZ, DT_RELRENT; the bionic variant uses Android's DT_ANDROID_RELR tags
+        dyn[0:0] = [(0x6FFFE000, layout["relr"][0]), (0x6FFFE001, len(relr_b)), (0x6FFFE003, 8)] if bionic else [(36, layout["relr"][0]), (35, len(relr_b)), (37, 8)]
+    if bionic:
+        dyn.insert(2, (1, off["libui.so"]))
     dyn.append((0, 0))
     dyn_b = b"".join(struct.pack("<qQ", t, v) for t, v in dyn)
     assert dynamic + len(dyn_b) <= got_stderr
@@ -196,10 +225,62 @@ def build(variant="base"):
     img[flag:string] = b"\0" * (string - flag)
     img[string:string + 19] = b"hello from fixture\0"
     img[string + 19:0x2040] = b"\0" * (0x2040 - string - 19)  # tpcell (0x2038) is zero in the file
+    if relr:
+        img[ptrcell:ptrcell + 8] = struct.pack("<Q", string)   # DT_RELR's addend is the word itself
+    if bionic:
+        img[tpcell:tpcell + 8] = struct.pack("<Q", string)
     out = bytes(img)
     if variant == "not-elf":
         out = b"\x7fELG" + out[4:]
     return out
+
+
+def sleb(v):
+    out = bytearray()
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if (v == 0 and not b & 0x40) or (v == -1 and b & 0x40):
+            out.append(b)
+            return bytes(out)
+        out.append(b | 0x80)
+
+
+def aps2(rela):
+    """Android's packed relocations (bionic's packed_reloc_iterator) for these entries, in three groups that use all four
+    group flags: 8 (has addend) per-entry fields; 2 | 4 | 8 a shared offset delta and addend; 1 | 4 | 8 a shared info."""
+    # rela is [RELATIVE, R_X86_64_64, GLOB_DAT stderr, GLOB_DAT weak, GLOB_DAT ui_datum]: the two GOT words 8 apart go
+    # first, with the starting offset one delta before them
+    groups = [(rela[2:4], 2 | 4 | 8), (rela[:2], 8), (rela[4:], 1 | 4 | 8)]
+    off, info, add = rela[2][0] - (rela[3][0] - rela[2][0]), 0, 0
+    out = bytearray(b"APS2") + sleb(len(rela)) + sleb(off)
+    for g, fl in groups:
+        if not g:
+            continue
+        out += sleb(len(g)) + sleb(fl)
+        if fl & 2:
+            delta = g[1][0] - g[0][0]
+            assert all(g[i + 1][0] - g[i][0] == delta for i in range(len(g) - 1)) and g[0][0] - off == delta
+            out += sleb(delta)
+        if fl & 1:
+            info = (g[0][2] << 32) | g[0][1]
+            out += sleb(info)
+        if fl & 4:
+            out += sleb(g[0][3] - add)
+            add = g[0][3]
+        for o, t, sy, a in g:
+            if not fl & 2:
+                out += sleb(o - off)
+            off = o
+            if not fl & 1:
+                info = (sy << 32) | t
+                out += sleb(info)
+            if not fl & 4:
+                out += sleb(a - add)
+                add = a
+    while len(out) % 8:
+        out.append(0)
+    return bytes(out)
 
 
 def symbols():
