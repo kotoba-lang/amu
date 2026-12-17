@@ -8189,7 +8189,7 @@ static int kexe_scope_open(const struct kexe_scope *scope, const char *candidate
     memset(&how, 0, sizeof(how));
     how.flags = (uint64_t)(unsigned)flags;
     how.mode = (flags & O_CREAT) ? (uint64_t)(unsigned)mode : 0u;
-    how.resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS;
+    how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
     int fd = (int)syscall(SYS_openat2, root, rest, &how, sizeof(how));
     int saved = errno;
     close(root);
