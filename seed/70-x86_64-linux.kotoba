@@ -780,7 +780,7 @@
   (let [sa (xg-pos M0)
         M (-> M0 (xg-bytes 0x0841c749 4) (xg-bytes 0 4) (xg-bytes 0x0b0f 2)
               (cond-> (= (vector-at S 184) 11) (xg-bytes 0x0859894d 4)) (xg-bytes 0x0b0f 2))
-        z-st (-> S (vector-assoc! 186 sa) (vector-assoc! 187 (+ sa 10)))
+        z-st (-> S (vector-assoc! 186 sa) (vector-assoc! 187 (+ sa 10)) (vector-assoc! 189 0))
         at (vector-at M MM-CODE-N)
         leaf (= (vector-at S 1) 1)
         ns (xg-f M f FF-NSLOTS) dp (xg-f M f FF-DEPTH)
@@ -842,22 +842,42 @@
                (xg-bytes 0x108b4c 3) (xg-bytes 0x03e2c149 4)
                (xg-bytes 0x91034d 3) (xg-bytes 1080 4) (xg-rbp-op 0x89 10 cp))]
     (xg-put-byte mc (dec jend) (- (xg-pos mc) jend))))
+(defn- xg-vcache-slow [M :vector-i64 S :vector-i64 cp :i64 hs :i64] :vector-i64
+  ;; First access (or refusal) of cached vector-at: rcx = index. A cached vector here has an out-of-range index and
+  ;; traps; otherwise the handle in slot hs is validated exactly as xg-vcache-fill (rcx stashed in [rbp+cp] while it
+  ;; carries len), the cache is filled and the index is checked.
+  (let [hr (xg-lreg S hs)
+        mf (-> M (xg-rbp-op 0x8b 0 cp) (xg-rr-op 0x85 0 0) (xg-jcc-stub S 0x85 1)
+               (cond-> (>= hr 0) (xg-mov-rr 0 hr) (< hr 0) (xg-rbp-op 0x8b 0 (xg-local hs)))
+               (xg-rt-vec-bounds S)
+               (xg-rbp-op 0x89 1 cp) (xg-bytes 0x08488b48 4) (xg-rbp-op 0x89 1 (- cp 8)))]
+    (-> mf (xg-bytes 0x008b48 3) (xg-bytes 0x03e0c148 4) (xg-bytes 0x810349 3) (xg-bytes 1080 4)
+        (xg-rbp-op 0x8b 1 cp) (xg-rbp-op 0x89 0 cp)
+        (xg-rbp-op 0x3b 1 (- cp 8)) (xg-jcc-stub S 0x83 1))))
 (defn- xg-vcache-at [M :vector-i64 S :vector-i64 t :i64 cp :i64] :vector-i64
   ;; KOTOBA-1045: cached vector-at, rcx = index -> rax = item; r10 untouched. The prologue zeroes [rbp+cp] and
-  ;; [rbp+cp-8], so the first access always takes the slow path: it validates the handle exactly as
-  ;; xg-vcache-fill (stashing rcx in [rbp+cp] while rcx carries len) before the index check. A cached vector with
-  ;; an out-of-range index reaches the same trap.
-  (let [m1 (-> M (xg-rbp-op 0x3b 1 (- cp 8)) (xg-bytes 0x820f 2) (xg-bytes 0 4))
+  ;; [rbp+cp-8], so the first access always fails the length check and takes the slow path. Up to 32 slow paths per
+  ;; function are emitted after the function body (xg-vcache-cold), the rest inline.
+  (let [k (vector-at S 189) hs (xg-tval S t)
+        m1 (-> M (xg-rbp-op 0x3b 1 (- cp 8)) (xg-bytes (if (< k 32) 0x830f 0x820f) 2) (xg-bytes 0 4))
         p1 (xg-pos m1)
-        m2 (-> m1 (xg-rbp-op 0x8b 0 cp) (xg-rr-op 0x85 0 0) (xg-jcc-stub S 0x85 1))
-        mf (-> m2 (xg-load-t S t 0) (xg-rt-vec-bounds S)
-               (xg-rbp-op 0x89 1 cp) (xg-bytes 0x08488b48 4) (xg-rbp-op 0x89 1 (- cp 8)))
-        m3 (-> mf (xg-bytes 0x008b48 3) (xg-bytes 0x03e0c148 4) (xg-bytes 0x810349 3) (xg-bytes 1080 4)
-               (xg-rbp-op 0x8b 1 cp) (xg-rbp-op 0x89 0 cp)
-               (xg-rbp-op 0x3b 1 (- cp 8)) (xg-jcc-stub S 0x83 1))
+        m3 (if (< k 32)
+             (let [b (+ 209 (* 4 k))
+                   z (-> S (vector-assoc! b (- p1 4)) (vector-assoc! (+ b 1) cp) (vector-assoc! (+ b 2) hs)
+                         (vector-assoc! (+ b 3) p1) (vector-assoc! 189 (inc k)))]
+               m1)
+             (xg-vcache-slow m1 S cp hs))
         fast (xg-pos m3)
         m6 (-> m3 (xg-rbp-op 0x8b 0 cp) (xg-bytes 0xc8048b48 4))]
-    (xg-patch32 m6 (- p1 4) fast)))
+    (if (< k 32) m6 (xg-patch32 m6 (- p1 4) fast))))
+(defn- xg-vcache-cold [M :vector-i64 S :vector-i64] :vector-i64
+  (loop [k 0 cur M]
+    (if (>= k (vector-at S 189)) cur
+      (let [b (+ 209 (* 4 k)) at (xg-pos cur)
+            m0 (-> cur (xg-patch32 (vector-at S b) at)
+                   (xg-vcache-slow S (vector-at S (+ b 1)) (vector-at S (+ b 2))) (xg-byte 0xe9))
+            jp (xg-pos m0)]
+        (recur (inc k) (-> m0 (xg-bytes 0 4) (xg-patch32 jp (vector-at S (+ b 3)))))))))
 (defn- xg-rt-inline [M :vector-i64 S :vector-i64 slot :i64 t :i64] :vector-i64
   (let [rt (vector-at S 176)
         cp (if (not= (xg-tkind S t) 2) 0
@@ -1412,7 +1432,7 @@
               (let [s1 (xg-ra-init M S i a)]
                 (xg-code-run (if (= (vector-at s1 0) 1) (xg-fn-opt M s1 a b) (xg-fn M a b)) s1 (inc i)))
             (= op OP-END)
-              (let [m0 (if (= (vector-at S 0) 1) (let [mf (xg-flush-fuel M S) z (xg-clear-all S)] mf) M)]
+              (let [m0 (if (= (vector-at S 0) 1) (let [mf (xg-flush-fuel M S) z (xg-clear-all S)] (xg-vcache-cold mf S)) M)]
                 (if (= (vector-at S 208) 1) m0 (xg-code-run m0 S (inc i))))
             (= (vector-at S 0) 0) (xg-code-run (xg-one M i) S (inc i))
             (= op OP-CONST)
@@ -1905,7 +1925,7 @@
         (recur (inc f) (xg-il-fn cur f))))))
 (defn- xg-code [M :vector-i64 i :i64] :vector-i64
   (if (= (xg-get M 4) 1)
-    (let [S (vector-alloc 209) z (vector-assoc! S 208 1) nf (vector-at M MM-FN-N)]
+    (let [S (vector-alloc 337) z (vector-assoc! S 208 1) nf (vector-at M MM-FN-N)]
       (loop [f 1 cur M]
         (if (or (not= (vector-at cur MM-ERR) 0) (= f nf)) cur
           (let [kind (xg-f cur f FF-KIND) sf (xg-f cur f FF-SIR)]
