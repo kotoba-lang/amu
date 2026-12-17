@@ -991,6 +991,14 @@
               m4))))
 
 ;; ---- Deferred ALU, CMP+BR fusion, calls & intrinsics ----
+(defn- xg-lea [M :vector-i64 dst :i64 base :i64 idx :i64 disp :i64] :vector-i64
+  ;; KOTOBA-1045: lea dst, [base + idx + disp] (idx -1: none). No flags are read after a deferred ALU result.
+  (let [md (cond (and (= disp 0) (not= (bit-and base 7) 5)) 0 (xg-s8? disp) 1 :else 2)
+        sib? (or (>= idx 0) (= (bit-and base 7) 4))
+        m0 (-> M (xg-rex 1 dst (if (>= idx 0) idx 0) base) (xg-byte 0x8d)
+               (xg-byte (bit-or (i64-shift-left md 6) (bit-or (i64-shift-left (bit-and dst 7) 3) (if sib? 4 (bit-and base 7))))))
+        m1 (if sib? (xg-byte m0 (bit-or (i64-shift-left (if (>= idx 0) (bit-and idx 7) 4) 3) (bit-and base 7))) m0)]
+    (case md 0 m1 1 (xg-byte m1 disp) (xg-bytes m1 disp 4))))
 (defn- xg-bin-opt [M :vector-i64 S :vector-i64 op :i64 t :i64] :vector-i64
   (let [lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))]
     (if (and (= lk 1) (= rk 1) (not= op 4))
@@ -1007,10 +1015,14 @@
             ext (case op 1 0 2 5 5 4 6 1 7 6 0)
             m1 (cond (= rk 1)
                        (let [lr (cond (= lk 4) 10 (= lk 2) (xg-lreg S lv) :else -1)]
-                         (if (and (= op 3) (xg-s32? rv) (>= lr 0))
+                         (cond
+                           (and (= op 3) (xg-s32? rv) (>= lr 0))
                            (let [s8 (xg-s8? rv)]
                              (-> m0 (xg-rex 1 0 0 lr) (xg-byte (if s8 0x6b 0x69))
                                  (xg-byte (bit-or 0xc0 (bit-and lr 7))) (xg-bytes rv (if s8 1 4))))
+                           (and (>= lr 0) (or (and (= op 1) (xg-s32? rv)) (and (= op 2) (xg-s32? (- 0 rv)))))
+                             (xg-lea m0 0 lr -1 (if (= op 1) rv (- 0 rv)))
+                           :else
                            (let [ml (xg-load-t m0 S t 0)]
                              (cond (>= op 8)
                                      (let [shc (bit-and rv 63) shx (case op 8 4 9 5 7)]
@@ -1044,6 +1056,9 @@
                                    (xg-rbp-op m0 rm-c 0 (if (= lk 0) (xg-temp m0 t) (xg-local lv)))
                                  :else (-> m0 (xg-load-t S t 1) (xg-bin-op op))))
                          (-> m0 (xg-mov-rr 1 0) (xg-load-t S t 0) (xg-bin-op op)))
+                     (and (= op 1) (>= (cond (= lk 4) 10 (= lk 2) (xg-lreg S lv) :else -1) 0)
+                          (>= (cond (= rk 4) 10 (= rk 2) (xg-lreg S rv) :else -1) 0))
+                       (xg-lea m0 0 (if (= lk 4) 10 (xg-lreg S lv)) (if (= rk 4) 10 (xg-lreg S rv)) 0)
                      :else
                        (let [ml (xg-load-t m0 S t 0) rr (cond (= rk 4) 10 (= rk 2) (xg-lreg S rv) :else -1)]
                          (cond (and (>= rr 0) (not= op 4) (< op 8))
