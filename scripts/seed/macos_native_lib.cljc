@@ -130,6 +130,12 @@
                     (finally (.close stream)))]
       [sources (pin unity)])))
 
+(def compiler-signing
+  "Fixed ad-hoc signing for compiler generations (KOTOBA-1045 amu-s1). Without --identifier codesign derives the
+  identifier from the file name (F2-signed-<hash>), so equal unsigned images signed as F1/F2/F3 differed. A fixed
+  identifier and no timestamp make the signed image a function of the unsigned bytes: signed F1=F2=F3."
+  ["--identifier" "org.kotoba.amu.compiler.v1" "--timestamp=none"])
+
 (defn generation
   "One bootstrap generation: compile the unity, extract main, package, sign. Returns [signed row]."
   [number producer packager directory]
@@ -145,7 +151,7 @@
         (fail "native main extraction did not match raw bytes"))
       (let [entry (python/int (.group m 1))]
         (native-run packager directory [(.-name unsigned) (.-name raw) "fs2-cli-stdio-general" (str entry)])
-        (let [signed-pin (sign unsigned signed)
+        (let [signed-pin (sign unsigned signed compiler-signing)
               row (u/pydict "number" number "producer" (pin producer) "container" (pin container) "raw" (pin raw)
                             "entry" entry "unsigned" (pin unsigned) "signed" signed-pin)]
           (println (str "F" number " container " (u/geti (u/geti row "container") "sha256")))
