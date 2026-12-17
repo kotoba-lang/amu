@@ -854,28 +854,30 @@
     (-> mf (xg-bytes 0x008b48 3) (xg-bytes 0x03e0c148 4) (xg-bytes 0x810349 3) (xg-bytes 1080 4)
         (xg-rbp-op 0x8b 1 cp) (xg-rbp-op 0x89 0 cp)
         (xg-rbp-op 0x3b 1 (- cp 8)) (xg-jcc-stub S 0x83 1))))
-(defn- xg-vcache-at [M :vector-i64 S :vector-i64 t :i64 cp :i64] :vector-i64
+(defn- xg-vcache-at [M :vector-i64 S :vector-i64 t :i64 cp :i64 ir :i64] :vector-i64
   ;; KOTOBA-1045: cached vector-at, rcx = index -> rax = item; r10 untouched. The prologue zeroes [rbp+cp] and
   ;; [rbp+cp-8], so the first access always fails the length check and takes the slow path. Up to 32 slow paths per
   ;; function are emitted after the function body (xg-vcache-cold), the rest inline.
   (let [k (vector-at S 189) hs (xg-tval S t)
-        m1 (-> M (xg-rbp-op 0x3b 1 (- cp 8)) (xg-bytes (if (< k 32) 0x830f 0x820f) 2) (xg-bytes 0 4))
+        m1 (-> M (xg-rbp-op 0x3b ir (- cp 8)) (xg-bytes (if (< k 32) 0x830f 0x820f) 2) (xg-bytes 0 4))
         p1 (xg-pos m1)
         m3 (if (< k 32)
              (let [b (+ 209 (* 4 k))
-                   z (-> S (vector-assoc! b (- p1 4)) (vector-assoc! (+ b 1) cp) (vector-assoc! (+ b 2) hs)
+                   z (-> S (vector-assoc! b (- p1 4)) (vector-assoc! (+ b 1) cp) (vector-assoc! (+ b 2) (+ hs (* 256 ir)))
                          (vector-assoc! (+ b 3) p1) (vector-assoc! 189 (inc k)))]
                m1)
-             (xg-vcache-slow m1 S cp hs))
+             (xg-vcache-slow (xg-mov-rr m1 1 ir) S cp hs))
         fast (xg-pos m3)
-        m6 (-> m3 (xg-rbp-op 0x8b 0 cp) (xg-bytes 0xc8048b48 4))]
+        m6 (-> m3 (xg-rbp-op 0x8b 0 cp) (xg-byte (if (>= ir 8) 0x4a 0x48)) (xg-byte 0x8b) (xg-byte 0x04)
+               (xg-byte (bit-or 0xc0 (i64-shift-left (bit-and ir 7) 3))))]
     (if (< k 32) m6 (xg-patch32 m6 (- p1 4) fast))))
 (defn- xg-vcache-cold [M :vector-i64 S :vector-i64] :vector-i64
   (loop [k 0 cur M]
     (if (>= k (vector-at S 189)) cur
       (let [b (+ 209 (* 4 k)) at (xg-pos cur)
             m0 (-> cur (xg-patch32 (vector-at S b) at)
-                   (xg-vcache-slow S (vector-at S (+ b 1)) (vector-at S (+ b 2))) (xg-byte 0xe9))
+                   (xg-mov-rr 1 (u64-shift-right (vector-at S (+ b 2)) 8))
+                   (xg-vcache-slow S (vector-at S (+ b 1)) (bit-and (vector-at S (+ b 2)) 255)) (xg-byte 0xe9))
             jp (xg-pos m0)]
         (recur (inc k) (-> m0 (xg-bytes 0 4) (xg-patch32 jp (vector-at S (+ b 3)))))))))
 (defn- xg-rt-inline [M :vector-i64 S :vector-i64 slot :i64 t :i64] :vector-i64
@@ -892,9 +894,11 @@
               m1)
           (and (= slot 176) (< cp 0))
             (let [m0 (if (and (>= rt 0) (not= rt (inc t))) (xg-demote-rax M S) M)
-                  m1 (xg-load-t m0 S (inc t) 1)
+                  ik (xg-tkind S (inc t))
+                  ir (cond (= ik 4) 10 (and (= ik 2) (>= (xg-lreg S (xg-tval S (inc t))) 0)) (xg-lreg S (xg-tval S (inc t))) :else 1)
+                  m1 (if (= ir 1) (xg-load-t m0 S (inc t) 1) m0)
                   z0 (xg-clear-t S (inc t))
-                  m4 (xg-vcache-at m1 S t cp)
+                  m4 (xg-vcache-at m1 S t cp ir)
                   z1 (xg-set-t S t 3 0)]
               m4)
           (= slot 176)
