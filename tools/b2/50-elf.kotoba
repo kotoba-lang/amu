@@ -335,8 +335,15 @@
 ;; or to one of another version only when the name is on the reviewed list (bionic-same?, 55-android.kotoba); a name
 ;; this image has for glibc only becomes a stub that refuses when called (STUB-WHY-BIONIC), so a bionic object never
 ;; reaches a function whose argument layout it does not share
+(defn- exp-glibc-other? [name :i64] :bool
+  (let [n (exp-n)]
+    (loop [i 0]
+      (cond (= i n) false
+            (and (c-same? (l64 (+ (exp-rec i) 8)) name) (not (bionic-ver? (l64 (+ (exp-rec i) 16))))) true
+            :else (recur (inc i))))))
+;; and for a glibc import, a name this image has at bionic versions only (81-bionic-*.kotoba) is not an export at all
 (defn- exp-find-ver [name :i64 ver :i64] :i64
-  (if (not (bionic-ver? ver)) (exp-find name ver)
+  (if (not (bionic-ver? ver)) (let [t (exp-find name ver)] (if (and (< t 0) (not (exp-glibc-other? name))) 0 t))
     (let [t (exp-find name ver)]
       (cond (> t 0) t
             (bionic-same? name) (exp-find name 0)
