@@ -97,6 +97,7 @@
     (= c 2005) "export of undefined function '"
     (= c 2006) "malformed closed dispatch form '"
     (= c 2007) "closed dispatch: '"
+    (= c 2008) "export of private function '"
     (= c 2101) "unknown or unsupported form '"
     (= c 2102) "unknown symbol '"
     (= c 2103) "wrong number of arguments to '"
@@ -228,6 +229,7 @@
     (= c 2178) "'"
     (= c 2006) "'"
     (= c 2007) "' is not declared in this module (no cross-module or runtime extension)"
+    (= c 2008) "' (^:private or {:private true}: not part of the module's interface)"
     (= c 2179) "'"
     (= c 2180) "' for this receiver's type"
     (= c 2181) "'"
@@ -301,6 +303,7 @@
     (= c 2178) 1
     (= c 2006) 1
     (= c 2007) 1
+    (= c 2008) 1
     (= c 2179) 1
     (= c 2180) 1
     (= c 2181) 1
@@ -346,6 +349,9 @@
 ;; ---- diagnostics ---------------------------------------------------------------------------------------------------
 (defn- drv-tyname [t :i64] :string
   (cond (= t 1) ":i64" (= t 2) ":bool" (= t 3) ":string" (= t 4) ":vector-i64" (= t 5) ":bytes" (= t 6) ":keyword" (= t 8) ":document" (= t 9) ":symbol" (= t 10) ":f64" (= t TY-F32) ":f32"   ; R6B, R6C, R6K
+        ;; KOTOBA-987: the bounded poly parameter / generic result codes (21-check ck-poly-form)
+        (= t 900001) ":any" (= t 900002) "[:vector :any]" (= t 900003) "[:set :any]" (= t 900004) "[:list :any]"
+        (= t 900005) "[:map :any :any]"
         :else "?"))
 
 (defn- drv-slice [path :string a :i64 b :i64] :string
