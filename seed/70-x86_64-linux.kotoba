@@ -334,7 +334,15 @@
            :else (if (and (= (xg-get M 4) 0) (> c 5))
                    (-> M (xg-bytes 0x20ec8348 4) (xg-call-args b 0 c) (xg-bytes 0xf84d8b4c 4) (xg-rel 0xe8 1 1 a) (xg-bytes 0x20c48348 4) (xg-save b))
                    (-> M (xg-call-args b 0 c) (xg-bytes 0xf84d8b4c 4) (xg-rel 0xe8 1 1 a) (xg-save b))))
-      14 (xr-rt M a b c) 15 (xr-cap M a b c) 16 (xr-str M a b) 17 (xr-vec M a b)
+      ;; KOTOBA-1045 (ADR 0421): on the object route (profile 0) a string is the address of its [length][bytes] in
+      ;; .text (seed/74 xo-kpool), so string-length is one load and a literal one RIP-relative LEA; seed/74
+      ;; xo-check-sir-o admits only these two there, and every other profile-0 route still refuses both
+      14 (if (and (= (xg-get M 4) 0) (= a RT-STRING-LENGTH-VIA))
+           (-> M (xg-load b 0x858b48) (xg-bytes 0x008b48 3) (xg-save b))
+           (xr-rt M a b c))
+      15 (xr-cap M a b c)
+      16 (if (= (xg-get M 4) 0) (-> M (xg-rel 0x058d48 3 5 b) (xg-save a)) (xr-str M a b))
+      17 (xr-vec M a b)
       18 (if (xs-rt? M (xg-get M 0)) M (xg-fuel M))
       19 (-> M (xg-load a 0x858b48) (xg-bytes 0xf84d8b4c 4) (xg-bytes 0xc3c9 2))
       20 (xg-bytes M 0x0b0f 2)
