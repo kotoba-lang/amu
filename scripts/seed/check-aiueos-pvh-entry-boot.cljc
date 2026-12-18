@@ -28,12 +28,12 @@
 
 (defn run [args & {:keys [input timeout env]}]
   (subprocess/run args ** :input (or input "") :capture_output true :text true :timeout (or timeout 120)
-                  :env (or env (os/environ.copy))))
+                  :env (or env (.copy os/environ))))
 
 (defn sha [p] (.hexdigest (hashlib/sha256 (.read_bytes p))))
 
 (defn compile! [compiler dir name extra]
-  (let [env (os/environ.copy)]
+  (let [env (.copy os/environ)]
     (.__setitem__ env "KEXE_CAP_RESOURCES_35" (str dir))
     (.__setitem__ env "KEXE_ALLOW" "35,37,38,39")
     (let [r (run (into [(str compiler) "compile" (str (.joinpath dir "kmain.kotoba")) "--target" "x86_64-aiueos-kernel-v1"]
@@ -80,7 +80,7 @@
     (doseq [accel accels]
       (let [regs (monitor elf accel ["info registers"])
             tlb (monitor elf accel ["info tlb"])
-            rows (into {} (for [m (re/finditer "(?m)^([0-9a-f]{16}): [0-9a-f]{16} (\\S+)" tlb)]
+            rows (into {} (for [m (iterator-seq (re/finditer "(?m)^([0-9a-f]{16}): [0-9a-f]{16} (\\S+)" tlb))]
                             [(python/int (.group m 1) 16) (.group m 2)]))
             text-flags (get rows 0x101000) data-flags (get rows 0x102000)]
         (when (not= (reg regs "RAX") 1234567) (fail (str accel ": RAX " (reg regs "RAX"))))

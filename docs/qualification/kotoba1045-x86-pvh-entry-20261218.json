@@ -1,0 +1,40 @@
+{
+  "schema": "amu.x86-pvh-entry.v1",
+  "node": "amu-x86-system-insns",
+  "linear": "KOTOBA-1045",
+  "adr": "docs/adr/0418-closed-pvh-entry-artifact.md",
+  "observedAtUtc": "2026-12-18T08:36:46Z",
+  "host": "gad x86_64 Linux, QEMU 8.2.2, GNU ld (hosted tooling, observer)",
+  "command": "basilisp run -p scripts/seed scripts/seed/check-aiueos-pvh-entry-boot.cljc -- --compiler bin/amu-linux-x86_64 --output DIR",
+  "boot": {
+    "compilerSha256": "6fd347f4cc59ad4bb541f19dd3aa85afa0d5fb7b98b4535c055825e641d27b75",
+    "entryObjectSha256": "f4a0f19c54718e802f54794d3b5f107107a582fd09c94a7e1c74a02c3ecc9375",
+    "kernelObjectSha256": "77ba213df923cd06b81fc34f8ec60288806c56bd9408e3abe362c6da257a5b2c",
+    "kernelElfSha256": "965ec88a344e2c0c631737b6a3ea26eb92616e68447564736023dc0c82a92275",
+    "kvm": {
+      "rax": 1234567,
+      "cr0": "0x80010013",
+      "cr3": "0x103000",
+      "efer": "0xd00",
+      "textPage": "----A----",
+      "dataPage": "X--DA---W",
+      "pagesBelow1MiB": 0
+    },
+    "tcg": {
+      "rax": 1234567,
+      "cr0": "0x80010013",
+      "cr3": "0x103000",
+      "efer": "0xd00",
+      "textPage": "----A----",
+      "dataPage": "X--DA---W",
+      "pagesBelow1MiB": 0
+    },
+    "bss-above-2mib": "stopped at the entry's ud2 (#UD at entry+0xf7)",
+    "text-start-below-1mib": "stopped at the entry's ud2 (#UD at entry+0xf7)"
+  },
+  "macCheck": "scripts/seed/check-aiueos-pvh-entry.cljc: .text / .note.Xen byte-identical to hosted clang, 27 relocations equal, 4 x E7114 + E7100 refusals, one-export object unchanged; entry object sha256 equal on Mac and gad",
+  "notCounted": [
+    "the exception stubs and the COM1 / debug-exit ports stay in m3_entry.S (ADR 0400 is an owner decision)",
+    "os-asm-free-entry (kotoba) has not adopted the artifact yet"
+  ]
+}
