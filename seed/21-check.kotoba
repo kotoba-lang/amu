@@ -3311,6 +3311,10 @@
         ;; KOTOBA-1045: after a provisional self call (ck-row-prov) the body must come out that type, or bottom
         (and (ck-poly-ty? rt) (> (ck-sg M ck-s-rprov) 1))
         (if (or (= ty 0) (= ty (ck-sg M ck-s-rprov))) (nm-set-ff M f FF-RTYPE (ck-sg M ck-s-rprov)) (ck-err M E-CHECK-INFER nm 0))
+        ;; KOTOBA-1045 (ADR 0417): a call in a recursion cycle fixed this specialization's result while its body was
+        ;; checked (ck-row-prov-cycle); the body must come out that type, or bottom
+        (and (ck-poly-ty? rt) (not (ck-poly-ty? (nm-ff M f FF-RTYPE))))
+        (if (or (= ty 0) (= ty (nm-ff M f FF-RTYPE))) (ck-touch M) (ck-err M E-CHECK-INFER nm 0))
         (ck-poly-ty? rt) (if (and (pos? ty) (not (ck-poly-ty? ty)) (ck-poly-match? M ty rt))
                            (nm-set-ff M f FF-RTYPE ty)
                            (ck-err M E-CHECK-RESULT nm rt))
@@ -3388,8 +3392,78 @@
         M2 (ck-desugar M1b S)
         M3 (ck-kopt-scan (ck-hints-apply (ck-sigs (ck-llm-names M2 S) 1)))   ; R6C; JUN-733: ck-kopt-scan
         M4 (ck-last-clear (ck-bodies (ck-probe-first (ck-r5b-pass (ck-ab-pre (ck-r3-init2 M3)) S)) 1))   ; R6C: ck-last-clear, ck-probe-first
-        M5 (if (nm-failed M4) M4 (ck-ab-final M4))]
+        M4g (if (nm-failed M4) M4 (ck-last-clear (ck-gen-trials M4 1)))   ; KOTOBA-1045 (ADR 0417): uncalled generics
+        M5 (if (nm-failed M4g) M4g (ck-ab-final M4g))]
     (ck-run-end (ck-exports M5 1))))
+
+;; ---- KOTOBA-1045 (ADR 0417): a generic that no call specializes is checked at an element-type set ----
+;; For each such generic g, each :any-shaped parameter takes the shape at one element type e of :i64, :symbol, :string,
+;; :keyword in turn (:any -> e, [:vector :any] -> :vector-i64 for :i64 and a one-item [:list e 1] tuple otherwise,
+;; [:set :any] -> [:set e], [:list :any] -> [:list e], [:map :any :any] -> [:map e e]); g's specialization there is made
+;; and checked as a trial. The first element type that checks admits g; so does a trial that asks for a refinement re-run. Every trial is rolled back afterwards: FN, node
+;; and heap high-water marks, the FN2 words and done marks of the rolled-back FNs, the check state, the scope and the
+;; error, so nothing it made is kept, lowered or exported. When no element type checks, the :i64 trial runs again
+;; without the rollback and its own error is the program's.
+(def ck-gen-elems [TY-I64 TY-SYM TY-STR TY-KW])
+(defn- ck-row-has-spec? [M :vector-i64 g :i64] :bool
+  (loop [f 1] (cond (>= f (vector-at M MM-FN-N)) false (and (ck-row-spec? M f) (= (ck-f2 M f FN2-ORIGIN) g)) true :else (recur (inc f)))))
+;; R0 = the concrete type of poly shape p at element type e
+(defn- ck-gen-shape [M :vector-i64 p :i64 e :i64] :vector-i64
+  (cond (= p 900001) (nm-put M MM-R0 e)
+        (and (= p 900002) (= e TY-I64)) (nm-put M MM-R0 TY-VEC)
+        (= p 900002) (ck-ct-intern M TC-LIST e 1)
+        (= p 900003) (ck-ct-intern M TC-SET e 0)
+        (= p 900004) (ck-ct-intern M TC-LIST e 0)
+        :else (ck-ct-intern M TC-MAP e e)))
+;; R0 = the argument-type vector for g at element type e (0 for a parameter that is not :any-shaped), interned before
+;; any trial so no rollback reaches its types
+(defn- ck-gen-tys [M :vector-i64 g :i64 e :i64] :vector-i64
+  (let [np (nm-ff M g FF-NPARAMS)]
+    (loop [M1 M k 0 acc (vector-i64)]
+      (cond (>= k np) (nm-put (vector-assoc! M1 MM-R1 0) MM-R0 0)
+            (ck-poly-ty? (ck-pt M1 g k)) (let [M2 (ck-gen-shape M1 (ck-pt M1 g k) e)] (recur M2 (inc k) (vector-conj acc (ck-r M2))))
+            :else (recur M1 (inc k) (vector-conj acc 0))))))
+(defn- ck-gen-tys-v [M :vector-i64 g :i64 e :i64] :vector-i64
+  (let [np (nm-ff M g FF-NPARAMS)]
+    (loop [k 0 acc (vector-i64)]
+      (cond (>= k np) acc
+            (ck-poly-ty? (ck-pt M g k)) (recur (inc k) (vector-conj acc (ck-gen-shape-ty M (ck-pt M g k) e)))
+            :else (recur (inc k) (vector-conj acc 0))))))
+;; the interned type of shape p at e (after ck-gen-tys interned it; ck-ct-intern finds an existing entry)
+(defn- ck-gen-shape-ty [M :vector-i64 p :i64 e :i64] :i64 (ck-r (ck-gen-shape M p e)))
+;; one trial of g at element type e, rolled back: true when it checked
+(defn- ck-gen-trial [M :vector-i64 g :i64 e :i64] :bool
+  (let [tys (ck-gen-tys-v (ck-gen-tys M g e) g e)   ; interned first, outside the rolled-back window
+        fn0 (vector-at M MM-FN-N)
+        nd0 (vector-at M MM-NODE-N)
+        hp0 (vector-at M MM-HEAP-TOP)
+        st0 (vector-at M MM-CK-STATE)
+        sc0 (vector-at M MM-SCOPE-N)
+        rf0 (vector-at M MM-CK-REFINE)
+        lt0 (vector-at M MM-CK-LAST)
+        M1 (ck-row-spec (ck-f2-set M 0 FN2-FLAGS (bit-or (ck-f2 M 0 FN2-FLAGS) 128)) g tys)
+        ;; a trial that asked for a refinement re-run (R6C: e.g. a [:set :keyword] item read through typed-set-nth) is
+        ;; inconclusive here and admits g: the trials never refuse what a re-run could admit
+        ok (or (not (nm-failed M1)) (nm-ne (vector-at M1 MM-CK-REFINE) rf0))
+        fn1 (vector-at M1 MM-FN-N)]
+    (loop [f fn0]
+      (when (< f fn1)
+        (let [w (loop [i 0] (when (< i FN2-W) (ck-f2-set M1 f i 0) (recur (inc i))))
+              d (ck-done-set M1 f 0)]
+          (recur (inc f)))))
+    (let [r (-> M1 (vector-assoc! MM-ERR 0) (vector-assoc! MM-ERR-POS 0) (vector-assoc! MM-ERR-A 0) (vector-assoc! MM-ERR-B 0)
+                (vector-assoc! MM-ERR-N 0) (vector-assoc! MM-FN-N fn0) (vector-assoc! MM-NODE-N nd0) (vector-assoc! MM-HEAP-TOP hp0)
+                (vector-assoc! MM-CK-STATE st0) (vector-assoc! MM-SCOPE-N sc0) (vector-assoc! MM-CK-REFINE rf0)
+                (vector-assoc! MM-CK-LAST lt0) (ck-f2-set 0 FN2-FLAGS (bit-and (ck-f2 M1 0 FN2-FLAGS) (bit-not 128))))]
+      ok)))
+(defn- ck-gen-trials [M :vector-i64 g :i64] :vector-i64
+  (cond (>= g (vector-at M MM-FN-N)) (ck-touch M)
+        (nm-failed M) (ck-touch M)
+        (and (ck-row-gen? M g) (not (ck-row-has-spec? M g)))
+        (if (loop [i 0] (cond (>= i (count ck-gen-elems)) false (ck-gen-trial M g (vector-at ck-gen-elems i)) true :else (recur (inc i))))
+          (ck-gen-trials M (inc g))
+          (ck-row-spec M g (ck-gen-tys-v (ck-gen-tys M g TY-I64) g TY-I64)))   ; refused: the :i64 trial's own error
+        :else (ck-gen-trials M (inc g))))
 
 (defn- ck-run-end [M :vector-i64] :vector-i64
   (let [e (vector-at M MM-ERR)] (nm-put M MM-R0 e)))
@@ -4391,10 +4465,29 @@
 ;; body's type to be it (or bottom); anything else stays E2126. 0 = none (not a self call, no such parameter, a disagreement).
 (defn- ck-row-prov [M :vector-i64 g :i64 sp :i64 rt :i64] :i64
   (if (and (= sp (ck-sg M ck-s-fn)) (= (ck-done-get M sp) 2))
-    (let [np (nm-ff M g FF-NPARAMS)
-          pv (loop [k 0] (cond (>= k np) 0 (= (ck-pt M g k) rt) (ck-pt M sp k) :else (recur (inc k))))
+    (let [pv (ck-row-prov-ty M g sp rt)
           old (ck-sg M ck-s-rprov)]
       (if (and (pos? pv) (not (ck-poly-ty? pv)) (or (< old 2) (= old pv))) pv 0))
+    0))
+;; KOTOBA-1045 (ADR 0417): the provisional type itself. sp's concrete type of g's first parameter declared rt; for a
+;; scalar :any result (900001) with no :any parameter, the item type of sp's first [:vector :any] / [:set :any] /
+;; [:list :any] parameter (ck-item-type: a :vector-i64, a [:list T] or a [:set T]). 0 = none.
+(defn- ck-row-prov-ty [M :vector-i64 g :i64 sp :i64 rt :i64] :i64
+  (let [np (nm-ff M g FF-NPARAMS)
+        same (loop [k 0] (cond (>= k np) 0 (= (ck-pt M g k) rt) (ck-pt M sp k) :else (recur (inc k))))]
+    (if (or (pos? same) (nm-ne rt 900001))
+      same
+      (loop [k 0]
+        (cond (>= k np) 0
+              (ck-row-coll-poly? (ck-pt M g k)) (ck-item-type M (ck-pt M sp k))
+              :else (recur (inc k)))))))
+(defn- ck-row-coll-poly? [p :i64] :bool (and (>= p 900002) (<= p 900004)))
+;; KOTOBA-1045 (ADR 0417): mutual recursion. sp is a specialization still being checked (on the stack) but not the
+;; function whose body is being checked now: a call of it takes the provisional type the same way, and that type becomes
+;; sp's declared result, so sp's own body is then checked against it (ck-body-result). 0 = none.
+(defn- ck-row-prov-cycle [M :vector-i64 g :i64 sp :i64 rt :i64] :i64
+  (if (and (nm-ne sp (ck-sg M ck-s-fn)) (= (ck-done-get M sp) 2))
+    (let [pv (ck-row-prov-ty M g sp rt)] (if (and (pos? pv) (not (ck-poly-ty? pv))) pv 0))
     0))
 ;; (g a ..) with g a row generic: the arguments of its row parameters are checked first (each a record, E2104 otherwise:
 ;; a bare provisional parameter of the caller asks for a row itself), then the call is the specialization's
@@ -4423,8 +4516,10 @@
             rt0 (if (nm-failed M1) 0 (nm-ff M1 sp FF-RTYPE))
             ;; KOTOBA-1045: a specialization calling itself before its poly result is settled takes the provisional type
             pv (if (ck-poly-ty? rt0) (ck-row-prov M1 g sp rt0) 0)
-            rt (if (pos? pv) pv rt0)
-            M1b (if (pos? pv) (ck-ss M1 ck-s-rprov pv) M1)]
+            ;; KOTOBA-1045 (ADR 0417): a call of another specialization still being checked (mutual recursion)
+            pc (if (and (ck-poly-ty? rt0) (zero? pv)) (ck-row-prov-cycle M1 g sp rt0) 0)
+            rt (cond (pos? pv) pv (pos? pc) pc :else rt0)
+            M1b (cond (pos? pv) (ck-ss M1 ck-s-rprov pv) (pos? pc) (nm-set-ff M1 sp FF-RTYPE pc) :else M1)]
         (cond (nm-failed M1) (ck-touch M1)
               (< rt 1) (ck-err M1 E-CHECK-INFER h 0)
               ;; KOTOBA-987: a poly result not yet settled, with no provisional type, is not inferred
@@ -5190,7 +5285,43 @@
 ;; an argument c in a slot of type want: a fn literal there takes want's parameter types (the reference's contract-typed
 ;; parameters, lang/guest-grammar.edn :callable-type)
 (defn- ck-arg [M :vector-i64 c :i64 fx :i64 want :i64] :vector-i64
-  (if (and (ck-fn-form? M c) (pos? want) (= (ck-tcon M want) TC-FN)) (ck-fnlit M c fx want) (ck-expr-to M c fx want)))   ; JUN-733
+  (cond (and (ck-fn-form? M c) (pos? want) (= (ck-tcon M want) TC-FN)) (ck-fnlit M c fx want)   ; JUN-733
+        (and (pos? want) (= (ck-tcon M want) TC-FN) (ck-fnref-gen-form? M c)) (ck-fnref-gen M c fx want)   ; KOTOBA-1045
+        :else (ck-expr-to M c fx want)))
+;; KOTOBA-1045 (ADR 0417): (fn-ref g) of a generic g in a slot of fn type want is the specialization of g at want's
+;; parameter types (each :any-shaped parameter takes want's type there, which must have its shape; the others are g's
+;; own), as a fn value of that specialization. With no fn type expected, (fn-ref g) of a generic stays E2134.
+(defn- ck-fnref-gen-form? [M :vector-i64 n :i64] :bool
+  (let [h (nm-first M n)
+        s (nm-sym-of M h)
+        x (nm-next M h)]
+    (and (= (nm-kind M n) ND-LIST) (= (nm-kind M h) ND-SYM) (= (nm-sf M s SF-HEAD) HD-FN-REF) (zero? (nm-sf M s SF-FN))
+         (= (nm-count M n) 2) (= (nm-kind M x) ND-SYM) (< (nm-local-slot M (nm-sym-of M x)) 0)
+         (= (ck-callable M (nm-sf M (nm-sym-of M x) SF-FN)) 1) (ck-row-gen? M (nm-sf M (nm-sym-of M x) SF-FN)))))
+(defn- ck-fn-nparams [M :vector-i64 ty :i64] :i64
+  (loop [b (ck-tb M ty) k 0] (if (zero? b) k (recur (ck-tb M b) (inc k)))))
+(defn- ck-fnref-gen [M :vector-i64 n :i64 fx :i64 want :i64] :vector-i64
+  (let [h (nm-first M n)
+        x (nm-next M h)
+        g (nm-sf M (nm-sym-of M x) SF-FN)
+        np (nm-ff M g FF-NPARAMS)
+        bad (loop [k 0]
+              (cond (>= k np) -1
+                    (and (ck-poly-ty? (ck-pt M g k)) (not (ck-poly-match? M (ck-fn-param M want k) (ck-pt M g k)))) k
+                    :else (recur (inc k))))
+        tys (loop [k 0 acc (vector-i64)]
+              (if (>= k np) acc (recur (inc k) (vector-conj acc (if (ck-poly-ty? (ck-pt M g k)) (ck-fn-param M want k) 0)))))]
+    (cond (or (ck-multi? M g) (> np 4) (nm-ne (ck-fn-nparams M want) np)) (ck-err M E-CHECK-FNVALUE x 0)
+          (>= bad 0) (ck-err M E-CHECK-TYPE x (ck-pt M g bad))
+          :else
+          (let [M1 (ck-row-spec M g tys)
+                sp (ck-r M1)
+                rt (if (nm-failed M1) 0 (nm-ff M1 sp FF-RTYPE))]
+            (cond (nm-failed M1) (ck-touch M1)
+                  (or (< rt 1) (ck-poly-ty? rt)) (ck-err M1 E-CHECK-INFER x 0)
+                  (or (not (ck-params-ok? M1 sp np)) (not (ck-fn-ok-type? M1 rt))) (ck-err M1 E-CHECK-FNVALUE x 0)
+                  :else (let [M2 (ck-fn-type-of (nm-set-nf M1 x NF-RES (+ (* RES-FN RES-SCALE) sp)) sp np rt)]
+                          (ck-mark (ck-fuel M2 (ck-fx-f fx)) n (ck-r M2) HD-FN-REF)))))))
 (defn- ck-want-arg [M :vector-i64 c :i64 fx :i64 want :i64 hn :i64] :vector-i64
   (let [M1 (ck-arg M c fx want)
         ty (ck-ty M1)]
@@ -6322,13 +6453,23 @@
 (defn- ck-r6b-nth [M :vector-i64 n :i64 fx :i64 fh :i64] :vector-i64
   (let [h (nm-first M n)
         fi (ck-r6b-fn M fh)]
-    (if (zero? fi)
+    (cond
+      ;; KOTOBA-1045 (ADR 0417): inside an uncalled-generic trial (never lowered) a [:set :keyword] item read needs no
+      ;; __r6-kwsnth: the trial only asks for the item's type
+      (and (zero? fi) (= fh 1846147913150219153) (ck-gen-trial-on? M))
+      (let [i (nm-next M (nm-next M h))
+            M1 (ck-want M i fx TY-I64 i)]
+        (if (nm-failed M1) (ck-touch M1) (ck-mark M1 n TY-KW 0)))
+      (zero? fi)
       (ck-err M E-CHECK-HEAD h 0)
+      :else
       (let [M1 (ck-n-ref M (nm-nf M h NF-TOK) (nm-ff M fi FF-SYM))
             gh (ck-r M1)
             M2 (ck-link M1 gh (nm-next M1 h))
             M3 (nm-set-nf M2 n NF-FIRST gh)]
         (ck-expr M3 n fx 0)))))
+;; KOTOBA-1045 (ADR 0417): FN record 0 is the null record; bit 128 of its FN2-FLAGS marks a running generic trial
+(defn- ck-gen-trial-on? [M :vector-i64] :bool (= (bit-and (ck-f2 M 0 FN2-FLAGS) 128) 128))
 
 ;; ---- desugaring ----
 ;; the symbol of library defn `name` (its spelling in the appended library text), 0 when the library is absent
