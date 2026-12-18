@@ -82,6 +82,9 @@
 (def HOST-SCOPE-RELEASE-OFFSET (- HOST-CODE-BYTES 512))
 (def MAC-PACKAGER-RAW-BYTES 49680)
 (def MAC-PACKAGER-ENTRY-OFFSET 44880)
+;; KOTOBA-1045: the largest raw image the general build mode admits (an extracted compiler main). Raised from
+;; 4194304 when the complete compiler reached 4192464 bytes; check-full-build-capacity-native reports what is left.
+(def MAC-GENERAL-RAW-BYTES 4456448)
 
 (defn- amu-program-metal? [mode :string] :bool
   (string=? mode "amu-program-metal"))
@@ -1340,7 +1343,7 @@
               (let [words (vector-count (mh-stdin-words (+ (mh-extra-start raw-bytes) FS35-BYTES) (mh-extra-start raw-bytes)))]
                 (or (= words 0) (> (* words 4) 1024))))
             (if general
-              (or (< raw-bytes 4) (> raw-bytes 4194304)
+              (or (< raw-bytes 4) (> raw-bytes MAC-GENERAL-RAW-BYTES)
                   (< entry-offset 0) (not= (bit-and entry-offset 3) 0)
                   (> (+ entry-offset 4) raw-bytes))
               (and (not= raw-bytes 3254848) (not= raw-bytes 3250952)

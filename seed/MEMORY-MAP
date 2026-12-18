@@ -143,11 +143,17 @@
 ;; builds of check-checked-source-native / check-definition-graph-native) reached E3001 at 589824 SIR records with under ~20
 ;; records left. The static profile raises SIR by 65536 records (+262144 words); every later base, MM-HEAP-END and MM-WORDS
 ;; shift equally (heap size unchanged, MM-WORDS 32768000 < 2^25). Capacity only: no table width, grant, result or fuel changes.
-;; These seven rows are consumed by seed/gen-static-ns.kotoba. That native
+;; FN growth (2026-12-18, KOTOBA-1045): complete static builds of FULL-MANIFEST had 16 (full compiler), 8 (kir-execution) and
+;; 10 (definition-graph) one-line functions of room before E101 region 6 at MM-FN-CAP 8192; the names-pass token check does
+;; not see the FN entries lowering adds (scripts/seed/check-full-build-capacity-native.cljc measures complete builds). The
+;; static profile raises FN by 1024 records (+16384 words); every later base, MM-HEAP-END and MM-WORDS shift equally (heap
+;; size unchanged; FN2 in the heap grows by 1024 * FN2-W words). Capacity only: no table width, grant, result or fuel changes.
+;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1048576]
 ;; [:s MM-NODE-CAP 786432]
+;; [:s MM-FN-CAP 9216]
 ;; [:s MM-SIR-CAP 655360]
 ;; [:s MM-CODE-CAP 2097152]
 ;; [:s MM-FIX-CAP 262144]

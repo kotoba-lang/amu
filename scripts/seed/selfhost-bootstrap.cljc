@@ -33,7 +33,7 @@
 (def float-cases-path "seed/float-cases.json")
 (def wasm-check "scripts/seed/check-wasm32-browser.py")
 (def static-capacities
-  (re/compile (.encode "\\(def MM-(WORDS|(TOK|NODE|SIR|CODE|FIX|LITB|OUT)-CAP|(NODE|SYM|HASH|FN|SCOPE|SIR|LABEL|CODE|FIX|LIT|LITB|EXP|OUT|HEAP)-BASE|HEAP-END) [0-9]+\\)")))
+  (re/compile (.encode "\\(def MM-(WORDS|(TOK|NODE|FN|SIR|CODE|FIX|LITB|OUT)-CAP|(NODE|SYM|HASH|FN|SCOPE|SIR|LABEL|CODE|FIX|LIT|LITB|EXP|OUT|HEAP)-BASE|HEAP-END) [0-9]+\\)")))
 (def adopted-stack "8388608")
 
 (defn g [m & ks] (reduce (fn [a k] (operator/getitem a k)) m ks))
@@ -71,7 +71,7 @@
 (defn static-capacity-layout []
   (let [normal (.read_bytes (rp ns-)) static (.read_bytes (rp ns-static))
         a (constants normal) bb (constants static)
-        overrides {"TOK" 1048576 "NODE" 786432 "SIR" 655360 "CODE" 2097152 "FIX" 262144 "LITB" 1048576 "OUT" 12582912}
+        overrides {"TOK" 1048576 "NODE" 786432 "FN" 9216 "SIR" 655360 "CODE" 2097152 "FIX" 262144 "LITB" 1048576 "OUT" 12582912}
         regions (str/split "TOK NODE SYM HASH FN SCOPE SIR LABEL CODE FIX LIT LITB EXP OUT" #" ")]
     (chk (= (set (keys a)) (set (keys bb))) "static constant names")
     (doseq [name regions]

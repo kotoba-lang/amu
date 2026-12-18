@@ -47,6 +47,7 @@
             cases [["zero-node" (.replace text ";; [:s MM-NODE-CAP 786432]" ";; [:s MM-NODE-CAP 0]")]
                    ["zero-sir" (.replace text ";; [:s MM-SIR-CAP 655360]" ";; [:s MM-SIR-CAP 0]")]
                    ["missing-sir" (.replace text ";; [:s MM-SIR-CAP 655360]\n" "")]
+                   ["missing-fn" (.replace text ";; [:s MM-FN-CAP 9216]\n" "")]
                    ["vector-budget" (.replace text ";; [:s MM-NODE-CAP 786432]" ";; [:s MM-NODE-CAP 33554432]")]
                    ["duplicate-override" (str text "\n;; [:s MM-NODE-CAP 786432]\n")]
                    ["missing-override" (.replace text ";; [:s MM-OUT-CAP 12582912]\n" "")]]]
@@ -61,7 +62,7 @@
               _ (operator/setitem env2 "KEXE_ALLOW" "37,38,39")
               r (run "no-fs-grant" [tool normal policy denied] :expected 120 :custom env2)]
           (u/chk (and (u/has-bytes? (.encode ":wire 35 :refused :not-granted") (.-stderr r)) (not (.exists denied)))))
-        (.append routes (u/pydict "compiler" (u/pin compiler) "generator" (u/pin tool) "output" (u/pin good) "refusals" 8))))
+        (.append routes (u/pydict "compiler" (u/pin compiler) "generator" (u/pin tool) "output" (u/pin good) "refusals" 9))))
     (u/chk (u/deq (u/geti (u/geti routes 0) "output") (u/geti (u/geti routes 1) "output")))
     (let [report (u/pydict "status" "PASS_NATIVE_STATIC_PROFILE_GENERATOR" "source" graph
                            "inputs" (u/pydict-from (for [p ["seed/MEMORY-MAP" "seed/00-ns.kotoba" "seed/gen-static-ns.kotoba"]] [p (u/pin (.joinpath root p))]))
