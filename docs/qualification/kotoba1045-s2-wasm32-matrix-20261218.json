@@ -1,0 +1,295 @@
+{
+ "schema": "amu.wasm32-target-matrix.v1",
+ "node": "amu-s2-wasm32-matrix",
+ "linear": "KOTOBA-1045",
+ "observedAt": "2026-12-18",
+ "test": "scripts/seed/wasm32-matrix.test.mts (Awai CI job wasm32, step wasm32-matrix)",
+ "suite": "bench/embench/release-cli-suite/manifest.json (19 kernels)",
+ "compilers": {
+  "aarch64-macos": {
+   "path": "seed/bootstrap/aarch64-macos/amu-full-root.macho",
+   "sha256": "813514a55ead216d1b497203c3ca3297eb9adff15e2424e3ab7b80191d8ccf8d"
+  },
+  "aarch64-macos-native-cli": {
+   "path": "bin/amu -> seed/bootstrap/aarch64-macos/amu-cli.macho",
+   "sha256": "cbd1d2df7c4b0bc62e361b74f19e60bea26416cc3535b4687f70248d2b6d46c3"
+  },
+  "x86_64-linux-wasm": {
+   "path": "bin/x86_64-linux/amu",
+   "sha256": "047a76270ae7836225def1342ea7b7cb9ca01885d4cd5885e91b08b6bf953ce8"
+  },
+  "x86_64-linux-native": {
+   "path": "bin/amu-linux-x86_64",
+   "sha256": "d56f7b15b8c58ed9ae2eac6c91063c436599dbcb231a6d6c78fd9c8afada8596"
+  }
+ },
+ "hosts": {
+  "macWasmtime": "wasmtime 42.0.1, aarch64-macos (21mbp)",
+  "gadNodeWasi": "node v24.24.0 node:wasi in awai-ci-node24:20261216 (--network=none), gad x86_64, 10 consecutive full runs, 0 failures",
+  "gadWasmtime": "wasmtime 42.0.1 x86_64-linux release tarball sha256 dd5253f3cb521bb094f9951c3d2c45c746b31e5723b07ce56f162ec9bab44d59 (hosted observer)"
+ },
+ "summary": {
+  "kernels": 19,
+  "resultEqualsExpected": 19,
+  "wasmBytesEqualAcrossHosts": 19,
+  "reportEqualOnThreeWasmHosts": 19,
+  "x86_64NativeReportEqualIncludingFuel": 19,
+  "aarch64NativeResultEqual": 19,
+  "importsOnlyAdr0414Wasi": true,
+  "exportsMemoryAndStart": true
+ },
+ "hostObservation": {
+  "note": "node v22.23.1 (gad nvm) exits with SIGSEGV on about 1% of runs of the same Amu wasm32 modules (2/150, 6/150 with --no-liftoff; 150/150 with --no-wasm-trap-handler). On the same host and bytes wasmtime 42.0.1 failed 0/400 and node v24.24.0 0/400; a hand-built module never crashed node 22 (0/400). The modules validate, so a crash is an engine defect, not a guest result. The test's node:wasi host is node 24 (the Awai CI image); node 22 is not used.",
+  "countedAsFailure": false
+ },
+ "notCounted": "Windows PE32+, iOS and Android-physical columns of amu-s2 are owner-gated and not part of this receipt.",
+ "kernels": [
+  {
+   "id": "crc32",
+   "expected": "-53766558331755655",
+   "wasmSha256": "42a67a36f5a2ae6237500f70996acb4d0dc37303977ca8ec4931f3bd9f4451fe",
+   "wasmBytes": 36911,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -53766558331755655 :fuel {:initial 9007199254740991 :remaining 9007199252686685 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-53766558331755655",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "aha-mont64",
+   "expected": "-7170683447360825387",
+   "wasmSha256": "d27bceb3a72c24ca99a68bdcab7d7cf836c84e2b420d79ea651c18e2a370d775",
+   "wasmBytes": 37865,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -7170683447360825387 :fuel {:initial 9007199254740991 :remaining 9007199253510100 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-7170683447360825387",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "matmult-int",
+   "expected": "235033441035000",
+   "wasmSha256": "a39b635fec7bd27976f4f7b2bf973aa0862dea84dcce3d18950d1cd64b33a857",
+   "wasmBytes": 37348,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result 235033441035000 :fuel {:initial 9007199254740991 :remaining 9007199237095787 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "235033441035000",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "sha256-mix",
+   "expected": "-5234748818442461468",
+   "wasmSha256": "0605d62de6a9062c32706f08b94dd9eb97c4bad62707ade47e093cf586d03011",
+   "wasmBytes": 39072,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -5234748818442461468 :fuel {:initial 9007199254740991 :remaining 9007199246268990 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-5234748818442461468",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "shellsort",
+   "expected": "-4781723057610312268",
+   "wasmSha256": "1490ef893a70cbc47e4715e927b3314422eb4dc72a5f01a9370e54ea0a9636ce",
+   "wasmBytes": 37307,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -4781723057610312268 :fuel {:initial 9007199254740991 :remaining 9007199254690959 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-4781723057610312268",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "bitcount",
+   "expected": "2501526346050333662",
+   "wasmSha256": "6d2f795a95e5bb029fac0c6aaf1813a57913128729e4d592a481e93a6489acf8",
+   "wasmBytes": 36437,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result 2501526346050333662 :fuel {:initial 9007199254740991 :remaining 9007199246740990 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "2501526346050333662",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "primecount",
+   "expected": "26000544901081",
+   "wasmSha256": "6ff98a11647585bdcb26ecb320ec2c7540093393354062f8b543d57394801aed",
+   "wasmBytes": 36474,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result 26000544901081 :fuel {:initial 9007199254740991 :remaining 9007199248355047 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "26000544901081",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "edn-fir",
+   "expected": "-6862978348930222335",
+   "wasmSha256": "f9320ef8b6c14c992939eb23238574480f22b6123353f0415826ae504a22984b",
+   "wasmBytes": 37320,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -6862978348930222335 :fuel {:initial 9007199254740991 :remaining 9007199246668861 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-6862978348930222335",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "ud-modinv",
+   "expected": "-1040999934751622425",
+   "wasmSha256": "3a52cfba34188f5186fa57a69512b6fbd4c88bdb5f0def0b692948a6fdbd5c56",
+   "wasmBytes": 37078,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -1040999934751622425 :fuel {:initial 9007199254740991 :remaining 9007199252466179 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-1040999934751622425",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "md5-mix",
+   "expected": "-6938162796695367714",
+   "wasmSha256": "027808fcb82fb5a88f38699190c38bfb36e7bdaf3915523f7c3c62a28b97e4f7",
+   "wasmBytes": 39676,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -6938162796695367714 :fuel {:initial 9007199254740991 :remaining 9007199252140990 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-6938162796695367714",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "huff-freq",
+   "expected": "-4950757409981594855",
+   "wasmSha256": "acc533dfd87d7cc87fbe347651d193f1b584c5bdfeda0735c7c1aed1a1a7de9f",
+   "wasmBytes": 37325,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -4950757409981594855 :fuel {:initial 9007199254740991 :remaining 9007199250450990 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-4950757409981594855",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "tar-cksum",
+   "expected": "-407435366547407893",
+   "wasmSha256": "be5fd26eee9ce723c1cad033bc4172966850e4daf028291ad02b65b2a2b51d25",
+   "wasmBytes": 36547,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -407435366547407893 :fuel {:initial 9007199254740991 :remaining 9007199251656990 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-407435366547407893",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "statemate-fsm",
+   "expected": "77745824988282821",
+   "wasmSha256": "03724b6820c3d6b05a984a76e472baf59546e3ade96ed5e400ab3f8141c13b93",
+   "wasmBytes": 37386,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result 77745824988282821 :fuel {:initial 9007199254740991 :remaining 9007199252740990 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "77745824988282821",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "sglib-hash",
+   "expected": "3631527364111599415",
+   "wasmSha256": "c5afc72661bc94658dc21435e4839884fa2650ec850494aeba57ccb6e3587847",
+   "wasmBytes": 38062,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result 3631527364111599415 :fuel {:initial 9007199254740991 :remaining 9007199243999930 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "3631527364111599415",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "aes-mix",
+   "expected": "3720516260034246041",
+   "wasmSha256": "6380ad17caa7720a86df2d1a995dc184761a97cd1ef4bbde3baf4010fa176ff0",
+   "wasmBytes": 40041,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result 3720516260034246041 :fuel {:initial 9007199254740991 :remaining 9007199252263756 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "3720516260034246041",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "nsichneu-net",
+   "expected": "-8267911304292328097",
+   "wasmSha256": "ecd741f7d3b6c6954d623e0a7056a68feb1f8e99e8287827208e4279eced6155",
+   "wasmBytes": 39585,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -8267911304292328097 :fuel {:initial 9007199254740991 :remaining 9007199253940990 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-8267911304292328097",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "picojpeg-dct",
+   "expected": "-1148764216358991982",
+   "wasmSha256": "0859cd0c8850626b9b8e836ccc1d10370833b8030d2195e304c1bc12e980e85d",
+   "wasmBytes": 39792,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -1148764216358991982 :fuel {:initial 9007199254740991 :remaining 9007199251703293 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-1148764216358991982",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "qrduino-gf",
+   "expected": "6520867070145406578",
+   "wasmSha256": "f9970f4f58ae721fab4526eba1096a7b10fc14fa02d2d85d67404bc7294b1f4d",
+   "wasmBytes": 37660,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result 6520867070145406578 :fuel {:initial 9007199254740991 :remaining 9007199251451707 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "6520867070145406578",
+   "x86_64LinuxNativeReportEqual": true
+  },
+  {
+   "id": "slre-match",
+   "expected": "-1836018825317021975",
+   "wasmSha256": "4a5a904327726d5a34df15270f3359ea639413aa8e4c1e450279810473eb4e1f",
+   "wasmBytes": 38840,
+   "wasmSha256SameOnBothHosts": true,
+   "report": "{:status :ok :result -1836018825317021975 :fuel {:initial 9007199254740991 :remaining 9007199253582939 :metered false}}",
+   "macWasmtime": true,
+   "gadNodeWasi": true,
+   "gadWasmtime": true,
+   "aarch64MacosNativeResult": "-1836018825317021975",
+   "x86_64LinuxNativeReportEqual": true
+  }
+ ]
+}
