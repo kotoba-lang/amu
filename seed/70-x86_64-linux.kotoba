@@ -532,6 +532,66 @@
                                    (xg-inl-ok? M a (dec depth) (- cap (+ ns b))))
                             (recur (inc j) (inc cnt) nb) false)))
                     :else false))))))))
+(defn- xg-ra-boundary? [op :i64] :bool
+  (or (= op OP-LABEL) (= op OP-BR) (= op OP-BRZ) (= op OP-BRNZ) (= op OP-RET) (= op OP-RET2) (= op OP-END) (= op OP-TRAP)))
+(defn- xg-ra-intervals [M :vector-i64 i :i64 nslots :i64 np :i64 LO :vector-i64 HI :vector-i64 FR :vector-i64] :i64
+  ;; KOTOBA-1045 s4: live interval [LO, HI] of every local slot, in SIR positions, for register sharing. A slot's
+  ;; interval runs from its first to its last access, extended to the end of that basic block (deferred temps that
+  ;; read a slot are flushed at block boundaries) and, for any loop it crosses or is live into (first access a read),
+  ;; to the whole loop. Returns -1 when the function has more than 64 loops (no sharing), else 0.
+  (let [z0 (loop [s 0] (if (> s nslots) 0
+                         (let [a (vector-assoc! LO s (if (and (>= s 1) (<= s np)) i -1))
+                               b (vector-assoc! HI s (if (and (>= s 1) (<= s np)) i -1))
+                               c (vector-assoc! FR s 0)]
+                           (recur (inc s)))))
+        LP (vector-alloc 130)
+        nloops (loop [j (inc i) nl 0]
+                 (if (>= j (vector-at M MM-SIR-N)) nl
+                   (let [op (xg-si M j IF-OP)]
+                     (if (= op OP-END) nl
+                       (let [s (cond (= op OP-LGET) (xg-si M j IF-B) (= op OP-LSET) (xg-si M j IF-A) :else 0)
+                             za (if (and (> s 0) (<= s nslots))
+                                  (let [f (< (vector-at LO s) 0)
+                                        a (if f (vector-assoc! LO s j) LO)
+                                        b (if (and f (= op OP-LGET)) (vector-assoc! FR s 1) FR)]
+                                    (vector-assoc! HI s j))
+                                  HI)
+                             tp (cond (= op OP-BR) (xg-lpos M (xg-si M j IF-A))
+                                      (or (= op OP-BRZ) (= op OP-BRNZ)) (xg-lpos M (xg-si M j IF-B))
+                                      :else 0)]
+                         (if (and (> tp 0) (< tp j))
+                           (if (>= nl 64) (recur (inc j) 65)
+                             (let [a (vector-assoc! LP (* 2 nl) tp) b (vector-assoc! LP (inc (* 2 nl)) j)] (recur (inc j) (inc nl))))
+                           (recur (inc j) nl)))))))
+        zb (loop [s 1] (if (> s nslots) 0
+                         (let [h (vector-at HI s)
+                               e (if (< h 0) h
+                                   (loop [k (inc h)]
+                                     (if (or (>= k (vector-at M MM-SIR-N)) (xg-ra-boundary? (xg-si M k IF-OP))) k (recur (inc k)))))
+                               w (vector-assoc! HI s e)]
+                           (recur (inc s)))))]
+    (if (> nloops 64) -1
+      (loop [round 0 changed true]
+        (if (or (not changed) (> round 64)) 0
+          (recur (inc round)
+            (loop [s 1 ch false]
+              (if (> s nslots) ch
+                (recur (inc s)
+                  (loop [k 0 c2 ch]
+                    (if (= k nloops) c2
+                      (let [t (vector-at LP (* 2 k)) e (vector-at LP (inc (* 2 k)))
+                            lo (vector-at LO s) hi (vector-at HI s)]
+                        (if (and (>= lo 0) (<= lo e) (>= hi t) (not (and (<= lo t) (>= hi e)))
+                                 (or (< lo t) (> hi e) (= (vector-at FR s) 1)))
+                          (let [a (vector-assoc! LO s (if (< t lo) t lo)) b (vector-assoc! HI s (if (> e hi) e hi))]
+                            (recur (inc k) true))
+                          (recur (inc k) c2))))))))))))))
+(defn- xg-ra-free? [S :vector-i64 LO :vector-i64 HI :vector-i64 nslots :i64 r :i64 s :i64] :bool
+  (loop [k 1]
+    (cond (> k nslots) true
+          (and (not= k s) (= (vector-at S (+ 8 k)) r)
+               (<= (vector-at LO k) (vector-at HI s)) (>= (vector-at HI k) (vector-at LO s))) false
+          :else (recur (inc k)))))
 (defn- xg-ra-init [M :vector-i64 S :vector-i64 i :i64 f :i64] :vector-i64
   (let [z-ra0 (loop [k 0] (if (= k 8) 0 (let [w (vector-assoc! S k 0)] (recur (inc k)))))
         z-ra1 (loop [k 8] (if (= k 73) 0 (let [w (vector-assoc! S k -1)] (recur (inc k)))))
@@ -637,6 +697,8 @@
                          (if (and (> s 0) (<= s nslots))
                            (let [wu (vector-assoc! W s (+ (vector-at W s) wt))] (recur (inc j)))
                            (recur (inc j))))))))
+            LO (vector-alloc 66) HI (vector-alloc 66) FR (vector-alloc 66)
+            share? (>= (xg-ra-intervals M i nslots np LO HI FR) 0)
             pin-state (if (not leaf) 0
                         (loop [p 0 u 0 cnt 0]
                           (if (= p 4) (+ u (* cnt 65536))
@@ -646,11 +708,14 @@
                                 (let [zs (vector-assoc! S (+ 8 ps) pr)]
                                   (recur (inc p) (bit-or u (i64-shift-left 1 pr)) (inc cnt)))
                                 (recur (inc p) u cnt))))))
-            init-used (bit-or (bit-and pin-state 65535) (if (= freg 11) 2048 0))
-            init-round (u64-shift-right pin-state 16)
+            ;; KOTOBA-1045 s4: with intervals, a register is taken only by slots whose intervals overlap; the fuel
+            ;; register stays reserved. Without them (more than 64 loops) every register holds one slot, as before.
+            init-used (if share? (if (= freg 11) 2048 0)
+                        (bit-or (bit-and pin-state 65535) (if (= freg 11) 2048 0)))
+            init-round (if share? 0 (u64-shift-right pin-state 16))
             npool (if leaf 10 5)
             zassign (loop [round init-round used init-used]
-                      (if (>= round npool) 0
+                      (if (and (not share?) (>= round npool)) 0
                         (let [best (loop [s 1 bs 0 bw 0]
                                      (if (> s nslots) bs
                                        (let [w (vector-at W s)]
@@ -669,17 +734,18 @@
                                                           (= r 2) (and (not rdx-clob?) (or (= best 3) (> best np)))
                                                           (= r 8) (or (= best 5) (> best np))
                                                           :else false)]
-                                            (if (and (= (bit-and (u64-shift-right used r) 1) 0) rok)
+                                            (if (and (= (bit-and (u64-shift-right used r) 1) 0) rok
+                                                     (or (not share?) (xg-ra-free? S LO HI nslots r best)))
                                               r (recur (inc k))))))]
                               (if (< reg 0)
                                 (let [wskip (vector-assoc! W best 0)] (recur round used))
                                 (let [zr (vector-assoc! S (+ 8 best) reg)
                                       ci (case reg 3 0 12 1 13 2 14 3 15 4 -1)
-                                      zc (if (>= ci 0)
+                                      zc (if (and (>= ci 0) (= (vector-at S (+ 3 ci)) 0))
                                            (let [zs (vector-assoc! S (+ 3 ci) best)]
                                              (vector-assoc! S 2 (inc (vector-at S 2))))
                                            S)]
-                                  (recur (inc round) (bit-or used (i64-shift-left 1 reg))))))))))
+                                  (recur (inc round) (if share? used (bit-or used (i64-shift-left 1 reg)))))))))))
             ]
         S))))
 
