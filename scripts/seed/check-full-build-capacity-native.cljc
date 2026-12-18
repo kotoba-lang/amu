@@ -135,6 +135,9 @@
         floor-fns (python/int (or (u/opt args "--floor-fns") default-floor-fns))
         floor-raw (python/int (or (u/opt args "--floor-raw") default-floor-raw))
         skip-raw (some #{"--skip-raw"} args)
+        ;; --floor-only (CI): one complete compile per build padded to the floor instead of the exact bisection, and a
+        ;; negative control padded past MM-FN-CAP; the exact room needs ~18 complete compiles per build
+        floor-only (some #{"--floor-only"} args)
         _ (.mkdir out ** :mode 0700 :parents true :exist_ok false)
         _ (chk (u/deq (u/bslice (.read_bytes compiler) 0 4) (u/bytes-of 0x7f 0x45 0x4c 0x46)) "an ELF native compiler")
         r (runner compiler out)
@@ -146,18 +149,32 @@
         save! (fn [] (.write_text (pathlib/Path out "full-build-capacity.json") (u/json-dump report)))
         sources (concat [["full-compiler" (full-compiler-source)]] (builds))
         rooms (vec (for [[name source] sources]
-                     (let [[n stop] (room r name source)]
+                     (let [[n stop] (if floor-only
+                                      (let [[ok stop] ((:fits? r) name source floor-fns)] [(if ok floor-fns -1) stop])
+                                      (room r name source))]
                        (operator/setitem (g report "builds") name
                                          (u/pydict "source" (u/pydict "bytes" (python/len source) "sha256" (u/sha256-hex source))
                                                    "functionRoom" n "limitedBy" stop "verdict" (if (>= n floor-fns) "PASS" "BELOW_FLOOR")))
-                       (println (str name ": room for " n " one-line functions (next stops at " stop "; floor " floor-fns ")"))
+                       (println (if floor-only
+                                  (str name ": " (if (>= n floor-fns) "fits" "does not fit") " with " floor-fns " more one-line functions (floor-only)")
+                                  (str name ": room for " n " one-line functions (next stops at " stop "; floor " floor-fns ")")))
                        (.flush sys/stdout)
                        (save!)
                        [name source n])))
         [tight-name tight-src tight-n] (first (sort-by #(nth % 2) rooms))]
     ;; negative control: pad the tightest build to floor - 1 functions of room; the verdict must refuse it
-    (if (< tight-n floor-fns)
+    (cond
+      floor-only
+      ;; 4096: about four times the measured room of every build, below what TOK / NODE could absorb first; a build
+      ;; with more room than this fails the control and asks for a larger pad
+      (let [added 4096
+            [ok stop] ((:fits? r) (str tight-name "+pad") tight-src added)]
+        (chk (and (not ok) (str/includes? (str stop) "E101 region 6")) ["negative control" tight-name added ok stop])
+        (operator/setitem report "negativeControl" (u/pydict "build" tight-name "added" added "stop" (str stop) "refused" true))
+        (println (str "negative control: " tight-name " + " added " -> " stop ", refused")))
+      (< tight-n floor-fns)
       (operator/setitem report "negativeControl" (u/pydict "build" tight-name "skipped" "already below the floor"))
+      :else
       (let [added (inc (- tight-n floor-fns))
             grown (operator/add tight-src (pad-fns added "zz-full-capacity-control"))
             [n _] (room r (str tight-name "+pad") grown)]

@@ -137,7 +137,7 @@ jobs:
           --output "$RUNNER_TEMP/full-build-capacity-admission.json" --
           basilisp run -p scripts/seed scripts/seed/check-full-build-capacity-native.cljc --
           --compiler "$PWD/${{ matrix.compiler }}"
-          --output "$RUNNER_TEMP/full-build-capacity"
+          --output "$RUNNER_TEMP/full-build-capacity" --floor-only
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && steps.gate.outputs.skip != 'true'
         with:
