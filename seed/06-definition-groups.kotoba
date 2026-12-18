@@ -1,9 +1,6 @@
 ;; Native checked KIR entry and scc-v1. No generated address or execution
 ;; verdict is cached. Oversized SCCs refuse; names never order the sealed
 ;; payload except the authority's tie-breaking enumeration of equal bytes.
-(defn- dcs-empty-effects? [M :vector-i64 S :string map :i64] :bool
-  (let [row (dcp-field M S map ":effects")]
-    (or (= row 0) (and (= (kr-kind M row) ND-SET) (= (kr-count M row) 0)))))
 (defn- dcs-shape? [M :vector-i64 S :string map :i64 function :bool] :bool
   (and (= (kr-kind M map) ND-MAP)
     (loop [p (kr-first M map) seen (typed-list-new [:list :string])]
@@ -155,13 +152,6 @@
       (dc-entry "op" (dc-kw "kotoba.definition/recursive-group"))))
       (dcp-map (typed-list-new [:list :string] (dc-entry "arity" (dc-int (mem-u2dec count)))
         (dc-entry "result" (dc-kw "kotoba.definition/group")))) (typed-list-nth [:list :string] T count) (dcp-group-effects A C))))
-(defn- dcs-best-fast [A :vector-i64 C :vector-i64 T [:list :string] H :vector-i64] :i64
-  (loop [rank 1 best 0]
-    (if (or (= rank (dcs-factorial (vector-count C))) (not= (vector-at A 0) 0)) best
-      (let [chosen (arena-scope
-              (let [candidate (dcs-fast-payload A C T H rank) previous (dcs-fast-payload A C T H best)]
-                (if (< (string-compare candidate previous) 0) rank best)))]
-        (recur (inc rank) chosen)))))
 ;; Canonical CBOR member values are self-delimiting: two complete member
 ;; encodings cannot be a proper prefix of one another. The group wrapper,
 ;; interface and external dependencies are invariant across permutations.
@@ -402,9 +392,6 @@
     (if (or (not= (vector-at M MM-ERR) 0) (not= (kr-count M root) 1))
       (let [save (vector-assoc! Z 0 1)] (typed-list-new [:list :string]))
       (dcs-rows M K (kr-first M root) resource format Z))))
-(defn- dcs-produce-resource [M :vector-i64 S :string doc :i64 resource :i64] :i64
-  (dcs-produce-format M S doc resource 0))
-(defn- dcs-produce [M :vector-i64 S :string doc :i64] :i64 (dcs-produce-resource M S doc 0))
 (defn- dcs-run-format [S :string resource :i64 format :i64] :i64
   (let [M (rd-run (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S) S)
         root (vector-at M MM-ROOT)]

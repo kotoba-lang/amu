@@ -635,10 +635,6 @@
   (if (= (vector-at M MM-ERR) 0)
     (drv-c3h (nm-run M S) S path mode out (ck-hint-new) original-size false)
     (drv-fail M path)))
-(defn- drv-c1 [M :vector-i64 S :string path :string mode :i64 out :string] :i64
-  (if (= (vector-at M MM-ERR) 0) (drv-c2 (rd-run M S) S path mode out (string-length S)) (drv-fail M path)))
-(defn- drv-c0 [S :string path :string mode :i64 out :string] :i64
-  (drv-c1 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S) S path mode out))
 
 (defn- drv-read [path :string] :string (io-fs2-text 65 path ""))
 
@@ -1248,26 +1244,7 @@
 
 ;; ---- the capability policy (--policy P, the stage-0 file shape {:allow #{[:cap/call N] [:cap/call :name] ..}}) ----
 ;; decimal digits of s from i to its end, -1 when s has another byte or none
-(defn- drv-r5b-num [s :string] :i64
-  (let [n (string-length s)]
-    (loop [i 0 v 0]
-      (cond (>= i n) (if (> n 0) v -1)
-            (and (>= (string-code-point-at s i) 48) (<= (string-code-point-at s i) 57)) (recur (inc i) (+ (* v 10) (- (string-code-point-at s i) 48)))
-            :else -1))))
 ;; the allowed mask of policy text T, -1 when malformed
-(defn- drv-r5b-allow [T :string] :i64
-  (if (< (string-index-of T ":allow") 0)
-    -1
-    (loop [t T acc 0]
-      (let [i (string-index-of t "[:cap/call ")]
-        (if (< i 0)
-          acc
-          (let [r (string-substring t (+ i 11) (string-length t))
-                j (string-index-of r "]")
-                x (if (< j 0) "" (string-substring r 0 j))
-                w (if (and (> (string-length x) 0) (= (string-code-point-at x 0) 58)) (drv-r5b-wire x) (drv-r5b-num x))]
-            (if (or (< w 0) (>= w 48)) -1 (recur (string-substring r (+ j 1) (string-length r))
-                                               (bit-or acc (if (= w 47) 281474976710656 (i64-shift-left 1 w)))))))))))
 ;; -1 when the compile may write its output: no --policy, or every required capability (mask req) is allowed; else the
 ;; refusal is printed (E2177 / E2170) and the exit status is returned
 (defn- drv-r5b-gate [M :vector-i64 path :string req :i64] :i64
