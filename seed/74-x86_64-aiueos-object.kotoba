@@ -150,6 +150,18 @@
 ;; fence block, appended only when the source calls `(kernel-mfence`, preserving byte identity for all other objects.
 (def XK-MFENCE-FIRST 46)
 (def XK-INTR-MFENCE 47)
+;; ids 51..55 (KOTOBA-1045, ADR 0415): the kernel-entry system instructions an assembly-free entry needs --
+;; kernel-lidt [base limit], kernel-lgdt [base limit], kernel-write-cr3 [pml4], kernel-cr0-set-bits [mask] and
+;; kernel-cr0-clear-bits [mask]. Each bound that can be a compile-time fact is one (E7107): a descriptor-table LIMIT is a
+;; literal (IDT: 16-byte gates, limit + 1 a multiple of 16 up to 4096; GDT: 8-byte descriptors, a multiple of 8 up to
+;; 65536), and a CR0 mask is a literal in its admitted set (set: MP 1<<1, NE 1<<5, WP 1<<16; clear: EM 1<<2, TS 1<<3). The
+;; rest is checked at run time and reaches ud2 before the write: a table base must be non-null, a CR3 value non-null,
+;; 4 KiB-aligned with PWT/PCD clear (low 12 bits zero) and below 2^52. PE and PG are not in either set: an object runs in
+;; long mode and cannot leave it. A separate block after the atomics, appended only to a source that names one of them.
+(def XK-SYS-FIRST 51)
+(def XK-INTR-SYS 56)
+(def XK-CR0-SET-ADMITTED 65570)
+(def XK-CR0-CLEAR-ADMITTED 12)
 (def XK-XCR0-ADMITTED 7)
 (def XU-LOCAL-CALL-FLAG 211)
 ;; KOTOBA-175 (ADR 0402): the function index of the x86_64-aiueos-user-plc-v1 cap-call stub (0 = no such route). Only
@@ -233,7 +245,8 @@
           35 "kernel-load-u8-4k" 36 "kernel-store-u8-4k" 37 "kernel-load-u16-4k" 38 "kernel-store-u16-4k"
           39 "kernel-load-u32-4k" 40 "kernel-store-u32-4k" 41 "kernel-load-u64-4k" 42 "kernel-store-u64-4k"
           43 "kernel-fence-load" 44 "kernel-fence-store" 45 "kernel-fence-full" 46 "kernel-mfence"
-          47 "kernel-atomic-load-acq" 48 "kernel-atomic-store-rel" 49 "kernel-atomic-fetch-add64" 50 "kernel-atomic-cas64" ""))
+          47 "kernel-atomic-load-acq" 48 "kernel-atomic-store-rel" 49 "kernel-atomic-fetch-add64" 50 "kernel-atomic-cas64"
+          51 "kernel-lidt" 52 "kernel-lgdt" 53 "kernel-write-cr3" 54 "kernel-cr0-set-bits" 55 "kernel-cr0-clear-bits" ""))
 (defn- xk-memory-lib [] :string
   "\n(defn- kernel-load-u32 [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u32 [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-subregion [b :i64 n :i64 o :i64 l :i64] :i64 b)\n(defn- kernel-load-u32-16k [b :i64 n :i64 i :i64] :i64 0)\n")
 (defn- xk-lib [] :string
@@ -271,11 +284,16 @@
         11 (xk-w4k-lib)
         12 "(defn- kernel-fence-load [] :i64 0)\n(defn- kernel-fence-store [] :i64 0)\n(defn- kernel-fence-full [] :i64 0)\n"
         13 "(defn- kernel-mfence [] :i64 0)\n"
-        (string-concat "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n"
-          "(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n")))))
+        14 (string-concat "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n"
+             "(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n")
+        ;; KOTOBA-1045 (ADR 0415): the kernel-entry system instructions
+        (string-concat "(defn- kernel-lidt [b :i64 l :i64] :i64 0)\n(defn- kernel-lgdt [b :i64 l :i64] :i64 0)\n"
+          "(defn- kernel-write-cr3 [p :i64] :i64 p)\n(defn- kernel-cr0-set-bits [m :i64] :i64 0)\n(defn- kernel-cr0-clear-bits [m :i64] :i64 0)\n")))))
 (defn- xk-lib-for [S :string] :string
   (xk-lib-tier
-    (cond (>= (string-index-of S "(kernel-atomic-") 0) 14
+    (cond (or (>= (string-index-of S "(kernel-lidt") 0) (>= (string-index-of S "(kernel-lgdt") 0)
+              (>= (string-index-of S "(kernel-write-cr3") 0) (>= (string-index-of S "(kernel-cr0-") 0)) 15
+          (>= (string-index-of S "(kernel-atomic-") 0) 14
           (>= (string-index-of S "(kernel-mfence") 0) 13
           (>= (string-index-of S "(kernel-fence-") 0) 12
           (or (>= (string-index-of S "(kernel-load-u8-4k") 0) (>= (string-index-of S "(kernel-store-u8-4k") 0)
@@ -313,7 +331,7 @@
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-CELL-ADDR-MARK) (< (xg-f M f FF-EXPORT) (+ FF-CELL-ADDR-MARK XO-MAX-CELLS))) (+ XK-CELL-ADDR f)
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-ARRAY-MARK) (< (xg-f M f FF-EXPORT) (+ FF-ARRAY-MARK XO-ARRAY-SPAN))) (+ XK-ARRAY-ADDR f)
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-REC-MARK) (< (xg-f M f FF-EXPORT) (+ FF-REC-MARK XO-REC-SPAN))) (+ XK-RECORD f)
-          (and (= (vector-at M 197) 0) (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N 51))) k
+          (and (= (vector-at M 197) 0) (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N XK-INTR-SYS))) k
           :else -1)))
 ;; JUN-556 E (ADR 0383): arguments of an extern call follow the System V order, not the object route's
 ;; own five-register convention: rdi rsi rdx rcx r8, then r9, then the stack. The stack arguments are
@@ -524,6 +542,22 @@
 (defn- xk-mask-ok? [M :vector-i64 i :i64 b :i64 admitted :i64] :bool
   (let [src (xk-src M i b 0) v (- src 4294967296)]
     (and (>= src 4294967296) (< src 8589934592) (> v 0) (= (bit-and v admitted) v))))
+;; KOTOBA-1045 (ADR 0415). c 0 lidt / c 1 lgdt: mov rax,[base]; mov rcx,[limit]; test rax,rax; jnz +2; ud2;
+;; sub rsp,16; mov [rsp],cx; mov [rsp+2],rax; lidt|lgdt [rsp]; add rsp,16; xor eax,eax -- the 10-byte pseudo-descriptor
+;; is built below the frame, never in the caller's memory. c 2 write-cr3: mov rax,[pml4]; test rax,rax; jz T;
+;; test eax,0xfff; jnz T; mov rdx,rax; shr rdx,52; jnz T; mov cr3,rax; jmp +2; T: ud2 -- returns the value written.
+;; c 3 cr0-set-bits: mov rcx,[mask]; mov rax,cr0; or rax,rcx; mov cr0,rax. c 4 cr0-clear-bits: mov rcx,[mask]; not rcx;
+;; mov rax,cr0; and rax,rcx; mov cr0,rax. Both return the new CR0. The limits and masks were checked by xk-check (E7107).
+(defn- xk-sys-intrinsic [M :vector-i64 c :i64 t :i64] :vector-i64
+  (cond (< c 2) (-> M (xg-load t 0x858b48) (xg-load (inc t) 0x8d8b48) (xg-bytes 0x0b0f0275c08548 7)
+                    (xg-bytes 0x10ec8348 4) (xg-bytes 0x240c8966 4) (xg-bytes 0x0224448948 5)
+                    (xg-bytes (if (= c 0) 0x241c010f 0x2414010f) 4) (xg-bytes 0x10c48348 4) (xg-bytes 0xc031 2) (xg-save t))
+        (= c 2) (-> M (xg-load t 0x858b48) (xg-bytes 0x1574c08548 5) (xg-bytes 0x000fffa9 4) (xg-byte 0)
+                    (xg-bytes 0x0e75 2) (xg-bytes 0xc28948 3) (xg-bytes 0x34eac148 4) (xg-bytes 0x0575 2)
+                    (xg-bytes 0xd8220f 3) (xg-bytes 0x02eb 2) (xg-bytes 0x0b0f 2) (xg-save t))
+        (= c 3) (-> M (xg-load t 0x8d8b48) (xg-bytes 0xc0200f 3) (xg-bytes 0xc80948 3) (xg-bytes 0xc0220f 3) (xg-save t))
+        (= c 4) (-> M (xg-load t 0x8d8b48) (xg-bytes 0xd1f748 3) (xg-bytes 0xc0200f 3) (xg-bytes 0xc82148 3) (xg-bytes 0xc0220f 3) (xg-save t))
+        :else (xg-err M 7101 OP-CALL)))
 (defn- xk-intrinsic [M :vector-i64 k :i64 t :i64] :vector-i64
   (cond (>= k XK-ARRAY-ADDR) (-> M (xg-rel 0x058d48 3 1 (- k XK-ARRAY-ADDR)) (xg-save t))
         (>= k XK-CELL-ADDR) (-> M (xg-rel 0x058d48 3 1 (- k XK-CELL-ADDR)) (xg-save t))
@@ -542,6 +576,8 @@
         (>= k XK-EXTERN) (xk-extern-call M (- k XK-EXTERN) t)
         ;; KOTOBA-175 (ADR 0402): the user-plc-v1 capability call
         (and (= k XK-CAP-CALL) (> (vector-at M XU-CAP-CALL-FN) 0)) (xpl-cap-call M t)
+        ;; KOTOBA-1045 (ADR 0415): the kernel-entry system instructions, ids 51..55
+        (>= k XK-SYS-FIRST) (xk-sys-intrinsic M (- k XK-SYS-FIRST) t)
         ;; ADR-0410 L1 SMP atomics (x86_64, ids 47..50; null-guarded, TSO/LOCK)
         (= k 47) (-> M (xg-load t 0xbd8b48) (xg-bytes 0x0b0f0275ff8548 7) (xg-bytes 0x078b48 3) (xg-save t))
         (= k 48) (-> M (xg-load t 0xbd8b48) (xg-load (inc t) 0x858b48) (xg-bytes 0x0b0f0275ff8548 7) (xg-bytes 0x078748 3) (xg-bytes 0xc031 2) (xg-save t))
@@ -766,7 +802,8 @@
               (recur (inc k)) (xg-err M 7102 f))))))))
 (defn- xk-scan [M :vector-i64 S :string] :vector-i64
   (xk-scan-count M S
-    (cond (>= (string-index-of S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 0) 51
+    (cond (>= (string-index-of S "(defn- kernel-lidt [b :i64 l :i64] :i64") 0) XK-INTR-SYS
+          (>= (string-index-of S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 0) 51
           (>= (string-index-of S "(defn- kernel-mfence [] :i64") 0) XK-INTR-MFENCE
           (>= (string-index-of S "(defn- kernel-fence-load [] :i64") 0) XK-INTR-FENCE
           (>= (string-index-of S "(defn- kernel-load-u8-4k [b :i64 n :i64 i :i64]") 0) XK-INTR-W4K
@@ -1078,6 +1115,13 @@
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B)]
       (if (or (and (= op OP-CALL) (= (xk-intr M a) XK-XSTATE-FIRST) (not (xk-mask-ok? M i b XK-CR4-ADMITTED)))
               (and (= op OP-CALL) (= (xk-intr M a) (+ XK-XSTATE-FIRST 1)) (not (xk-mask-ok? M i b XK-XCR0-ADMITTED)))
+              ;; KOTOBA-1045 (ADR 0415): descriptor-table limits and CR0 masks are literals in their bounds
+              (and (= op OP-CALL) (= (xk-intr M a) XK-SYS-FIRST)
+                   (let [v (xk-lit M i (inc b))] (or (< v 15) (> v 4095) (not= (mod (inc v) 16) 0))))
+              (and (= op OP-CALL) (= (xk-intr M a) (+ XK-SYS-FIRST 1))
+                   (let [v (xk-lit M i (inc b))] (or (< v 7) (> v 65535) (not= (mod (inc v) 8) 0))))
+              (and (= op OP-CALL) (= (xk-intr M a) (+ XK-SYS-FIRST 3)) (not (xk-mask-ok? M i b XK-CR0-SET-ADMITTED)))
+              (and (= op OP-CALL) (= (xk-intr M a) (+ XK-SYS-FIRST 4)) (not (xk-mask-ok? M i b XK-CR0-CLEAR-ADMITTED)))
               ;; JUN-600 (ADR 0399): an MSR index or an input port is a literal in its closed list
               (and (= op OP-CALL) (or (= (xk-intr M a) XK-RDMSR-FIRST) (= (xk-intr M a) XK-WRMSR-FIRST))
                    (let [v (xk-lit M i b)]

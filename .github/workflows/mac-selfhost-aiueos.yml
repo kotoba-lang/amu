@@ -420,6 +420,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-object-xstate.cljc -- \
             --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
             --output "$RUNNER_TEMP/mac-object-xstate"
+      - name: AIUEOS kernel object route emits the kernel-entry system instructions, literal- and run-time-bounded (KOTOBA-1045, ADR 0415)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-object-sysinsn.cljc -- \
+            --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
+            --output "$RUNNER_TEMP/mac-object-sysinsn"
       - name: AIUEOS kernel object route truncates f32 to i64, trapping NaN and out of range (JUN-633 slice 7)
         if: steps.gate.outputs.skip != 'true'
         run: |
