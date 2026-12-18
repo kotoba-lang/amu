@@ -775,8 +775,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s3-f1-f2-f3-fixedpoint-20261218.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-s3-f1-f2-f3-fixedpoint-20261218.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s5-f1-f2-f3-fixedpoint-20261218.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-s5-f1-f2-f3-fixedpoint-20261218.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;
@@ -875,6 +875,80 @@ describe("Deliverable 5: amu-s3 ELF64 ET_DYN multi-module linking and General-Dy
         const bytes = readFileSync(path.join(work, out));
         assert.equal(bytes.length, r.modules[out]!.bytes);
         assert.equal(sha256Hex(bytes), r.modules[out]!.sha256);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Deliverable 6: amu-s5 DWARF frames with .eh_frame_hdr and the in-CLI DefCID cache (KOTOBA-1045)", () => {
+  const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s5-dwarf-unwind-defcid-cache-live-20261218.json");
+  const DW = `(ns amu-dw (:export [dw_outer]))
+(defn- extern-probe_unwind [t :i64] :i64 0)
+(defn- dw-inner [x :i64 y :i64] :i64 (+ (extern-probe_unwind (+ x y)) 1))
+(defn dw_outer [x :i64] :i64 (+ (dw-inner (+ x 1) 2) 1000))
+`;
+  type Hit = { reference: { sha256: string }; hits: number[] | number[][]; executed: number };
+  type Receipt = {
+    schema: string;
+    node: string;
+    status: string;
+    compiler: { sha256: string };
+    dwarf: {
+      module: { bytes: number; sha256: string };
+      moduleWithoutDwarf: { bytes: number; sha256: string };
+      llvmDwarfdumpVerify: string;
+      fdeCount: number;
+      ehFrameHdr: { rows: number; sortedAndBound: boolean };
+      liveUnwind: { frames: string[] };
+      negativeControls: Record<string, string[]>;
+    };
+    defcidCache: {
+      produce: { m0: Hit; "leaf-edit": Hit; "caller-edit": Hit; refusals: Record<string, string | number>; exported: { objects: number } };
+      consume: { imported: { objects: number; hits: number[]; reference: { sha256: string }; executed: number } };
+    };
+  };
+
+  it("binds the live receipt to the checked-in x86_64 compiler: unwind through Amu frames, negative controls, cache reuse and refusals", () => {
+    const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
+    assert.equal(r.schema, "amu.dwarf-unwind.defcid-cache.live.v1");
+    assert.equal(r.node, "amu-s5-dwarf-defcid-cache-ksl2");
+    assert.equal(r.status, "passed");
+    assert.equal(r.compiler.sha256, sha256Hex(readFileSync(AMU_LINUX_X64)));
+    assert.equal(r.dwarf.llvmDwarfdumpVerify, "No errors.");
+    assert.equal(r.dwarf.ehFrameHdr.rows, r.dwarf.fdeCount);
+    assert.equal(r.dwarf.ehFrameHdr.sortedAndBound, true);
+    assert.deepEqual(r.dwarf.liveUnwind.frames.slice(0, 5), ["probe:probe_unwind", "dw-inner:body", "dw_outer:body", "dw_outer:shim", "main"]);
+    for (const frames of Object.values(r.dwarf.negativeControls)) assert.ok(!frames.includes("main"));
+    const p = r.defcidCache.produce;
+    assert.deepEqual(p.m0.hits, [[0, 2], [2, 0]]);
+    assert.deepEqual(p["leaf-edit"].hits, [0, 2]);
+    assert.deepEqual(p["caller-edit"].hits, [1, 1]);
+    assert.equal(p.refusals.tamperedObject, "DCB:E_STORE");
+    assert.equal(p.refusals.looseStoreMode, "DCB:E_STORE");
+    const c = r.defcidCache.consume.imported;
+    assert.equal(c.objects, p.exported.objects);
+    assert.deepEqual(c.hits, [p.exported.objects, 0]);
+    assert.equal(c.reference.sha256, p.m0.reference.sha256);
+    assert.equal(c.executed, p.m0.executed);
+  });
+
+  it("the Mac root emits the same --dwarf and plain shared objects byte for byte as the receipt's x86_64 compiler", () => {
+    const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-s5-"));
+    try {
+      writeFileSync(path.join(work, "dw.kotoba"), DW);
+      const x86 = ["--target", "x86_64-aiueos-kernel-v1", "--artifact", "shared", "--soname", "libamu_dw.so", "--needed", "libamuprobe.so"];
+      for (const [extra, out, want] of [
+        [["--dwarf"], "dw.so", r.dwarf.module],
+        [[], "plain.so", r.dwarf.moduleWithoutDwarf],
+      ] as const) {
+        const res = runNativeRoot(AMU_ROOT, work, ["compile", "dw.kotoba", ...x86, ...extra, "--output", out]);
+        assert.equal(res.status, 0, res.stderr);
+        const bytes = readFileSync(path.join(work, out));
+        assert.equal(bytes.length, want.bytes);
+        assert.equal(sha256Hex(bytes), want.sha256);
       }
     } finally {
       rmSync(work, { recursive: true, force: true });
