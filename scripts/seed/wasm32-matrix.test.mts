@@ -14,7 +14,9 @@
 // Hosts:
 //   aarch64-macos  compiler AMU_WASM_COMPILER (default seed/bootstrap/aarch64-macos/amu-full-root.macho, FD3-scoped);
 //                  wasm runs under wasmtime
-//   x86_64-linux   compiler bin/x86_64-linux/amu; wasm runs under node:wasi in a child process (a test host only)
+//   x86_64-linux   compiler bin/x86_64-linux/amu; wasm runs under node:wasi in a child process (a test host only),
+//                  node 24 or later: node 22.23.1 crashed (SIGSEGV) on about 1% of runs of valid modules on gad, while
+//                  node 24 and wasmtime ran the same bytes without a failure (docs/qualification/kotoba1045-s2-wasm32-matrix-20261218.json)
 // Elsewhere the cases are skipped. AMU_WASM_MATRIX_RECEIPT=FILE writes the observations as JSON.
 //   node --no-warnings --test scripts/seed/wasm32-matrix.test.mts
 import { describe, it, after } from "node:test";
@@ -34,7 +36,8 @@ const linuxNative = join(root, "bin/amu-linux-x86_64");
 const macCli = join(root, "bin/amu");
 const hasWasmtime = host === "mac" && spawnSync("wasmtime", ["--version"]).status === 0;
 const skip = host === "mac" ? (hasWasmtime ? false : "needs wasmtime on the Mac")
-  : host === "linux" ? (existsSync(linuxAmu) && existsSync(linuxNative) ? false : "needs bin/x86_64-linux/amu")
+  : host === "linux" ? (!existsSync(linuxAmu) || !existsSync(linuxNative) ? "needs bin/x86_64-linux/amu"
+    : Number(process.versions.node.split(".")[0]) < 24 ? "node:wasi needs node 24 or later" : false)
   : "needs aarch64-macos or x86_64-linux";
 
 const suite = join(root, "bench/embench/release-cli-suite");
