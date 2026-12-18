@@ -74,4 +74,15 @@ load was 2.79; times in ms, median per workload):
   ranking.
 - Only the x86_64 static runtime changed.
 
-SAFETY_PLACEHOLDER
+## Safety bar (2026-12-18)
+
+- Repin: merge of origin/main c8da87e3 (amu#1970), PASS_ALL_PINS_FIXED_POINT after 3 rounds, then
+  PASS_ALL_PINS_CURRENT. No capacity changed, so rule 32 was not invoked.
+- The six Mac safety checks pass.
+- Test suites pass: wave1, wave6 x86 frontend, wave7 (18), wasm32-float, wasm32-matrix and wasm32-wasi.
+- F1=F2=F3:
+  - Mac root d608f330, container 140b8501;
+  - gad x86_64 0af3171a, three equal generations.
+- Table headroom on gad, kir-execution-compiler: TOK 138553, NODE 129625, FN 1344.
+- The amu-s3 and amu-s5 live receipts were resealed on gad against 0af3171a.
+- Receipt: `docs/qualification/kotoba1045-s4-startup-f1-f2-f3-fixedpoint-20261218.json`.
