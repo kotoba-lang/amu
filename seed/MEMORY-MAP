@@ -20,7 +20,7 @@
  ;; Index 0 of every table is the NULL record: it is never written, fills start at 1, and a field value 0
  ;; means "none" (no child, no symbol, no function, no label ...). `mem-new` sets every *-N fill to 1.
  :constants
- [[:c MM-WORDS 16908288 "words in M; below the native static runtime's 2^25-item vector limit"]
+ [[:c MM-WORDS 17432576 "words in M; below the native static runtime's 2^25-item vector limit"]
   [:c MM-NULL 0 "the null index of every table"]
   [:c MM-LAYOUT-VERSION 1 "value of M[MM-VERSION] after mem-new"]
 
@@ -81,16 +81,20 @@
   ;; Token/node growth (2026-10-15, Claude cosci): the compiler's own source (T2 + certified kernels) outgrew TOK
   ;; (E101 region 1): TOK +131072 tokens (+524288 words), NODE +65536 records (+524288 words); every later base +1048576;
   ;; MM-OUT-CAP 4 MiB -> 3 MiB (the image is about 2.1 MB) so MM-HEAP-BASE, MM-HEAP-END and MM-WORDS stay as they are.
-  [:c MM-TOK-BASE 256] [:c MM-TOK-W 4] [:c MM-TOK-CAP 655360]
+  ;; TOK growth (2026-12-18, KOTOBA-1045 / ADR 0419, owner-gates rule 32): the adopted core (seed/MANIFEST) with nested
+  ;; collection element types reached E101 region 1 at 655360 tokens in the Mac G1 core generation. TOK +131072 tokens
+  ;; (+524288 words); every later base, MM-HEAP-END and MM-WORDS +524288 (heap size unchanged; MM-WORDS 17432576 < 2^25).
+  ;; Capacity only: no table width, grant, result or fuel changes; the static profile (TOK 1048576) is unchanged.
+  [:c MM-TOK-BASE 256] [:c MM-TOK-W 4] [:c MM-TOK-CAP 786432]
   ;; Compiler NODE reserve: previous +32768, plus32768 for continued optimizer
   ;; selfhost growth after observed E101 region4; +262144 words (2 MiB).
   ;; Reader/checker both use region4; failure does not identify phase or peak.
   ;; All following bases move equally; heap capacity and all other CAP/W stay fixed.
-  [:c MM-NODE-BASE 2621696] [:c MM-NODE-W 8] [:c MM-NODE-CAP 589824]
-  [:c MM-SYM-BASE 7340288] [:c MM-SYM-W 8] [:c MM-SYM-CAP 65536]
-  [:c MM-HASH-BASE 7864576] [:c MM-HASH-W 1] [:c MM-HASH-CAP 131072]
-  [:c MM-FN-BASE 7995648] [:c MM-FN-W 16] [:c MM-FN-CAP 8192]
-  [:c MM-SCOPE-BASE 8126720] [:c MM-SCOPE-W 2] [:c MM-SCOPE-CAP 65536]
+  [:c MM-NODE-BASE 3145984] [:c MM-NODE-W 8] [:c MM-NODE-CAP 589824]
+  [:c MM-SYM-BASE 7864576] [:c MM-SYM-W 8] [:c MM-SYM-CAP 65536]
+  [:c MM-HASH-BASE 8388864] [:c MM-HASH-W 1] [:c MM-HASH-CAP 131072]
+  [:c MM-FN-BASE 8519936] [:c MM-FN-W 16] [:c MM-FN-CAP 8192]
+  [:c MM-SCOPE-BASE 8651008] [:c MM-SCOPE-W 2] [:c MM-SCOPE-CAP 65536]
   ;; Prior compiler SIR expansion: +65536 records / 262144 words (2 MiB).
   ;; Additional SIR reserve: +32768 records / 131072 words (1 MiB).
   ;; Resource-only response to E3001; no measured high-water/reserve claim.
@@ -105,19 +109,19 @@
   ;; (E3001); SIR +98304 records / +393216 words; every later base, MM-HEAP-END and MM-WORDS +393216 (heap size
   ;; unchanged; MM-WORDS 16646144 < 16M items). Capacity only: guest images are byte-identical (see
   ;; docs/evidence/same-algo-m104-20261015).
-  [:c MM-SIR-BASE 8257792] [:c MM-SIR-W 4] [:c MM-SIR-CAP 491520]
-  [:c MM-LABEL-BASE 10223872] [:c MM-LABEL-W 1] [:c MM-LABEL-CAP 131072]
-  [:c MM-CODE-BASE 10354944] [:c MM-CODE-W 1] [:c MM-CODE-CAP 655360]
-  [:c MM-FIX-BASE 11010304] [:c MM-FIX-W 4] [:c MM-FIX-CAP 98304]
-  [:c MM-LIT-BASE 11403520] [:c MM-LIT-W 4] [:c MM-LIT-CAP 16384]
+  [:c MM-SIR-BASE 8782080] [:c MM-SIR-W 4] [:c MM-SIR-CAP 491520]
+  [:c MM-LABEL-BASE 10748160] [:c MM-LABEL-W 1] [:c MM-LABEL-CAP 131072]
+  [:c MM-CODE-BASE 10879232] [:c MM-CODE-W 1] [:c MM-CODE-CAP 655360]
+  [:c MM-FIX-BASE 11534592] [:c MM-FIX-W 4] [:c MM-FIX-CAP 98304]
+  [:c MM-LIT-BASE 11927808] [:c MM-LIT-W 4] [:c MM-LIT-CAP 16384]
   ;; Decimal lowering grows this compiler's literal bytes past 262144. Keep
   ;; every other capacity and the heap size unchanged; shift following bases.
-  [:c MM-LITB-BASE 11469056] [:c MM-LITB-W 1] [:c MM-LITB-CAP 524288]
-  [:c MM-EXP-BASE 11993344] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
+  [:c MM-LITB-BASE 11993344] [:c MM-LITB-W 1] [:c MM-LITB-CAP 524288]
+  [:c MM-EXP-BASE 12517632] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
   ;; OUT growth (2026-10-15): the compiler's own image neared 2 MiB (T2 + certified kernels); MM-OUT-CAP +2097152 bytes,
   ;; MM-HEAP-BASE, MM-HEAP-END and MM-WORDS +2097152 (heap size unchanged; MM-WORDS 16252928 < 16M items).
-  [:c MM-OUT-BASE 11997440] [:c MM-OUT-W 1] [:c MM-OUT-CAP 3145728]
-  [:c MM-HEAP-BASE 15143168] [:c MM-HEAP-END 16908288]
+  [:c MM-OUT-BASE 12521728] [:c MM-OUT-W 1] [:c MM-OUT-CAP 3145728]
+  [:c MM-HEAP-BASE 15667456] [:c MM-HEAP-END 17432576]
 ;; Static profile (2026-10-22, JUN-29 / M2): seed/00-ns-static.kotoba, used by the loaderless static closures, is this
 ;; block with MM-TOK-CAP 786432, MM-CODE-CAP 2097152, MM-FIX-CAP 262144, MM-LITB-CAP 1048576 and MM-OUT-CAP 12582912 (every later base, MM-HEAP-END
 ;; and MM-WORDS shifted by 12845056; MM-WORDS 29491200, heap size unchanged). The stack-machine static
