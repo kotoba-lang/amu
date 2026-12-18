@@ -3308,6 +3308,9 @@
         (= (* (nm-eqi rt -1) (nm-eqi ty 0)) 1) (ck-err M E-CHECK-INFER nm 0)
         (= rt -1) (nm-set-ff M f FF-RTYPE ty)   ; R4: f itself (a multi-arity clause is not SF-FN of its name)
         ;; KOTOBA-987: a specialization's poly result becomes the body's concrete type when it has the declared shape
+        ;; KOTOBA-1045: after a provisional self call (ck-row-prov) the body must come out that type, or bottom
+        (and (ck-poly-ty? rt) (> (ck-sg M ck-s-rprov) 1))
+        (if (or (= ty 0) (= ty (ck-sg M ck-s-rprov))) (nm-set-ff M f FF-RTYPE (ck-sg M ck-s-rprov)) (ck-err M E-CHECK-INFER nm 0))
         (ck-poly-ty? rt) (if (and (pos? ty) (not (ck-poly-ty? ty)) (ck-poly-match? M ty rt))
                            (nm-set-ff M f FF-RTYPE ty)
                            (ck-err M E-CHECK-RESULT nm rt))
@@ -3422,7 +3425,8 @@
 (def ck-s-known 8)  ; R4: HEAP address of the 256-word table slot -> 2 * lifted FN + 1 when its closure is built (0 = none)
 (def ck-s-lbody 9)  ; R4: the body of the let whose bindings are being checked (the scan region of a known function)
 (def ck-s-w 16)     ; R5B: words 10..13 are the effects state (ck-s-hslot .. ck-s-andor, R5B block)
-(def ck-s-rprov 14) ; R6M: 1 when the body being checked called its own function before its result type was known
+(def ck-s-rprov 14) ; R6M: 1 when the body being checked called its own function before its result type was known;
+                    ; KOTOBA-1045: > 1 is the provisional type of a generic specialization's self call (ck-row-prov)
 (def ck-s-encl 15)  ; R6M: in a fn literal's body, the function that encloses the literal
 
 (defn- ck-sg [M :vector-i64 k :i64] :i64 (vector-at M (+ (vector-at M MM-CK-STATE) k)))
@@ -4381,6 +4385,17 @@
             M4 (loop [M5 M3 k 0]
                  (if (>= k np) M5 (recur (ck-pt-set M5 f k (if (pos? (vector-at tys k)) (vector-at tys k) (ck-pt M5 g k))) (inc k))))]
         (if (nm-failed M4) (nm-put M4 MM-R0 0) (nm-put (ck-nested M4 f) MM-R0 f))))))
+;; KOTOBA-1045: the provisional result of specialization sp of generic g calling itself while its own body is checked
+;; (its result rt still the poly code): the concrete type of sp's first parameter that g declares with the same poly code,
+;; the R6M reading of a self call (ck-r6m-provcall). Every self call must agree on it, and ck-body-result then requires the
+;; body's type to be it (or bottom); anything else stays E2126. 0 = none (not a self call, no such parameter, a disagreement).
+(defn- ck-row-prov [M :vector-i64 g :i64 sp :i64 rt :i64] :i64
+  (if (and (= sp (ck-sg M ck-s-fn)) (= (ck-done-get M sp) 2))
+    (let [np (nm-ff M g FF-NPARAMS)
+          pv (loop [k 0] (cond (>= k np) 0 (= (ck-pt M g k) rt) (ck-pt M sp k) :else (recur (inc k))))
+          old (ck-sg M ck-s-rprov)]
+      (if (and (pos? pv) (not (ck-poly-ty? pv)) (or (< old 2) (= old pv))) pv 0))
+    0))
 ;; (g a ..) with g a row generic: the arguments of its row parameters are checked first (each a record, E2104 otherwise:
 ;; a bare provisional parameter of the caller asks for a row itself), then the call is the specialization's
 (defn- ck-row-call [M :vector-i64 n :i64 g :i64 fx :i64] :vector-i64
@@ -4405,12 +4420,16 @@
                                  :else (ck-err M3 E-CHECK-TYPE h pt)))
                          :else (recur M2 (nm-next M2 c) (inc k) (vector-conj tys 0)))))
             sp (ck-r M1)
-            rt (if (nm-failed M1) 0 (nm-ff M1 sp FF-RTYPE))]
+            rt0 (if (nm-failed M1) 0 (nm-ff M1 sp FF-RTYPE))
+            ;; KOTOBA-1045: a specialization calling itself before its poly result is settled takes the provisional type
+            pv (if (ck-poly-ty? rt0) (ck-row-prov M1 g sp rt0) 0)
+            rt (if (pos? pv) pv rt0)
+            M1b (if (pos? pv) (ck-ss M1 ck-s-rprov pv) M1)]
         (cond (nm-failed M1) (ck-touch M1)
               (< rt 1) (ck-err M1 E-CHECK-INFER h 0)
-              ;; KOTOBA-987: a poly result not yet settled (a generic's specialization calling itself) is not inferred
+              ;; KOTOBA-987: a poly result not yet settled, with no provisional type, is not inferred
               (ck-poly-ty? rt) (ck-err M1 E-CHECK-INFER h 0)
-              :else (let [M2 (ck-call-args (nm-set-nf M1 h NF-RES (+ (* RES-FN RES-SCALE) sp)) (nm-next M1 h) sp 0 fx h)]
+              :else (let [M2 (ck-call-args (nm-set-nf M1b h NF-RES (+ (* RES-FN RES-SCALE) sp)) (nm-next M1b h) sp 0 fx h)]
                       (if (nm-failed M2) (ck-touch M2) (ck-mark (ck-fuel M2 (ck-fx-f fx)) n rt HD-CALL))))))))
 ;; ---- (get m :k d) and (:k m d) on a record (ladder :row-get-and-match, :options-map-argument): a field m has reads as
 ;; (:k m) (d must have the field's type, and is evaluated), an [:option T] field as (option-or (:k m) d), a key m does not have

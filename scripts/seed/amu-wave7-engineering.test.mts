@@ -235,6 +235,22 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
           src: "(ns g4 (:export [main]))\n(defn- ident [s [:set :any]] [:set :any] s)\n(defn main [] :i64 (if (contains? (ident (typed-set-new [:set :i64] 1 2)) 2) 1 0))\n",
           out: "1",
         },
+        // KOTOBA-1045: a specialization that calls itself (self_recursive was E2126 before)
+        {
+          id: "self_recursive",
+          src: "(ns n8 (:export [main]))\n(defn- f [s [:set :any] n :i64] [:set :any] (if (= n 0) s (f s (- n 1))))\n(defn main [] :i64 (count (f (typed-set-new [:set :i64] 1) 2)))\n",
+          out: "1",
+        },
+        {
+          id: "self_recursive_grows",
+          src: "(ns g6 (:export [main]))\n(defn- grow [s [:set :any] n :i64] [:set :any] (if (= n 0) s (grow (conj s n) (- n 1))))\n(defn main [] :i64 (count (grow (typed-set-new [:set :i64]) 3)))\n",
+          out: "3",
+        },
+        {
+          id: "self_recursive_two_types",
+          src: "(ns g7 (:export [main]))\n(defn- keep* [s [:set :any] n :i64] [:set :any] (if (= n 0) s (keep* s (- n 1))))\n(defn main [] :i64 (+ (count (keep* (typed-set-new [:set :i64] 1 2 3) 3)) (count (keep* (typed-set-new [:set :string] \"a\") 2))))\n",
+          out: "4",
+        },
         {
           id: "bare_any",
           src: "(ns g5 (:export [main]))\n(defn- id [x :any] :any x)\n(defn main [] :i64 (+ (id 41) (string-length (id \"a\"))))\n",
@@ -258,9 +274,12 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
         { id: "wrong_shape_vector", src: "(ns n3 (:export [main]))\n(defn- f [s [:set :any]] [:vector :any] s)\n(defn main [] :i64 (count (f (typed-set-new [:set :i64] 1))))\n", err: /E2121/ },
         // the settled element type is enforced at the caller
         { id: "element_type_enforced", src: "(ns n6 (:export [main]))\n(defn- ident [s [:set :any]] [:set :any] s)\n(defn main [] :i64 (if (contains? (ident (typed-set-new [:set :i64] 1 2)) \"x\") 1 0))\n", err: /E2104/ },
-        // a generic has no single interface; a self call cannot settle its own result
+        // a generic has no single interface
         { id: "exported_generic", src: "(ns n4 (:export [main f]))\n(defn f [s [:set :any]] [:set :any] s)\n(defn main [] :i64 1)\n", err: /E2183/ },
-        { id: "self_recursive", src: "(ns n8 (:export [main]))\n(defn- f [s [:set :any] n :i64] [:set :any] (if (= n 0) s (f s (- n 1))))\n(defn main [] :i64 (count (f (typed-set-new [:set :i64] 1) 2)))\n", err: /E2126/ },
+        // KOTOBA-1045: a self call takes the provisional type of the parameter of the result's shape; a body of another type is refused
+        { id: "self_recursive_wrong_branch", src: "(ns n10 (:export [main]))\n(defn- f [s [:set :any] n :i64] [:set :any] (if (= n 0) (typed-set-new [:set :string] \"x\") (f (conj s n) (- n 1))))\n(defn main [] :i64 (count (f (typed-set-new [:set :i64]) 3)))\n", err: /E2104|E2126/ },
+        // no parameter has the shape of a scalar :any result, so a self call still cannot settle it
+        { id: "self_recursive_no_shape", src: "(ns n11 (:export [main]))\n(defn- pick [v [:vector :any] i :i64] :any (if (= i 0) (nth v 0) (pick v (- i 1))))\n(defn main [] :i64 (pick [7 8] 1))\n", err: /E2126/ },
       ];
       for (const neg of negatives) {
         const p = path.join(work, `${neg.id}.kotoba`);
