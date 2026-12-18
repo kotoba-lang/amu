@@ -386,18 +386,27 @@
 (defn- xk-extern-push [M :vector-i64 t :i64 i :i64] :vector-i64
   (if (< i 6) M
     (xk-extern-push (-> M (xg-bytes 0xb5ff 2) (xg-bytes (xg-temp M (+ t i)) 4)) t (dec i))))
-(defn- xk-extern-regs [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
+;; KOTOBA-1045 (ADR 0424): an extern typed :f64 takes each :f64 argument in the next xmm register (movq xmm, [t],
+;; f3 0f 7e /r) and each other argument in the System V register of its integer position, and returns an :f64 in
+;; xmm0 (movq rax, xmm0 after the call). Such an extern has at most six integer parameters, so it never passes on
+;; the stack (xo-fl-externs-ok?). An extern without :f64 gets the bytes it always got.
+(defn- xk-extern-regs [M :vector-i64 f :i64 t :i64 i :i64 n :i64] :vector-i64
   (cond (= i n) M
-        (< i 5) (xk-extern-regs (xg-load M (+ t i) (xg-arg-op i true)) t (inc i) n)
-        :else (xk-extern-regs (xg-load M (+ t i) 0x8d8b4c) t (inc i) n)))
+        (xo-f64? M f i)
+          (xk-extern-regs (-> M (xg-bytes (bit-or 0x7e0ff3 (i64-shift-left (bit-or 0x85 (i64-shift-left (xo-nf64 M f i) 3)) 24)) 4)
+                                (xg-bytes (xg-temp M (+ t i)) 4))
+                          f t (inc i) n)
+        :else (let [j (- i (xo-nf64 M f i))]
+                (xk-extern-regs (xg-load M (+ t i) (if (< j 5) (xg-arg-op j true) 0x8d8b4c)) f t (inc i) n))))
 (defn- xk-extern-call [M :vector-i64 f :i64 t :i64] :vector-i64
   ;; call rel32 with a function fixup that the object writer turns into a PLT32 relocation, then the
   ;; context register back from [rbp-8] (a callee may destroy r9; the fuel charge reads it), then the
   ;; result as any call result.
-  (let [n (xg-f M f FF-NPARAMS) m (if (> n 6) (- n 6) 0) pad (bit-and m 1)]
-    (-> M (cond-> (= pad 1) (xg-bytes 0x08ec8348 4)) (xk-extern-push t (dec n))
-        (xk-extern-regs t 0 (if (< n 6) n 6)) (xg-rel 0xe8 1 1 f)
+  (let [n (xg-f M f FF-NPARAMS) fl (xo-fl-export? M f) m (if (and (> n 6) (not fl)) (- n 6) 0) pad (bit-and m 1)]
+    (-> M (cond-> (= pad 1) (xg-bytes 0x08ec8348 4)) (cond-> (not fl) (xk-extern-push t (dec n)))
+        (xk-extern-regs f t 0 (if (or fl (< n 6)) n 6)) (xg-rel 0xe8 1 1 f)
         (xg-bytes 0xf84d8b4c 4)
+        (cond-> (= (xg-f M f FF-RTYPE) TY-F64) (xg-bytes 0xc07e0f4866 5))
         (cond-> (> m 0) (-> (xg-bytes 0xc48348 3) (xg-bytes (* 8 (+ m pad)) 1)))
         (xg-save t))))
 (defn- xk-width-bound [k :i64] :i64
@@ -1219,7 +1228,8 @@
 
 ;; JUN-633 (ADR 0391): the object artifact (multi) admits the float carriers :f32 / :f64 -- the bit pattern in an i64
 ;; slot -- for a private function's parameters and result. An export or an extern keeps the scalar types: System V
-;; passes a float in xmm0..7, which the shim and the extern call do not do.
+;; passes a float in xmm0..7, which the shim and the extern call did not do. ADR 0421 added :f64 to explicit exports
+;; (class 2) and ADR 0424 to extern-* declarations on the elf64-rel object (class 3).
 (defn- xo-type [M :vector-i64 t :i64 float :bool] :bool
   (or (xg-type M t) (and float (= (xg-get M 4) 0) (or (= t TY-F32) (= t TY-F64)))))
 (defn- xo-types [M :vector-i64 f :i64 i :i64 n :i64 float :bool] :bool
@@ -1231,6 +1241,7 @@
   (case cls
     1 (or (xo-type M t true) (and (= (xg-get M 4) 0) (= t TY-STR)))
     2 (or (xg-type M t) (and (= (xg-get M 4) 0) (= t TY-F64)))
+    3 (or (xg-type M t) (and (= (xg-get M 4) 0) (= t TY-F64)))
     (xo-type M t false)))
 (defn- xo-types-k [M :vector-i64 f :i64 i :i64 n :i64 cls :i64] :bool
   (if (= i n) true (and (xo-type-k M (ck-pt M f i) cls) (xo-types-k M f (inc i) n cls))))
@@ -1282,7 +1293,8 @@
 ;; special meaning. Object routes (multi = true) also allow private helpers up
 ;; to eight parameters (KOTOBA-1047); image and user routes keep at most five.
 (defn- xo-cls [M :vector-i64 S :string f :i64 a :i64 b :i64 n :i64 multi :bool] :i64
-  (cond (or (not multi) (xo-ext-name? S a b)) 0
+  (cond (not multi) 0
+        (xo-ext-name? S a b) 3
         (not= (xg-f M f FF-EXPORT) 1) 1
         (<= n 5) 2
         :else 0))
@@ -1453,6 +1465,16 @@
           :else (recur (inc f)))))
 (defn- xo-refuse-tls [M :vector-i64] :vector-i64
   (if (and (= (vector-at M MM-ERR) 0) (xo-uses-tls? M)) (xg-err M 7102 0) M))
+;; KOTOBA-1045 (ADR 0424): every extern typed :f64 has at most max-ints integer parameters. The elf64-rel object passes 6
+;; (no stack argument beside an xmm one); the shared, pe32 and aarch64 modes pass -1, so any :f64 extern is refused.
+(defn- xo-fl-externs-ok? [M :vector-i64 max-ints :i64] :bool
+  (loop [f 1]
+    (cond (>= f (vector-at M MM-FN-N)) true
+          (and (= (xg-f M f FF-EXPORT) FF-EXTERN-MARK) (xo-fl-export? M f)
+               (> (- (xg-f M f FF-NPARAMS) (xo-nf64 M f (xg-f M f FF-NPARAMS))) max-ints)) false
+          :else (recur (inc f)))))
+(defn- xo-refuse-fl-externs [M :vector-i64 max-ints :i64] :vector-i64
+  (if (and (= (vector-at M MM-ERR) 0) (not (xo-fl-externs-ok? M max-ints))) (xg-err M 7102 0) M))
 (defn- xo-mark-externs [M :vector-i64 S :string f :i64] :vector-i64
   (cond (not= (vector-at M MM-ERR) 0) M
         ;; JUN-556 C: two array stubs that name one (section, k) with different sizes are refused
@@ -2201,7 +2223,7 @@
 (defn- xo-build-m [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
   (let [allow-ext (= mode 1)
         m0 (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true))
-        admitted (-> (if allow-ext (xo-mark-externs m0 S 1) (xo-refuse-externs m0 S 1)) (xo-check-sir-o 1) (xk-scan S) (xk-check 1))]
+        admitted (-> (if allow-ext (xo-mark-externs m0 S 1) (xo-refuse-externs m0 S 1)) (xo-refuse-fl-externs -1) (xo-check-sir-o 1) (xk-scan S) (xk-check 1))]
     (cond (not= (vector-at admitted MM-ERR) 0) admitted
           (= (xg-get admitted 1) 0) (xg-err admitted 7102 0)
           (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
@@ -2269,7 +2291,7 @@
                   (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
 
 (defn- xo-build [M :vector-i64 S :string fuel :i64] :vector-i64
-  (let [admitted (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true) (xo-mark-externs S 1) (xo-refuse-tls) (xo-check-sir-o 1) (xk-scan S) (xk-check 1))]
+  (let [admitted (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true) (xo-mark-externs S 1) (xo-refuse-fl-externs 6) (xo-refuse-tls) (xo-check-sir-o 1) (xk-scan S) (xk-check 1))]
     (cond (not= (vector-at admitted MM-ERR) 0) admitted
           (= (xg-get admitted 1) 0) (xg-err admitted 7102 0)
           (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
@@ -3155,7 +3177,7 @@
   (let [m1 (-> M (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XU-CAP-CALL-FN 0)
                (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
                (xo-check-fns-n S 1 true))
-        m1b (xo-refuse-tls (if (= mode 2) (xo-refuse-externs m1 S 1) (xo-mark-externs m1 S 1)))
+        m1b (xo-refuse-fl-externs (xo-refuse-tls (if (= mode 2) (xo-refuse-externs m1 S 1) (xo-mark-externs m1 S 1))) -1)
         m2 (loop [f 1 st m1b]
              (if (or (not= (vector-at st MM-ERR) 0) (>= f (vector-at st MM-FN-N))) st
                (let [em (xg-f st f FF-EXPORT)]
