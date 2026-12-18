@@ -774,12 +774,14 @@
                (cond (or (>= k (pj-mf L m pj-mf-nexp)) (not (pj-ok M))) P
                      :else (let [s (pj-p L P (pj-l L (+ pj-x-base (pj-mf L m pj-mf-exp0) k)))
                                  f (pj-fn-named M S s)]
-                             (if (= f 0)
-                               (let [w2 (pj-err-span M E-PROJ-EXPORT-FN -1 0 0)] P)
-                               (recur (+ k 1) (pj-iface-any M L P S s f))))))
+                             (cond (= f 0) (let [w2 (pj-err-span M E-PROJ-EXPORT-FN -1 0 0)] P)
+                                   ;; KOTOBA-1045: a named export whose signature reaches a private record (21-check E2009)
+                                   (ck-priv-sig? M f) (let [w2 (pj-err M 2009 (nm-nth M (pj-ff M f FF-NODE) 1))] P)
+                                   :else (recur (+ k 1) (pj-iface-any M L P S s f))))))
              (loop [f 1 P P]
                (cond (or (>= f (vector-at M MM-FN-N)) (not (pj-ok M))) P
-                     (and (= (pj-ff M f FF-KIND) FK-DEFN) (= (pj-sf M (pj-ff M f FF-SYM) SF-FN) f) (not (ck-row-spec? M f)))
+                     (and (= (pj-ff M f FF-KIND) FK-DEFN) (= (pj-sf M (pj-ff M f FF-SYM) SF-FN) f) (not (ck-row-spec? M f))
+                          (not (ck-priv-sig? M f)))   ; KOTOBA-1045: a signature that reaches a private record stays inside
                      (recur (+ f 1) (pj-iface-any M L P S (string-substring S (pj-sf M (pj-ff M f FF-SYM) SF-START) (pj-sf M (pj-ff M f FF-SYM) SF-END)) f))
                      :else (recur (+ f 1) P))))]
     (let [w3 (pj-mset L m pj-mf-nif (- (pj-l L pj-k-nif) (pj-mf L m pj-mf-if0)))] P2)))

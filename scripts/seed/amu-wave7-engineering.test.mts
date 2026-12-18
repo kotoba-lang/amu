@@ -349,19 +349,25 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
       // project route: a library's public function that reaches its private record is not part of its interface
       const src = path.join(work, "src");
       execFileSync("mkdir", ["-p", src]);
-      writeFileSync(path.join(src, "lib.kotoba"), "(ns lib)\n(defrecord ^:private Sq [side :i64])\n(defrecord Pt [x :i64])\n" +
-        "(defn mk [x :i64] [:ref :lib/Sq] (->Sq x))\n(defn pt [x :i64] [:ref :lib/Pt] (->Pt x))\n(defn side [x :i64] :i64 (:side (mk x)))\n");
+      writeFileSync(path.join(src, "lib.kotoba"), "(ns lib)\n(defrecord ^:private Sq [side :i64])\n" +
+        "(defn mk [x :i64] [:ref :lib/Sq] (->Sq x))\n(defn dbl [x :i64] :i64 (* 2 x))\n(defn side [x :i64] :i64 (:side (mk x)))\n");
       const entry = (call: string): string => {
         const p = path.join(src, "root.kotoba");
         writeFileSync(p, `(ns root (:require [lib :as l]) (:export [main]))\n(defn main [] :i64 ${call})\n`);
         return p;
       };
-      const ok = runCmd(AMU_CLI, ["run", entry("(+ (l/side 5) (:x (l/pt 2)))"), "--source-path", src], work);
+      const ok = runCmd(AMU_CLI, ["run", entry("(+ (l/side 5) (l/dbl 1))"), "--source-path", src], work);
       assert.equal(ok.status, 0, `public exports must link: ${ok.stderr}`);
       assert.equal(ok.stdout.trim(), "7");
       const hidden = runCmd(AMU_CLI, ["check", entry("(:side (l/mk 1))"), "--source-path", src], work);
       assert.notEqual(hidden.status, 0, "l/mk must be refused");
       assert.match(hidden.stderr, /E6004 qualified call is not an admitted exported import/, hidden.stderr);
+      // a library that names it in an explicit :export is refused, as a single module is
+      const libText = readFileSync(path.join(src, "lib.kotoba"), "utf8");
+      writeFileSync(path.join(src, "lib.kotoba"), libText.replace("(ns lib)", "(ns lib (:export [mk side]))"));
+      const named = runCmd(AMU_CLI, ["check", entry("(l/side 5)"), "--source-path", src], work);
+      assert.notEqual(named.status, 0, "a library's explicit export of mk must be refused");
+      assert.match(named.stderr, E2009, named.stderr);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
