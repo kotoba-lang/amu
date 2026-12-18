@@ -1715,6 +1715,28 @@
           (if (xo-dw-body? M f)
             (let [b (dec (xg-f M f FF-CODE))] (xo-dw-fde st eh-off (+ text-off b) (- (xo-dw-end M f) b) XO-DW-RBP-CFI))
             st))))))
+;; .eh_frame_hdr (PT_GNU_EH_FRAME) so a runtime unwinder finds the FDEs: version 1, eh_frame_ptr pcrel|sdata4,
+;; fde_count udata4, a table datarel|sdata4 of (initial pc, FDE address) sorted by pc. FDE k is at eh-off + 24 + 32k in
+;; emission order (shims, then bodies); xo-dw-next picks the least pc above `last` as pc * 2^20 + k, or -1 when none.
+(defn- xo-dw-next [M :vector-i64 text-off :i64 cnt :i64 SH :vector-i64 last :i64] :i64
+  (let [b0 (loop [i 1 b -1]
+             (if (> i cnt) b
+               (let [pc (+ text-off (vector-at SH (- (* 2 i) 1)))]
+                 (recur (inc i) (if (and (> pc last) (or (< b 0) (< pc (quot b 1048576)))) (+ (* pc 1048576) (dec i)) b)))))]
+    (loop [f 1 k cnt b b0]
+      (if (>= f (vector-at M MM-FN-N)) b
+        (if (xo-dw-body? M f)
+          (let [pc (+ text-off (dec (xg-f M f FF-CODE)))]
+            (recur (inc f) (inc k) (if (and (> pc last) (or (< b 0) (< pc (quot b 1048576)))) (+ (* pc 1048576) k) b)))
+          (recur (inc f) k b))))))
+(defn- xo-dw-hdr [M :vector-i64 eh-off :i64 hdr-off :i64 text-off :i64 cnt :i64 SH :vector-i64 nfde :i64] :vector-i64
+  (let [m0 (-> M (xg-pad hdr-off) (xg-out 0x3b031b01 4) (xg-out (bit-and (- eh-off (+ hdr-off 4)) 4294967295) 4) (xg-out nfde 4))]
+    (loop [r 0 last -1 st m0]
+      (if (>= r nfde) st
+        (let [b (xo-dw-next M text-off cnt SH last) pc (quot b 1048576) k (- b (* pc 1048576))]
+          (recur (inc r) pc
+                 (-> st (xg-out (bit-and (- pc hdr-off) 4294967295) 4)
+                        (xg-out (bit-and (- (+ eh-off 24 (* 32 k)) hdr-off) 4294967295) 4))))))))
 (defn- xo-dw-bodies [M :vector-i64 S :string text-off :i64 cu :i64 t-i64 :i64 t-f64 :i64] :vector-i64
   (loop [f 1 st M]
     (if (>= f (vector-at M MM-FN-N)) st
@@ -1753,7 +1775,8 @@
         base (+ slen 10) imp-str (if (> nx 0) (if (> nlen 0) (inc nlen) 22) 0)
         sys-off (+ base names dnames xnames imp-str 15)
         str-sz (+ base names dnames xnames imp-str (* 15 t) (if (> sysd 0) (inc snlen) 0))
-        hash-off 512 hash-sz (* 4 (+ 3 nsyms))
+        fx (and dwarf? (= mach 62))
+        hash-off (if fx 568 512) hash-sz (* 4 (+ 3 nsyms))
         sym-off (bit-and (+ hash-off hash-sz 7) -8) sym-sz (* 24 nsyms)
         str-off (+ sym-off sym-sz) str-pad (bit-and (+ str-off str-sz 7) -8)
         vsym-off str-pad vsym-sz (* 2 nsyms) vsym-pad (bit-and (+ vsym-off vsym-sz 7) -8)
@@ -1762,9 +1785,10 @@
         rplt-off (cond (> nx 0) (+ vneed-off 32) (> t 0) (+ vdef-off 56) :else 0)
         rdyn-off (if (> t 0) (+ rplt-off (* 24 nimp)) 0)
         eh-off (cond (> t 0) (+ rdyn-off 24) (> nx 0) (+ rplt-off (* 24 nx)) :else (+ vdef-off 56))
-        fx (and dwarf? (= mach 62))
-        eh-sz (if fx (+ 32 (* 32 (+ cnt (xo-dw-nbodies M)))) 56)
-        ro-end (+ eh-off eh-sz)
+        nfde (if fx (+ cnt (xo-dw-nbodies M)) 0)
+        eh-sz (if fx (+ 32 (* 32 nfde)) 56)
+        hdr-off (+ eh-off eh-sz) hdr-sz (if fx (+ 12 (* 8 nfde)) 0)
+        ro-end (+ hdr-off hdr-sz)
         text-off (bit-and (+ ro-end 4095) -4096)
         acc-off (bit-and (+ text-off tlen 15) -16) code-end (if (> t 0) (+ acc-off 64) (+ text-off tlen))
         code-sz (- code-end text-off)
@@ -1784,10 +1808,10 @@
         tls-plt (+ plt-off (* 16 nimp))
         mp (xo-patch-code M mach text-off rw-data-off bss-va high-va plt-off acc-off SH cnt X)
         m1 (-> mp (mem-set MM-OUT-N 1)
-               ;; ELF64 ET_DYN header + 7 program headers
+               ;; ELF64 ET_DYN header + 7 program headers (8 with --dwarf on x86_64: 7 PT_GNU_EH_FRAME)
                (xg-out 0x00010102464c457f 8) (xg-out 0 8)
                (xg-out 3 2) (xg-out mach 2) (xg-out 1 4) (xg-out 0 8) (xg-out 64 8) (xg-out 0 8)
-               (xg-out 0 4) (xg-out 64 2) (xg-out 56 2) (xg-out 7 2) (xg-out 64 2) (xg-out shnum 2) (xg-out i-shstr 2)
+               (xg-out 0 4) (xg-out 64 2) (xg-out 56 2) (xg-out (if fx 8 7) 2) (xg-out 64 2) (xg-out shnum 2) (xg-out i-shstr 2)
                ;; 0..2: 3 W^X PT_LOAD (PF_R, PF_R|PF_X, PF_R|PF_W), 3 PT_DYNAMIC, 4 PT_TLS, 5 PT_GNU_STACK, 6 PT_GNU_RELRO
                (xg-out 1 4) (xg-out 4 4) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out ro-end 8) (xg-out ro-end 8) (xg-out 4096 8)
                (xg-out 1 4) (xg-out 5 4) (xg-out text-off 8) (xg-out text-off 8) (xg-out text-off 8) (xg-out (- rx-end text-off) 8) (xg-out (- rx-end text-off) 8) (xg-out 4096 8)
@@ -1796,6 +1820,8 @@
                (xg-out 7 4) (xg-out 4 4) (xg-out tdata-off 8) (xg-out tdata-off 8) (xg-out tdata-off 8) (xg-out 8 8) (xg-out 16 8) (xg-out 8 8)
                (xg-out 0x6474e551 4) (xg-out 6 4) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 0 8) (xg-out 16 8)
                (xg-out 0x6474e552 4) (xg-out 4 4) (xg-out dseg-off 8) (xg-out dseg-off 8) (xg-out dseg-off 8) (xg-out 4096 8) (xg-out 4096 8) (xg-out 1 8)
+               (cond-> fx (-> (xg-out 0x6474e550 4) (xg-out 4 4) (xg-out hdr-off 8) (xg-out hdr-off 8) (xg-out hdr-off 8)
+                              (xg-out hdr-sz 8) (xg-out hdr-sz 8) (xg-out 4 8)))
                ;; .hash (nbucket=1, nchain=nsyms, bucket[0]=1 if nsyms>1 else 0)
                (xg-pad hash-off) (xg-out 1 4) (xg-out nsyms 4) (xg-out (if (> nsyms 1) 1 0) 4))
         m2 (loop [k 0 st m1] (if (>= k nsyms) st (recur (inc k) (xg-out st (cond (= k 0) 0 (= (inc k) nsyms) 0 :else (inc k)) 4))))
@@ -1847,6 +1873,7 @@
                  (cond-> fx (xo-dw-fdes eh-off text-off cnt SH))
                  (cond-> (not fx) (xs-eh-fde eh-off eh-off text-off (max 1 code-sz)))
                  (xg-out 0 8)
+                 (cond-> fx (xo-dw-hdr eh-off hdr-off text-off cnt SH nfde))
                  (xg-pad text-off) (xg-out-code 1)
                  ;; GD accessors: get = sub rsp,8; lea rdi,[tls_index]; call __tls_get_addr; mov rax,[rax]; add rsp,8; ret
                  ;; add = push rbx; mov rbx,rdi; lea rdi,[tls_index]; call __tls_get_addr; add [rax],rbx; mov rax,[rax]; pop rbx; ret
