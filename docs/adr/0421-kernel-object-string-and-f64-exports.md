@@ -71,7 +71,9 @@ This file covers the object routes `--artifact object`, `shared` and `pe32`.
 
 ### `seed/21-check.kotoba`
 
-- An explicit export may take and return `:f64` (`ck-xparams-f64?`).
+- An explicit export other than `main` may take and return `:f64` (`ck-xparams-f64?`, `ck-f64-export-ok?`).
+- `main` keeps its contract on every route: `main` typed `:f64` stays E2104. That is the expectation of the
+  `x86-float` refusal fixtures.
 - Implicit exports (`ck-exportable`) are unchanged, so no existing program changes its export set.
 - A backend without an `:f64` export ABI refuses it:
   - `wasm32-wasi` E7102 (`xw-sa-type`);

@@ -3220,13 +3220,17 @@
 
 ;; an exported function takes only i64 and returns i64 or bool (seed/HEADS HD-DEFN). R1: implicit exports
 ;; (FF-EXPORT 2) and inferred results (FF-RTYPE -1 until the body is checked) are settled in pass E.
+;; ADR 0421 (KOTOBA-1045): an explicit export other than main may also take and return :f64 (main keeps its i64 /
+;; value-type contract on every route; 2258945139493307336 is the symbol hash of main).
+(defn- ck-f64-export-ok? [M :vector-i64 f :i64] :bool
+  (nm-ne (nm-sf M (nm-ff M f FF-SYM) SF-HASH) 2258945139493307336))
 ;; ADR 0421 (KOTOBA-1045): an explicit export may also take :f64. A backend without an :f64 export ABI refuses it
 ;; (wasm32 xw-sa-type, the kernel object routes other than elf64-rel); implicit exports (ck-exportable) are unchanged.
 (defn- ck-xparams-f64? [M :vector-i64 f :i64 most :i64] :bool
   (loop [k 0]
     (cond (> (nm-ff M f FF-NPARAMS) most) false
           (= k (nm-ff M f FF-NPARAMS)) true
-          (or (ck-r6m-xty? M (ck-pt M f k)) (= (ck-pt M f k) TY-F64)) (recur (+ k 1))
+          (or (ck-r6m-xty? M (ck-pt M f k)) (and (= (ck-pt M f k) TY-F64) (ck-f64-export-ok? M f))) (recur (+ k 1))
           :else false)))
 (defn- ck-sig-export [M :vector-i64 f :i64 nm :i64] :vector-i64
   (let [rt (nm-ff M f FF-RTYPE)]
@@ -3235,7 +3239,7 @@
           (< rt 1) (ck-touch M)
           (> (nm-ff M f FF-NPARAMS) 8) (ck-err M E-CHECK-PARAMS nm 0)   ; R4B: an export takes at most 8 (JUN-556)
           (not (ck-xparams-f64? M f 8)) (ck-err M E-CHECK-TYPE nm TY-I64)
-          (or (ck-r6m-xty? M rt) (= rt TY-F64)) (ck-touch M)   ; R6M: any value type (was i64 / bool); ADR 0421: :f64
+          (or (ck-r6m-xty? M rt) (and (= rt TY-F64) (ck-f64-export-ok? M f))) (ck-touch M)   ; R6M: any value type (was i64 / bool); ADR 0421: :f64
           :else (ck-err M E-CHECK-TYPE nm TY-I64))))
 
 (defn- ck-sig-defn [M :vector-i64 f :i64] :vector-i64
