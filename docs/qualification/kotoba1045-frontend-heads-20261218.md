@@ -97,5 +97,15 @@ public `bin/amu`.
 
 ## Evidence
 
-See the PR body for the fixed-point repin, the safety bar, the gad gates and F1=F2=F3. The F1=F2=F3
-receipt is `kotoba1045-frontend-heads-f1-f2-f3-fixedpoint-20261218.json`.
+- `repin-all-pins.cljc`: PASS_ALL_PINS_FIXED_POINT after 2 rounds, then `--check`:
+  PASS_ALL_PINS_CURRENT. Core adoption was regenerated, because `20-names`, `21-check`, `60-proj` and
+  `90-drv` are core modules.
+- The six check-safety-*-macos checks pass, and so does PASS_NATIVE_TABLE_HEADROOM (FN headroom of the
+  whole producer on aarch64-linux: 415, floor 256).
+- On gad: PASS_NATIVE_CHECKED_SOURCE_BRIDGE 56, PASS_NATIVE_SOURCE_VECTOR_OPERATIONS,
+  PASS_NATIVE_IDENTITY_RESOURCE_PROFILE, PASS_NATIVE_DEFINITION_EFFECTS, and the definition-graph gate
+  rc=0.
+- `amu-wave7-engineering.test.mts` 10/10 and `run-release-cli-embench.test.mts` 16/16.
+- F1=F2=F3 is recorded in `kotoba1045-frontend-heads-f1-f2-f3-fixedpoint-20261218.json`:
+  - Mac container: `d8f3aa3589a6279a5ab73e9aa2d204ea37d39cbc7bc3867caae4fd0cf17c91ea`
+  - gad `bin/amu-linux-x86_64`: `bfc30cfe32e038c837a0f269e2ce3c2c90bc99bb2ff93da82a266735d59c3e6d`
