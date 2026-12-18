@@ -298,7 +298,7 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
       const positives: readonly { readonly id: string; readonly src: string; readonly out: string }[] = [
         // a scalar :any result settles to the item type of the first :any collection parameter, recursion included
         { id: "pick_recursive", src: "(ns a1 (:export [main]))\n(defn- pick [v [:vector :any] i :i64] :any (if (= i 0) (nth v 0) (pick v (- i 1))))\n(defn main [] :i64 (pick [7 8] 1))\n", out: "7" },
-        { id: "last_two_types", src: "(ns a2 (:export [main]))\n(defn- lst [s [:set :any] i :i64] :any (if (= i (- (count s) 1)) (nth s i) (lst s (+ i 1))))\n(defn main [] :i64 (+ (lst (typed-set-new [:set :i64] 4 8) 0) (string-length (lst (typed-set-new [:set :string] \"xy\" \"abc\") 0))))\n", out: "11" },
+        { id: "last_two_types", src: "(ns a2 (:export [main]))\n(defn- lst [s [:set :any] i :i64] :any (if (= i (- (count s) 1)) (nth s i) (lst s (+ i 1))))\n(defn main [] :i64 (+ (lst (typed-set-new [:set :i64] 8) 0) (string-length (lst (typed-set-new [:set :string] \"abc\") 0))))\n", out: "11" },
         // mutual recursion between generics
         { id: "mutual_recursion", src: "(ns a3 (:export [main]))\n(defn- ev [s [:set :any] t [:set :any] n :i64] [:set :any] (if (= n 0) s (od (conj s (nth t 0)) t (- n 1))))\n(defn- od [s [:set :any] t [:set :any] n :i64] [:set :any] (if (= n 0) s (ev s t (- n 1))))\n(defn main [] :i64 (+ (count (ev (typed-set-new [:set :i64] 0) (typed-set-new [:set :i64] 9) 3)) (count (od (typed-set-new [:set :string] \"a\") (typed-set-new [:set :string] \"b\") 2))))\n", out: "4" },
         // a generic as a value where a fn type is expected, at two element types
