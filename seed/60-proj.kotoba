@@ -813,8 +813,12 @@
 ;; is built (every typed-list-conj is a new loader vector: KEXE_VECTORS).
 (defn- pj-small [small :string p :string] :string (string-concat small p))
 
-;; the stubs of require edge r
-(defn- pj-stubs-req [L :vector-i64 P :string r :i64] :string
+;; the stubs of require edge r: its generic entries (no clauses, gen true) or its clause stubs (gen false).
+;; KOTOBA-1045 (ADR 0425): the trailer emits every generic stub before any clause stub. A generic stub is an FN record with no
+;; clause, so a generic after a clause stub broke pj-c3's stub0 = FN-N - nstub: the clause stubs were patched one FN late,
+;; the first clause stub kept its self-call body and an importer's call of it never returned.
+(defn- pj-gen-pick? [L :vector-i64 e :i64 gen :bool] :bool (if gen (= (pj-if L e pj-if-ncl) 0) (> (pj-if L e pj-if-ncl) 0)))
+(defn- pj-stubs-req [L :vector-i64 P :string r :i64 gen :bool] :string
   (let [t (pj-rf L r pj-rf-mod)
         al (pj-rf L r pj-rf-alias)
         e0 (pj-mf L t pj-mf-if0)
@@ -825,10 +829,12 @@
       (if (>= k n)
         (string-concat big small)
         (let [p (if (< k na)
-                  (pj-stub L P (+ e0 k) (string-concat (pj-p L P al) (string-concat "/" (pj-p L P (pj-if L (+ e0 k) pj-if-name)))) r)
+                  (if (pj-gen-pick? L (+ e0 k) gen)
+                    (pj-stub L P (+ e0 k) (string-concat (pj-p L P al) (string-concat "/" (pj-p L P (pj-if L (+ e0 k) pj-if-name)))) r)
+                    "")
                   (let [s (pj-p L P (pj-l L (+ pj-f-base (* (+ f0 (- k na)) pj-f-w))))
                         e (pj-if-find L P t s)]
-                    (if (< e 0) "" (pj-stub L P e s r))))
+                    (if (or (< e 0) (not (pj-gen-pick? L e gen))) "" (pj-stub L P e s r))))
               s2 (pj-small small p)]
           (if (> (string-length s2) 4096) (recur (+ k 1) (string-concat big s2) "") (recur (+ k 1) big s2)))))))
 
@@ -861,8 +867,10 @@
 (defn- pj-trailer [L :vector-i64 P :string m :i64] :string
   (let [w (pj-ls L pj-k-nstub 0)
         r0 (pj-mf L m pj-mf-req0)
-        body (loop [k 0 big ""]
-               (if (>= k (pj-mf L m pj-mf-nreq)) big (recur (+ k 1) (string-concat big (pj-stubs-req L P (+ r0 k))))))
+        gens (loop [k 0 big ""]
+               (if (>= k (pj-mf L m pj-mf-nreq)) big (recur (+ k 1) (string-concat big (pj-stubs-req L P (+ r0 k) true)))))
+        body (loop [k 0 big gens]
+               (if (>= k (pj-mf L m pj-mf-nreq)) big (recur (+ k 1) (string-concat big (pj-stubs-req L P (+ r0 k) false)))))
         imp (loop [k 0 acc ""]
               (if (>= k (pj-mf L m pj-mf-nreq)) acc (recur (+ k 1) (pj-sch-req L P (+ r0 k) acc))))
         own (if (< (pj-mf L m pj-mf-sch) 0) "" (pj-p L P (pj-mf L m pj-mf-sch)))
