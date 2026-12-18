@@ -432,6 +432,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-a64-sysreg.cljc -- \
             --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
             --output "$RUNNER_TEMP/mac-a64-sysreg" --clang clang --root .
+      - name: x86_64 kernel object route emits the closed ADR 0418 PVH entry artifact (KOTOBA-1045)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-pvh-entry.cljc -- \
+            --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
+            --output "$RUNNER_TEMP/mac-pvh-entry" --clang clang
       - name: AIUEOS kernel object route truncates f32 to i64, trapping NaN and out of range (JUN-633 slice 7)
         if: steps.gate.outputs.skip != 'true'
         run: |
