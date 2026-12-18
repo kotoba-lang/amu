@@ -13,14 +13,12 @@
 (defn- enc-in [x :i64 lo :i64 hi :i64] :i64 (if (< x lo) 0 (if (> x hi) 0 1)))
 (defn- enc-z [x :i64] :i64 (if (= x 0) 1 0))
 (defn- enc-sh [x :i64 n :i64] :i64 (i64-shift-left x n))
-(defn- enc-word-ok [w :i64] :bool (>= w 0))
 
 ;; ---- condition codes ------------------------------------------------------------------------------------------
 (defn- enc-cond-eq [] :i64 0)
 (defn- enc-cond-ne [] :i64 1)
 (defn- enc-cond-hs [] :i64 2)
 (defn- enc-cond-lo [] :i64 3)
-(defn- enc-cond-vs [] :i64 6)
 (defn- enc-cond-vc [] :i64 7)
 (defn- enc-cond-ge [] :i64 10)
 (defn- enc-cond-lt [] :i64 11)
@@ -45,7 +43,6 @@
   (+ base (enc-sh (enc-r m) 16) (enc-sh (enc-r n) 5) (enc-r d)))
 (defn- enc-add-r [d :i64 n :i64 m :i64] :i64 (enc-rrr 2332033024 d n m))   ; 8b000000 add xd, xn, xm
 (defn- enc-sub-r [d :i64 n :i64 m :i64] :i64 (enc-rrr 3405774848 d n m))   ; cb000000 sub
-(defn- enc-adds-r [d :i64 n :i64 m :i64] :i64 (enc-rrr 2868903936 d n m))  ; ab000000 adds
 (defn- enc-subs-r [d :i64 n :i64 m :i64] :i64 (enc-rrr 3942645760 d n m))  ; eb000000 subs
 (defn- enc-and-r [d :i64 n :i64 m :i64] :i64 (enc-rrr 2315255808 d n m))   ; 8a000000 and
 (defn- enc-orr-r [d :i64 n :i64 m :i64] :i64 (enc-rrr 2852126720 d n m))   ; aa000000 orr
@@ -62,7 +59,6 @@
 (defn- enc-mov-r [d :i64 m :i64] :i64 (enc-orr-r d 31 m))                  ; mov xd, xm (orr xd, xzr, xm)
 (defn- enc-mvn [d :i64 m :i64] :i64 (enc-orn-r d 31 m))                    ; mvn xd, xm (orn xd, xzr, xm)
 (defn- enc-cmp-r [n :i64 m :i64] :i64 (enc-subs-r 31 n m))                 ; cmp xn, xm
-(defn- enc-cmn-r [n :i64 m :i64] :i64 (enc-adds-r 31 n m))                 ; cmn xn, xm
 (defn- enc-csinc [d :i64 n :i64 m :i64 c :i64] :i64                       ; 9a800400 csinc xd, xn, xm, c
   (if (= 1 (enc-in c 0 15)) (+ (enc-rrr 2592080896 d n m) (enc-sh c 12)) -1))
 (defn- enc-csel [d :i64 n :i64 m :i64 c :i64] :i64                        ; 9a800000 csel xd, xn, xm, c
@@ -104,12 +100,6 @@
 (defn- enc-ldr [t :i64 n :i64 off :i64] :i64 (enc-ldst-u 4181721088 t n off))   ; f9400000
 (defn- enc-str [t :i64 n :i64 off :i64] :i64 (enc-ldst-u 4177526784 t n off))   ; f9000000
 ;; ldur/stur [xn, #off]: off in bytes, -256..255
-(defn- enc-ldst-s [base :i64 t :i64 n :i64 off :i64] :i64
-  (if (= 1 (enc-in off -256 255))
-    (+ base (enc-sh (bit-and off 511) 12) (enc-sh (enc-r n) 5) (enc-r t))
-    -1))
-(defn- enc-ldur [t :i64 n :i64 off :i64] :i64 (enc-ldst-s 4164943872 t n off))  ; f8400000
-(defn- enc-stur [t :i64 n :i64 off :i64] :i64 (enc-ldst-s 4160749568 t n off))  ; f8000000
 ;; stp/ldp t1, t2, [xn, #off] (signed offset, pre-index !, post-index): off in bytes, multiple of 8, -512..504
 (defn- enc-ldstp [base :i64 t1 :i64 t2 :i64 n :i64 off :i64] :i64
   (if (= 1 (* (enc-in off -512 504) (enc-z (bit-and off 7))))
@@ -142,18 +132,11 @@
 (defn- enc-ret [] :i64 3596551104)                                   ; d65f03c0 ret (x30)
 (defn- enc-brk [imm :i64] :i64                                        ; d4200000 brk #imm
   (if (= 1 (enc-in imm 0 65535)) (+ 3558866944 (enc-sh imm 5)) -1))
-(defn- enc-nop [] :i64 3573751839)                                   ; d503201f
 
 ;; ---- patching (42-layout): replace the offset field of an already encoded word ------------------------------------
 ;; imm26 (b, bl), off in words
-(defn- enc-patch-imm26 [w :i64 off :i64] :i64
-  (if (= 1 (enc-in off -33554432 33554431)) (+ (bit-and w 4227858432) (bit-and off 67108863)) -1))   ; keep fc000000
 ;; imm19 at bits 5..23 (b.cond, cbz, cbnz), off in words
-(defn- enc-patch-imm19 [w :i64 off :i64] :i64
-  (if (= 1 (enc-in off -262144 262143)) (+ (bit-and w 4278190111) (enc-sh (bit-and off 524287) 5)) -1)) ; keep ff00001f
 ;; imm16 at bits 5..20 (movz, movk, movn)
-(defn- enc-patch-imm16 [w :i64 imm :i64] :i64
-  (if (= 1 (enc-in imm 0 65535)) (+ (bit-and w 4292870175) (enc-sh imm 5)) -1))                        ; keep ffe0001f
 
 ;; ---- FLOAT (agent FLOAT, rung r6j, 2026-10-04): scalar floating point. sz = 1 double (d registers), 0 single (s). ------
 ;; Words checked against clang -c + objdump (scripts/seed/a64enc-oracle.py style; seed/tests/float/enc.s).

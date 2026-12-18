@@ -7,12 +7,16 @@ on:
     paths:
       - 'proofs/**'
       - 'seed/30-lower.kotoba'
+      - 'seed/40-a64enc.kotoba'
+      - 'seed/41-a64gen.kotoba'
       - '.github/workflows/sir-i64-add-proof.yml'
   push:
     branches: [main]
     paths:
       - 'proofs/**'
       - 'seed/30-lower.kotoba'
+      - 'seed/40-a64enc.kotoba'
+      - 'seed/41-a64gen.kotoba'
       - '.github/workflows/sir-i64-add-proof.yml'
   workflow_dispatch:
 
@@ -36,7 +40,7 @@ jobs:
           persist-credentials: false
       - name: Install pinned Lean
         run: |
-          for pkg in proofs/sir-i64-add proofs/sir-i64-mul proofs/sir-const-fold proofs/sir-i64-sub proofs/sir-shift-bitwise proofs/sir-dce-cfg proofs/sir-x86-peephole proofs/sir-regalloc-liveness proofs/sir-fuel-vcache proofs/sir-inline-copy; do
+          for pkg in proofs/sir-i64-add proofs/sir-i64-mul proofs/sir-const-fold proofs/sir-i64-sub proofs/sir-shift-bitwise proofs/sir-dce-cfg proofs/sir-x86-peephole proofs/sir-regalloc-liveness proofs/sir-fuel-vcache proofs/sir-inline-copy proofs/sir-a64-mov-imm; do
             toolchain=$(cat "$pkg/lean-toolchain")
             [[ "$toolchain" == 'leanprover/lean4:v4.21.0' ]]
           done
@@ -55,7 +59,7 @@ jobs:
         run: |
           ! grep -rn --include='*.lean' '\bsorry\b' proofs/
           ! grep -rn --include='*.lean' '^[[:space:]]*axiom[[:space:]]' proofs/
-      - name: Build and verify all 10 SIR Lean 4 proof packages
+      - name: Build and verify all 11 SIR Lean 4 proof packages
         run: |
           lean --version
           lake --version
@@ -69,3 +73,4 @@ jobs:
           (cd proofs/sir-regalloc-liveness && lake build && lean -DwarningAsError=true SirRegallocLiveness.lean)
           (cd proofs/sir-fuel-vcache && lake build && lean -DwarningAsError=true SirFuelVcache.lean)
           (cd proofs/sir-inline-copy && lake build && lean -DwarningAsError=true SirInlineCopy.lean)
+          (cd proofs/sir-a64-mov-imm && lake build && lean -DwarningAsError=true SirA64MovImm.lean)

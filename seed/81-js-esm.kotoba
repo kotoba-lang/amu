@@ -97,8 +97,6 @@
 ;; ---- calls ----
 (defn- xj-host [k :i64] :string
   (case k 0 "host.write" 1 "host.cap" 2 "host.now" 3 "host.exit" "host.input"))
-(defn- xj-callee [M :vector-i64 f :i64] :string
-  (if (< (xw-idx M f) XW-NIMPORT) (xj-host (xw-idx M f)) (xj-f M f)))
 (defn- xj-tail? [M :vector-i64 i :i64 t :i64 c :i64] :bool (and (<= c 5) (xg-tail? M (inc i) t 64)))
 ;; callee f applied to args: a deferred call in tail position, else R(f(args)) into t
 (defn- xj-apply [M :vector-i64 i :i64 t :i64 c :i64 f :string args :string] :vector-i64
