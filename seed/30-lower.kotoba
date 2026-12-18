@@ -804,7 +804,7 @@
 (defn- lw-md [M :vector-i64 ty :i64] :i64
   (let [map? (= (lw-ct M ty CT-CTOR) TC-MAP)]
     (+ (if map? 2 1) (if (lw-strty? (lw-ct M ty CT-A)) 4 0) (if (and map? (lw-strty? (lw-ct M ty CT-B))) 8 0)
-       (if map? 0 (lw-cmd M (lw-ct M ty CT-A))))))
+       (lw-cmd M (lw-ct M ty CT-A)))))
 ;; the first of the three compare slots after the current FN's own slots (A, B, J); marks them used
 (defn- lw-cbase [M :vector-i64] :i64 (inc (lw-sir M (lw-ff M (vector-at M 92) FF-SIR) IF-C)))
 (defn- lw-cuse [M :vector-i64] :vector-i64
@@ -1095,7 +1095,7 @@
         (lw-emit OP-LGET t s) (lw-emit OP-LGET (inc t) i) (lw-emit OP-RT RT-VECTOR-AT t 2) (lw-emit OP-LSET x t)
         (lw-scan (lw-p3 (inc s) x (+ s 5)) (bit-or (bit-and md 7) (bit-and md 448)) t)
         (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRNZ t (+ l 2))
-        (cond-> (= w 2) (-> (lw-eqval s (> md 7) t) (lw-emit OP-BRZ t (+ l 2))))
+        (cond-> (= w 2) (-> (lw-eqval s (= (bit-and md 8) 8) t) (lw-emit OP-BRZ t (+ l 2))))
         (lw-step i w t) (lw-emit OP-BR l)
         (lw-emit OP-LABEL (+ l 1)) (lw-emit OP-CONST t 1) (lw-emit OP-BR (+ l 3))
         (lw-emit OP-LABEL (+ l 2)) (lw-emit OP-CONST t)

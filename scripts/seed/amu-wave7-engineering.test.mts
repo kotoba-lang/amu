@@ -388,6 +388,46 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
     }
   });
 
+  it("enumerates keyword-map keys in printed order and admits collection map keys (ADR 0420, KOTOBA-1045 amu-map-key-enumeration-and-map-keys)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-adr0420-"));
+    try {
+      const positives: readonly { readonly id: string; readonly src: string; readonly out: string }[] = [
+        // keys / typed-map-keys of [:map :keyword :i64] in the reference's printed order
+        { id: "keyword_i64_keys_printed_order", src: "(ns m1 (:export [main]))\n(defn main [] :i64\n  (let [m (typed-map-new [:map :keyword :i64] :zeta 1 :beta 2 :alpha 3 :mid 4)\n        ks (keys m)\n        tk (typed-map-keys [:map :keyword :i64] m)]\n    (+ (* 1000 (count ks))\n       (if (= (nth ks 0) :alpha) 100 0) (if (= (nth ks 1) :beta) 10 0) (if (= (nth ks 3) :zeta) 1 0)\n       (if (= (nth tk 2) :mid) 5000 0))))\n", out: "9111" },
+        // [:map :keyword :keyword], [:map :keyword :bool], [:map :keyword :symbol]
+        { id: "keyword_keys_each_value_type", src: "(ns m2 (:export [main]))\n(defn main [] :i64\n  (let [a (typed-map-new [:map :keyword :keyword] :y :p :x :q)\n        b (typed-map-new [:map :keyword :bool] :q true :p false)\n        c (typed-map-new [:map :keyword :symbol] :k (quote s))\n        ka (keys a) kb (typed-map-keys [:map :keyword :bool] b)]\n    (+ (if (= (nth ka 0) :x) 1 0) (if (= (nth kb 0) :p) 10 0) (* 100 (count (keys c))))))\n", out: "111" },
+        // clojure.set/index's shape: [:map [:map :keyword :string] [:set [:map :keyword :string]]], equal keys whatever their literal order
+        { id: "index_shape_map_keys", src: "(ns m3 (:export [main]))\n(defn main [] :i64\n  (let [k1 (typed-map-new [:map :keyword :string] :name \"a\" :dept \"x\")\n        k2 (typed-map-new [:map :keyword :string] :dept \"x\" :name \"a\")\n        k3 (typed-map-new [:map :keyword :string] :name \"b\")\n        r1 (typed-map-new [:map :keyword :string] :id \"1\")\n        r2 (typed-map-new [:map :keyword :string] :id \"2\")\n        idx (typed-map-new [:map [:map :keyword :string] [:set [:map :keyword :string]]]\n                           k1 (typed-set-new [:set [:map :keyword :string]] r1)\n                           k3 (typed-set-new [:set [:map :keyword :string]] r2))\n        idx2 (assoc idx k2 (typed-set-new [:set [:map :keyword :string]] r1 r2))]\n    (+ (* 100 (count idx)) (* 10 (count idx2))\n       (if (contains? idx2 k1) 1 0)\n       (count (get idx2 k1 (typed-set-new [:set [:map :keyword :string]]))) )))\n", out: "223" },
+        // walk a keyword map by its keys
+        { id: "keys_get_loop", src: "(ns r7 (:export [main]))\n(defn main [] :i64 (let [m (typed-map-new [:map :keyword :i64] :a 1 :b 2) ks (typed-map-keys [:map :keyword :i64] m)] (loop [i 0 acc 0] (if (< i (count ks)) (recur (+ i 1) (+ acc (get m (nth ks i) 0))) acc))))\n", out: "3" },
+      ];
+      for (const pos of positives) {
+        const p = path.join(work, `${pos.id}.kotoba`);
+        writeFileSync(p, pos.src);
+        const r = runCmd(AMU_CLI, ["run", p], work);
+        assert.equal(r.status, 0, `${pos.id} must run: ${r.stderr}`);
+        assert.equal(r.stdout.trim(), pos.out, pos.id);
+      }
+      const negatives: readonly { readonly id: string; readonly src: string }[] = [
+        // no reference order for collection keys
+        { id: "keys_on_map_keys", src: "(ns n1 (:export [main]))\n(defn main [] :i64 (count (keys (typed-map-new [:map [:map :keyword :i64] :i64]))))\n" },
+        // no reference order for collection keys
+        { id: "typed_keys_on_vector_keys", src: "(ns n2 (:export [main]))\n(defn main [] :i64 (count (typed-map-keys [:map [:vector :i64] :i64] (typed-map-new [:map [:vector :i64] :i64] [1] 2))))\n" },
+        // one level of nesting only
+        { id: "two_level_key", src: "(ns n3 (:export [main]))\n(defn main [] :i64 (count (typed-map-new [:map [:map :keyword [:vector :i64]] :i64])))\n" },
+      ];
+      for (const neg of negatives) {
+        const p = path.join(work, `${neg.id}.kotoba`);
+        writeFileSync(p, neg.src);
+        const r = runCmd(AMU_CLI, ["check", p], work);
+        assert.notEqual(r.status, 0, `${neg.id} must be refused`);
+        assert.match(r.stderr, /E210[45]/, `${neg.id}: ${r.stderr}`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a ^:private function of a dependency out of its interface on the project route (KOTOBA-987)", () => {
     const work = mkdtempSync(path.join(os.tmpdir(), "amu-k987-proj-"));
     try {

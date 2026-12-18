@@ -3627,7 +3627,7 @@
             b (if (= na 2) (ck-ty M2) 0)]
         (cond (nm-failed M2) (throw t)
               (and (= c TC-SET) (not (ck-keyable a)) (not (ck-coll-item? M2 a))) (throw t)
-              (and (= c TC-MAP) (not (ck-keyable a))) (throw t)
+              (and (= c TC-MAP) (not (ck-keyable a)) (not (ck-coll-item? M2 a))) (throw t)
               :else (ck-ct-intern M2 c a b))))))
 
 ;; ---- small helpers for the R3 heads ----
@@ -3654,7 +3654,7 @@
           (and (= ctor TC-MAP) (= (nm-head-of M1 (nm-first M1 n)) HD-MAP-EQUAL) (not (ck-keyable (ck-tb M1 ty))))
           (ck-err M1 E-CHECK-TYPENAME tn 0)
           ;; the reference orders keyword items/keys by printed text, the seed by interning: no order-observing head on them
-          (and (or (= (ck-ta M1 ty) TY-KW) (and (= ctor TC-SET) (ck-coll-item? M1 (ck-ta M1 ty))))
+          (and (or (= (ck-ta M1 ty) TY-KW) (ck-coll-item? M1 (ck-ta M1 ty)))
                (ck-order-head? (nm-head-of M1 (nm-first M1 n))))
           (ck-err M1 E-CHECK-TYPENAME tn 0)
           :else (nm-put (nm-set-nf M1 tn NF-TYPE ty) MM-R0 ty))))
@@ -4655,8 +4655,9 @@
       HD-CONJ (nm-put M MM-R0 (if (and (>= na 2) (or vec? lst? set?)) ty 0))
       HD-DISJ (nm-put M MM-R0 (if (and (>= na 2) set?) ty 0))
       HD-DISSOC (nm-put M MM-R0 (if (and (= na 2) map?) ty 0))
-      HD-KEYS (if (and (= na 1) map? (nm-ne (ck-ta M ty) TY-KW)) (ck-ct-intern M TC-LIST (ck-ta M ty) 0) (nm-put M MM-R0 0))
-      HD-VALS (if (and (= na 1) map? (nm-ne (ck-ta M ty) TY-KW)) (ck-ct-intern M TC-LIST (ck-tb M ty) 0) (nm-put M MM-R0 0))
+      ;; KOTOBA-1045 (ADR 0420): a collection key has no reference order, so keys / vals over it stay E2105
+      HD-KEYS (if (and (= na 1) map? (nm-ne (ck-ta M ty) TY-KW) (not (ck-coll-item? M (ck-ta M ty)))) (ck-ct-intern M TC-LIST (ck-ta M ty) 0) (nm-put M MM-R0 0))
+      HD-VALS (if (and (= na 1) map? (nm-ne (ck-ta M ty) TY-KW) (not (ck-coll-item? M (ck-ta M ty)))) (ck-ct-intern M TC-LIST (ck-tb M ty) 0) (nm-put M MM-R0 0))
       HD-PEEK (nm-put M MM-R0 (cond (and (= na 1) vec?) TY-I64 (and (= na 1) lst?) (ck-ta M ty) :else 0))
       HD-POP (nm-put M MM-R0 (if (and (= na 1) (or vec? lst?)) ty 0))
       (nm-put M MM-R0 0))))
@@ -4693,6 +4694,9 @@
               (ck-r6b-nth M3 n fx (if (= ty TY-DOC) ck-r6b-h-__r6-dnth 1846147913150219153))   ; R6B: (nth d i) on a :document; KOTOBA-1045: on a [:set :keyword], __r6-kwsnth (the reference's text order)
               (and (zero? rt) (= hd HD-GCOUNT) (= ty TY-DOC) (= na 1)) (ck-r6b-nth M3 n fx ck-r6b-h-document-count)   ; R6B: (count d)
               (and (zero? rt) (= hd HD-KEYS) (= ty TY-DOC) (= na 1)) (ck-r6b-nth M3 n fx ck-r6b-h-__r6-dkeys)   ; R6B: (keys d)
+              ;; KOTOBA-1045 (ADR 0420): (keys m) on a [:map :keyword V] lists the keys in the reference's printed order
+              (and (zero? rt) (= hd HD-KEYS) (= na 1) (= (ck-tcon M3 ty) TC-MAP) (= (ck-ta M3 ty) TY-KW) (nm-ne (ck-kwm-fh (ck-tb M3 ty)) 0))
+              (ck-r6b-nth M3 n fx (ck-kwm-fh (ck-tb M3 ty)))
               (and (zero? rt) (= hd HD-CONTAINS) (= ty TY-DOC) (= na 2))   ; R6B: (contains? d k), k a document or keyword
               (ck-r6b-nth (ck-r6b-keyed M3 n) n fx ck-r6b-h-document-contains)
               (and (zero? rt) (= hd HD-NTH) (= na 2) (= (ck-tcon M3 ty) ck-r6m-tc-hvec)) (ck-r6m-hnth M3 n ty fx)   ; R6M: a literal index
@@ -6271,6 +6275,7 @@
 (defn- ck-r6b-head-bit [S :string a :i64 b :i64] :i64
   (cond (and (> (- b a) 9) (ck-r6b-is? S a (+ a 9) "document-")) ck-r6b-g-doc
         (ck-kwmkeys-text? S a b) (bit-or ck-kwm-g ck-r6f-g-kwo)
+        (ck-kwm-keys-text? S a b) (bit-or ck-kwm-g ck-r6f-g-kwo)   ; KOTOBA-1045 (ADR 0420)
         (ck-r6f-ksnth-text? S a b) ck-r6f-g-kwo   ; R6F
         (or (ck-r6b-is? S a b "f32-to-bits") (ck-r6b-is? S a b "f32-from-bits")) ck-r6f-g-f32   ; R6F
         (pos? (ck-r6f-name-bit S a b)) (ck-r6f-name-bit S a b)   ; R6F
@@ -7610,6 +7615,20 @@
 ;; UTF-16 printed-order keys for [:map :keyword :string]. Other value types
 ;; remain refused. This does not change existing typed-set-nth behavior.
 (def ck-kwm-g 65536)
+;; KOTOBA-1045 (ADR 0420): keyword-map keys in the reference's printed order for every keyable value type
+(defn- ck-kwm-vty? [S :string a :i64 b :i64] :bool
+  (or (ck-r6b-is? S a b ":string") (ck-r6b-is? S a b ":i64") (ck-r6b-is? S a b ":bool") (ck-r6b-is? S a b ":keyword")
+      (ck-r6b-is? S a b ":symbol")))
+;; the library defn for keys of a [:map :keyword V], by V's type code (0 when V has none)
+(defn- ck-kwm-fh [v :i64] :i64
+  (cond (= v TY-STR) 7583179725962514503 (= v TY-I64) 7459625119566590327 (= v TY-BOOL) 7251840896811880658
+        (= v TY-KW) -4119407644775248419 (= v TY-SYM) -6891548238766643914 :else 0))
+(defn- ck-kwm-name [kv :i64] :string
+  (cond (= kv KW-STRING) "__r6-kwmkeys" (= kv KW-I64) "__r6-kwmkeys-i64" (= kv KW-BOOL) "__r6-kwmkeys-bool"
+        (= kv KW-KEYWORD) "__r6-kwmkeys-keyword" (= kv KW-SYMBOL) "__r6-kwmkeys-symbol" :else ""))
+;; S[a, b) spells keys and the module spells a keyword map type somewhere: (keys m) may need the library
+(defn- ck-kwm-keys-text? [S :string a :i64 b :i64] :bool
+  (and (or (ck-r6b-is? S a b "keys") (ck-r6b-is? S a b "clojure.core/keys")) (>= (string-index-of S "[:map :keyword ") 0)))
 (defn- ck-kwmkeys-text? [S :string a :i64 b :i64] :bool
   (let [q (lx-sk-ws S b) n (string-length S)]
     (if (and (or (ck-r6b-is? S a b "typed-map-keys") (ck-r6b-is? S a b "clojure.core/typed-map-keys"))
@@ -7621,7 +7640,7 @@
               (let [b2 (ck-r6b-symend S (+ a2 1)) a3 (lx-sk-ws S b2)]
                 (if (and (ck-r6b-is? S a2 b2 ":keyword") (< a3 n) (= (string-code-point-at S a3) 58))
                   (let [b3 (ck-r6b-symend S (+ a3 1)) end (lx-sk-ws S b3)]
-                    (and (ck-r6b-is? S a3 b3 ":string") (< end n) (= (string-code-point-at S end) 93)))
+                    (and (ck-kwm-vty? S a3 b3) (< end n) (= (string-code-point-at S end) 93)))
                   false))
               false))
           false))
@@ -7632,14 +7651,14 @@
          (zero? (nm-sf M (nm-sym-of M h) SF-FN)) (= (nm-sf M (nm-sym-of M h) SF-HEAD) HD-MAP-KEYS)
          (= (nm-kind M ta) ND-VEC) (= (nm-count M ta) 3)
          (= (nm-head-of M (nm-first M ta)) KW-MAP) (= (nm-head-of M (nm-nth M ta 1)) KW-KEYWORD)
-         (= (nm-head-of M (nm-nth M ta 2)) KW-STRING))))
+         (= (nm-kind M (nm-nth M ta 2)) ND-KW) (pos? (string-length (ck-kwm-name (nm-head-of M (nm-nth M ta 2))))))))
 (defn- ck-kwmkeys [M :vector-i64 S :string n :i64] :vector-i64
   (let [h (nm-first M n) tok (nm-nf M h NF-TOK) x (nm-next M (nm-next M h))
-        s (ck-r6b-sym M S "__r6-kwmkeys")]
+        s (ck-r6b-sym M S (ck-kwm-name (nm-head-of M (nm-nth M (nm-next M h) 2))))]
     (if (zero? s) (ck-err M E-CHECK-HEAD h 0)
       (let [M1 (ck-n-ref M tok s) hn (ck-r M1) M2 (ck-link M1 hn x)]
         (nm-set-nf M2 n NF-FIRST hn)))))
-(defn- ck-kwmkeys-lib [] :string "(defn- __r6-kwm-rank [c :i64] :i64 (cond (>= c 65536) (+ 55296 (- c 65536)) (>= c 57344) (+ c 1048576) :else c))\n(defn- __r6-kwm-width [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n(defn- __r6-kwm-less [a :string b :string] :bool\n  (loop [i 0 j 0]\n    (cond (>= i (string-length a)) (< j (string-length b))\n          (>= j (string-length b)) false\n          :else (let [x (string-code-point-at a i) y (string-code-point-at b j)\n                      rx (__r6-kwm-rank x) ry (__r6-kwm-rank y)]\n                  (cond (< rx ry) true (> rx ry) false\n                        :else (recur (+ i (__r6-kwm-width x)) (+ j (__r6-kwm-width y))))))))\n(defn- __r6-kwm-textrank [v :vector-i64 t :string] :i64\n  (loop [k 0 r 0] (if (>= k (vector-count v)) r\n    (recur (+ k 1) (if (__r6-kwm-less (__r6-kwtext (__r6-as :keyword (vector-at v k))) t) (+ r 1) r)))))\n(defn- __r6-kwm-at [v :vector-i64 i :i64] :keyword\n  (loop [j 0] (cond (>= j (vector-count v)) (__r6-as :keyword (__r6-trap))\n    (= (__r6-kwm-textrank v (__r6-kwtext (__r6-as :keyword (vector-at v j)))) i) (__r6-as :keyword (vector-at v j))\n    :else (recur (+ j 1)))))\n(defn- __r6-kwmkeys [m [:map :keyword :string]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n")
+(defn- ck-kwmkeys-lib [] :string "(defn- __r6-kwm-rank [c :i64] :i64 (cond (>= c 65536) (+ 55296 (- c 65536)) (>= c 57344) (+ c 1048576) :else c))\n(defn- __r6-kwm-width [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n(defn- __r6-kwm-less [a :string b :string] :bool\n  (loop [i 0 j 0]\n    (cond (>= i (string-length a)) (< j (string-length b))\n          (>= j (string-length b)) false\n          :else (let [x (string-code-point-at a i) y (string-code-point-at b j)\n                      rx (__r6-kwm-rank x) ry (__r6-kwm-rank y)]\n                  (cond (< rx ry) true (> rx ry) false\n                        :else (recur (+ i (__r6-kwm-width x)) (+ j (__r6-kwm-width y))))))))\n(defn- __r6-kwm-textrank [v :vector-i64 t :string] :i64\n  (loop [k 0 r 0] (if (>= k (vector-count v)) r\n    (recur (+ k 1) (if (__r6-kwm-less (__r6-kwtext (__r6-as :keyword (vector-at v k))) t) (+ r 1) r)))))\n(defn- __r6-kwm-at [v :vector-i64 i :i64] :keyword\n  (loop [j 0] (cond (>= j (vector-count v)) (__r6-as :keyword (__r6-trap))\n    (= (__r6-kwm-textrank v (__r6-kwtext (__r6-as :keyword (vector-at v j)))) i) (__r6-as :keyword (vector-at v j))\n    :else (recur (+ j 1)))))\n(defn- __r6-kwmkeys [m [:map :keyword :string]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n(defn- __r6-kwmkeys-i64 [m [:map :keyword :i64]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n(defn- __r6-kwmkeys-bool [m [:map :keyword :bool]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n(defn- __r6-kwmkeys-keyword [m [:map :keyword :keyword]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n(defn- __r6-kwmkeys-symbol [m [:map :keyword :symbol]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n")
 ;; R6F: :f32, an opaque binary32 carrier (as R6C's :f64): the value is its IEEE-754 bit pattern sign-extended from 32 bits in
 ;; an i64 (the KIR route's representation, 12-kirread KIR5: (f32-to-bits -1.0f) = -1082130432). f32-to-bits is the identity;
 ;; f32-from-bits b traps unless b is a signed i32 (the reference oracle refuses a pattern above Integer/MAX_VALUE,
