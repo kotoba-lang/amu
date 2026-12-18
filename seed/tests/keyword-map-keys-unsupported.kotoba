@@ -1,5 +1,6 @@
+;; ADR 0420 admits typed-map-keys on [:map :keyword V] for every keyable V; enumerating collection keys stays E2105.
 (ns keyword-map-keys-unsupported (:export [main]))
 (defn main [] :i64
-  (let [m (typed-map-new [:map :keyword :i64] :a 1)
-        keys (typed-map-keys [:map :keyword :i64] m)]
+  (let [m (typed-map-new [:map :vector-i64 :i64] [1 2] 1)
+        keys (typed-map-keys [:map :vector-i64 :i64] m)]
     (count keys)))
