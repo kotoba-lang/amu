@@ -152,11 +152,15 @@
 ;; not see the FN entries lowering adds (scripts/seed/check-full-build-capacity-native.cljc measures complete builds). The
 ;; static profile raises FN by 1024 records (+16384 words); every later base, MM-HEAP-END and MM-WORDS shift equally (heap
 ;; size unchanged; FN2 in the heap grows by 1024 * FN2-W words). Capacity only: no table width, grant, result or fuel changes.
+;; NODE growth (2026-12-18, KOTOBA-1045 / ADR 0419, owner-gates rule 32): with nested collection element types the
+;; kir-execution static build of FULL-MANIFEST left 65,346 NODE records, under the 65,536 floor of
+;; scripts/seed/check-token-headroom-native.cljc. The static profile raises NODE by 65536 records (+524288 words); every later
+;; base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS 33308672 < 2^25). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1048576]
-;; [:s MM-NODE-CAP 786432]
+;; [:s MM-NODE-CAP 851968]
 ;; [:s MM-FN-CAP 9216]
 ;; [:s MM-SIR-CAP 655360]
 ;; [:s MM-CODE-CAP 2097152]
