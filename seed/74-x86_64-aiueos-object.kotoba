@@ -2632,7 +2632,8 @@
           18 "kernel-load-u8-16k" 19 "kernel-store-u8-16k" 20 "kernel-load-u16-16k" 21 "kernel-store-u16-16k"
           22 "kernel-store-u32-16k" 23 "kernel-load-u64-16k" 24 "kernel-store-u64-16k"
           25 "kernel-dmb-ish" 26 "kernel-dsb-sy" 27 "kernel-isb"
-          28 "kernel-atomic-load-acq" 29 "kernel-atomic-store-rel" 30 "kernel-atomic-fetch-add64" 31 "kernel-atomic-cas64" ""))
+          28 "kernel-atomic-load-acq" 29 "kernel-atomic-store-rel" 30 "kernel-atomic-fetch-add64" 31 "kernel-atomic-cas64"
+          32 "kernel-sysreg-read" 33 "kernel-sysreg-write" ""))
 (defn- ao-lib [] :string
   (string-concat
     (string-concat (xk-memory-lib) (xk-width-lib))
@@ -2640,8 +2641,28 @@
       (string-concat (xk-w4k-lib)
         "(defn- kernel-load-u8-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u8-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-load-u16-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u16-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-store-u32-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-load-u64-16k [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u64-16k [b :i64 n :i64 i :i64 v :i64] :i64 0)\n")
       "(defn- kernel-dmb-ish [] :i64 0)\n(defn- kernel-dsb-sy [] :i64 0)\n(defn- kernel-isb [] :i64 0)\n")))
+;; KOTOBA-1045 (ADR 0416, owner decision 2026-12-18 on item 1172): ids 32..33 read and write an AArch64 system register,
+;; kernel-sysreg-read [reg] (MRS) and kernel-sysreg-write [reg value] (MSR, returns 0). The block is appended (after the
+;; atomics, so the ids stay positional) only to a source that names one of them, and only for the ELF64 ET_REL object.
+;; reg must be an integer LITERAL, the register's Linux sys_reg() value (op0<<19 | op1<<16 | CRn<<12 | CRm<<8 | op2<<5,
+;; the MRS/MSR operand bits), in the closed list of ADR 0416 for that direction, checked at compile time (E7113): no
+;; computed or parameter register, no EL2 or EL3 register, no other register, no write of a read-only entry and no read
+;; of a write-only entry. Adding a register is an owner decision. The 23 registers:
+;;   read and write: SCTLR_EL1 TTBR0_EL1 ELR_EL1 SPSR_EL1 SP_EL0 DAIF CNTV_CTL_EL0 ICC_SRE_EL1 TPIDR_EL1
+;;   read only: ESR_EL1 FAR_EL1 CNTFRQ_EL0 CNTVCT_EL0 ICC_IAR1_EL1 MPIDR_EL1
+;;   write only: TCR_EL1 MAIR_EL1 TTBR1_EL1 VBAR_EL1 CNTV_CVAL_EL0 ICC_PMR_EL1 ICC_IGRPEN1_EL1 ICC_EOIR1_EL1
+(defn- ao-sysreg-read? [v :i64] :bool
+  (case v (1576960 1581056 1589280 1589248 1589504 1786400 1827616 1625248 1626240
+           1593856 1597440 1826816 1826880 1625088 1573024) true false))
+(defn- ao-sysreg-write? [v :i64] :bool
+  (case v (1576960 1581056 1589280 1589248 1589504 1786400 1827616 1625248 1626240
+           1581120 1614336 1581088 1622016 1827648 1590784 1625312 1625120) true false))
+(defn- ao-sysreg-lib [] :string
+  "(defn- kernel-sysreg-read [reg :i64] :i64 0)\n(defn- kernel-sysreg-write [reg :i64 value :i64] :i64 0)\n")
 (defn- ao-scan [M :vector-i64 S :string] :vector-i64
-  (let [cnt (if (>= (string-index-of S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 0) 32 AO-INTR-N)
+  (let [cnt (cond (>= (string-index-of S "(defn- kernel-sysreg-read [reg :i64] :i64") 0) 34
+                  (>= (string-index-of S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 0) 32
+                  :else AO-INTR-N)
         n (vector-at M MM-FN-N) first (- n cnt)]
     (if (or (not= (vector-at M MM-ERR) 0) (<= first 1)) (xg-err M 7102 n)
       (loop [k 0]
@@ -2675,6 +2696,9 @@
       (cond (and (= op OP-CALL) (>= m FF-CELL-NAME-MARK) (< m (+ FF-CELL-NAME-MARK XO-MAX-CELLS))) (xg-err M 7102 a)
             (and (= op OP-CALL) (ao-window? k) (not (xk-pair-ok? M i b))) (xg-err M 7106 i)
             (and (= op OP-CALL) (> m 0) (< m FF-EXTERN-MARK)) (xg-err M 7106 i)
+            ;; ADR 0416: the register is a literal in its direction's closed list
+            (and (= k 32) (not (ao-sysreg-read? (xk-lit M i b)))) (xg-err M 7113 i)
+            (and (= k 33) (not (ao-sysreg-write? (xk-lit M i b)))) (xg-err M 7113 i)
             (and (ao-window? k) (not= k 2))
               (let [size (xk-extent-constant M i (xk-src M i (inc b) 0))]
                 (if (and (>= size 4294967296) (> (- size 4294967296) (ao-bound k)))
@@ -2771,6 +2795,12 @@
         (= k 31) (-> M (xa-lt 9 t) (xa-lt 10 (inc t)) (xa-lt 11 (+ t 2)) (xa-w 0xB5000049) (xa-w 0xD4200000)
                      (xa-w 0xC85FFD20) (xa-w 0xEB0A001F) (xa-w 0x54000061) (xa-w 0xC80CFD2B) (xa-w 0x35FFFF8C) (xa-st 0 t))
         :else (xg-err M 7101 OP-CALL)))
+;; ADR 0416: mrs x9, <reg> / msr <reg>, x9 with the literal the check admitted (E7113)
+(defn- ao-sysreg [M :vector-i64 i :i64 k :i64 t :i64] :vector-i64
+  (let [v (xk-lit M i t)]
+    (if (= k 32)
+      (-> M (xa-w (bit-or 0xD5200009 v)) (xa-st 9 t))
+      (-> M (xa-lt 9 (inc t)) (xa-w (bit-or 0xD5000009 v)) (xa-w 0xD2800009) (xa-st 9 t)))))
 ;; KOTOBA-1047: internal calls with 6..8 parameters allocate a 16-aligned 32-byte outgoing slot below sp
 ;; after loading temps 0..4 into x0..x4, temps 5..c-1 into x14..x16, and context into x7 from the caller frame.
 (defn- ao-stack-loads [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
@@ -2809,7 +2839,7 @@
       10 (-> M (xa-fixrec 12 a) (xa-w 0x14000000))
       11 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB4000009))
       12 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB5000009))
-      13 (let [k (ao-intr M a)] (if (>= k 0) (ao-intrinsic M k b) (ao-call M i a b c)))
+      13 (let [k (ao-intr M a)] (cond (or (= k 32) (= k 33)) (ao-sysreg M i k b) (>= k 0) (ao-intrinsic M k b) :else (ao-call M i a b c)))
       18 (xa-fuel M)
       19 (-> M (xa-lt 0 a) (xa-epilogue) (xa-w 0xD65F03C0))
       20 (xa-w M 0xD4200000)
@@ -2978,6 +3008,8 @@
   (let [e (vector-at M MM-ERR)]
     (cond (and (> e 0) (< e 7100)) (drv-fail M path)
           (= e 7108) (let [w (io-err (xo-tier-text (vector-at M MM-ERR-N)))] 1)
+          (= e 7113) (let [w (io-err (string-concat "seed-aarch64-aiueos-object: E7113 system register not in the ADR 0416 closed list for this direction, or not a literal; detail SIR "
+                                       (string-concat (mem-u2dec (vector-at M MM-ERR-N)) "\n")))] 1)
           (> e 0) (let [w (io-err (string-concat "seed-aarch64-aiueos-object: E" (string-concat (mem-u2dec e)
                             (string-concat " unsupported object profile or code limit; detail "
                               (string-concat (mem-u2dec (vector-at M MM-ERR-N)) "\n")))))] 1)
@@ -2987,13 +3019,17 @@
                                   (string-concat ", :bytes " (string-concat (mem-u2dec n) "}\n")))))]
                   (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
 (defn- ao-source [S :string path :string out :string mode :i64 fuel :i64] :i64
-  (let [al (if (>= (string-index-of S "(kernel-atomic-") 0)
-             (string-concat (ao-lib)
-               (string-concat "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n"
-                 "(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n"))
-             (ao-lib))
+  (let [sysreg? (>= (string-index-of S "(kernel-sysreg-") 0)
+        atomics (string-concat (ao-lib)
+                  (string-concat "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n"
+                    "(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n"))
+        al (cond sysreg? (string-concat atomics (ao-sysreg-lib))
+                 (>= (string-index-of S "(kernel-atomic-") 0) atomics
+                 :else (ao-lib))
         text (string-concat (string-concat S (xo-lib S)) al) front (xg-front-raw text)]
-    (cond (not= (vector-at front MM-ERR) 0) (drv-fail front path)
+    (cond (and sysreg? (not= mode 0))
+            (let [w (io-err "seed-aarch64-aiueos-object: E7113 system registers are admitted only in the aarch64-aiueos-kernel-v1 ELF64 ET_REL object (ADR 0416); detail 0\n")] 1)
+          (not= (vector-at front MM-ERR) 0) (drv-fail front path)
           (= mode 0) (ao-report (ao-build front text fuel 0) path out)
           :else (let [img (ao-build front text fuel mode)]
                   (if (> (vector-at img MM-ERR) 0) (ao-report img path out)
