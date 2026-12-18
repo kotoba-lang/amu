@@ -1723,7 +1723,10 @@
 (defn- kxrt-limits [sp :i64] :i64
   (let [stack (kxrt-stack-bytes (kxrt-env 0x4154535f4558454b 0x53455459425f4b43 0x3d 17))
         s (kxrt-rlimit 3 stack)
-        t (loop [k 1] (if (> (* k 4096) (- stack 65536)) 0 (let [z (kxrt-load8 (- sp (* k 4096)))] (recur (inc k)))))
+        ;; KOTOBA-1045 s4: one touch at the lowest page grows the stack mapping to the whole budget in one fault (the
+        ;; kernel extends the stack VMA down to the faulting address under RLIMIT_STACK); the pages in between are
+        ;; mapped on first use as ordinary faults, which RLIMIT_AS does not refuse. Touching every page cost ~240 faults.
+        t (kxrt-load8 (- sp (* (quot (- stack 65536) 4096) 4096)))
         cpu (kxrt-env-seconds (kxrt-env 0x5550435f4558454b 0x53444e4f4345535f 0x3d 17))
         wall (kxrt-env-seconds (kxrt-env 0x4c41575f4558454b 0x444e4f4345535f4c 0x3d53 18))
         a (kxrt-rlimit 4 0)
