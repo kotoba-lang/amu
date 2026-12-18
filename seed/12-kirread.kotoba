@@ -775,12 +775,8 @@
 (defn- kr-format [M :vector-i64 vc :i64 k :i64] :vector-i64
   (if (= (kr-v34 vc) 1) (kr-put M kr-c-tab 1) (kr-fail M kr-e-value k)))
 
-(defn- kr-nil [M :vector-i64 vc :i64 k :i64] :vector-i64
-  (if (= vc 14) (kr-id M) (kr-fail M kr-e-value k)))
 
 ;; an empty vector (the empty set #{} or map {} of :effects)
-(defn- kr-empty [M :vector-i64 vk :i64 vn :i64 k :i64] :vector-i64
-  (if (= (* (kr-eq vk ND-VEC) (kr-eq vn 0)) 1) (kr-id M) (kr-fail M kr-e-value k)))
 
 ;; :effects: a set of capability effects [:cap/call N] (the seed lowers typed-cap-call itself and the loader enforces
 ;; the grants; the effect set is an admission matter that stage-0 already settled) and (KIR3) the marker :state: stage-0's
@@ -1662,15 +1658,6 @@
 ;; 1 when operand x is known to be a :keyword: a parameter of the function being emitted declared :keyword, a call of a
 ;; program function whose :result is :keyword, or (option-value-of [:option :keyword] ..). Other keyword-typed operands
 ;; (let-bound, loop variables) are not recognised: 21-check refuses them against the :string parameter (E2104)
-(defn- kr-kwtyped [M :vector-i64 S :string x :i64] :i64
-  (let [k (kr-kind M x)
-        h (kr-first M x)
-        r (if (= k ND-LIST) (kr-find M S h) 0)]
-    (cond (= k ND-SYM) (kr-is-kwtype M S (kr-sym-type M S x))
-          (= k ND-LIST) (cond (> r 0) (kr-is-kwtype M S (vector-at M (+ r kr-f-result)))
-                              (= (kr-code M S h) 92) (kr-is-kwtype M S (kr-next M (kr-first M (kr-next M h))))
-                              :else 0)
-          :else 0)))
 
 ;; (KIR5) also the :string token a :keyword type was respelled to (prelude 40)
 (defn- kr-is-kwtype [M :vector-i64 S :string t :i64] :i64
@@ -2046,7 +2033,6 @@
     (if (= (* (kr-ne b 0) (kr-ne v 0)) 1) (kr-put M (+ b n) (bit-or (vector-at M (+ b n)) v)) (kr-id M))))
 
 ;; the KIR route is active: the function table exists (12-kirread ran)
-(defn- kr-mode? [M :vector-i64] :bool (> (vector-at M kr-c-tab) 1))
 
 ;; the marks of node n (0 off the KIR route); read by 30-lower
 (defn- kr-mk-of [M :vector-i64 n :i64] :i64

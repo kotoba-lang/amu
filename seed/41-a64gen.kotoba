@@ -20175,7 +20175,6 @@
 ;; a callee whose call passes mostly constant arguments specializes by folding: larger branch/op limits
 (defn- t2-callee-big? [M :vector-i64 t :i64 n :i64] :bool
   (and (not= (t2-g M t2-s-xlvl) 1) (> n 1) (>= (* 2 (t2-constargs M t n)) (dec n))))
-(defn- t2-callee-ok? [M :vector-i64 g :i64 n :i64 depth :i64] :bool (t2-callee-ok2? M g n depth false))
 ;; the SIR body from i contains a call with mostly constant arguments to a callee that itself calls
 (defn- t2-spec-link? [M :vector-i64 i :i64] :bool
   (let [op (gn-op M i)]
@@ -20200,8 +20199,6 @@
           (= op OP-CALL) (let [h (gn-sir M i IF-A) q (if (and (> h 0) (< h (vector-at M MM-FN-N))) (gn-fnf M h FF-SIR) 0)]
                            (and (> q 0) (< q (vector-at M MM-SIR-N)) (t2-callfree? M (inc q)) (t2-leafy-calls? M (inc i))))
           :else (t2-leafy-calls? M (inc i)))))
-(defn- t2-callee-ok2? [M :vector-i64 g :i64 n :i64 depth :i64 big :bool] :bool
-  (and (t2-callee-pre? M g n depth big) (t2-callee-small? M g big)))
 ;; every requirement except the size: the expansion is tried (t2-xcall) and kept when it is small after branch-free
 ;; conversion (decision trees become one table lookup, cheap diamonds selects)
 (defn- t2-callee-pre? [M :vector-i64 g :i64 n :i64 depth :i64 big :bool] :bool
@@ -21648,7 +21645,6 @@
           (t2-handoff-x M w)
           :else 0)))
 ;; member h is an ordinary value (a call result) of block b
-(defn- t2-odef? [M :vector-i64 h :i64 b :i64] :bool (and (= (t2-vf M h t2-f-blk) b) (not= (t2-op-of M h) t2-phi)))
 ;; out(b) |= what entering s from b needs: in(s) minus s's phis, plus the operand from b of each desc-live phi of s
 (defn- t2-dl-succ [M :vector-i64 b :i64 s :i64] :vector-i64
   (if (< s 0) M
@@ -24108,7 +24104,6 @@
   (let [M1 (t2-src M (t2-vf M v t2-f-a) 0) r (t2-last M1)]
     (-> M1 (gn-mov 0 r) (t2-unframe) (gn-emit (enc-ret)))))
 ;; arguments of call v into x0.. (parallel move)
-(defn- t2-call-args [M :vector-i64 v :i64] :vector-i64 (t2-call-args2 M v false))
 ;; with a handoff to a callee of 4 to 7 parameters: x9/x10 := the handed-over slot's base/length in the same parallel move
 ;; (the slot may live in argument registers, x4/x3 in a chain link), then x11 := the handle unless the length is 0
 (defn- t2-call-args2 [M :vector-i64 v :i64 h7 :bool] :vector-i64
@@ -24202,9 +24197,6 @@
     (if (and (> n 0) (<= n 7) (>= (t2-hslot M x) 0)) x 0)))
 ;; handoff registers for a callee of n parameters: key, items base, length -- x5, x4, x3 (at most 3 parameters, the
 ;; existing chain protocol) or x11, x9, x10 (4 to 7 parameters; T2 callees only)
-(defn- t2-hk [n :i64] :i64 (if (<= n 3) 5 11))
-(defn- t2-hb [n :i64] :i64 (if (<= n 3) 4 9))
-(defn- t2-hl [n :i64] :i64 (if (<= n 3) 3 10))
 ;; d1 := s1, d2 := s2 at once (through x16/x17 when a destination is the other's source)
 (defn- t2-mov2 [M :vector-i64 d1 :i64 s1 :i64 d2 :i64 s2 :i64] :vector-i64
   (cond (and (not= d1 s2) (not= d2 s1)) (-> M (gn-mov d1 s1) (gn-mov d2 s2))

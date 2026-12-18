@@ -267,8 +267,6 @@
                     (if (and (> i 0) (= (dc-compare D V (dc-sort-key D nodes (vector-at order (- i 1)) pairs)
                                                        (dc-sort-key D nodes (vector-at order i) pairs)) 0)) ""
                       (recur (+ i 1) (string-concat out (typed-list-nth [:list :string] values (vector-at order i)))))))))))))))
-(defn- dc-sorted-values [values [:list :string] pairs :bool] :string
-  (dc-sorted-values-resource values pairs 0))
 (defn- dc-collection-resource [tag :string values [:list :string] sorted :bool resource :i64] :string
   (let [items (if (not (dip-valid? resource)) ""
                 (if sorted (dc-sorted-values-resource values (= tag "map") resource) (dc-values values)))]
