@@ -112,3 +112,18 @@ harness that declares the exports as `long` / `double`.
 - Not a kernel image or boot claim. No object here ran in a kernel; execution is the gad C harness above.
 - `:f32` exports, `:string` exports, string operations other than `string-length`, and `:f64` exports on the
   `shared` and `pe32` modes stay refused.
+
+## Safety bar (2026-12-18)
+
+- Repin: merge of origin/main 3f4ab7b1, PASS_ALL_PINS_FIXED_POINT after 2 rounds, then PASS_ALL_PINS_CURRENT. No
+  capacity changed, so rule 32 was not invoked.
+- The six Mac safety checks pass.
+- 29 Mac object-route checks pass against the candidate, including:
+  - `check-aiueos-object-exports`, `-f32` and `-pvh-entry`;
+  - the a64 sysreg and f2i checks.
+- F1=F2=F3:
+  - Mac root bcf994d2, container 6f1063c2;
+  - gad x86_64 eac31e03, three equal generations.
+- Table headroom on gad, kir-execution-compiler: TOK 138524, NODE 129604, FN 1344.
+- The amu-s3 and amu-s5 live receipts were resealed on gad against eac31e03.
+- Receipt: `docs/qualification/kotoba1045-kernel-str-f64-f1-f2-f3-fixedpoint-20261218.json`.
