@@ -10,6 +10,12 @@ counts with kernel-atomic-fetch-add64 and increments a plain u64 under a kernel-
 lock released with kernel-atomic-store-rel. Core 0 waits for the others, reads the counter with the
 fixture's `total` export (kernel-atomic-load-acq) and writes a record to the PL011 UART.
 
+A third run (KOTOBA-1045, amu-s2-aarch64-smp-mmio) passes the PL011 UART as a window: on every core the
+fixture reads MPIDR_EL1, writes and reads back TPIDR_EL1 and reads CNTVCT_EL0 through kernel-sysreg-read /
+kernel-sysreg-write (ADR 0416), and core 0 writes "AMU-MMIO" to the UART data register through kernel-store-u32 with
+kernel-dsb-sy after each byte. PASS needs the banner before the stub's record, each core's MPIDR equal to the stub's,
+TPIDR read back as 0xA0 + Aff0 and a non-decreasing virtual count.
+
 PASS needs: counter == plain == cores * iterations, `total` == counter, four distinct MPIDR values,
 and PSCI CPU_ON success for cores 1..3. A negative control runs the same increment without the lock
 and expects a lost update (plain < cores * iterations); it shows the lock is what keeps the count.
@@ -67,6 +73,29 @@ CONTROL = """(ns smp (:export [work total]))
         (recur (- i 1))))))
 (defn total [c :i64] :i64 (kernel-atomic-load-acq c))
 """
+
+
+# MMIO / system registers on every core (ADR 0416 list, ADR 0410 L1 MMIO shape): the stub passes the PL011 UART window
+# (u, un) and the shared PLAIN window (b, n). Each core reads MPIDR_EL1, writes TPIDR_EL1 = 0xA0 + Aff0 and reads it
+# back, reads CNTVCT_EL0 twice, and stores [mpidr, tpidr, cntvct-delta-nonnegative] at b + 24 * Aff0. Core 0 also writes
+# "AMU-MMIO\n" to the UART data register through a u32 window store, each byte followed by dsb sy.
+MMIO = """(ns smp (:export [work total]))
+(defn work [u :i64 un :i64 b :i64 n :i64 k :i64] :i64
+  (let [m (kernel-sysreg-read 1573024)
+        a (bit-and m 255)
+        w (kernel-sysreg-write 1626240 (+ 160 a))
+        t (kernel-sysreg-read 1626240)
+        c0 (kernel-sysreg-read 1826880)
+        c1 (kernel-sysreg-read 1826880)
+        mono (if (>= c1 c0) 1 0)
+        s0 (kernel-store-u64 b n (* 24 a) m)
+        s1 (kernel-store-u64 b n (+ (* 24 a) 8) t)
+        s2 (kernel-store-u64 b n (+ (* 24 a) 16) mono)
+        z (kernel-dsb-sy)]
+    (if (= a 0) (let [p0 (kernel-store-u32 u un 0 65) d0 (kernel-dsb-sy) p1 (kernel-store-u32 u un 0 77) d1 (kernel-dsb-sy) p2 (kernel-store-u32 u un 0 85) d2 (kernel-dsb-sy) p3 (kernel-store-u32 u un 0 45) d3 (kernel-dsb-sy) p4 (kernel-store-u32 u un 0 77) d4 (kernel-dsb-sy) p5 (kernel-store-u32 u un 0 77) d5 (kernel-dsb-sy) p6 (kernel-store-u32 u un 0 73) d6 (kernel-dsb-sy) p7 (kernel-store-u32 u un 0 79) d7 (kernel-dsb-sy) p8 (kernel-store-u32 u un 0 10) d8 (kernel-dsb-sy)] 0) 0)))
+(defn total [c :i64] :i64 (kernel-atomic-load-acq c))
+"""
+MMIO_BANNER = b"AMU-MMIO\n"
 
 
 def fail(msg):
@@ -144,7 +173,7 @@ class Asm:
         return struct.pack(f"<{len(self.words)}I", *self.words)
 
 
-def stub(work, total, iterations, conduit_hvc=True):
+def stub(work, total, iterations, conduit_hvc=True, mmio=False):
     a = Asm(LOAD)
     a.emit(movz(19, 0)); a.to(b, "common")
     a.label("secondary"); a.emit(mov_r(19, 0))
@@ -160,7 +189,8 @@ def stub(work, total, iterations, conduit_hvc=True):
         a.emit(mov64(0, 0xC4000003), mov64(1, core), mov64(2, a.labels["secondary"]), mov64(3, core), HVC,
                str_u(0, 20, CPUON + 8 * core))
     a.label("worker")
-    a.emit(mov64(0, SHARED + COUNTER), mov64(1, SHARED + LOCK), mov64(2, SHARED + PLAIN), mov64(3, 512),
+    first = [mov64(0, UART), mov64(1, 512)] if mmio else [mov64(0, SHARED + COUNTER), mov64(1, SHARED + LOCK)]
+    a.emit(*first, mov64(2, SHARED + PLAIN), mov64(3, 512),
            mov64(4, iterations), lsl(9, 19, 13), mov64(10, work), add_r(9, 9, 10), blr(9))
     a.emit(mov64(0, SHARED + DONE))
     a.label("done"); a.emit(ldaxr(1, 0), add_i(1, 1, 1), stlxr(2, 1, 0)); a.to(cbnz_w, "done", 2)
@@ -227,12 +257,12 @@ def table():
     return bytes(t)
 
 
-def image(objs, iterations):
+def image(objs, iterations, mmio=False):
     linked = [link(o, OBJS + i * OBJ_STRIDE) for i, o in enumerate(objs)]
     works = {l[3]["work"] - OBJS - i * OBJ_STRIDE for i, l in enumerate(linked)}
     if len(works) != 1:
         fail("per-core copies differ in layout")
-    code = stub(OBJS + works.pop(), linked[0][3]["total"], iterations)
+    code = stub(OBJS + works.pop(), linked[0][3]["total"], iterations, mmio=mmio)
     flat = bytearray(OBJS - LOAD + len(objs) * OBJ_STRIDE)
     flat[0:len(code)] = code
     if len(code) > 0x1000:
@@ -279,6 +309,29 @@ def decode(rec):
             "mpidr": [q(MPIDR + 8 * i) for i in range(CORES)], "cpuOn": [q(CPUON + 8 * i) for i in range(1, CORES)]}
 
 
+def check_mmio(rec, obj, elf, seconds):
+    """Kotoba wrote the banner through the UART window before the stub's record; every core's sysreg row is right."""
+    if not rec.startswith(MMIO_BANNER):
+        fail(f"mmio: the UART does not start with the Kotoba banner: {rec[:16]!r}")
+    body = rec[len(MMIO_BANNER):]
+    r = decode(body)
+    q = lambda off: struct.unpack_from("<Q", body, off)[0]
+    rows = [(q(PLAIN + 24 * i), q(PLAIN + 24 * i + 8), q(PLAIN + 24 * i + 16)) for i in range(CORES)]
+    if r["done"] != CORES or len(set(r["mpidr"])) != CORES or any(r["cpuOn"]):
+        fail(f"mmio: cores did not all run: done {r['done']} mpidr {r['mpidr']} cpuOn {r['cpuOn']}")
+    by_aff = {m & 255: m for m in r["mpidr"]}
+    for aff, (m, tp, mono) in enumerate(rows):
+        if by_aff.get(aff) != m:
+            fail(f"mmio: core {aff} MPIDR_EL1 via kernel-sysreg-read {m:#x} differs from the stub's {by_aff.get(aff)}")
+        if tp != 0xA0 + aff:
+            fail(f"mmio: core {aff} TPIDR_EL1 read back {tp:#x}, want {0xA0 + aff:#x}")
+        if mono != 1:
+            fail(f"mmio: core {aff} CNTVCT_EL0 went backwards")
+    return {"object": pin(obj), "image": pin(elf), "uart": pin(rec), "seconds": round(seconds, 2),
+            "banner": MMIO_BANNER.decode().strip(), "mpidr": [m for m, _, _ in rows], "tpidr": [tp for _, tp, _ in rows],
+            "cntvctMonotonic": True, "done": r["done"]}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--output", type=pathlib.Path, required=True)
@@ -294,15 +347,19 @@ def main():
     compiler = a.compiler.resolve(strict=True)
     fuel = 1 << 40
     rows = {}
-    for name, source, locked in (("smp", FIXTURE, True), ("control", CONTROL, False)):
+    for name, source, locked in (("smp", FIXTURE, True), ("control", CONTROL, False), ("mmio", MMIO, None)):
         obj = compile_obj(compiler, out, name, source, fuel)
-        elf = image([obj] * CORES, a.iterations)
+        elf = image([obj] * CORES, a.iterations, mmio=locked is None)
         (out / f"{name}.elf").write_bytes(elf)
         serial = out / f"{name}.uart"
         args, p, seconds = run_qemu(a.qemu, a.accel, out / f"{name}.elf", serial, a.timeout)
         if p.returncode != 0:
             fail(f"qemu exited {p.returncode}: {p.stderr[-800:]!r}")
         rec = serial.read_bytes()
+        if locked is None:
+            rows[name] = check_mmio(rec, obj, elf, seconds)
+            print(f"{name}: banner {MMIO_BANNER!r} tpidr {[hex(x) for x in rows[name]['tpidr']]} {rows[name]['seconds']}s", flush=True)
+            continue
         r = decode(rec)
         want = CORES * a.iterations
         r.update(object=pin(obj), image=pin(elf), uart=pin(rec), seconds=round(seconds, 2), expected=want)

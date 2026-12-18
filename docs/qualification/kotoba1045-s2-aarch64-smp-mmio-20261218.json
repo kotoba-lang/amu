@@ -1,0 +1,382 @@
+{
+  "schema": "amu.aarch64-smp-mmio-live.v1",
+  "node": "amu-s2-aarch64-smp-mmio",
+  "linear": "KOTOBA-1045",
+  "observedAtUtc": "2026-12-18T09:07:58Z",
+  "command": "python3 scripts/seed/check-aiueos-aarch64-smp-live.py --output DIR --accel hvf|tcg [--iterations N] [--compiler C]",
+  "what": [
+    "SMP atomics on 4 cores (amu#1955 run, unchanged): fetch-add counter, CAS spin lock, release store, acquire load; unlocked control loses updates",
+    "MMIO: core 0 writes 'AMU-MMIO\\n' to the QEMU virt PL011 data register through kernel-store-u32 on a window the boot stub hands in, with kernel-dsb-sy after each byte; the banner precedes the stub's record on the UART",
+    "system registers (ADR 0416 closed list) on every core at EL1: MPIDR_EL1 read equals the stub's own MRS; TPIDR_EL1 written 0xA0 + Aff0 and read back; CNTVCT_EL0 read twice, non-decreasing"
+  ],
+  "objectsEqualAcrossCompilers": true,
+  "runs": {
+    "macHvf": {
+      "schema": "amu.aarch64-smp-live.v1",
+      "status": "PASS_AARCH64_SMP_LIVE",
+      "host": "Darwin arm64 25.4.0",
+      "qemu": "QEMU emulator version 11.1.3",
+      "accel": "hvf",
+      "cores": 4,
+      "iterations": 200000,
+      "fuel": 1099511627776,
+      "compiler": {
+        "bytes": 4286400,
+        "sha256": "720fe3a90052e625e86d4840ef9f9f6543b2d418e0bb2d9ac9804f41d13565f6"
+      },
+      "fixture": {
+        "bytes": 475,
+        "sha256": "92ae071fde1104d3352849496ceaea7b372e7aafcaea9a21223537f8c7fcf906"
+      },
+      "control": {
+        "bytes": 331,
+        "sha256": "7159057ddcf9af1bf048b7479997d5d58b1fc7988684a12b0ed7961544a296d3"
+      },
+      "runs": {
+        "smp": {
+          "counter": 800000,
+          "plain": 800000,
+          "done": 4,
+          "total": 800000,
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "cpuOn": [
+            0,
+            0,
+            0
+          ],
+          "object": {
+            "bytes": 2006,
+            "sha256": "0b97970144780906122cb0b3ba6920a86e85d2b802f17182a7cf36dc2ae21e0a"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "810bae4b050b03378d84d1d0e216c8495c02ee71a9a590ae28091572a3d1f326"
+          },
+          "uart": {
+            "bytes": 1024,
+            "sha256": "e7fbfe9eb133db06aa976b7a41d78eb23baeb42d90e267e4be25b36b68f6c853"
+          },
+          "seconds": 0.35,
+          "expected": 800000,
+          "lostUpdates": 0
+        },
+        "control": {
+          "counter": 800000,
+          "plain": 650553,
+          "done": 4,
+          "total": 800000,
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "cpuOn": [
+            0,
+            0,
+            0
+          ],
+          "object": {
+            "bytes": 1638,
+            "sha256": "27df8196af53f920cfbdcf1d3b4cd2f4398aafddcf88e2f1fb8a9ec2fd870baf"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "9708e40f4af2378f7a42b855fbe4306419d932dd88ce8d4a31fca1671548de63"
+          },
+          "uart": {
+            "bytes": 1024,
+            "sha256": "34557a743972049cdf535e5215649895b16fe6a7c1247783113699bdb46b96c6"
+          },
+          "seconds": 0.12,
+          "expected": 800000,
+          "lostUpdates": 149447
+        },
+        "mmio": {
+          "object": {
+            "bytes": 3534,
+            "sha256": "bb136b2304e48dff46a56b2fae3814b92bc8d1b28c4d51a1a5adcc4d2965abaf"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "5d9a474622a7a571cb5cd336da228a147d76d2d603ca3ca8afd95affb06f961b"
+          },
+          "uart": {
+            "bytes": 1033,
+            "sha256": "0602bed961c83aab5de6d3e80189f36ba34895461a0f0bda4ce98f9dd285d768"
+          },
+          "seconds": 0.04,
+          "banner": "AMU-MMIO",
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "tpidr": [
+            160,
+            161,
+            162,
+            163
+          ],
+          "cntvctMonotonic": true,
+          "done": 4
+        }
+      },
+      "adr0410L1": false,
+      "physicalDevice": false,
+      "nativeCdciGate": false
+    },
+    "macTcg": {
+      "schema": "amu.aarch64-smp-live.v1",
+      "status": "PASS_AARCH64_SMP_LIVE",
+      "host": "Darwin arm64 25.4.0",
+      "qemu": "QEMU emulator version 11.1.3",
+      "accel": "tcg",
+      "cores": 4,
+      "iterations": 50000,
+      "fuel": 1099511627776,
+      "compiler": {
+        "bytes": 4286400,
+        "sha256": "720fe3a90052e625e86d4840ef9f9f6543b2d418e0bb2d9ac9804f41d13565f6"
+      },
+      "fixture": {
+        "bytes": 475,
+        "sha256": "92ae071fde1104d3352849496ceaea7b372e7aafcaea9a21223537f8c7fcf906"
+      },
+      "control": {
+        "bytes": 331,
+        "sha256": "7159057ddcf9af1bf048b7479997d5d58b1fc7988684a12b0ed7961544a296d3"
+      },
+      "runs": {
+        "smp": {
+          "counter": 200000,
+          "plain": 200000,
+          "done": 4,
+          "total": 200000,
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "cpuOn": [
+            0,
+            0,
+            0
+          ],
+          "object": {
+            "bytes": 2006,
+            "sha256": "0b97970144780906122cb0b3ba6920a86e85d2b802f17182a7cf36dc2ae21e0a"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "d27a4c8ba242c8691bd8eec18ff7be164283939aab3380f22befd327810dc660"
+          },
+          "uart": {
+            "bytes": 1024,
+            "sha256": "f7fe78e02aa6331d5c4b3e9bd5f7a169ebf20eabf98ba85bba14ef7f050693ea"
+          },
+          "seconds": 0.11,
+          "expected": 200000,
+          "lostUpdates": 0
+        },
+        "control": {
+          "counter": 200000,
+          "plain": 173119,
+          "done": 4,
+          "total": 200000,
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "cpuOn": [
+            0,
+            0,
+            0
+          ],
+          "object": {
+            "bytes": 1638,
+            "sha256": "27df8196af53f920cfbdcf1d3b4cd2f4398aafddcf88e2f1fb8a9ec2fd870baf"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "82f4037faccb4d04c028f2f3c3ed252c75db67febfd473648be46340d9c9bcb6"
+          },
+          "uart": {
+            "bytes": 1024,
+            "sha256": "d641e2b496dc0b8d6337a01bf16c53596f31f6319de48183ef44bfe01f9d8909"
+          },
+          "seconds": 0.07,
+          "expected": 200000,
+          "lostUpdates": 26881
+        },
+        "mmio": {
+          "object": {
+            "bytes": 3534,
+            "sha256": "bb136b2304e48dff46a56b2fae3814b92bc8d1b28c4d51a1a5adcc4d2965abaf"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "14ac0fde276d715c93b7a13103e9a3afd022c1367a72623103b1c9da6b3ee33e"
+          },
+          "uart": {
+            "bytes": 1033,
+            "sha256": "0602bed961c83aab5de6d3e80189f36ba34895461a0f0bda4ce98f9dd285d768"
+          },
+          "seconds": 0.04,
+          "banner": "AMU-MMIO",
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "tpidr": [
+            160,
+            161,
+            162,
+            163
+          ],
+          "cntvctMonotonic": true,
+          "done": 4
+        }
+      },
+      "adr0410L1": false,
+      "physicalDevice": false,
+      "nativeCdciGate": false
+    },
+    "gadTcg": {
+      "schema": "amu.aarch64-smp-live.v1",
+      "status": "PASS_AARCH64_SMP_LIVE",
+      "host": "Linux x86_64 7.0.0-38-generic",
+      "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+      "accel": "tcg",
+      "cores": 4,
+      "iterations": 50000,
+      "fuel": 1099511627776,
+      "compiler": {
+        "bytes": 7433768,
+        "sha256": "6fd347f4cc59ad4bb541f19dd3aa85afa0d5fb7b98b4535c055825e641d27b75"
+      },
+      "fixture": {
+        "bytes": 475,
+        "sha256": "92ae071fde1104d3352849496ceaea7b372e7aafcaea9a21223537f8c7fcf906"
+      },
+      "control": {
+        "bytes": 331,
+        "sha256": "7159057ddcf9af1bf048b7479997d5d58b1fc7988684a12b0ed7961544a296d3"
+      },
+      "runs": {
+        "smp": {
+          "counter": 200000,
+          "plain": 200000,
+          "done": 4,
+          "total": 200000,
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "cpuOn": [
+            0,
+            0,
+            0
+          ],
+          "object": {
+            "bytes": 2006,
+            "sha256": "0b97970144780906122cb0b3ba6920a86e85d2b802f17182a7cf36dc2ae21e0a"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "d27a4c8ba242c8691bd8eec18ff7be164283939aab3380f22befd327810dc660"
+          },
+          "uart": {
+            "bytes": 1024,
+            "sha256": "f7fe78e02aa6331d5c4b3e9bd5f7a169ebf20eabf98ba85bba14ef7f050693ea"
+          },
+          "seconds": 0.11,
+          "expected": 200000,
+          "lostUpdates": 0
+        },
+        "control": {
+          "counter": 200000,
+          "plain": 174066,
+          "done": 4,
+          "total": 200000,
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "cpuOn": [
+            0,
+            0,
+            0
+          ],
+          "object": {
+            "bytes": 1638,
+            "sha256": "27df8196af53f920cfbdcf1d3b4cd2f4398aafddcf88e2f1fb8a9ec2fd870baf"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "82f4037faccb4d04c028f2f3c3ed252c75db67febfd473648be46340d9c9bcb6"
+          },
+          "uart": {
+            "bytes": 1024,
+            "sha256": "3a27cfcff369989928ba1d58bf18a91586ada87fa237f2643a851f7ee9592149"
+          },
+          "seconds": 0.04,
+          "expected": 200000,
+          "lostUpdates": 25934
+        },
+        "mmio": {
+          "object": {
+            "bytes": 3534,
+            "sha256": "bb136b2304e48dff46a56b2fae3814b92bc8d1b28c4d51a1a5adcc4d2965abaf"
+          },
+          "image": {
+            "bytes": 53248,
+            "sha256": "14ac0fde276d715c93b7a13103e9a3afd022c1367a72623103b1c9da6b3ee33e"
+          },
+          "uart": {
+            "bytes": 1033,
+            "sha256": "0602bed961c83aab5de6d3e80189f36ba34895461a0f0bda4ce98f9dd285d768"
+          },
+          "seconds": 0.03,
+          "banner": "AMU-MMIO",
+          "mpidr": [
+            2147483648,
+            2147483649,
+            2147483650,
+            2147483651
+          ],
+          "tpidr": [
+            160,
+            161,
+            162,
+            163
+          ],
+          "cntvctMonotonic": true,
+          "done": 4
+        }
+      },
+      "adr0410L1": false,
+      "physicalDevice": false,
+      "nativeCdciGate": false
+    }
+  },
+  "notCounted": [
+    "ADR 0410 L1 on a physical device (owner-gated: amu-s2-l1-*)",
+    "no GIC interrupt delivery or exception vectors yet; those belong with os-aarch64-smp-kernel"
+  ]
+}
