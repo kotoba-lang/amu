@@ -242,13 +242,17 @@
         (cond-> rf (lw-emit OP-FUEL 0))
         (lw-emit OP-BR target))))
 
+(defn- lw-test [M :vector-i64 c :i64 t :i64] :vector-i64
+  (let [hd (lw-sel-andor M c)]
+    (if (zero? hd) (lw-expr M c t 0)
+      (lw-andor-fold M (lw-next M (lw-first M c)) t (if (= hd HD-OR) BOP-OR BOP-AND)))))
 (defn- lw-if [M :vector-i64 c :i64 t :i64 k :i64] :vector-i64
   (let [x (lw-next M c)
         y (lw-next M x)
         le (vector-at M MM-LABEL-N)]
     (-> M
         (lw-labels 2)
-        (lw-expr c t 0)
+        (lw-test c t)
         (lw-emit OP-BRZ t le)
         (lw-expr x t k)
         (lw-emit OP-BR (inc le))
@@ -347,9 +351,43 @@
 (defn- lw-cond0 [M :vector-i64 a :i64 t :i64 k :i64] :vector-i64
   (let [lx (vector-at M MM-LABEL-N)]
     (-> M (lw-labels 1) (lw-cond a t k lx))))
+;; KOTOBA-1045 s4 (ADR 0423): an operand that reads nothing but locals, literals and constants and yields 0 / 1 with no
+;; effect, no trap and no fuel: an integer compare (CMP) of two such atoms, or not of a pure operand.
+(defn- lw-atom? [M :vector-i64 n :i64] :bool
+  (let [kind (lw-nf M n NF-KIND)]
+    (or (= kind ND-INT)
+        (and (= kind ND-SYM) (let [c (lw-rcls (lw-nf M n NF-RES))] (or (= c RES-LOCAL) (= c RES-CONST)))))))
+(defn- lw-pure-cmp? [M :vector-i64 n :i64] :bool
+  (and (= (lw-nf M n NF-KIND) ND-LIST)
+       (let [hd (lw-nf M n NF-RES) a (lw-next M (lw-first M n))]
+         (cond (and (> hd 0) (< hd ck-fl-base) (pos? (lw-cc hd)))
+                 (and (> a 0) (lw-atom? M a) (> (lw-next M a) 0) (lw-atom? M (lw-next M a)) (zero? (lw-next M (lw-next M a))))
+               (= hd HD-NOT) (and (> a 0) (zero? (lw-next M a)) (lw-pure-cmp? M a))
+               :else false))))
+;; 2..4 operands, all pure: evaluating every one gives the short-circuit value (each is 0 / 1), so the chain is one
+;; BIN AND / OR fold and its consumer branches once instead of once per operand.
+(defn- lw-andor-pure? [M :vector-i64 a :i64] :bool
+  (loop [n a cnt 0]
+    (cond (zero? n) (and (>= cnt 2) (<= cnt 4))
+          (lw-pure-cmp? M n) (recur (lw-next M n) (inc cnt))
+          :else false)))
 (defn- lw-andor0 [M :vector-i64 a :i64 t :i64 k :i64 isor :i64] :vector-i64
   (let [lx (vector-at M MM-LABEL-N)]
     (-> M (lw-labels 1) (lw-andor a t k (+ isor (* 2 lx))))))
+;; c is the test of an if whose two arms are recur: a loop-carried select, where a short-circuit branch per operand
+;; follows the data. A pure 2..4-operand and / or there is folded with BIN AND / OR; 0 when c is not of that shape.
+(defn- lw-recur-arm? [M :vector-i64 n :i64] :bool
+  (and (> n 0) (= (lw-nf M n NF-KIND) ND-LIST) (= (lw-nf M n NF-RES) HD-RECUR)))
+(defn- lw-sel-andor [M :vector-i64 c :i64] :i64
+  (let [x (lw-next M c) y (lw-next M x)
+        hd (if (= (lw-nf M c NF-KIND) ND-LIST) (lw-nf M c NF-RES) 0)]
+    (if (and (or (= hd HD-AND) (= hd HD-OR)) (lw-recur-arm? M x) (lw-recur-arm? M y)
+             (lw-andor-pure? M (lw-next M (lw-first M c))))
+      hd 0)))
+(defn- lw-andor-fold [M :vector-i64 a :i64 t :i64 bop :i64] :vector-i64
+  (loop [m (lw-expr M a t 0) n (lw-next M a)]
+    (if (zero? n) m
+      (recur (-> m (lw-expr n (inc t) 0) (lw-emit OP-BIN bop t)) (lw-next M n)))))
 (defn- lw-un [M :vector-i64 a :i64 t :i64 uop :i64] :vector-i64
   (-> M (lw-expr a t 0) (lw-emit OP-UN uop t)))
 

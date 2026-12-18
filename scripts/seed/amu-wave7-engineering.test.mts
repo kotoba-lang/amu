@@ -982,6 +982,43 @@ describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-i
 });
 
 describe("Deliverable 3: Wave 7 x86_64 opt regressions (vcache/xr-scratch disjointness & linear slot 208)", () => {
+  it("folds a pure and / or test of a recur select without changing its value (ADR 0423, KOTOBA-1045 amu-s4)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-adr0423-"));
+    try {
+      const src = path.join(work, "sel.kotoba");
+      writeFileSync(
+        src,
+        [
+          "(ns sel (:export [main]))",
+          "(defn- mi [v :vector-i64 n :i64 skip :i64] :i64",
+          "  (loop [i 0 bi -1 bv 1000]",
+          "    (if (= i n) bi",
+          "      (let [x (vector-at v i)]",
+          "        (if (and (not= i skip) (> x 0) (< x bv)) (recur (+ i 1) i x) (recur (+ i 1) bi bv))))))",
+          "(defn- cnt-or [v :vector-i64 n :i64] :i64",
+          "  (loop [i 0 c 0]",
+          "    (if (= i n) c",
+          "      (let [x (vector-at v i)]",
+          "        (if (or (< x 0) (> x 5)) (recur (+ i 1) (+ c 1)) (recur (+ i 1) c))))))",
+          "(defn- cnt-not [v :vector-i64 n :i64] :i64",
+          "  (loop [i 0 c 0]",
+          "    (if (= i n) c",
+          "      (let [x (vector-at v i)]",
+          "        (if (and (not (= x 3)) (> x 0)) (recur (+ i 1) (+ c 1)) (recur (+ i 1) c))))))",
+          "(defn main [] :i64",
+          "  (let [v [5 0 3 -2 7 3 1]]",
+          "    (+ (* 1000 (cnt-not v 7)) (* 100 (mi v 7 -1)) (* 10 (mi v 7 6)) (cnt-or v 7))))",
+        ].join("\n"),
+      );
+      const run = runCmd(AMU_CLI, ["run", src], work);
+      assert.equal(run.status, 0, `run failed: ${run.stderr}`);
+      // cnt-not 3 (5 7 1), mi 6 (min positive 1 at 6), mi skipping 6 is 2 (the 3 at 2), cnt-or 2 (-2 7)
+      assert.equal(run.stdout.trim(), "3622");
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("executes vcache + [] xr-scratch stress & linear vector-assoc parity cleanly on gad with ud2 trap", (t) => {
     if (!canReachGad()) {
       assert.notEqual(process.env.AMU_REQUIRE_GAD, "1");
