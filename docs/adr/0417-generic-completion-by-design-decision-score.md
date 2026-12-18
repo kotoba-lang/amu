@@ -63,6 +63,21 @@ measured maturity gain of its node (Eng 6.59, Full 3.36). The scores and evidenc
 `scripts/seed/amu-wave7-engineering.test.mts` runs 7 positive cases and 6 refusal cases for these items, using
 the public CLI. The former refusal `self_recursive_no_shape` is now the positive case `pick_recursive`.
 
+## Measured cost
+
+The measurements come from `check-token-headroom-native.cljc` on gad. "Before" is the amu#1963 compiler, "after" is
+this tree.
+
+| `kir-execution-compiler` x86_64-linux | before | after | floor |
+|---|---|---|---|
+| NODE headroom | 69540 | 68205 | 65536 |
+| FN headroom | 1405 | 1390 | 256 |
+| TOK headroom | 145446 | 143742 | 65536 |
+
+- No capacity is raised.
+- The 19 release-CLI Embench kernels compile to byte-identical wasm32-wasi modules before and after this change (19/19
+  sha256 equal to `docs/qualification/kotoba1045-s2-wasm32-matrix-20261218.json`).
+
 ## Consequences
 
 - Nothing changes for a program with no generic. The trials run only for generics with no specialization, and they
