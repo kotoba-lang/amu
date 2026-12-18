@@ -42,15 +42,6 @@
 (defn- ck-touch [M :vector-i64] :vector-i64 (vector-assoc! M (+ MM-STAT-BASE 24) 0))
 
 ;; type code of a type keyword node (KW-I64..KW-VECTOR-I64 = TY-I64..TY-VEC), 0 when not a signature type
-(defn- ck-kw-type [M :vector-i64 n :i64] :i64
-  (if (= (nm-kind M n) ND-KW)
-    (let [k (nm-head-of M n)]
-      (cond (= k KW-I64) TY-I64
-            (= k KW-BOOL) TY-BOOL
-            (= k KW-STRING) TY-STR
-            (= k KW-VECTOR-I64) TY-VEC
-            :else 0))
-    0))
 
 ;; R0 = 0 afterwards: a caller that reads a node index or a type from R0 after an error gets the null record
 (defn- ck-err [M :vector-i64 code :i64 node :i64 n :i64] :vector-i64
