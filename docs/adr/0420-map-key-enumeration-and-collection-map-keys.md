@@ -76,3 +76,15 @@ the measured maturity gain of the node. The scores and their evidence are record
   collection key (E2105).
 - Out of this node's scope and unchanged: `typed-map-vals` on keyword maps stays E2105. The wave7 suite runs every
   probe above through `bin/amu`.
+
+## Safety bar (2026-12-18)
+
+- Repin: merge of origin/main 4ebbe9a7, PASS_ALL_PINS_FIXED_POINT after 2 rounds, then PASS_ALL_PINS_CURRENT. No
+  capacity changed, so rule 32 was not invoked.
+- The six Mac safety checks pass.
+- F1=F2=F3:
+  - Mac root cf7c3f99, container 65d42851;
+  - gad x86_64 ac312b0f, three equal generations.
+- Table headroom on gad, kir-execution-compiler: TOK 139843, NODE 130635, FN 1360. Every one is above its floor.
+- The amu-s3 and amu-s5 live receipts were resealed on gad against ac312b0f.
+- Receipt: `docs/qualification/kotoba1045-map-keys-f1-f2-f3-fixedpoint-20261218.json`.
