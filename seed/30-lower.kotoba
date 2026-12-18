@@ -749,8 +749,10 @@
                ;; R5B: a specialization returns (value, state): x1 := slot 1
                (cond-> (lw-spec? M f) (-> (lw-emit OP-LGET 1 1) (lw-emit OP-RET2 0))
                        (not (lw-spec? M f)) (lw-emit OP-RET 0))
-               (lw-emit OP-END f))]
-    (lw-set-ff M1 f FF-DEPTH (inc (vector-at M1 94)))))
+               (lw-emit OP-END f))
+        ;; KOTOBA-1045 (ADR 0419): compare slots taken by set items that are collections (lw-cuse) widen the FN record
+        M2 (lw-put M1 (+ MM-SIR-BASE (* sirn MM-SIR-W) IF-C) (lw-ff M1 f FF-NSLOTS))]
+    (lw-set-ff M2 f FF-DEPTH (inc (vector-at M2 94)))))
 
 (defn- lw-fns [M :vector-i64 f :i64] :vector-i64
   (let [lim (if (zero? (vector-at M MM-ERR)) (vector-at M MM-FN-N) 0)]
@@ -791,9 +793,80 @@
 (defn- lw-aborts? [M :vector-i64 f :i64] :bool
   (not (zero? (vector-at M (+ MM-SYM-BASE (* (lw-ff M f FF-SYM) MM-SYM-W) SF-ABORT)))))
 ;; the walk mode of a set or map type: stride (1 set, 2 map) + 4 when the items/keys are strings + 8 when map values are
+;; KOTOBA-1045 (ADR 0419): a set item that is itself a collection (:vector-i64, [:list T], [:map K V], T K V keyable) is
+;; compared word by word: md bit 64, + 128 when its even words are strings, + 256 when its odd words are
+(defn- lw-cmd [M :vector-i64 a :i64] :i64
+  (let [c (lw-ct M a CT-CTOR)]
+    (cond (= a TY-VEC) 64
+          (and (>= a TY-COMP-BASE) (= c TC-LIST)) (+ 64 (if (lw-strty? (lw-ct M a CT-A)) 384 0))
+          (and (>= a TY-COMP-BASE) (= c TC-MAP)) (+ 64 (if (lw-strty? (lw-ct M a CT-A)) 128 0) (if (lw-strty? (lw-ct M a CT-B)) 256 0))
+          :else 0)))
 (defn- lw-md [M :vector-i64 ty :i64] :i64
   (let [map? (= (lw-ct M ty CT-CTOR) TC-MAP)]
-    (+ (if map? 2 1) (if (lw-strty? (lw-ct M ty CT-A)) 4 0) (if (and map? (lw-strty? (lw-ct M ty CT-B))) 8 0))))
+    (+ (if map? 2 1) (if (lw-strty? (lw-ct M ty CT-A)) 4 0) (if (and map? (lw-strty? (lw-ct M ty CT-B))) 8 0)
+       (if map? 0 (lw-cmd M (lw-ct M ty CT-A))))))
+;; the first of the three compare slots after the current FN's own slots (A, B, J); marks them used
+(defn- lw-cbase [M :vector-i64] :i64 (inc (lw-sir M (lw-ff M (vector-at M 92) FF-SIR) IF-C)))
+(defn- lw-cuse [M :vector-i64] :vector-i64
+  (let [f (vector-at M 92) top (+ (lw-cbase M) 3)]
+    (if (> top (lw-ff M f FF-NSLOTS)) (lw-set-ff M f FF-NSLOTS top) M)))
+;; temp t := (word j of A = word j of B), j in slot J; by bytes where md says the word is a string
+(defn- lw-cget2 [M :vector-i64 cs :i64 t :i64] :vector-i64
+  (-> M (lw-emit OP-LGET t cs) (lw-emit OP-LGET (inc t) (+ cs 2)) (lw-emit OP-RT RT-VECTOR-AT t 2)
+      (lw-emit OP-LGET (inc t) (inc cs)) (lw-emit OP-LGET (+ t 2) (+ cs 2)) (lw-emit OP-RT RT-VECTOR-AT (inc t) 2)))
+(defn- lw-ccmp [M :vector-i64 cs :i64 lt? :bool str? :bool t :i64] :vector-i64
+  (if lt? (lw-lt (lw-cget2 M cs t) str? t) (lw-eq (lw-cget2 M cs t) str? t)))
+(defn- lw-cword [M :vector-i64 md :i64 cs :i64 lt? :bool t :i64] :vector-i64
+  (let [ev (= (bit-and md 128) 128) od (= (bit-and md 256) 256)]
+    (if (= ev od)
+      (lw-ccmp M cs lt? ev t)
+      (let [l (vector-at M MM-LABEL-N)]
+        (-> M (lw-labels 2)
+            (lw-emit OP-LGET t (+ cs 2)) (lw-emit OP-CONST (inc t) 1) (lw-emit OP-BIN BOP-AND t) (lw-emit OP-BRNZ t l)
+            (lw-ccmp cs lt? ev t) (lw-emit OP-BR (inc l))
+            (lw-emit OP-LABEL l) (lw-ccmp cs lt? od t)
+            (lw-emit OP-LABEL (inc l)))))))
+;; temp t := (temp t = temp t+1) for set items (md, see lw-md); a collection item compares count and words
+(defn- lw-eqm [M :vector-i64 md :i64 t :i64] :vector-i64
+  (if (zero? (bit-and md 64))
+    (lw-eq M (= (bit-and md 4) 4) t)
+    (let [cs (lw-cbase M) l (vector-at M MM-LABEL-N)]
+      (-> (lw-cuse M) (lw-labels 4)
+          (lw-emit OP-LSET (inc cs) (inc t)) (lw-emit OP-LSET cs t)
+          (lw-emit OP-LGET t cs) (lw-emit OP-RT RT-VECTOR-COUNT t 1)
+          (lw-emit OP-LGET (inc t) (inc cs)) (lw-emit OP-RT RT-VECTOR-COUNT (inc t) 1)
+          (lw-emit OP-CMP CC-EQ t) (lw-emit OP-BRZ t (+ l 2))
+          (lw-emit OP-CONST t) (lw-emit OP-LSET (+ cs 2) t)
+          (lw-emit OP-LABEL l)
+          (lw-emit OP-LGET t (+ cs 2)) (lw-emit OP-LGET (inc t) cs) (lw-emit OP-RT RT-VECTOR-COUNT (inc t) 1)
+          (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 1))
+          (lw-cword md cs false t) (lw-emit OP-BRZ t (+ l 2))
+          (lw-step (+ cs 2) 1 t) (lw-emit OP-BR l)
+          (lw-emit OP-LABEL (+ l 1)) (lw-emit OP-CONST t 1) (lw-emit OP-BR (+ l 3))
+          (lw-emit OP-LABEL (+ l 2)) (lw-emit OP-CONST t)
+          (lw-emit OP-LABEL (+ l 3))))))
+;; temp t := (temp t < temp t+1) for set items: a collection item orders by count, then by its first differing word
+(defn- lw-ltm [M :vector-i64 md :i64 t :i64] :vector-i64
+  (if (zero? (bit-and md 64))
+    (lw-lt M (= (bit-and md 4) 4) t)
+    (let [cs (lw-cbase M) l (vector-at M MM-LABEL-N)]
+      (-> (lw-cuse M) (lw-labels 5)
+          (lw-emit OP-LSET (inc cs) (inc t)) (lw-emit OP-LSET cs t)
+          (lw-emit OP-LGET t cs) (lw-emit OP-RT RT-VECTOR-COUNT t 1)
+          (lw-emit OP-LGET (inc t) (inc cs)) (lw-emit OP-RT RT-VECTOR-COUNT (inc t) 1)
+          (lw-emit OP-CMP CC-EQ t) (lw-emit OP-BRNZ t l)
+          (lw-emit OP-LGET t cs) (lw-emit OP-RT RT-VECTOR-COUNT t 1)
+          (lw-emit OP-LGET (inc t) (inc cs)) (lw-emit OP-RT RT-VECTOR-COUNT (inc t) 1)
+          (lw-emit OP-CMP CC-LT t) (lw-emit OP-BR (+ l 4))
+          (lw-emit OP-LABEL l) (lw-emit OP-CONST t) (lw-emit OP-LSET (+ cs 2) t)
+          (lw-emit OP-LABEL (+ l 1))
+          (lw-emit OP-LGET t (+ cs 2)) (lw-emit OP-LGET (inc t) cs) (lw-emit OP-RT RT-VECTOR-COUNT (inc t) 1)
+          (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 3))
+          (lw-cword md cs false t) (lw-emit OP-BRZ t (+ l 2))
+          (lw-step (+ cs 2) 1 t) (lw-emit OP-BR (+ l 1))
+          (lw-emit OP-LABEL (+ l 2)) (lw-cword md cs true t) (lw-emit OP-BR (+ l 4))
+          (lw-emit OP-LABEL (+ l 3)) (lw-emit OP-CONST t)
+          (lw-emit OP-LABEL (+ l 4))))))
 ;; R6B: types whose run-time value is a string (a :document is its canonical text, a :symbol its text): compared by content
 (defn- lw-strty? [t :i64] :bool (or (= t TY-STR) (= t TY-DOC) (= t TY-SYM)))
 (defn- lw-b0 [p :i64] :i64 (bit-and p 255))
@@ -827,7 +900,7 @@
         (lw-emit OP-LABEL l)
         (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 1))
         (lw-emit OP-LGET t c) (lw-emit OP-LGET (inc t) i) (lw-emit OP-RT RT-VECTOR-AT t 2)
-        (lw-emit OP-LGET (inc t) x) (lw-eq (= (bit-and md 4) 4) t) (lw-emit OP-BRNZ t (+ l 2))
+        (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRNZ t (+ l 2))
         (lw-step i (bit-and md 3) t) (lw-emit OP-BR l)
         (lw-emit OP-LABEL (+ l 1)) (lw-emit OP-CONST t -1) (lw-emit OP-LSET i t)
         (lw-emit OP-LABEL (+ l 2)) (lw-emit OP-LGET t i))))
@@ -853,8 +926,8 @@
         ;; l: find the first item >= x
         (lw-emit OP-LABEL l)
         (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 2))
-        (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-eq str? t) (lw-emit OP-BRNZ t (+ l 1))
-        (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-lt str? t) (lw-emit OP-BRZ t (+ l 2))
+        (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRNZ t (+ l 1))
+        (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-ltm md t) (lw-emit OP-BRZ t (+ l 2))
         (lw-step i w t) (lw-emit OP-BR l)
         ;; l+1: present at i
         (lw-emit OP-LABEL (+ l 1))
@@ -924,8 +997,8 @@
 ;; [e -> slot s], then add (md < 16) or remove (md + 16) the items/pairs that follow e; temp t := the result
 (defn- lw-upd [M :vector-i64 e :i64 s :i64 md :i64 t :i64] :vector-i64
   (-> M (lw-expr e t 0) (lw-emit OP-LSET s t)
-      (cond-> (< md 16) (lw-adds (lw-next M e) s md t)
-              (>= md 16) (lw-dels (lw-next M e) s (- md 16) t))
+      (cond-> (zero? (bit-and md 16)) (lw-adds (lw-next M e) s md t)
+              (= (bit-and md 16) 16) (lw-dels (lw-next M e) s (- md 16) t))
       (lw-emit OP-LGET t s)))
 ;; membership of the expression after e in the set/map e: bool
 (defn- lw-has [M :vector-i64 e :i64 s :i64 md :i64 t :i64] :vector-i64
@@ -1020,7 +1093,7 @@
         (lw-emit OP-LABEL l)
         (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 1))
         (lw-emit OP-LGET t s) (lw-emit OP-LGET (inc t) i) (lw-emit OP-RT RT-VECTOR-AT t 2) (lw-emit OP-LSET x t)
-        (lw-scan (lw-p3 (inc s) x (+ s 5)) (bit-and md 7) t)
+        (lw-scan (lw-p3 (inc s) x (+ s 5)) (bit-or (bit-and md 7) (bit-and md 448)) t)
         (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRNZ t (+ l 2))
         (cond-> (= w 2) (-> (lw-eqval s (> md 7) t) (lw-emit OP-BRZ t (+ l 2))))
         (lw-step i w t) (lw-emit OP-BR l)

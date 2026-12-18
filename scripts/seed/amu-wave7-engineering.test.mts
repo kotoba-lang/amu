@@ -340,6 +340,54 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
     }
   });
 
+  it("admits nested collection element types and an :any predicate (ADR 0419, KOTOBA-1045 amu-nested-collection-element-types)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-adr0419-"));
+    try {
+      const positives: readonly { readonly id: string; readonly src: string; readonly out: string }[] = [
+        // [:set [:vector :i64]]: duplicates dropped, membership by value
+        { id: "vector_items", src: "(ns c1 (:export [main]))\n(defn main [] :i64\n  (let [s (typed-set-new [:set [:vector :i64]] [1 2] [3] [1 2] [0 9] [1 3])]\n    (+ (* 100 (count s)) (if (contains? s [1 2]) 10 0) (if (contains? s [1 4]) 1000 0) (if (contains? s [0 9]) 1 0))))\n", out: "411" },
+        // [:set [:map :keyword :i64]]: equal maps whatever their literal order, conj and disj
+        { id: "map_items", src: "(ns c2 (:export [main]))\n(defn main [] :i64\n  (let [m1 (typed-map-new [:map :keyword :i64] :a 1 :b 2)\n        m2 (typed-map-new [:map :keyword :i64] :a 1)\n        m3 (typed-map-new [:map :keyword :i64] :b 2 :a 1)\n        a (typed-set-new [:set [:map :keyword :i64]] m1 m2 m3)\n        b (typed-set-conj [:set [:map :keyword :i64]] a (typed-map-new [:map :keyword :i64] :c 3))\n        c (typed-set-disj [:set [:map :keyword :i64]] b m2)]\n    (+ (* 100 (count a)) (* 10 (count b)) (count c) (if (contains? c m1) 1000 0) (if (contains? c m2) 5000 0))))\n", out: "1232" },
+        // string words compared by bytes; set equality over collection items
+        { id: "list_items_and_set_equal", src: "(ns c3 (:export [main]))\n(defn main [] :i64\n  (let [a (typed-set-new [:set [:vector :i64]] [1 2] [3])\n        b (typed-set-new [:set [:vector :i64]] [3] [1 2])\n        d (typed-set-new [:set [:vector :i64]] [3] [1 4])\n        c (typed-set-new [:set [:list :string]] (list \"x\" \"y\") (list \"x\") (list \"x\" \"y\"))]\n    (+ (if (typed-set-equal [:set [:vector :i64]] a b) 1 0) (if (typed-set-equal [:set [:vector :i64]] a d) 2 0)\n       (* 10 (count c)) (if (contains? c (list \"x\")) 100 0) (if (contains? c (list \"y\")) 1000 0))))\n", out: "121" },
+        // [:vector [:map ..]] is a vector of maps
+        { id: "vector_of_maps", src: "(ns c4 (:export [main]))\n(defn- tot [v [:vector [:map :keyword :i64]]] :i64\n  (loop [i 0 acc 0] (if (< i (count v)) (recur (+ i 1) (+ acc (count (nth v i)))) acc)))\n(defn main [] :i64 (tot [(typed-map-new [:map :keyword :i64] :a 5) (typed-map-new [:map :keyword :i64] :b 1 :a 7)]))\n", out: "3" },
+        // [:fn [[:any] :bool]] settled at :i64
+        { id: "any_predicate_i64", src: "(ns c5 (:export [main]))\n(defn- sel [p [:fn [[:any] :bool]] s [:set :any]] [:set :any]\n  (loop [i 0 acc s] (if (< i (count s)) (let [x (nth s i)] (recur (+ i 1) (if (p x) acc (disj acc x)))) acc)))\n(defn- big? [x :i64] :bool (> x 1))\n(defn main [] :i64 (count (sel (fn-ref big?) (typed-set-new [:set :i64] 1 2 3))))\n", out: "2" },
+        // [:fn [[:any] :bool]] settled at :string
+        { id: "any_predicate_string", src: "(ns c6 (:export [main]))\n(defn- sel [p [:fn [[:any] :bool]] s [:set :any]] [:set :any]\n  (loop [i 0 acc s] (if (< i (count s)) (let [x (nth s i)] (recur (+ i 1) (if (p x) acc (disj acc x)))) acc)))\n(defn- long? [x :string] :bool (> (string-length x) 1))\n(defn main [] :i64 (count (sel (fn-ref long?) (typed-set-new [:set :string] \"a\" \"bb\" \"ccc\"))))\n", out: "2" },
+        // an uncalled generic over an :any predicate is checked by trial
+        { id: "uncalled_any_predicate", src: "(ns c7 (:export [main]))\n(defn- sel [p [:fn [[:any] :bool]] s [:set :any]] [:set :any] s)\n(defn main [] :i64 1)\n", out: "1" },
+      ];
+      for (const pos of positives) {
+        const p = path.join(work, `${pos.id}.kotoba`);
+        writeFileSync(p, pos.src);
+        const r = runCmd(AMU_CLI, ["run", p], work);
+        assert.equal(r.status, 0, `${pos.id} must run: ${r.stderr}`);
+        assert.equal(r.stdout.trim(), pos.out, pos.id);
+      }
+      const negatives: readonly { readonly id: string; readonly src: string }[] = [
+        // sets are not set items
+        { id: "set_of_sets", src: "(ns d1 (:export [main]))\n(defn main [] :i64 (count (typed-set-new [:set [:set :i64]])))\n" },
+        // one level of nesting only
+        { id: "two_levels", src: "(ns d2 (:export [main]))\n(defn main [] :i64 (count (typed-set-new [:set [:vector [:vector :i64]]])))\n" },
+        // no order-observing head on collection items
+        { id: "order_head", src: "(ns d3 (:export [main]))\n(defn main [] :i64 (count (typed-set-nth [:set [:vector :i64]] (typed-set-new [:set [:vector :i64]] [1]) 0)))\n" },
+        // item words must be keyable
+        { id: "non_keyable_word", src: "(ns d4 (:export [main]))\n(defn main [] :i64 (count (typed-set-new [:set [:map :keyword :f64]])))\n" },
+      ];
+      for (const neg of negatives) {
+        const p = path.join(work, `${neg.id}.kotoba`);
+        writeFileSync(p, neg.src);
+        const r = runCmd(AMU_CLI, ["check", p], work);
+        assert.notEqual(r.status, 0, `${neg.id} must be refused`);
+        assert.match(r.stderr, /E2105/, `${neg.id}: ${r.stderr}`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a ^:private function of a dependency out of its interface on the project route (KOTOBA-987)", () => {
     const work = mkdtempSync(path.join(os.tmpdir(), "amu-k987-proj-"));
     try {

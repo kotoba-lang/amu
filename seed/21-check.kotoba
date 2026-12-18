@@ -230,15 +230,29 @@
             :else (throw t)))))
 ;; R6D: the homogeneous tuple type [:vector [T T ..]] (n items, 1 <= n <= 16; kotoba.kir.decimal [:vector [:f64 :f64 :f64]]) =
 ;; CT (list T n): a [:list T] value (a vector of the items) of a type of its own (lists have CT-B 0)
+;; KOTOBA-1045 (ADR 0419): [:vector T] with T a type keyword or a type form headed by a constructor keyword is the
+;; homogeneous vector of T: :vector-i64 for :i64, :vector-f64 for :f64, else [:list T]
+(defn- ck-ctor-form? [M :vector-i64 v :i64] :bool
+  (and (= (nm-kind M v) ND-VEC) (= (nm-kind M (nm-first M v)) ND-KW)
+       (let [k (nm-head-of M (nm-first M v)) hs (nm-sf M (nm-sym-of M (nm-first M v)) SF-HASH)]
+         (or (= k KW-RECORD) (= k KW-OPTION) (= k KW-RESULT) (= k KW-LIST) (= k KW-MAP) (= k KW-SET) (= k KW-FN) (= k KW-REF)
+             (= hs -6526217205261292326) (= hs 1672476868814577086)))))
+(defn- ck-vec-elem [M :vector-i64 t :i64] :vector-i64
+  (let [M1 (ck-tf M (nm-nth M t 1)) e (ck-ty M1)]
+    (cond (= e TY-I64) (nm-put M1 MM-R0 TY-VEC)
+          (= e TY-F64) (nm-put M1 MM-R0 ck-ty-vf64)
+          :else (ck-ct-intern M1 TC-LIST e 0))))
 (defn- ck-r6d-tuple [M :vector-i64 t :i64] :vector-i64
   (let [v (nm-nth M t 1)
         n (nm-count M v)]
+    (if (and (= (nm-count M t) 2) (or (= (nm-kind M v) ND-KW) (ck-ctor-form? M v)))
+      (ck-vec-elem M t)
     (if (or (nm-ne (nm-count M t) 2) (nm-ne (nm-kind M v) ND-VEC) (< n 1) (> n 16))
       (throw t)
       (let [M1 (ck-tf M (nm-first M v))
             a (ck-ty M1)
             ok (loop [c (nm-next M1 (nm-first M1 v))] (cond (zero? c) true (= (ck-ty (ck-tform M1 c)) a) (recur (nm-next M1 c)) :else false))]   ; ck-tform: no abort inside the loop (E2106)
-        (if ok (ck-ct-intern M1 TC-LIST a n) (ck-r6m-thvec M1 t))))))   ; R6M: mixed item types -> the heterogeneous vector
+        (if ok (ck-ct-intern M1 TC-LIST a n) (ck-r6m-thvec M1 t)))))))   ; R6M: mixed item types -> the heterogeneous vector
 ;; R4B: [:ref :kw] -> the record type registered under :kw; a ref met before its schema is TY-REC-BASE + the keyword symbol
 ;; (the identity of an inline or :schemas schema); ck-refs-check (before the signatures) refuses a keyword no schema registers (E2179)
 (defn- ck-tf-ref [M :vector-i64 t :i64] :vector-i64
@@ -3111,8 +3125,24 @@
     (nm-ff M f (+ FF-PT0 k))
     (nm-nf M (nm-nth M (nm-nth M (nm-ff M f FF-NODE) 2) (inc (* 2 k))) NF-TYPE)))
 ;; params from binder b (k = index); records FF-PT0+k (R4B: NF-TYPE of the type form t for k >= 5)
+;; KOTOBA-1045 (ADR 0419): a parameter typed [:fn [[P ..] R]] with :any among the P is generic like an :any parameter;
+;; its TC-FN entry carries 900001 in those plist positions. It matches a fn type of the same arity and result whose
+;; parameters are concrete where the shape says :any and equal elsewhere.
+(defn- ck-poly-fn? [M :vector-i64 ty :i64] :bool
+  (and (>= ty TY-COMP-BASE) (= (ck-tcon M ty) TC-FN)
+       (loop [b (ck-tb M ty)] (cond (zero? b) false (= (ck-ta M b) 900001) true :else (recur (ck-tb M b))))))
+(defn- ck-polyp? [M :vector-i64 ty :i64] :bool (or (ck-poly-ty? ty) (ck-poly-fn? M ty)))
+(defn- ck-poly-fn-match? [M :vector-i64 got :i64 want :i64] :bool
+  (and (>= got TY-COMP-BASE) (= (ck-tcon M got) TC-FN) (= (ck-ta M got) (ck-ta M want))
+       (loop [g (ck-tb M got) w (ck-tb M want)]
+         (cond (and (zero? g) (zero? w)) true
+               (or (zero? g) (zero? w)) false
+               (= (ck-ta M w) 900001) (and (pos? (ck-ta M g)) (not (ck-poly-ty? (ck-ta M g))) (recur (ck-tb M g) (ck-tb M w)))
+               (= (ck-ta M g) (ck-ta M w)) (recur (ck-tb M g) (ck-tb M w))
+               :else false))))
 (defn- ck-poly-match? [M :vector-i64 got :i64 want :i64] :bool
-  (cond (= want 900001) (and (pos? got) (not (ck-poly-ty? got)) (not= got (ck-poison)))
+  (cond (ck-poly-fn? M want) (ck-poly-fn-match? M got want)
+        (= want 900001) (and (pos? got) (not (ck-poly-ty? got)) (not= got (ck-poison)))
         (= want 900002)
         (or (= got TY-VEC) (= got ck-ty-vf64)
             (= (ck-tcon M got) ck-r6m-tc-hvec)
@@ -3137,6 +3167,7 @@
                 (and (= cn 2) (= kh KW-SET) a1) (nm-put M MM-R0 900003)
                 (and (= cn 2) (= kh KW-LIST) a1) (nm-put M MM-R0 900004)
                 (and (= cn 3) (= kh KW-MAP) a1 a2) (nm-put M MM-R0 900005)
+                (= kh KW-FN) (try (ck-tf-fn-any M t) (catch :i64 bad (nm-put M MM-R0 0)))
                 :else (ck-tform M t)))
         :else (ck-tform M t)))
 
@@ -3151,8 +3182,8 @@
 (defn- ck-sig-param2 [M :vector-i64 t :i64 f :i64 k :i64] :vector-i64
   (let [ty (ck-ty M)
         nx (nm-next M t)
-        fl (if (ck-poly-ty? ty) (bit-or (ck-f2 M f FN2-FLAGS) 33) 0)
-        M0 (if (ck-poly-ty? ty) (ck-f2-set M f FN2-FLAGS fl) (ck-touch M))]
+        fl (if (ck-polyp? M ty) (bit-or (ck-f2 M f FN2-FLAGS) 33) 0)
+        M0 (if (ck-polyp? M ty) (ck-f2-set M f FN2-FLAGS fl) (ck-touch M))]
     (cond (nm-failed M0) (ck-touch M0)
           (= ty 0) (ck-err M0 E-CHECK-TYPENAME t 0)
           (>= k 5) (ck-sig-params (nm-set-nf M0 t NF-TYPE ty) nx f (+ k 1))
@@ -3408,8 +3439,13 @@
 (defn- ck-row-has-spec? [M :vector-i64 g :i64] :bool
   (loop [f 1] (cond (>= f (vector-at M MM-FN-N)) false (and (ck-row-spec? M f) (= (ck-f2 M f FN2-ORIGIN) g)) true :else (recur (inc f)))))
 ;; R0 = the concrete type of poly shape p at element type e
+(defn- ck-gen-plist [M :vector-i64 b :i64 e :i64] :vector-i64
+  (if (zero? b) (nm-put M MM-R0 0)
+    (let [M1 (ck-gen-plist M (ck-tb M b) e) a (ck-ta M1 b)]
+      (ck-ct-intern M1 TC-PLIST (if (= a 900001) e a) (ck-r M1)))))
 (defn- ck-gen-shape [M :vector-i64 p :i64 e :i64] :vector-i64
-  (cond (= p 900001) (nm-put M MM-R0 e)
+  (cond (ck-poly-fn? M p) (let [M1 (ck-gen-plist M (ck-tb M p) e)] (ck-ct-intern M1 TC-FN (ck-ta M1 p) (ck-r M1)))
+        (= p 900001) (nm-put M MM-R0 e)
         (and (= p 900002) (= e TY-I64)) (nm-put M MM-R0 TY-VEC)
         (= p 900002) (ck-ct-intern M TC-LIST e 1)
         (= p 900003) (ck-ct-intern M TC-SET e 0)
@@ -3421,13 +3457,13 @@
   (let [np (nm-ff M g FF-NPARAMS)]
     (loop [M1 M k 0 acc (vector-i64)]
       (cond (>= k np) (nm-put (vector-assoc! M1 MM-R1 0) MM-R0 0)
-            (ck-poly-ty? (ck-pt M1 g k)) (let [M2 (ck-gen-shape M1 (ck-pt M1 g k) e)] (recur M2 (inc k) (vector-conj acc (ck-r M2))))
+            (ck-polyp? M1 (ck-pt M1 g k)) (let [M2 (ck-gen-shape M1 (ck-pt M1 g k) e)] (recur M2 (inc k) (vector-conj acc (ck-r M2))))
             :else (recur M1 (inc k) (vector-conj acc 0))))))
 (defn- ck-gen-tys-v [M :vector-i64 g :i64 e :i64] :vector-i64
   (let [np (nm-ff M g FF-NPARAMS)]
     (loop [k 0 acc (vector-i64)]
       (cond (>= k np) acc
-            (ck-poly-ty? (ck-pt M g k)) (recur (inc k) (vector-conj acc (ck-gen-shape-ty M (ck-pt M g k) e)))
+            (ck-polyp? M (ck-pt M g k)) (recur (inc k) (vector-conj acc (ck-gen-shape-ty M (ck-pt M g k) e)))
             :else (recur (inc k) (vector-conj acc 0))))))
 ;; the interned type of shape p at e (after ck-gen-tys interned it; ck-ct-intern finds an existing entry)
 (defn- ck-gen-shape-ty [M :vector-i64 p :i64 e :i64] :i64 (ck-r (ck-gen-shape M p e)))
@@ -3567,6 +3603,14 @@
 ;; a key or set item type: compared by value (i64 bool keyword) or by bytes (string)
 (defn- ck-keyable [ty :i64] :bool (or (= ty TY-I64) (= ty TY-BOOL) (= ty TY-KW) (= ty TY-STR) (= ty TY-SYM)))   ; R6D: + :symbol (its text, compared as a string: 30-lower lw-strty?)
 
+
+;; KOTOBA-1045 (ADR 0419): a set item may also be a collection of keyable words, compared word by word
+;; (30-lower lw-eqm/lw-ltm): :vector-i64, [:list K] or [:map K K], one level deep
+(defn- ck-coll-item? [M :vector-i64 a :i64] :bool
+  (or (= a TY-VEC)
+      (and (>= a TY-COMP-BASE) (= (ck-tcon M a) TC-LIST) (ck-keyable (ck-ta M a)))
+      (and (>= a TY-COMP-BASE) (= (ck-tcon M a) TC-MAP) (ck-keyable (ck-ta M a)) (ck-keyable (ck-tb M a)))))
+
 (defn- ck-tc-of [k :i64] :i64
   (case k KW-OPTION TC-OPTION KW-RESULT TC-RESULT KW-LIST TC-LIST KW-MAP TC-MAP KW-SET TC-SET 0))
 (defn- ck-tc-arity [c :i64] :i64 (if (or (= c TC-RESULT) (= c TC-MAP)) 2 1))
@@ -3582,7 +3626,8 @@
             M2 (if (= na 2) (ck-tf M1 (nm-nth M1 t 2)) M1)
             b (if (= na 2) (ck-ty M2) 0)]
         (cond (nm-failed M2) (throw t)
-              (and (or (= c TC-SET) (= c TC-MAP)) (not (ck-keyable a))) (throw t)
+              (and (= c TC-SET) (not (ck-keyable a)) (not (ck-coll-item? M2 a))) (throw t)
+              (and (= c TC-MAP) (not (ck-keyable a))) (throw t)
               :else (ck-ct-intern M2 c a b))))))
 
 ;; ---- small helpers for the R3 heads ----
@@ -3609,7 +3654,8 @@
           (and (= ctor TC-MAP) (= (nm-head-of M1 (nm-first M1 n)) HD-MAP-EQUAL) (not (ck-keyable (ck-tb M1 ty))))
           (ck-err M1 E-CHECK-TYPENAME tn 0)
           ;; the reference orders keyword items/keys by printed text, the seed by interning: no order-observing head on them
-          (and (= (ck-ta M1 ty) TY-KW) (ck-order-head? (nm-head-of M1 (nm-first M1 n))))
+          (and (or (= (ck-ta M1 ty) TY-KW) (and (= ctor TC-SET) (ck-coll-item? M1 (ck-ta M1 ty))))
+               (ck-order-head? (nm-head-of M1 (nm-first M1 n))))
           (ck-err M1 E-CHECK-TYPENAME tn 0)
           :else (nm-put (nm-set-nf M1 tn NF-TYPE ty) MM-R0 ty))))
 
@@ -4500,7 +4546,7 @@
                  (let [pt (if (zero? c) 0 (ck-pt M2 g k))]
                    (cond (nm-failed M2) M2
                          (zero? c) (ck-row-spec M2 g tys)
-                         (or (= pt TY-REC-BASE) (ck-poly-ty? pt))
+                         (or (= pt TY-REC-BASE) (ck-polyp? M2 pt))
                          (let [M3 (ck-expr M2 c fx 0)
                                ty (ck-ty M3)]
                            (cond (nm-failed M3) M3
@@ -4915,6 +4961,30 @@
           M2 (ck-tf M1 c)
           p (ck-r M2)]
       (if (ck-fn-ok-type? M2 p) (ck-ct-intern M2 TC-PLIST p rest) (throw t)))))
+(defn- ck-tf-plist-any [M :vector-i64 c :i64 t :i64] :vector-i64
+  (if (zero? c)
+    (nm-put M MM-R0 0)
+    (let [M1 (ck-tf-plist-any M (nm-next M c) t)
+          rest (ck-r M1)
+          any? (and (= (nm-kind M1 c) ND-KW) (= (nm-sf M1 (nm-sym-of M1 c) SF-HASH) -7328341420319619419))
+          M2 (if any? (nm-put M1 MM-R0 900001) (ck-tf M1 c))
+          p (ck-r M2)]
+      (if (or any? (ck-fn-ok-type? M2 p)) (ck-ct-intern M2 TC-PLIST p rest) (throw t)))))
+;; KOTOBA-1045 (ADR 0419): [:fn [[P ..] R]] in a parameter position, :any admitted among the P (a generic parameter)
+(defn- ck-tf-fn-any [M :vector-i64 t :i64] :vector-i64
+  (let [cl (nm-nth M t 1)
+        pv (nm-first M cl)
+        rn (nm-next M pv)]
+    (cond (nm-ne (nm-count M t) 2) (throw t)
+          (nm-ne (nm-kind M cl) ND-VEC) (throw t)
+          (nm-ne (nm-count M cl) 2) (throw t)
+          (nm-ne (nm-kind M pv) ND-VEC) (throw t)
+          (> (nm-count M pv) 4) (throw t)
+          :else (let [M1 (ck-tf-plist-any M (nm-first M pv) t)
+                      pl (ck-r M1)
+                      M2 (ck-tf M1 rn)
+                      r (ck-r M2)]
+                  (if (ck-fn-ok-type? M2 r) (ck-ct-intern M2 TC-FN r pl) (throw t))))))
 (defn- ck-tf-fn [M :vector-i64 t :i64] :vector-i64
   (let [cl (nm-nth M t 1)
         pv (nm-first M cl)
@@ -5307,10 +5377,10 @@
         np (nm-ff M g FF-NPARAMS)
         bad (loop [k 0]
               (cond (>= k np) -1
-                    (and (ck-poly-ty? (ck-pt M g k)) (not (ck-poly-match? M (ck-fn-param M want k) (ck-pt M g k)))) k
+                    (and (ck-polyp? M (ck-pt M g k)) (not (ck-poly-match? M (ck-fn-param M want k) (ck-pt M g k)))) k
                     :else (recur (inc k))))
         tys (loop [k 0 acc (vector-i64)]
-              (if (>= k np) acc (recur (inc k) (vector-conj acc (if (ck-poly-ty? (ck-pt M g k)) (ck-fn-param M want k) 0)))))]
+              (if (>= k np) acc (recur (inc k) (vector-conj acc (if (ck-polyp? M (ck-pt M g k)) (ck-fn-param M want k) 0)))))]
     (cond (or (ck-multi? M g) (> np 4) (nm-ne (ck-fn-nparams M want) np)) (ck-err M E-CHECK-FNVALUE x 0)
           (>= bad 0) (ck-err M E-CHECK-TYPE x (ck-pt M g bad))
           :else
