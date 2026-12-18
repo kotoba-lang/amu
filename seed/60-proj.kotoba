@@ -720,6 +720,52 @@
                       w2 (loop [k 0] (if (>= k ncl) 0 (let [x (pj-iset L e (+ pj-if-off0 k) (+ base (* (- (pj-ff M (+ f0 k) FF-CODE) 1) 4)))] (recur (+ k 1)))))]
                   (pj-padd L (pj-padd L (pj-padd L P s) txt) sch)))))
 
+;; ---- KOTOBA-1045: exported generics ----
+;; A generic (a defn with an :any-shaped parameter, 21-check ck-row-gen?) has no code of its own: it is checked and lowered once
+;; per specialization. Its interface entry is therefore its source -- "[params] R body", no clauses -- and each importer's
+;; trailer carries it as (defn- alias/name [params] R body), specialized at the importer's own calls. The body is copied, so it
+;; may call only its parameters, locals and built-ins: a symbol that names a function of its own module (itself included) is
+;; refused here (E6027).
+;; the byte after the form that opens at S[i]
+(defn- pj-gen-close [S :string i :i64] :i64
+  (loop [j (+ i 1) d 1]
+    (if (or (zero? d) (>= j (string-length S)))
+      j
+      (let [c (string-code-point-at S j)]
+        (cond (= c 59) (recur (lx-eol S j) d)
+              (= c 34) (recur (ck-r6b-strend S j) d)
+              (= c 92) (recur (ck-r6b-charend S j) d)
+              (or (= c 40) (= c 91) (= c 123)) (recur (+ j 1) (+ d 1))
+              (or (= c 41) (= c 93) (= c 125)) (recur (+ j 1) (- d 1))
+              :else (recur (+ j (lx-cpw c)) d))))))
+;; the first byte in S[a, b) of a symbol that names a function of the module in M, -1 when none
+(defn- pj-gen-ref [M :vector-i64 S :string a :i64 b :i64] :i64
+  (loop [i a]
+    (if (>= i b)
+      -1
+      (let [c (string-code-point-at S i)]
+        (cond (= c 59) (recur (lx-eol S i))
+              (= c 34) (recur (ck-r6b-strend S i))
+              (= c 92) (recur (ck-r6b-charend S i))
+              (= c 58) (recur (ck-r6b-symend S (+ i 1)))
+              (lx-symch? c) (let [e (ck-r6b-symend S i)] (if (> (pj-fn-named M S (string-substring S i e)) 0) i (recur e)))
+              :else (recur (+ i (lx-cpw c))))))))
+;; record the interface entry of generic export s (FN f)
+(defn- pj-iface-gen [M :vector-i64 L :vector-i64 P :string S :string s :string f :i64] :string
+  (let [n (pj-ff M f FF-NODE)
+        a (nm-tok-end M (nm-nf M (nm-nth M n 1) NF-TOK))
+        z (- (pj-gen-close S (nm-tok-start M (nm-nf M n NF-TOK))) 1)
+        r (pj-gen-ref M S a z)
+        e (pj-l L pj-k-nif)]
+    (cond (>= r 0) (let [w (pj-err-span M 6027 r r (ck-r6b-symend S r))] P)
+          (>= e pj-i-cap) (let [w (pj-err M E-PROJ-EDGES 0)] P)
+          :else (let [w (-> L (pj-iset e pj-if-name (pj-n L)) (pj-iset e pj-if-text (+ (pj-n L) 1)) (pj-iset e pj-if-sch (+ (pj-n L) 2))
+                            (pj-iset e pj-if-ncl 0) (pj-ls pj-k-nif (+ e 1)))]
+                  (pj-padd L (pj-padd L (pj-padd L P s) (string-substring S a z)) "")))))
+;; the interface entry of export s (FN f): a generic's source, or the stub of compiled clauses
+(defn- pj-iface-any [M :vector-i64 L :vector-i64 P :string S :string s :string f :i64] :string
+  (if (ck-row-gen? M f) (pj-iface-gen M L P S s f) (pj-iface-one M L P S s f)))
+
 ;; the interface of library module m (compiled, still in M; S = its source with the trailer)
 (defn- pj-iface [M :vector-i64 L :vector-i64 P :string S :string m :i64] :string
   (let [w (-> L (pj-mset m pj-mf-if0 (pj-l L pj-k-nif)))
@@ -728,13 +774,15 @@
                (cond (or (>= k (pj-mf L m pj-mf-nexp)) (not (pj-ok M))) P
                      :else (let [s (pj-p L P (pj-l L (+ pj-x-base (pj-mf L m pj-mf-exp0) k)))
                                  f (pj-fn-named M S s)]
-                             (if (= f 0)
-                               (let [w2 (pj-err-span M E-PROJ-EXPORT-FN -1 0 0)] P)
-                               (recur (+ k 1) (pj-iface-one M L P S s f))))))
+                             (cond (= f 0) (let [w2 (pj-err-span M E-PROJ-EXPORT-FN -1 0 0)] P)
+                                   ;; KOTOBA-1045: a named export whose signature reaches a private record (21-check E2009)
+                                   (ck-priv-sig? M f) (let [w2 (pj-err M 2009 (nm-nth M (pj-ff M f FF-NODE) 1))] P)
+                                   :else (recur (+ k 1) (pj-iface-any M L P S s f))))))
              (loop [f 1 P P]
                (cond (or (>= f (vector-at M MM-FN-N)) (not (pj-ok M))) P
-                     (and (= (pj-ff M f FF-KIND) FK-DEFN) (= (pj-sf M (pj-ff M f FF-SYM) SF-FN) f))
-                     (recur (+ f 1) (pj-iface-one M L P S (string-substring S (pj-sf M (pj-ff M f FF-SYM) SF-START) (pj-sf M (pj-ff M f FF-SYM) SF-END)) f))
+                     (and (= (pj-ff M f FF-KIND) FK-DEFN) (= (pj-sf M (pj-ff M f FF-SYM) SF-FN) f) (not (ck-row-spec? M f))
+                          (not (ck-priv-sig? M f)))   ; KOTOBA-1045: a signature that reaches a private record stays inside
+                     (recur (+ f 1) (pj-iface-any M L P S (string-substring S (pj-sf M (pj-ff M f FF-SYM) SF-START) (pj-sf M (pj-ff M f FF-SYM) SF-END)) f))
                      :else (recur (+ f 1) P))))]
     (let [w3 (pj-mset L m pj-mf-nif (- (pj-l L pj-k-nif) (pj-mf L m pj-mf-if0)))] P2)))
 
@@ -1510,10 +1558,10 @@
                   (loop [k 0]
                     (if (>= k (pj-mf L m pj-mf-nexp)) 0
                       (let [f (pj-fn-named M S (pj-p L P (pj-l L (+ pj-x-base (pj-mf L m pj-mf-exp0) k))))]
-                        (if (and (> f 0) (pj-r5b-tmpl? M f)) f (recur (+ k 1))))))
+                        (if (and (> f 0) (pj-r5b-tmpl? M f) (not (ck-row-gen? M f))) f (recur (+ k 1))))))
                   :else (loop [f 1]
                           (cond (>= f (vector-at M MM-FN-N)) 0
-                                (and (= (pj-ff M f FF-KIND) FK-DEFN) (pj-r5b-tmpl? M f)) f
+                                (and (= (pj-ff M f FF-KIND) FK-DEFN) (pj-r5b-tmpl? M f) (not (ck-row-gen? M f))) f
                                 :else (recur (+ f 1)))))]
     (cond (> bad 0) (pj-r5b-err-sym M E-STATE-EXPORT bad)
           (not= extra 0) (-> (pj-err-span M E-CAP-UNDECLARED -1 0 0) (vector-assoc! MM-ERR-N extra))

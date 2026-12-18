@@ -308,6 +308,111 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
     }
   });
 
+  it("keeps a ^:private / {:private true} defrecord out of the module's interface (KOTOBA-1045 frontend heads)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-k1045-privrec-"));
+    try {
+      const mod = (ns: string, exp: string, rec: string, rest: string): string =>
+        `(ns ${ns}${exp === "" ? "" : ` (:export [${exp}])`})\n${rec}\n${rest}`;
+      const MK = (ns: string): string => `(defn mk [x :i64] [:ref :${ns}/Sq] (->Sq x))\n(defn main [] :i64 (:side (mk 4)))\n`;
+      const positives: readonly { readonly id: string; readonly src: string; readonly out: string }[] = [
+        // a private record used inside its module, and a private protocol (protocols never cross modules)
+        { id: "private_rec_local", src: mod("a", "main", "(defrecord ^:private Sq [side :i64])", MK("a")), out: "4" },
+        { id: "private_rec_implicit", src: mod("b", "", "(defrecord ^:private Sq [side :i64])", MK("b")), out: "4" },
+        { id: "public_rec_exported", src: mod("c", "main mk", "(defrecord Sq [side :i64])", MK("c")), out: "4" },
+        { id: "private_false", src: mod("d", "main mk", "(defrecord Sq {:private false} [side :i64])", MK("d")), out: "4" },
+        { id: "no_doc_rec", src: mod("e", "main mk", "(defrecord ^:no-doc Sq [side :i64])", MK("e")), out: "4" },
+        { id: "private_protocol", src: mod("f", "main", "(defprotocol ^:private IP (area [this]))\n(defrecord Sq [side :i64] IP (area [this] (* (:side this) (:side this))))", "(defn main [] :i64 (area (->Sq 3)))\n"), out: "9" },
+      ];
+      for (const pos of positives) {
+        const p = path.join(work, `${pos.id}.kotoba`);
+        writeFileSync(p, pos.src);
+        const r = runCmd(AMU_CLI, ["run", p], work);
+        assert.equal(r.status, 0, `${pos.id} must run: ${r.stderr}`);
+        assert.equal(r.stdout.trim(), pos.out, pos.id);
+      }
+      const E2009 = /E2009 export of function '(mk|area)' whose signature reaches a private record/;
+      const negatives: readonly { readonly id: string; readonly src: string }[] = [
+        { id: "caret_result", src: mod("g", "main mk", "(defrecord ^:private Sq [side :i64])", MK("g")) },
+        { id: "attr_map_result", src: mod("h", "main mk", "(defrecord Sq {:private true} [side :i64])", MK("h")) },
+        { id: "caret_map_param", src: mod("i", "main area", "(defrecord ^{:private true :no-doc true} Sq [side :i64])", "(defn area [s [:ref :i/Sq]] :i64 (* (:side s) (:side s)))\n(defn main [] :i64 (area (->Sq 4)))\n") },
+        // reached through a public record's field
+        { id: "through_field", src: mod("j", "main mk", "(defrecord ^:private In [v :i64])\n(defrecord Out [i [:ref :j/In]])", "(defn mk [x :i64] [:ref :j/Out] (->Out (->In x)))\n(defn main [] :i64 (:v (:i (mk 4))))\n") },
+        { id: "with_protocol", src: mod("k", "main mk", "(defprotocol IP (area [this]))\n(defrecord ^:private Sq [side :i64] IP (area [this] (:side this)))", "(defn mk [x :i64] [:ref :k/Sq] (->Sq x))\n(defn main [] :i64 (area (mk 3)))\n") },
+      ];
+      for (const neg of negatives) {
+        const p = path.join(work, `${neg.id}.kotoba`);
+        writeFileSync(p, neg.src);
+        const r = runCmd(AMU_CLI, ["check", p], work);
+        assert.notEqual(r.status, 0, `${neg.id} must be refused`);
+        assert.match(r.stderr, E2009, `${neg.id}: ${r.stderr}`);
+      }
+      // project route: a library's public function that reaches its private record is not part of its interface
+      const src = path.join(work, "src");
+      execFileSync("mkdir", ["-p", src]);
+      writeFileSync(path.join(src, "lib.kotoba"), "(ns lib)\n(defrecord ^:private Sq [side :i64])\n" +
+        "(defn mk [x :i64] [:ref :lib/Sq] (->Sq x))\n(defn dbl [x :i64] :i64 (* 2 x))\n(defn side [x :i64] :i64 (:side (mk x)))\n");
+      const entry = (call: string): string => {
+        const p = path.join(src, "root.kotoba");
+        writeFileSync(p, `(ns root (:require [lib :as l]) (:export [main]))\n(defn main [] :i64 ${call})\n`);
+        return p;
+      };
+      const ok = runCmd(AMU_CLI, ["run", entry("(+ (l/side 5) (l/dbl 1))"), "--source-path", src], work);
+      assert.equal(ok.status, 0, `public exports must link: ${ok.stderr}`);
+      assert.equal(ok.stdout.trim(), "7");
+      const hidden = runCmd(AMU_CLI, ["check", entry("(:side (l/mk 1))"), "--source-path", src], work);
+      assert.notEqual(hidden.status, 0, "l/mk must be refused");
+      assert.match(hidden.stderr, /E6004 qualified call is not an admitted exported import/, hidden.stderr);
+      // a library that names it in an explicit :export is refused, as a single module is
+      const libText = readFileSync(path.join(src, "lib.kotoba"), "utf8");
+      writeFileSync(path.join(src, "lib.kotoba"), libText.replace("(ns lib)", "(ns lib (:export [mk side]))"));
+      const named = runCmd(AMU_CLI, ["check", entry("(l/side 5)"), "--source-path", src], work);
+      assert.notEqual(named.status, 0, "a library's explicit export of mk must be refused");
+      assert.match(named.stderr, E2009, named.stderr);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("links a library's generic (:any) function into each importer at its own element type (KOTOBA-1045 frontend heads)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-k1045-gen-"));
+    try {
+      const UNION = "(defn union* [a [:set :any] b [:set :any]] [:set :any]\n" +
+        "  (loop [i 0 acc a] (if (>= i (count b)) acc (recur (+ i 1) (conj acc (nth b i))))))\n";
+      const project = (id: string, lib: string, call: string): { readonly entry: string; readonly src: string } => {
+        const src = path.join(work, id);
+        execFileSync("mkdir", ["-p", src]);
+        writeFileSync(path.join(src, "lib.kotoba"), lib);
+        const entry = path.join(src, "root.kotoba");
+        writeFileSync(entry, `(ns root (:require [lib :as l]) (:export [main]))\n(defn main [] :i64 ${call})\n`);
+        return { entry, src };
+      };
+      const TWO = "(+ (count (l/union* (typed-set-new [:set :i64] 1 2) (typed-set-new [:set :i64] 2 3)))\n" +
+        "   (count (l/union* (typed-set-new [:set :string] \"a\") (typed-set-new [:set :string] \"b\" \"a\"))))";
+      // implicit and explicit library exports both link; one importer uses the generic at :i64 and :string
+      for (const [id, lib] of [["implicit", "(ns lib)\n"], ["explicit", "(ns lib (:export [union* one]))\n"]] as const) {
+        const p = project(id, lib + UNION + "(defn one [x :i64] :i64 x)\n", `(+ (l/one 0) ${TWO})`);
+        const r = runCmd(AMU_CLI, ["run", p.entry, "--source-path", p.src], work);
+        assert.equal(r.status, 0, `${id} generic export must link: ${r.stderr}`);
+        assert.equal(r.stdout.trim(), "5", id);
+      }
+      // the copied body may not call a function of its own module
+      const helper = project("helper", "(ns lib)\n(defn helper [x :i64] :i64 x)\n(defn size* [a [:set :any]] :i64 (helper (count a)))\n",
+        "(l/size* (typed-set-new [:set :i64] 1 2))");
+      const refused = runCmd(AMU_CLI, ["check", helper.entry, "--source-path", helper.src], work);
+      assert.notEqual(refused.status, 0, "a generic body calling its own module must be refused");
+      assert.match(refused.stderr, /E6027 an exported generic is copied into each importer, .* not 'helper'/, refused.stderr);
+      // an entry module still cannot export a generic: it has no single interface for its caller
+      const single = path.join(work, "single.kotoba");
+      writeFileSync(single, "(ns single (:export [main sz]))\n(defn sz [a [:set :any]] :i64 (count a))\n" +
+        "(defn main [] :i64 (sz (typed-set-new [:set :i64] 1 2)))\n");
+      const entryExport = runCmd(AMU_CLI, ["check", single], work);
+      assert.notEqual(entryExport.status, 0, "an entry module's generic export must be refused");
+      assert.match(entryExport.stderr, /E2183 .*cannot be exported: 'sz'/, entryExport.stderr);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("accepts nth / first / into on typed sets, keyword sets in the reference's text order (KOTOBA-1045, kotoba-lang#986)", () => {
     const work = mkdtempSync(path.join(os.tmpdir(), "amu-k1045-setseq-"));
     try {
@@ -775,8 +880,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s5-f1-f2-f3-fixedpoint-20261218.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-s5-f1-f2-f3-fixedpoint-20261218.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-frontend-heads-f1-f2-f3-fixedpoint-20261218.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-frontend-heads-f1-f2-f3-fixedpoint-20261218.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;

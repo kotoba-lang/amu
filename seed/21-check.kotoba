@@ -177,10 +177,10 @@
 
 ;; a new block of n fields (R0 = its address; mem-alloc reports a full heap itself)
 (defn- ck-blk-new [M :vector-i64 n :i64 id :i64] :vector-i64
-  (let [M1 (mem-alloc M (+ 2 (* n RB-FW)))
+  (let [M1 (mem-alloc M (+ 3 (* n RB-FW)))   ; KOTOBA-987: + 1 word after the fields, 1 when the record is private
         b (ck-r M1)
         M2 (nm-put M1 (+ b RB-N) n)
-        M3 (nm-put M2 (+ b RB-ID) id)]
+        M3 (nm-put (nm-put M2 (+ b RB-ID) id) (+ b RB-F0 (* n RB-FW)) 0)]
     (nm-put M3 MM-R0 b)))
 
 ;; register / match the inline schema n; R0 = its record type (0 after an error)
@@ -349,7 +349,7 @@
           ;; a field may refer to its own record ([:list [:ref :<ns>/Name]]) or to one defined later in the file
           (let [M1 (ck-blk-new M nf ms)
                 b (ck-r M1)
-                M2 (nm-set-sf M1 ms SF-REC b)
+                M2 (nm-set-sf (nm-put M1 (+ b RB-F0 (* nf RB-FW)) (nm-nf M1 n NF-RES)) ms SF-REC b)
                 k (ck-find-nskw M2 S m)]
             (ck-defrecord-kw M2 k b)))))
 
@@ -3346,6 +3346,21 @@
     (ck-r5b-tmpl? M f) (ck-bodies M (+ f 1))   ; R5B: a stateful defn is checked as its specializations
     :else (ck-bodies (ck-body M f) (+ f 1))))
 
+;; KOTOBA-987: true when type t reaches a private record (a defrecord marked ^:private, ^{:private true} or {:private true}:
+;; 20-names sets its NF-RES, which ck-defrecord copies into the word after the record block's fields): t itself, a field of a record it reaches, or a component of a composite type, to depth 8.
+;; Such a function stays out of the module's interface: an explicit export is E2009, an implicit one is dropped.
+(defn- ck-priv-ty? [M :vector-i64 t :i64 d :i64] :bool
+  (let [b (ck-blk M t)]
+    (cond (> d 8) false
+          (pos? b) (or (= (vector-at M (+ b RB-F0 (* (ck-blk-n M b) RB-FW))) 1)
+                       (loop [i 0] (cond (>= i (ck-blk-n M b)) false
+                                           (ck-priv-ty? M (ck-blk-ty M b i) (+ d 1)) true
+                                           :else (recur (+ i 1)))))
+          (>= t TY-COMP-BASE) (or (ck-priv-ty? M (ck-ta M t) (+ d 1)) (ck-priv-ty? M (ck-tb M t) (+ d 1)))
+          :else false)))
+(defn- ck-priv-sig? [M :vector-i64 f :i64] :bool
+  (or (ck-priv-ty? M (nm-ff M f FF-RTYPE) 0)
+      (loop [k 0] (cond (>= k (nm-ff M f FF-NPARAMS)) false (ck-priv-ty? M (ck-pt M f k) 0) true :else (recur (+ k 1))))))
 ;; pass E: implicit exports become 1 (exportable) or 0; explicit ones are checked again (inferred results)
 (defn- ck-exports [M :vector-i64 f :i64] :vector-i64
   (let [e (nm-ff M f FF-EXPORT)
@@ -3356,6 +3371,8 @@
           (and (= e 1) (ck-multi? M f)) (ck-err M E-CHECK-MULTI-EXPORT (nm-nth M n 1) 0)
           (and (= e 1) (ck-row-gen? M f)) (ck-err M E-CHECK-ROW-EXPORT (nm-nth M n 1) 0)   ; JUN-733
           (and (= e 2) (ck-row-gen? M f)) (ck-exports (nm-set-ff M f FF-EXPORT 0) (+ f 1))   ; JUN-733
+          (and (= e 1) (ck-priv-sig? M f)) (ck-err M 2009 (nm-nth M n 1) 0)   ; KOTOBA-987: a private record in the signature
+          (and (= e 2) (ck-priv-sig? M f)) (ck-exports (nm-set-ff M f FF-EXPORT 0) (+ f 1))
           (= e 2) (ck-exports (ck-abort-export (nm-set-ff M f FF-EXPORT (ck-exportable M f)) f) (+ f 1))
           (= e 1) (ck-exports (ck-abort-export (ck-sig-export M f (nm-nth M n 1)) f) (+ f 1))
           :else (ck-exports M (+ f 1)))))
