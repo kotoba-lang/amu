@@ -2319,6 +2319,116 @@
                                              (string-concat (mem-u2dec n) "}\n")))]
                   (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
 
+;; ADR 0418 (ADR 0415 slice 2): the closed PVH entry artifact, `--artifact pvh-entry` on x86_64-aiueos-kernel-v1.
+;; One ELF64 ET_REL, independent of the kernel object ABI above: .text (349 bytes; a 32-bit body, then a 64-bit tail),
+;; .note.Xen (XEN_ELFNOTE_PHYS32_ENTRY -> aiueos_pvh_entry32), .bss (five 4 KiB page tables, then a 16 KiB stack),
+;; .rela.text (26), .rela.note.Xen (1), .symtab, .strtab and .shstrtab. The 32-bit body refuses (ud2) a kernel that ends
+;; above 2 MiB or starts below 1 MiB, clears the tables, maps [text) RO+X, [rodata) RO+NX and [data, bss_end) RW+NX with
+;; 4 KiB pages (the bounds are the six aiueos_entry_* linker-script symbols), links PDPT[3] to the empty device PD
+;; aiueos_pvh_pd_mmio, loads CR3, sets CR4.PAE, EFER.LME|NXE and CR0.PG|WP|PE, loads its own three-entry GDT (the
+;; accessed bits are preset, so no descriptor write happens under WP) and far-jumps to the 64-bit tail. The tail reloads
+;; the data segments, sets the stack, enables SSE (CR0.MP, not EM; CR4.OSFXSR|OSXMMEXCPT) and calls the source's one
+;; zero-argument export, then halts. The bytes are fixed; scripts/seed/check-aiueos-pvh-entry.cljc compares them, every
+;; relocation and the note with a hosted reference assembler (observer only) and boots the result under KVM.
+(defn- xpe-text [M :vector-i64] :vector-i64
+  (-> M
+      (xg-out 0xbcfcfa 7) (xg-out 0x3d00000000b8 7) (xg-out 0xe0870f002000 7) (xg-out 0xb80000 7) (xg-out 0x820f001000003d 7) (xg-out 0xbf000000d0 7)
+      (xg-out 0x1400b9c0310000 7) (xg-out 0xb8abf30000 7) (xg-out 0xa30000 7) (xg-out 0xa300000000b8 7) (xg-out 0xb8000000 7) (xg-out 0xb800000000a300 7)
+      (xg-out 0xa300000000 7) (xg-out 0xbe0000 7) (xg-out 0x1b900000000ba 7) (xg-out 0x60e8ff31000000 7) (xg-out 0xbe000000 7) (xg-out 0xbf00000000ba00 7)
+      (xg-out 0x4ce880000000 7) (xg-out 0xbe0000 7) (xg-out 0x3b900000000ba 7) (xg-out 0x38e8000000 7) (xg-out 0xf00000000b800 7) (xg-out 0xc883e0200fd822 7)
+      (xg-out 0x80b9e0220f20 7) (xg-out 0x9000d320fc000 7) (xg-out 0xc0200f300f0000 7) (xg-out 0x220f800100010d 7) (xg-out 0x15010fc0 7) (xg-out 0x800000000ea00 7)
+      (xg-out 0xf3891f73d63900 7) (xg-out 0xc809f0890cebc1 7) (xg-out 0xdd0489 7) (xg-out 0xdd3c89 7) (xg-out 0xeb00001000c681 7) (xg-out 0x801f0f0b0fc3dd 7)
+      (xg-out 0x0 7) (xg-out 0xffff0000000000 7) (xg-out 0xff00af9b000000 7) (xg-out 0xcf93000000ff 7) (xg-out 0x66000000000017 7) (xg-out 0xc08ed88e0010b8 7)
+      (xg-out 0x8ee08ec031d08e 7) (xg-out 0xbc48e8 7) (xg-out 0xfed3100000000 7) (xg-out 0x48fbe08348c020 7) (xg-out 0xfc0220f02c883 7) (xg-out 0x6000d48e020 7)
+      (xg-out 0xe8e0220f00 7) (xg-out 0xfcebf4fa0000 6)))
+(defn- xpe-rela [M :vector-i64 off :i64 sym :i64 ty :i64 addend :i64] :vector-i64
+  (-> M (xg-out off 8) (xg-out (+ (* sym 4294967296) ty) 8) (xg-out addend 8)))
+(defn- xpe-sym [M :vector-i64 name :i64 info :i64 shndx :i64 value :i64 size :i64] :vector-i64
+  (-> M (xg-out name 4) (xg-out info 1) (xg-out 0 1) (xg-out shndx 2) (xg-out value 8) (xg-out size 8)))
+(defn- xpe-sh [M :vector-i64 name :i64 ty :i64 flags :i64 off :i64 size :i64 link :i64 info :i64 align :i64 entsize :i64] :vector-i64
+  (-> M (xg-out name 4) (xg-out ty 4) (xg-out flags 8) (xg-out 0 8) (xg-out off 8) (xg-out size 8)
+      (xg-out link 4) (xg-out info 4) (xg-out align 8) (xg-out entsize 8)))
+(defn- xpe-str [M :vector-i64 s :string] :vector-i64 (out-put (xs-out-str M s 0 (string-length s)) 0))
+(defn- xpe-pad [M :vector-i64 n :i64] :vector-i64 (xg-out M 0 n))
+(defn- xpe-elf [M :vector-i64 export :string] :vector-i64
+  (let [L (string-length export) strsz (+ 181 L) shstr (+ 1376 strsz) sh (bit-and (+ shstr 74 7) -8)]
+    (-> M
+        ;; ELF64 ET_REL EM_X86_64, no program headers, 9 sections, .shstrtab is section 8
+        (xg-out 0x00010102464c457f 8) (xg-out 0 8) (xg-out 1 2) (xg-out 62 2) (xg-out 1 4) (xg-out 0 8) (xg-out 0 8)
+        (xg-out sh 8) (xg-out 0 4) (xg-out 64 2) (xg-out 0 2) (xg-out 0 2) (xg-out 64 2) (xg-out 9 2) (xg-out 8 2)
+        (xpe-text) (xpe-pad 3)
+        ;; 0x1a0 .note.Xen: namesz 4, descsz 4, type 18, "Xen", desc (relocated)
+        (xg-out 4 4) (xg-out 4 4) (xg-out 18 4) (xg-out 0x006e6558 4) (xg-out 0 4) (xpe-pad 4)
+        ;; 0x1b8 .rela.text: R_X86_64_32 (10), R_X86_64_64 (1), R_X86_64_PLT32 (4); symbols 1 .text, 2 .bss, 5..10 the
+        ;; aiueos_entry_* bounds, 11 the export
+      (xpe-rela 0x3 2 10 36864)
+      (xpe-rela 0x8 10 10 0)
+      (xpe-rela 0x18 5 10 0)
+      (xpe-rela 0x28 2 10 0)
+      (xpe-rela 0x36 2 10 4099)
+      (xpe-rela 0x3b 2 10 0)
+      (xpe-rela 0x40 2 10 8195)
+      (xpe-rela 0x45 2 10 4096)
+      (xpe-rela 0x4a 2 10 12291)
+      (xpe-rela 0x4f 2 10 8192)
+      (xpe-rela 0x54 2 10 16387)
+      (xpe-rela 0x59 2 10 4120)
+      (xpe-rela 0x5e 5 10 0)
+      (xpe-rela 0x63 6 10 0)
+      (xpe-rela 0x74 7 10 0)
+      (xpe-rela 0x79 8 10 0)
+      (xpe-rela 0x88 9 10 0)
+      (xpe-rela 0x8d 10 10 0)
+      (xpe-rela 0x9c 2 10 0)
+      (xpe-rela 0xc8 1 10 280)
+      (xpe-rela 0xcd 1 10 286)
+      (xpe-rela 0xe3 2 10 12288)
+      (xpe-rela 0xea 2 10 12292)
+      (xpe-rela 0x11a 1 10 256)
+      (xpe-rela 0x130 2 1 36864)
+      (xpe-rela 0x155 11 4 -4)
+        ;; 0x428 .rela.note.Xen: the note's desc -> aiueos_pvh_entry32 (symbol 3)
+        (xpe-rela 16 3 10 0)
+        ;; 0x440 .symtab: null, .text, .bss (LOCAL SECTION), then the globals
+        (xpe-pad 24) (xpe-sym 0 3 1 0 0) (xpe-sym 0 3 3 0 0)
+        (xpe-sym 1 0x12 1 0 349) (xpe-sym 20 0x11 3 0x4000 4096)
+        (xpe-sym 39 0x10 0 0 0) (xpe-sym 63 0x10 0 0 0) (xpe-sym 85 0x10 0 0 0)
+        (xpe-sym 111 0x10 0 0 0) (xpe-sym 135 0x10 0 0 0) (xpe-sym 159 0x10 0 0 0) (xpe-sym 180 0x10 0 0 0)
+        ;; 0x560 .strtab
+        (out-put 0) (xpe-str "aiueos_pvh_entry32") (xpe-str "aiueos_pvh_pd_mmio") (xpe-str "aiueos_entry_text_start") (xpe-str "aiueos_entry_text_end") (xpe-str "aiueos_entry_rodata_start") (xpe-str "aiueos_entry_rodata_end") (xpe-str "aiueos_entry_data_start") (xpe-str "aiueos_entry_bss_end") (xpe-str export)
+        ;; .shstrtab
+        (out-put 0) (xpe-str ".text") (xpe-str ".note.Xen") (xpe-str ".bss") (xpe-str ".rela.text") (xpe-str ".rela.note.Xen")
+        (xpe-str ".symtab") (xpe-str ".strtab") (xpe-str ".shstrtab") (xpe-pad (- sh (+ shstr 74)))
+        ;; section headers
+        (xpe-pad 64)
+        (xpe-sh 1 1 6 64 349 0 0 16 0) (xpe-sh 7 7 2 416 20 0 0 4 0) (xpe-sh 17 8 3 440 36864 0 0 4096 0)
+        (xpe-sh 22 4 64 440 624 6 1 8 24) (xpe-sh 33 4 64 1064 24 6 2 8 24) (xpe-sh 48 2 0 1088 288 7 3 8 24)
+        (xpe-sh 56 3 0 1376 strsz 0 0 1 0) (xpe-sh 64 3 0 shstr 74 0 0 1 0))))
+;; The source's one export, when the source has exactly one and it is a zero-argument defn; "" otherwise (E7114).
+;; The source's one export, when the source has exactly one and it is a zero-argument defn; "" otherwise (E7114).
+(defn- xpe-export [S :string] :string
+  (let [a (string-index-of S "(:export [")]
+    (if (< a 0) ""
+      (let [rest (string-substring S (+ a 10) (string-length S)) c (string-index-of rest "]")
+            name (if (< c 0) "" (string-substring rest 0 c))]
+        (cond (or (= (string-length name) 0) (>= (string-index-of name " ") 0)) ""
+              (< (string-index-of S (string-concat "(defn " (string-concat name " []"))) 0) ""
+              (>= (string-index-of rest "(:export [") 0) ""
+              :else name)))))
+(defn- xpe-source [S :string path :string out :string fuel :i64] :i64
+  (let [name (xpe-export S)]
+    (if (= (string-length name) 0)
+      (let [w (io-err "seed-x86_64-aiueos-object: E7114 the pvh-entry artifact calls the source's one export: exactly one (:export [name]) naming a zero-argument defn (ADR 0418); detail 0\n")] 1)
+      (let [text (string-concat (string-concat S (xo-lib S)) (xk-lib-for S)) front (xg-front-raw text)]
+        (cond (not= (vector-at front MM-ERR) 0) (drv-fail front path)
+              :else (let [obj (xo-build front text fuel)]
+                      (if (not= (vector-at obj MM-ERR) 0) (xo-report obj path out)
+                        (let [M (xpe-elf (xg-front-raw text) name) e (vector-at M MM-ERR)]
+                          (if (not= e 0) (xo-report M path out)
+                            (let [n (dec (vector-at M MM-OUT-N)) written (out-write-v M out (+ MM-OUT-BASE 1) n)
+                                  w (io-out (string-concat "{:ok true, :target :x86_64-aiueos-kernel-v1, :format :elf64-rel-pvh-entry, :entry \"aiueos_pvh_entry32\", :calls \""
+                                              (string-concat name (string-concat "\", :bytes " (string-concat (mem-u2dec n) "}\n")))))]
+                              (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))))))))
 (defn- xo-command [] :i64
   (let [n (io-argc) src (io-arg 1) tgt (io-arg 3) win? (string=? tgt "x86_64-windows")
         raw-art (xo-arg-val "--artifact" 4) kind (if (= (string-length raw-art) 0) (if win? "dll" "object") raw-art)
@@ -2326,15 +2436,16 @@
         fuel (if (= (string-length raw-fuel) 0) 1000000 (xg-budget raw-fuel))
         dwarf? (loop [i 4] (cond (>= i n) false (string=? (io-arg i) "--dwarf") true :else (recur (inc i))))
         ok-args (and (>= n 6) (xo-args-ok? (not win?) 4) (> (string-length out) 0) (= (io-exists out) 0) (>= fuel 1)
-                     (if win? (string=? kind "dll") (or (string=? kind "object") (string=? kind "image") (string=? kind "shared")))
+                     (if win? (string=? kind "dll") (or (string=? kind "object") (string=? kind "image") (string=? kind "shared") (string=? kind "pvh-entry")))
                      (or (not dwarf?) (string=? kind "shared"))
                      (xo-libname-arg-ok? (xo-arg-val "--soname" 4) (string=? kind "shared"))
                      (xo-libname-arg-ok? (xo-arg-val "--needed" 4) (string=? kind "shared"))
                      (xo-libname-arg-ok? (xo-arg-val "--system-needed" 4) (string=? kind "shared")))]
     (cond (not ok-args)
-            (let [w (io-err "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-kernel-v1|x86_64-windows [--artifact object|image|shared|dll] [--dwarf] [--soname LIB --needed LIB --system-needed LIB (shared only)] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
+            (let [w (io-err "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-kernel-v1|x86_64-windows [--artifact object|image|shared|pvh-entry|dll] [--dwarf] [--soname LIB --needed LIB --system-needed LIB (shared only)] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
           (= (io-exists src) 0) (drv-fail0 E-READ)
           (string=? kind "image") (xi-source (drv-read src) src out fuel)
+          (string=? kind "pvh-entry") (xpe-source (drv-read src) src out fuel)
           :else (xo-source (drv-read src) src out (cond (string=? kind "dll") 2 (string=? kind "shared") 1 :else 0) fuel))))
 
 ;; The selfhost AIUEOS CPL3 user-v1 ELF is the zero-argument scalar slice.
