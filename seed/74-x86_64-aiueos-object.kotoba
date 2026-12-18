@@ -450,7 +450,6 @@
 (defn- xo-mmio-address [i :i64] :i64
   (case i 0 0xfee00020 1 0xfee000f0 2 0xfee00320 3 0xfee00380 4 0xfee003e0 0))
 ;; D5 record access. m = the mark minus FF-REC-MARK; low 6 bits N/4-2, then 8 bits of offset, then dir * 4 + width index.
-(defn- xk-record-width [wi :i64] :i64 (case wi 0 1 1 2 2 4 8))
 (defn- xk-record-access [M :vector-i64 dir :i64 wi :i64 off :i64] :vector-i64
   ;; mov r/m with the [rdx+disp32] form (modrm 0x82); the bytes of each opcode, then the 32-bit offset
   (if (= dir 0)

@@ -44,26 +44,14 @@
 (defn- io-read-file [M :vector-i64 path :string] :string
   (io-fs2-text 65 path ""))
 
-(defn- io-slice [path :string off :i64 len :i64] :string
-  (io-fs2-text 69 path (string-concat (mem-u2dec off) (string-concat ":" (mem-u2dec len)))))
 
 (defn- io-write-text [path :string s :string] :i64
   (let [r (io-fs2-text 66 path s)]
     (string-length r)))
 
 ;; error word after a check: ok = 1 keeps the recorded error; ok = 0 records `code` unless an error is already there
-(defn- io-check-fin [M0 :vector-i64 ok :i64 code :i64] :vector-i64
-  (let [e (vector-at M0 MM-ERR)
-        p (vector-at M0 MM-ERR-POS)
-        e1 (mem-sel e e code)
-        p1 (mem-sel e p -1)]
-    (vector-assoc! (vector-assoc! (vector-assoc! M0 MM-R0 ok) MM-ERR (mem-sel ok e e1)) MM-ERR-POS (mem-sel ok p p1))))
 
-(defn- io-check-read [M0 :vector-i64 path :string] :vector-i64
-  (io-check-fin M0 (io-exists path) E-IO-READ))
 
-(defn- io-check-write [M0 :vector-i64 path :string] :vector-i64
-  (io-check-fin M0 (io-exists path) E-IO-WRITE))
 
 ;; ---- hex on stdout ---------------------------------------------------------------------------------------
 (defn- io-hexd [d :i64] :string
@@ -132,8 +120,6 @@
 ;; ==== END KIR5 write pieces ============================================================================================
 
 ;; the bytes of path as a fresh vector (one item per byte)
-(defn- io-path-vec [path :string] :vector-i64
-  (io-bput-str (vector-alloc (string-length path)) path 0 (string-length path) 0))
 
 (defn- io-read-bytes [path :string] :vector-i64
   (let [answer (vector-i64-from-bytes (typed-cap-call :fs/app-data :string :bytes (io-fs2-header 65 path)))
