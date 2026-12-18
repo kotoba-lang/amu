@@ -769,10 +769,11 @@
                     (nm-cp-word? S (nm-cp-ws S (+ p 8) b) b "true") true
                     :else (recur (+ p 8)))
               :else (recur (+ p (nm-cp-cpw c))))))))
-;; the top-level form n names a definition whose name may carry metadata: defn, defn-, or a def of a pure lam
+;; the top-level form n names a definition whose name may carry metadata: defn, defn-, a def of a pure lam, or a
+;; defrecord (a private record stays out of the module's interface: 21-check ck-priv-sig?)
 (defn- nm-cp-form? [M :vector-i64 n :i64] :bool
   (let [hd (nm-form-head M n)]
-    (cond (or (= hd HD-DEFN) (= hd HD-DEFN-PRIV)) true
+    (cond (or (= hd HD-DEFN) (= hd HD-DEFN-PRIV) (= hd HD-DEFRECORD)) true
           (= hd HD-DEF) (nm-pf-head? M (nm-nth M n 2) nm-pf-lam)
           :else false)))
 (defn- nm-cp-forms [M :vector-i64 S :string n :i64] :vector-i64
