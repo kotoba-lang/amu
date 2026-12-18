@@ -775,8 +775,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-cap-f1-f2-f3-fixedpoint-20261218.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-cap-f1-f2-f3-fixedpoint-20261218.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s3-f1-f2-f3-fixedpoint-20261218.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-s3-f1-f2-f3-fixedpoint-20261218.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;
@@ -802,5 +802,82 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     ) as { expectedFixedPoint: { compilerContainerSha256: string } };
     assert.equal(fp.aarch64Macos.fixedPointContainerSha256, rootDesc.expectedFixedPoint.compilerContainerSha256);
     assert.equal(fp.x86_64LinuxGad.fixedPointSha256, sha256Hex(readFileSync(AMU_LINUX_X64)));
+  });
+});
+
+describe("Deliverable 5: amu-s3 ELF64 ET_DYN multi-module linking and General-Dynamic TLS (KOTOBA-1045)", () => {
+  const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s3-et-dyn-multimod-tls-live-20261218.json");
+  const MATH = `(ns amu-math (:export [math_add1 math_mul2 tls_get tls_add]))
+(defn- tls-load-u64 [] :i64 0)
+(defn- tls-add-u64 [v :i64] :i64 0)
+(defn math_add1 [a :i64] :i64 (+ a 1))
+(defn math_mul2 [a :i64] :i64 (* a 2))
+(defn tls_get [] :i64 (tls-load-u64))
+(defn tls_add [v :i64] :i64 (tls-add-u64 v))
+`;
+  const APP = `(ns amu-app (:export [app_compute app_tls_bump app_tls_read]))
+(defn- extern-math_add1 [a :i64] :i64 0)
+(defn- extern-math_mul2 [a :i64] :i64 0)
+(defn- extern-tls_add [v :i64] :i64 0)
+(defn- extern-tls_get [] :i64 0)
+(defn app_compute [x :i64] :i64 (extern-math_mul2 (extern-math_add1 x)))
+(defn app_tls_bump [v :i64] :i64 (extern-tls_add v))
+(defn app_tls_read [] :i64 (extern-tls_get))
+`;
+  type Receipt = {
+    schema: string;
+    node: string;
+    status: string;
+    compiler: { sha256: string; seedBuilt: boolean };
+    modules: Record<string, { bytes: number; sha256: string }>;
+    compileRefusals: Record<string, { rc: number; noOutput: boolean; error: string }>;
+    liveBionic: {
+      productDevice: string;
+      result: { ok: boolean; app_compute_20: number; tlsInit: string; threads: number[]; mainAfterJoin: number; dlcloseRc: number };
+      negativeControls: Record<string, { ok: boolean; rc: number }>;
+    };
+  };
+
+  it("binds the live bionic receipt to the checked-in x86_64 compiler, with its negative controls and refusals", () => {
+    const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
+    assert.equal(r.schema, "amu.et-dyn.multimod-tls.live.v1");
+    assert.equal(r.node, "amu-s3-dynamic-elf64-pic-plt-got");
+    assert.equal(r.status, "passed");
+    assert.equal(r.compiler.seedBuilt, true);
+    assert.equal(r.compiler.sha256, sha256Hex(readFileSync(AMU_LINUX_X64)));
+    assert.equal(r.liveBionic.productDevice, "vsoc_x86_64_only");
+    const res = r.liveBionic.result;
+    assert.equal(res.ok, true);
+    assert.equal(res.app_compute_20, 42);
+    assert.equal(res.tlsInit, "0x414d550000000001");
+    assert.deepEqual(res.threads, [1000000, 2000000, 3000000]);
+    assert.equal(res.mainAfterJoin, 0);
+    assert.equal(res.dlcloseRc, 0);
+    assert.deepEqual(Object.keys(r.liveBionic.negativeControls).sort(), ["badVersion", "missingDep", "missingSymbol"]);
+    for (const c of Object.values(r.liveBionic.negativeControls)) assert.ok(!c.ok && c.rc !== 0);
+    assert.equal(Object.keys(r.compileRefusals).length, 7);
+    for (const [name, c] of Object.entries(r.compileRefusals)) assert.ok(c.rc !== 0 && c.noOutput, name);
+  });
+
+  it("the Mac root emits the same two shared objects byte for byte as the receipt's x86_64 compiler", () => {
+    const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-s3-"));
+    try {
+      writeFileSync(path.join(work, "math.kotoba"), MATH);
+      writeFileSync(path.join(work, "app.kotoba"), APP);
+      const x86 = ["--target", "x86_64-aiueos-kernel-v1", "--artifact", "shared"];
+      for (const [src, extra, out] of [
+        ["math.kotoba", ["--soname", "libamu_math.so", "--system-needed", "libc.so"], "libamu_math.so"],
+        ["app.kotoba", ["--soname", "libamu_app.so", "--needed", "libamu_math.so"], "libamu_app.so"],
+      ] as const) {
+        const res = runNativeRoot(AMU_ROOT, work, ["compile", src, ...x86, ...extra, "--output", out]);
+        assert.equal(res.status, 0, res.stderr);
+        const bytes = readFileSync(path.join(work, out));
+        assert.equal(bytes.length, r.modules[out]!.bytes);
+        assert.equal(sha256Hex(bytes), r.modules[out]!.sha256);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   });
 });

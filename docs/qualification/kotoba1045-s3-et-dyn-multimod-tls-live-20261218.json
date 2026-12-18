@@ -1,0 +1,141 @@
+{
+  "schema": "amu.et-dyn.multimod-tls.live.v1",
+  "node": "amu-s3-dynamic-elf64-pic-plt-got",
+  "linear": "KOTOBA-1045",
+  "verifiedAtUtc": "2026-12-18T00:55:17Z",
+  "status": "passed",
+  "compiler": {
+    "path": "amu-linux-x86_64",
+    "sha256": "cfc7e771dcb051973d0f37f7a840bde4412b2a30c57dfc428af369990dd2c574",
+    "seedBuilt": true,
+    "target": "x86_64-aiueos-kernel-v1",
+    "artifact": "shared"
+  },
+  "modules": {
+    "libamu_math.so": {
+      "bytes": 13656,
+      "sha256": "01bd8490faf4fb1ee2179f528fae089d276cd4e5d6fe7fff58cde796a8500b44"
+    },
+    "libamu_app.so": {
+      "bytes": 13648,
+      "sha256": "ec20d5b50e2db9c1d78bf900ed61d879d6246651f42ab7e2bd4464de4b1275cc"
+    }
+  },
+  "structure": {
+    "math": {
+      "soname": true,
+      "needed": [
+        "libc.so"
+      ],
+      "ptTls": true,
+      "dtpmod64": true,
+      "tlsGetAddrJumpSlot": true,
+      "verdef": [
+        "libamu_math.so",
+        "AMU_1.0"
+      ],
+      "wx": 0
+    },
+    "app": {
+      "soname": true,
+      "needed": [
+        "libamu_math.so"
+      ],
+      "verneed": [
+        "libamu_math.so"
+      ],
+      "vernaux": [
+        "AMU_1.0"
+      ],
+      "versionedImports": [
+        "math_add1",
+        "math_mul2",
+        "tls_add",
+        "tls_get"
+      ],
+      "wx": 0
+    }
+  },
+  "compileRefusals": {
+    "tlsOnEtRel": {
+      "rc": 1,
+      "noOutput": true,
+      "error": "seed-x86_64-aiueos-object: E7102 unsupported object profile or code limit; detail 0"
+    },
+    "sonameOnObject": {
+      "rc": 2,
+      "noOutput": true,
+      "error": "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-kernel-v1|x86_64-windows [--artifact object|image|shared|dll] [--dwarf] [--sonam"
+    },
+    "neededWithoutExtern": {
+      "rc": 1,
+      "noOutput": true,
+      "error": "seed-x86_64-aiueos-object: E7102 unsupported object profile or code limit; detail 1"
+    },
+    "systemNeededWithoutTls": {
+      "rc": 1,
+      "noOutput": true,
+      "error": "seed-x86_64-aiueos-object: E7102 unsupported object profile or code limit; detail 1"
+    },
+    "badSoname": {
+      "rc": 2,
+      "noOutput": true,
+      "error": "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-kernel-v1|x86_64-windows [--artifact object|image|shared|dll] [--dwarf] [--sonam"
+    },
+    "aarch64Soname": {
+      "rc": 2,
+      "noOutput": true,
+      "error": "seed: E1 usage: seed check <file> | seed compile <file> --target aarch64-macos --output <out> | seed extract-native <kseed> --symbol <name> --output <raw>"
+    },
+    "aarch64Tls": {
+      "rc": 1,
+      "noOutput": true,
+      "error": "seed-aarch64-aiueos-object: E7102 unsupported object profile or code limit; detail 0"
+    }
+  },
+  "probe": {
+    "kind": "android-ndk-clang dlopen harness (hosted test tooling, loads only)",
+    "sha256": "fd045ac4a4036b878c8d323002327b132422fd1366a55edd4ca95aec6c4cf9f9",
+    "bytes": 6840
+  },
+  "liveBionic": {
+    "adbSerial": "127.0.0.1:6520",
+    "productDevice": "vsoc_x86_64_only",
+    "androidRelease": "17",
+    "result": {
+      "ok": true,
+      "app_compute_20": 42,
+      "tlsInit": "0x414d550000000001",
+      "threads": [
+        1000000,
+        2000000,
+        3000000
+      ],
+      "mainAfterJoin": 0,
+      "dlcloseRc": 0,
+      "rc": 0
+    },
+    "negativeControls": {
+      "missingDep": {
+        "ok": false,
+        "dlerror": "dlopen failed: library 'libamu_nonexistent.so' not found: needed by /data/local/tmp/amu-s3-et-dyn/libamu_app_missingdep.so in namespace (default)",
+        "rc": 1
+      },
+      "badVersion": {
+        "ok": false,
+        "dlerror": "dlopen failed: cannot locate symbol 'math_add1' referenced by '/data/local/tmp/amu-s3-et-dyn/libamu_app_badver.so'...",
+        "rc": 1
+      },
+      "missingSymbol": {
+        "ok": false,
+        "dlerror": "dlopen failed: cannot locate symbol 'tls_get' referenced by '/data/local/tmp/amu-s3-et-dyn/nosym/libamu_app_nosym.so'...",
+        "rc": 1
+      }
+    },
+    "cleanedUp": true
+  },
+  "notCounted": [
+    "glibc run is supporting evidence only",
+    "aarch64 ET_DYN TLS / --soname are refused, not qualified"
+  ]
+}
