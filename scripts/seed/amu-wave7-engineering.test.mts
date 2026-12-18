@@ -708,6 +708,70 @@ describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-i
     }
   });
 
+  it("holds :string literals and exports :f64 by System V on the kernel object route (ADR 0421, KOTOBA-1045)", () => {
+    const objdump = findLlvmTool([
+      "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump",
+      "/opt/homebrew/opt/llvm/bin/llvm-objdump",
+      "llvm-objdump",
+    ]);
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-w7-kstr-"));
+    try {
+      const sources: Record<string, string> = {
+        "kx.kotoba": [
+          "(ns kx (:export [klen strp dbl mixed]))",
+          '(defn- s [] :string "abc")',
+          '(defn- pick [k :i64] :string (if (= k 0) "zero" "a longer one"))',
+          "(defn- n [t :string] :i64 (string-length t))",
+          "(defn klen [k :i64] :i64 (+ (string-length (s)) (* 100 (string-length (pick k)))))",
+          '(defn strp [k :i64] :i64 (+ k (n "hello")))',
+          "(defn dbl [x :f64] :f64 (f64-add x x))",
+          "(defn mixed [a :i64 x :f64 b :i64 y :f64] :f64 (f64-add (f64-mul x y) (i64-to-f64-rounded (- a b))))",
+        ].join("\n"),
+        "sx.kotoba": '(ns sx (:export [sx]))\n(defn sx [] :string "abc")\n',
+        "cat.kotoba": '(ns cat (:export [c]))\n(defn c [a :i64] :i64 (string-length (string-concat "a" "b")))\n',
+        "f6.kotoba": "(ns f6 (:export [f6]))\n(defn f6 [a :i64 b :i64 c :i64 d :i64 e :i64 x :f64] :f64 x)\n",
+        "f32x.kotoba": "(ns f32x (:export [g]))\n(defn g [x :f32] :f32 x)\n",
+      };
+      for (const [name, text] of Object.entries(sources)) writeFileSync(path.join(work, name), text);
+      const compile = (src: string, out: string, artifact = "object") =>
+        runNativeRoot(AMU_ROOT, work, ["compile", src, "--target", "x86_64-aiueos-kernel-v1", "--artifact", artifact, "--output", out]);
+      const ok = compile("kx.kotoba", "kx.o");
+      assert.equal(ok.status, 0, `kx compile failed: ${ok.stderr}`);
+      const d = runCmd(objdump, ["-d", "--no-show-raw-insn", path.join(work, "kx.o")], work);
+      assert.equal(d.status, 0, d.stderr);
+      // the :f64 wrappers: movq xmm0 -> rdi for dbl, xmm0 -> rsi and xmm1 -> rcx for mixed's x / y, and a movq rax -> xmm0 per :f64 result
+      assert.equal((d.stdout.match(/movq\s+%xmm[01], %r(di|si|cx)/g) ?? []).length, 3, d.stdout);
+      assert.equal((d.stdout.match(/movq\s+%rax, %xmm0/g) ?? []).length, 2, d.stdout);
+      // mixed's integer b moves from rsi (System V) to rdx (its position) before the float moves
+      assert.match(d.stdout, /movq\s+%rsi, %rdx/);
+      // a literal is a RIP-relative LEA into .text, string-length one load
+      assert.match(d.stdout, /leaq\s+-?0x[0-9a-f]+\(%rip\), %rax/);
+      assert.match(d.stdout, /movq\s+\(%rax\), %rax/);
+      const kx = readFileSync(path.join(work, "kx.o"));
+      for (const lit of ["abc", "zero", "a longer one", "hello"]) {
+        const len = Buffer.alloc(8);
+        len.writeBigUInt64LE(BigInt(lit.length));
+        assert.ok(kx.includes(Buffer.concat([len, Buffer.from(lit)])), `[length][bytes] of ${lit} not in the object`);
+      }
+      // refused, nothing written: a :string export, an allocating string operation, a six-parameter :f64 export,
+      // an :f32 export (the shared check), and an :f64 export on the ET_DYN mode
+      for (const [src, out, code, artifact] of [
+        ["sx.kotoba", "sx.o", /E7102/, "object"],
+        ["cat.kotoba", "cat.o", /E7101/, "object"],
+        ["f6.kotoba", "f6.o", /E7102/, "object"],
+        ["f32x.kotoba", "f32x.o", /E2104/, "object"],
+        ["kx.kotoba", "kx.so", /E7102/, "shared"],
+      ] as const) {
+        const r = compile(src, out, artifact);
+        assert.notEqual(r.status, 0, `${src} -> ${out} was admitted`);
+        assert.match(r.stderr, code, `${src}: ${r.stderr}`);
+        assert.ok(!existsSync(path.join(work, out)), `${out} was written`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("emits valid ET_DYN (--dwarf), static --dwarf, PE32+, arm64-ios MH_DYLIB, refuses invalid E7100, and dlopen()-runs on gad", () => {
     const dwarfdump = findLlvmTool([
       "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-dwarfdump",
@@ -1034,8 +1098,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-map-keys-f1-f2-f3-fixedpoint-20261218.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-map-keys-f1-f2-f3-fixedpoint-20261218.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-kernel-str-f64-f1-f2-f3-fixedpoint-20261218.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-kernel-str-f64-f1-f2-f3-fixedpoint-20261218.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;

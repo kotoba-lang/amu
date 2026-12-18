@@ -31,12 +31,51 @@
     (xo-copy-args (-> M (xg-bytes (bit-or 0x458b48 (i64-shift-left (+ 16 (* 8 (- j 6))) 24)) 4)
                         (xg-bytes (bit-or 0x24448948 (i64-shift-left (* 8 (- j 5)) 32)) 5))
                   (inc j) n)))
+;; KOTOBA-1045 (ADR 0421): an export typed :f64 takes its :f64 parameters in xmm0.. and returns in xmm0 (SysV).
+;; Inside, a float is its bit pattern in the parameter's GPR (seed/70), so the wrapper first moves each integer
+;; parameter from its SysV GPR to the GPR of its position (from the last position down; a source index never
+;; exceeds its target, so no source is overwritten before it is read), then each :f64 parameter from its xmm by
+;; movq, and after the call moves rax to xmm0 by movq. An export without :f64 gets the bytes it always got.
+(def XO-ARG-REGS [7 6 2 1 8])
+(defn- xo-f64? [M :vector-i64 f :i64 k :i64] :bool (= (ck-pt M f k) TY-F64))
+(defn- xo-nf64 [M :vector-i64 f :i64 k :i64] :i64
+  (loop [j 0 c 0] (if (>= j k) c (recur (inc j) (if (xo-f64? M f j) (inc c) c)))))
+(defn- xo-fl-export? [M :vector-i64 f :i64] :bool
+  (or (= (xg-f M f FF-RTYPE) TY-F64) (> (xo-nf64 M f (xg-f M f FF-NPARAMS)) 0)))
+(defn- xo-fl-moves [M :vector-i64 f :i64] :vector-i64
+  (let [n (xg-f M f FF-NPARAMS)
+        ints (loop [k (dec n) cur M]
+               (if (< k 0) cur
+                 (let [i (- k (xo-nf64 M f k))]
+                   (recur (dec k) (if (or (xo-f64? M f k) (= i k)) cur
+                                    (xg-mov-rr cur (vector-at XO-ARG-REGS k) (vector-at XO-ARG-REGS i)))))))]
+    (loop [k 0 cur ints]
+      (if (>= k n) cur
+        (recur (inc k)
+               (if (xo-f64? M f k)
+                 (let [r (vector-at XO-ARG-REGS k)]
+                   (-> cur (xg-byte 0x66) (xg-byte (if (>= r 8) 0x49 0x48)) (xg-bytes 0x7e0f 2)
+                       (xg-byte (bit-or 0xc0 (bit-or (i64-shift-left (xo-nf64 M f k) 3) (bit-and r 7))))))
+                 cur))))))
+;; the bytes xo-fl-moves and the result movq add to a wrapper
+(defn- xo-fl-extra [M :vector-i64 f :i64] :i64
+  (let [n (xg-f M f FF-NPARAMS)]
+    (loop [k 0 b (if (= (xg-f M f FF-RTYPE) TY-F64) 5 0)]
+      (if (>= k n) b
+        (recur (inc k) (+ b (cond (xo-f64? M f k) 5 (= (- k (xo-nf64 M f k)) k) 0 :else 3)))))))
+(defn- xo-any-fl-export? [M :vector-i64] :bool
+  (loop [f 1] (cond (>= f (vector-at M MM-FN-N)) false
+                    (and (= (xg-f M f FF-EXPORT) 1) (xo-fl-export? M f)) true
+                    :else (recur (inc f)))))
 (defn- xo-shim [M :vector-i64 fuel :i64 entry :i64] :vector-i64
   (let [n (xg-f M entry FF-NPARAMS)]
     (if (<= n 5)
       (-> M (xg-bytes 0x0d8d4c 3) (xg-bytes 0 4) (xo-replenish fuel)
+          (cond-> (xo-fl-export? M entry) (xo-fl-moves entry))
           (xg-bytes 0x08ec8348 4) (xg-rel 0xe8 1 1 entry)
-          (xg-bytes 0x08c48348 4) (xg-byte 0xc3))
+          (xg-bytes 0x08c48348 4)
+          (cond-> (= (xg-f M entry FF-RTYPE) TY-F64) (xg-bytes 0xc06e0f4866 5))
+          (xg-byte 0xc3))
       (let [F (bit-and (+ (* 8 (- n 5)) 15) -16)]
         (-> M (xg-byte 0x55) (xg-bytes 0xe58948 3)
               (xg-bytes (bit-or 0xec8348 (i64-shift-left F 24)) 4)
@@ -1185,6 +1224,16 @@
   (or (xg-type M t) (and float (= (xg-get M 4) 0) (or (= t TY-F32) (= t TY-F64)))))
 (defn- xo-types [M :vector-i64 f :i64 i :i64 n :i64 float :bool] :bool
   (if (= i n) true (and (xo-type M (ck-pt M f i) float) (xo-types M f (inc i) n float))))
+;; KOTOBA-1045 (ADR 0421), object routes only (multi): a private function may also take and return :string (a word
+;; that addresses the literal's [length][bytes] in .text), and an explicit export of at most five parameters may
+;; take and return :f64 (xo-shim). :string never crosses an export.
+(defn- xo-type-k [M :vector-i64 t :i64 cls :i64] :bool
+  (case cls
+    1 (or (xo-type M t true) (and (= (xg-get M 4) 0) (= t TY-STR)))
+    2 (or (xg-type M t) (and (= (xg-get M 4) 0) (= t TY-F64)))
+    (xo-type M t false)))
+(defn- xo-types-k [M :vector-i64 f :i64 i :i64 n :i64 cls :i64] :bool
+  (if (= i n) true (and (xo-type-k M (ck-pt M f i) cls) (xo-types-k M f (inc i) n cls))))
 ;; The float SIR the object artifact admits (seed/70 xg-fbin / xg-fcmp / xg-fun): f64 add sub mul div, f32 add sub mul
 ;; div min max (KOTOBA-1047: IEEE 754-2019 minimum/maximum via xg-fl-minmax on x86_64 and fmin/fmax on aarch64), the six
 ;; compares, neg abs sqrt, i64 -> f64 / f32, f64 <-> f32 and (ADR 0395) f32 -> i64 truncation, whose NaN and
@@ -1197,6 +1246,29 @@
                          (= a UOP-F32-TO-I64))
         :else false))
 ;; seed/70's xg-check-sir with the float SIR above admitted; the object artifact's only SIR check.
+(defn- xo-check-sir-o [M :vector-i64 i :i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
+    (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) c (xg-si M i IF-C)]
+      (cond (and (= (xg-get M 4) 0) (xo-float-sir? op a)) (xo-check-sir-o M (inc i))
+            ;; KOTOBA-1045 (ADR 0421): a string literal and string-length (RT slot 72, one argument)
+            (and (= (xg-get M 4) 0) (or (= op OP-STR) (and (= op OP-RT) (= a RT-STRING-LENGTH-VIA) (= c 1))))
+              (xo-check-sir-o M (inc i))
+            :else (let [one (xg-check-sir-at M i)]
+                    (if (not= (vector-at one MM-ERR) 0) one (xo-check-sir-o M (inc i))))))))
+(defn- xo-uses-str? [M :vector-i64] :bool
+  (loop [i 1] (cond (>= i (vector-at M MM-SIR-N)) false (= (xg-si M i IF-OP) OP-STR) true :else (recur (inc i)))))
+;; the literal pool of an object route that uses strings: each literal 8-aligned as [length u64][bytes], LF-POOL at
+;; its length word, after the code in .text (read-only); a string is the address of its length word
+(defn- xo-kpool-bytes [M :vector-i64 b :i64 n :i64] :vector-i64
+  (if (= n 0) M (xo-kpool-bytes (xg-byte M (vector-at M (+ MM-LITB-BASE b))) (inc b) (dec n))))
+(defn- xo-kpool [M :vector-i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (not (xo-uses-str? M))) M
+    (loop [lit 1 cur M]
+      (if (or (not= (vector-at cur MM-ERR) 0) (>= lit (vector-at cur MM-LIT-N))) cur
+        (let [v (loop [w cur] (if (= (bit-and (xg-pos w) 7) 0) w (recur (xg-byte w 0))))
+              p (+ MM-LIT-BASE (* lit MM-LIT-W)) len (vector-at v (+ p LF-LEN))
+              w (mem-set v (+ p LF-POOL) (xg-pos v))]
+          (recur (inc lit) (xo-kpool-bytes (xg-bytes w len 8) (vector-at w (+ p LF-B)) len)))))))
 (defn- xo-check-sir [M :vector-i64 i :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A)]
@@ -1209,6 +1281,11 @@
 ;; at most eight scalar parameters (ADR 0384), scalar result. `main` carries no
 ;; special meaning. Object routes (multi = true) also allow private helpers up
 ;; to eight parameters (KOTOBA-1047); image and user routes keep at most five.
+(defn- xo-cls [M :vector-i64 S :string f :i64 a :i64 b :i64 n :i64 multi :bool] :i64
+  (cond (or (not multi) (xo-ext-name? S a b)) 0
+        (not= (xg-f M f FF-EXPORT) 1) 1
+        (<= n 5) 2
+        :else 0))
 (defn- xo-check-fns-n [M :vector-i64 S :string f :i64 multi :bool] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= f (vector-at M MM-FN-N))) M
     (let [kind (xg-f M f FF-KIND) n (xg-f M f FF-NPARAMS) sym (xg-f M f FF-SYM)
@@ -1216,8 +1293,8 @@
       (cond (= kind FK-DEF) (xo-check-fns-n M S (inc f) multi)
             (or (not (or (= kind FK-DEFN) (= kind FK-PRIV)))
                 (< n 0) (> n (if (= (xg-get M 4) 2) 16 (if (or multi (xo-ext-name? S a b) (= (xg-f M f FF-EXPORT) 1)) XO-EXT-MAX-ARGS 5)))
-                (not (xo-types M f 0 n (and multi (not (xo-ext-name? S a b)) (not= (xg-f M f FF-EXPORT) 1))))
-                (not (xo-type M (xg-f M f FF-RTYPE) (and multi (not (xo-ext-name? S a b)) (not= (xg-f M f FF-EXPORT) 1))))
+                (not (xo-types-k M f 0 n (xo-cls M S f a b n multi)))
+                (not (xo-type-k M (xg-f M f FF-RTYPE) (xo-cls M S f a b n multi)))
                 (<= (xg-f M f FF-SIR) 0) (> (xg-frame M f) 4096)) (xg-refuse-fn M S f a b)
             (= (xg-f M f FF-EXPORT) 1)
               (if (= (xg-get M 4) 2)
@@ -1552,7 +1629,7 @@
     (loop [i 1 at 0 SH (vector-alloc (+ (* 3 cnt) 1))]
       (if (> i cnt) SH
         (let [n (xg-f M (vector-at E i) FF-NPARAMS)
-              len (if (<= n 5) (if (<= fuel 2147483647) 29 35)
+              len (if (<= n 5) (+ (if (<= fuel 2147483647) 29 35) (if (xo-fl-export? M (vector-at E i)) (xo-fl-extra M (vector-at E i)) 0))
                     (+ (+ 27 (* 9 (- n 6))) (if (<= fuel 2147483647) 8 14)))]
           (recur (inc i) (+ at len)
                  (vector-assoc! (vector-assoc! (vector-assoc! SH (- (* 2 i) 1) at) (* 2 i) len)
@@ -2124,10 +2201,12 @@
 (defn- xo-build-m [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
   (let [allow-ext (= mode 1)
         m0 (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true))
-        admitted (-> (if allow-ext (xo-mark-externs m0 S 1) (xo-refuse-externs m0 S 1)) (xo-check-sir 1) (xk-scan S) (xk-check 1))]
+        admitted (-> (if allow-ext (xo-mark-externs m0 S 1) (xo-refuse-externs m0 S 1)) (xo-check-sir-o 1) (xk-scan S) (xk-check 1))]
     (cond (not= (vector-at admitted MM-ERR) 0) admitted
           (= (xg-get admitted 1) 0) (xg-err admitted 7102 0)
           (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
+          ;; ADR 0421: the :f64 export wrapper is qualified on the elf64-rel object only
+          (xo-any-fl-export? admitted) (xg-err admitted 7102 0)
           :else (let [E (xo-collect admitted 1 (vector-alloc (+ XO-MAX-EXPORTS 2))) cnt (vector-at E 0)]
                   (if (> cnt XO-MAX-EXPORTS) (xg-err admitted 7102 (xg-get admitted 1))
                     (let [NS (xo-spans admitted E 1 (vector-alloc (+ (* 2 XO-MAX-EXPORTS) 2)))
@@ -2135,7 +2214,7 @@
                       (if (> (vector-at X 0) XO-MAX-EXTERNS) (xg-err admitted 7102 (xg-get admitted 1))
                         (let [NX (xo-xspans admitted X 1 (vector-alloc (+ (* 2 XO-MAX-EXTERNS) 2)))
                               generated (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
-                                            (xg-index-labels 1) (xo-shims E 1 fuel) (xg-code 1))]
+                                            (xg-index-labels 1) (xo-shims E 1 fuel) (xg-code 1) (xo-kpool))]
                           (if (xo-clash? S NS cnt NX 1 1 (vector-at X 0)) (xg-err admitted 7102 (xg-get admitted 1))
                             (let [D (xo-dcollect admitted 1 (vector-alloc (+ XO-MAX-DSYMS 2))) nd (vector-at D 0)]
                               (if (> nd XO-MAX-DSYMS) (xg-err admitted 7102 (xg-get admitted 1))
@@ -2190,7 +2269,7 @@
                   (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
 
 (defn- xo-build [M :vector-i64 S :string fuel :i64] :vector-i64
-  (let [admitted (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true) (xo-mark-externs S 1) (xo-refuse-tls) (xo-check-sir 1) (xk-scan S) (xk-check 1))]
+  (let [admitted (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true) (xo-mark-externs S 1) (xo-refuse-tls) (xo-check-sir-o 1) (xk-scan S) (xk-check 1))]
     (cond (not= (vector-at admitted MM-ERR) 0) admitted
           (= (xg-get admitted 1) 0) (xg-err admitted 7102 0)
           (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
@@ -2201,7 +2280,7 @@
                       (if (> (vector-at X 0) XO-MAX-EXTERNS) (xg-err admitted 7102 (xg-get admitted 1))
                         (let [NX (xo-xspans admitted X 1 (vector-alloc (+ (* 2 XO-MAX-EXTERNS) 2)))
                               generated (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
-                                            (xg-index-labels 1) (xo-shims E 1 fuel) (xg-code 1))]
+                                            (xg-index-labels 1) (xo-shims E 1 fuel) (xg-code 1) (xo-kpool))]
                           (if (xo-clash? S NS cnt NX 1 1 (vector-at X 0)) (xg-err admitted 7102 (xg-get admitted 1))
                             (let [D (xo-dcollect admitted 1 (vector-alloc (+ XO-MAX-DSYMS 2))) nd (vector-at D 0)]
                               (if (> nd XO-MAX-DSYMS) (xg-err admitted 7102 (xg-get admitted 1))
