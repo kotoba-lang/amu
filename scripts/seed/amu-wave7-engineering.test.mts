@@ -928,3 +928,154 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     assert.equal(fp.x86_64LinuxGad.fixedPointSha256, sha256Hex(readFileSync(AMU_LINUX_X64)));
   });
 });
+
+describe("Deliverable 5: amu-s3 ELF64 ET_DYN multi-module linking and General-Dynamic TLS (KOTOBA-1045)", () => {
+  const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s3-et-dyn-multimod-tls-live-20261218.json");
+  const MATH = `(ns amu-math (:export [math_add1 math_mul2 tls_get tls_add]))
+(defn- tls-load-u64 [] :i64 0)
+(defn- tls-add-u64 [v :i64] :i64 0)
+(defn math_add1 [a :i64] :i64 (+ a 1))
+(defn math_mul2 [a :i64] :i64 (* a 2))
+(defn tls_get [] :i64 (tls-load-u64))
+(defn tls_add [v :i64] :i64 (tls-add-u64 v))
+`;
+  const APP = `(ns amu-app (:export [app_compute app_tls_bump app_tls_read]))
+(defn- extern-math_add1 [a :i64] :i64 0)
+(defn- extern-math_mul2 [a :i64] :i64 0)
+(defn- extern-tls_add [v :i64] :i64 0)
+(defn- extern-tls_get [] :i64 0)
+(defn app_compute [x :i64] :i64 (extern-math_mul2 (extern-math_add1 x)))
+(defn app_tls_bump [v :i64] :i64 (extern-tls_add v))
+(defn app_tls_read [] :i64 (extern-tls_get))
+`;
+  type Receipt = {
+    schema: string;
+    node: string;
+    status: string;
+    compiler: { sha256: string; seedBuilt: boolean };
+    modules: Record<string, { bytes: number; sha256: string }>;
+    compileRefusals: Record<string, { rc: number; noOutput: boolean; error: string }>;
+    liveBionic: {
+      productDevice: string;
+      result: { ok: boolean; app_compute_20: number; tlsInit: string; threads: number[]; mainAfterJoin: number; dlcloseRc: number };
+      negativeControls: Record<string, { ok: boolean; rc: number }>;
+    };
+  };
+
+  it("binds the live bionic receipt to the checked-in x86_64 compiler, with its negative controls and refusals", () => {
+    const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
+    assert.equal(r.schema, "amu.et-dyn.multimod-tls.live.v1");
+    assert.equal(r.node, "amu-s3-dynamic-elf64-pic-plt-got");
+    assert.equal(r.status, "passed");
+    assert.equal(r.compiler.seedBuilt, true);
+    assert.equal(r.compiler.sha256, sha256Hex(readFileSync(AMU_LINUX_X64)));
+    assert.equal(r.liveBionic.productDevice, "vsoc_x86_64_only");
+    const res = r.liveBionic.result;
+    assert.equal(res.ok, true);
+    assert.equal(res.app_compute_20, 42);
+    assert.equal(res.tlsInit, "0x414d550000000001");
+    assert.deepEqual(res.threads, [1000000, 2000000, 3000000]);
+    assert.equal(res.mainAfterJoin, 0);
+    assert.equal(res.dlcloseRc, 0);
+    assert.deepEqual(Object.keys(r.liveBionic.negativeControls).sort(), ["badVersion", "missingDep", "missingSymbol"]);
+    for (const c of Object.values(r.liveBionic.negativeControls)) assert.ok(!c.ok && c.rc !== 0);
+    assert.equal(Object.keys(r.compileRefusals).length, 7);
+    for (const [name, c] of Object.entries(r.compileRefusals)) assert.ok(c.rc !== 0 && c.noOutput, name);
+  });
+
+  it("the Mac root emits the same two shared objects byte for byte as the receipt's x86_64 compiler", () => {
+    const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-s3-"));
+    try {
+      writeFileSync(path.join(work, "math.kotoba"), MATH);
+      writeFileSync(path.join(work, "app.kotoba"), APP);
+      const x86 = ["--target", "x86_64-aiueos-kernel-v1", "--artifact", "shared"];
+      for (const [src, extra, out] of [
+        ["math.kotoba", ["--soname", "libamu_math.so", "--system-needed", "libc.so"], "libamu_math.so"],
+        ["app.kotoba", ["--soname", "libamu_app.so", "--needed", "libamu_math.so"], "libamu_app.so"],
+      ] as const) {
+        const res = runNativeRoot(AMU_ROOT, work, ["compile", src, ...x86, ...extra, "--output", out]);
+        assert.equal(res.status, 0, res.stderr);
+        const bytes = readFileSync(path.join(work, out));
+        assert.equal(bytes.length, r.modules[out]!.bytes);
+        assert.equal(sha256Hex(bytes), r.modules[out]!.sha256);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Deliverable 6: amu-s5 DWARF frames with .eh_frame_hdr and the in-CLI DefCID cache (KOTOBA-1045)", () => {
+  const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s5-dwarf-unwind-defcid-cache-live-20261218.json");
+  const DW = `(ns amu-dw (:export [dw_outer]))
+(defn- extern-probe_unwind [t :i64] :i64 0)
+(defn- dw-inner [x :i64 y :i64] :i64 (+ (extern-probe_unwind (+ x y)) 1))
+(defn dw_outer [x :i64] :i64 (+ (dw-inner (+ x 1) 2) 1000))
+`;
+  type Hit = { reference: { sha256: string }; hits: number[] | number[][]; executed: number };
+  type Receipt = {
+    schema: string;
+    node: string;
+    status: string;
+    compiler: { sha256: string };
+    dwarf: {
+      module: { bytes: number; sha256: string };
+      moduleWithoutDwarf: { bytes: number; sha256: string };
+      llvmDwarfdumpVerify: string;
+      fdeCount: number;
+      ehFrameHdr: { rows: number; sortedAndBound: boolean };
+      liveUnwind: { frames: string[] };
+      negativeControls: Record<string, string[]>;
+    };
+    defcidCache: {
+      produce: { m0: Hit; "leaf-edit": Hit; "caller-edit": Hit; refusals: Record<string, string | number>; exported: { objects: number } };
+      consume: { imported: { objects: number; hits: number[]; reference: { sha256: string }; executed: number } };
+    };
+  };
+
+  it("binds the live receipt to the checked-in x86_64 compiler: unwind through Amu frames, negative controls, cache reuse and refusals", () => {
+    const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
+    assert.equal(r.schema, "amu.dwarf-unwind.defcid-cache.live.v1");
+    assert.equal(r.node, "amu-s5-dwarf-defcid-cache-ksl2");
+    assert.equal(r.status, "passed");
+    assert.equal(r.compiler.sha256, sha256Hex(readFileSync(AMU_LINUX_X64)));
+    assert.equal(r.dwarf.llvmDwarfdumpVerify, "No errors.");
+    assert.equal(r.dwarf.ehFrameHdr.rows, r.dwarf.fdeCount);
+    assert.equal(r.dwarf.ehFrameHdr.sortedAndBound, true);
+    assert.deepEqual(r.dwarf.liveUnwind.frames.slice(0, 5), ["probe:probe_unwind", "dw-inner:body", "dw_outer:body", "dw_outer:shim", "main"]);
+    for (const frames of Object.values(r.dwarf.negativeControls)) assert.ok(!frames.includes("main"));
+    const p = r.defcidCache.produce;
+    assert.deepEqual(p.m0.hits, [[0, 2], [2, 0]]);
+    assert.deepEqual(p["leaf-edit"].hits, [0, 2]);
+    assert.deepEqual(p["caller-edit"].hits, [1, 1]);
+    assert.equal(p.refusals.tamperedObject, "DCB:E_STORE");
+    assert.equal(p.refusals.looseStoreMode, "DCB:E_STORE");
+    const c = r.defcidCache.consume.imported;
+    assert.equal(c.objects, p.exported.objects);
+    assert.deepEqual(c.hits, [p.exported.objects, 0]);
+    assert.equal(c.reference.sha256, p.m0.reference.sha256);
+    assert.equal(c.executed, p.m0.executed);
+  });
+
+  it("the Mac root emits the same --dwarf and plain shared objects byte for byte as the receipt's x86_64 compiler", () => {
+    const r = JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-s5-"));
+    try {
+      writeFileSync(path.join(work, "dw.kotoba"), DW);
+      const x86 = ["--target", "x86_64-aiueos-kernel-v1", "--artifact", "shared", "--soname", "libamu_dw.so", "--needed", "libamuprobe.so"];
+      for (const [extra, out, want] of [
+        [["--dwarf"], "dw.so", r.dwarf.module],
+        [[], "plain.so", r.dwarf.moduleWithoutDwarf],
+      ] as const) {
+        const res = runNativeRoot(AMU_ROOT, work, ["compile", "dw.kotoba", ...x86, ...extra, "--output", out]);
+        assert.equal(res.status, 0, res.stderr);
+        const bytes = readFileSync(path.join(work, out));
+        assert.equal(bytes.length, want.bytes);
+        assert.equal(sha256Hex(bytes), want.sha256);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});

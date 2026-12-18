@@ -105,7 +105,8 @@ public `bin/amu`.
 - On gad: PASS_NATIVE_CHECKED_SOURCE_BRIDGE 56, PASS_NATIVE_SOURCE_VECTOR_OPERATIONS,
   PASS_NATIVE_IDENTITY_RESOURCE_PROFILE, PASS_NATIVE_DEFINITION_EFFECTS, and the definition-graph gate
   rc=0.
-- `amu-wave7-engineering.test.mts` 10/10 and `run-release-cli-embench.test.mts` 16/16.
+- Resealed on top of amu#1957, amu-s3 and amu-s5: repin PASS_ALL_PINS_FIXED_POINT after 2 rounds, PASS_ALL_PINS_CURRENT, the six safety checks, gad table headroom (FN 1415 / 1417), full-build room 1057 / 1049 / 1051, and the amu-s3 and amu-s5 live checks on this compiler.
+- `amu-wave7-engineering.test.mts` 14/14 and `run-release-cli-embench.test.mts` 16/16.
 - F1=F2=F3 is recorded in `kotoba1045-frontend-heads-f1-f2-f3-fixedpoint-20261218.json`:
-  - Mac container: `d8f3aa3589a6279a5ab73e9aa2d204ea37d39cbc7bc3867caae4fd0cf17c91ea`
-  - gad `bin/amu-linux-x86_64`: `bfc30cfe32e038c837a0f269e2ce3c2c90bc99bb2ff93da82a266735d59c3e6d`
+  - Mac container: `d2d4f2d3dcc80000947be7eaaf2c19979f0cd43eecd6eb38c014f1b6c01a51b5`
+  - gad `bin/amu-linux-x86_64`: `22b33af49aa5b8b0081660808f8769d024500e70d94183c805010c1332869f79`

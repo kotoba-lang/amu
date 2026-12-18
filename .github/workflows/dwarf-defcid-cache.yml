@@ -1,0 +1,101 @@
+name: dwarf-defcid-cache
+# KOTOBA-1045 amu-s5. The checked-in x86_64 compiler emits --dwarf shared objects whose frames a runtime unwinder
+# follows (llvm-dwarfdump --verify, .eh_frame_hdr, live _Unwind_Backtrace through Amu frames on glibc), and its
+# in-CLI DefCID cache (`definition-cache-build`) is produced on one runner and reused in full on another.
+# Hosted tooling (Python, cc, readelf, llvm-dwarfdump) observes only; every artifact under test comes from the
+# Amu compiler. Not a required check.
+on:
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "seed/**"
+      - "bin/amu-linux-x86_64"
+      - "scripts/seed/check-dwarf-unwind-defcid-cache-live.py"
+      - ".github/workflows/dwarf-defcid-cache.yml"
+  push:
+    branches: [main]
+    paths:
+      - "seed/**"
+      - "bin/amu-linux-x86_64"
+      - "scripts/seed/check-dwarf-unwind-defcid-cache-live.py"
+      - ".github/workflows/dwarf-defcid-cache.yml"
+permissions:
+  contents: read
+concurrency:
+  group: dwarf-defcid-cache-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  produce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: gate
+        uses: ./.github/actions/ci-gate
+        with:
+          job: dwarf-defcid-cache-produce
+      - name: Hosted observers (llvm-dwarfdump)
+        if: steps.gate.outputs.skip != 'true'
+        run: command -v llvm-dwarfdump-18 || (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends llvm-18)
+      - name: DWARF frames and live unwind; DefCID cache produce, edits and refusals
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          python3 -I scripts/seed/check-dwarf-unwind-defcid-cache-live.py
+          --compiler bin/amu-linux-x86_64 --phase produce --dwarfdump llvm-dwarfdump-18
+          --work "$RUNNER_TEMP/s5" --receipt "$RUNNER_TEMP/s5-produce.json" --cache-out "$RUNNER_TEMP/defcid-store"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          name: defcid-store
+          path: ${{ runner.temp }}/defcid-store
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: s5-produce-receipt
+          path: ${{ runner.temp }}/s5-produce.json
+          if-no-files-found: warn
+      - if: success() && steps.gate.outputs.skip != 'true'
+        uses: ./.github/actions/ci-save
+        with:
+          key: ${{ steps.gate.outputs.key }}
+  consume:
+    needs: produce
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: gate
+        uses: ./.github/actions/ci-gate
+        with:
+          job: dwarf-defcid-cache-consume
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.gate.outputs.skip != 'true' && needs.produce.outputs.skip != 'true'
+        with:
+          name: defcid-store
+          path: ${{ runner.temp }}/defcid-store
+      - name: Import the transferred store into a fresh private store; reuse in full
+        if: steps.gate.outputs.skip != 'true' && needs.produce.outputs.skip != 'true'
+        run: >-
+          python3 -I scripts/seed/check-dwarf-unwind-defcid-cache-live.py
+          --compiler bin/amu-linux-x86_64 --phase consume
+          --work "$RUNNER_TEMP/s5" --receipt "$RUNNER_TEMP/s5-consume.json" --cache-in "$RUNNER_TEMP/defcid-store"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
+          name: s5-consume-receipt
+          path: ${{ runner.temp }}/s5-consume.json
+          if-no-files-found: warn
+      - if: success() && steps.gate.outputs.skip != 'true' && needs.produce.outputs.skip != 'true'
+        uses: ./.github/actions/ci-save
+        with:
+          key: ${{ steps.gate.outputs.key }}

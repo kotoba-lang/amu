@@ -113,7 +113,7 @@
                       (when (or (nil? m) (not= (python/int (.group m 2)) (.-st_size (.stat (p tmp raw)))))
                         (owner "core main extraction mismatch"))
                       (mac/native-run packager tmp [(.-name unsigned) raw "fs2-cli-stdio-general" (.decode (.group m 1))])
-                      (mac/sign unsigned signed)
+                      (mac/sign unsigned signed mac/compiler-signing)
                       (.append generations (u/pydict "name" (str "G" number) "native" (mac/pin (p tmp raw)) "container" (mac/pin (p tmp container))))
                       (recur signed (rest numbers))))))
               (let [g0 (operator/getitem generations 0)]

@@ -12,6 +12,7 @@ on:
       - "native-product.json"
       - "scripts/seed/check-definition-graph-native.py"
       - "scripts/seed/check-token-headroom-native.cljc"
+      - "scripts/seed/check-full-build-capacity-native.cljc"
       - ".github/workflows/native-definition-graph.yml"
   push:
     branches: [main]
@@ -21,6 +22,7 @@ on:
       - "native-product.json"
       - "scripts/seed/check-definition-graph-native.py"
       - "scripts/seed/check-token-headroom-native.cljc"
+      - "scripts/seed/check-full-build-capacity-native.cljc"
       - ".github/workflows/native-definition-graph.yml"
 permissions:
   contents: read
@@ -123,6 +125,19 @@ jobs:
           --compiler "$PWD/${{ matrix.compiler }}"
           --output "$RUNNER_TEMP/table-headroom"
           --tables "${{ matrix.table }}"
+      - name: Complete-build capacity (full compiler and the two largest unities, FN / SIR; Mac general raw image)
+        # KOTOBA-1045: complete static compiles, so FN / SIR entries made after the names pass count; once per ISA.
+        if: steps.gate.outputs.skip != 'true' && matrix.table == 'FN'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: >-
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts/seed basilisp run scripts/seed/native_build_queue.cljc --
+          --phase native-full-build-capacity
+          --slot-dir "$RUNNER_TEMP/native-build-slots"
+          --output "$RUNNER_TEMP/full-build-capacity-admission.json" --
+          basilisp run -p scripts/seed scripts/seed/check-full-build-capacity-native.cljc --
+          --compiler "$PWD/${{ matrix.compiler }}"
+          --output "$RUNNER_TEMP/full-build-capacity" --floor-only
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && steps.gate.outputs.skip != 'true'
         with:
@@ -130,6 +145,7 @@ jobs:
           path: |
             ${{ runner.temp }}/table-headroom/token-headroom.json
             ${{ runner.temp }}/table-headroom-admission.json
+            ${{ runner.temp }}/full-build-capacity/full-build-capacity.json
           if-no-files-found: error
       - if: success() && steps.gate.outputs.skip != 'true'
         uses: ./.github/actions/ci-save
