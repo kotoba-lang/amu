@@ -278,8 +278,55 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
         { id: "exported_generic", src: "(ns n4 (:export [main f]))\n(defn f [s [:set :any]] [:set :any] s)\n(defn main [] :i64 1)\n", err: /E2183/ },
         // KOTOBA-1045: a self call takes the provisional type of the parameter of the result's shape; a body of another type is refused
         { id: "self_recursive_wrong_branch", src: "(ns n10 (:export [main]))\n(defn- f [s [:set :any] n :i64] [:set :any] (if (= n 0) (typed-set-new [:set :string] \"x\") (f (conj s n) (- n 1))))\n(defn main [] :i64 (count (f (typed-set-new [:set :i64]) 3)))\n", err: /E2104|E2126/ },
-        // no parameter has the shape of a scalar :any result, so a self call still cannot settle it
-        { id: "self_recursive_no_shape", src: "(ns n11 (:export [main]))\n(defn- pick [v [:vector :any] i :i64] :any (if (= i 0) (nth v 0) (pick v (- i 1))))\n(defn main [] :i64 (pick [7 8] 1))\n", err: /E2126/ },
+        // (self_recursive_no_shape moved to ADR 0417's positives: a scalar :any result now settles to the item type)
+      ];
+      for (const neg of negatives) {
+        const p = path.join(work, `${neg.id}.kotoba`);
+        writeFileSync(p, neg.src);
+        const r = runCmd(AMU_CLI, ["check", p], work);
+        assert.notEqual(r.status, 0, `${neg.id} must be refused`);
+        assert.match(r.stderr, neg.err, `${neg.id}: ${r.stderr}`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("completes generics by score (ADR 0417): uncalled generics, element-settled results, mutual recursion, fn-ref (KOTOBA-1045)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-adr0417-"));
+    try {
+      const positives: readonly { readonly id: string; readonly src: string; readonly out: string }[] = [
+        // a scalar :any result settles to the item type of the first :any collection parameter, recursion included
+        { id: "pick_recursive", src: "(ns a1 (:export [main]))\n(defn- pick [v [:vector :any] i :i64] :any (if (= i 0) (nth v 0) (pick v (- i 1))))\n(defn main [] :i64 (pick [7 8] 1))\n", out: "7" },
+        { id: "last_two_types", src: "(ns a2 (:export [main]))\n(defn- lst [s [:set :any] i :i64] :any (if (= i (- (count s) 1)) (nth s i) (lst s (+ i 1))))\n(defn main [] :i64 (+ (lst (typed-set-new [:set :i64] 8) 0) (string-length (lst (typed-set-new [:set :string] \"abc\") 0))))\n", out: "11" },
+        // mutual recursion between generics
+        { id: "mutual_recursion", src: "(ns a3 (:export [main]))\n(defn- ev [s [:set :any] t [:set :any] n :i64] [:set :any] (if (= n 0) s (od (conj s (nth t 0)) t (- n 1))))\n(defn- od [s [:set :any] t [:set :any] n :i64] [:set :any] (if (= n 0) s (ev s t (- n 1))))\n(defn main [] :i64 (+ (count (ev (typed-set-new [:set :i64] 0) (typed-set-new [:set :i64] 9) 3)) (count (od (typed-set-new [:set :string] \"a\") (typed-set-new [:set :string] \"b\") 2))))\n", out: "4" },
+        // a generic as a value where a fn type is expected, at two element types
+        { id: "fn_ref_generic", src: "(ns a4 (:export [main]))\n(defn- u [a [:set :any] b [:set :any]] [:set :any] (loop [i 0 acc a] (if (< i (count b)) (recur (+ i 1) (conj acc (nth b i))) acc)))\n(defn- app2 [f [:fn [[[:set :i64] [:set :i64]] [:set :i64]]] a [:set :i64] b [:set :i64]] [:set :i64] (f a b))\n(defn- app2s [f [:fn [[[:set :string] [:set :string]] [:set :string]]] a [:set :string] b [:set :string]] [:set :string] (f a b))\n(defn main [] :i64 (+ (count (app2 (fn-ref u) (typed-set-new [:set :i64] 1) (typed-set-new [:set :i64] 2 3))) (count (app2s (fn-ref u) (typed-set-new [:set :string] \"a\") (typed-set-new [:set :string] \"a\" \"b\")))))\n", out: "5" },
+        // uncalled generics that only check at one element type are admitted
+        { id: "uncalled_string_only", src: "(ns a5 (:export [main]))\n(defn- slen [s [:set :any]] :i64 (string-length (nth s 0)))\n(defn main [] :i64 1)\n", out: "1" },
+        { id: "uncalled_keyword_only", src: "(ns a6 (:export [main]))\n(defn- kw? [s [:set :any]] :bool (= (first s) :a))\n(defn main [] :i64 2)\n", out: "2" },
+        // into on a [:set :keyword] (probed, no change needed)
+        { id: "keyword_set_into", src: "(ns a7 (:export [main]))\n(defn main [] :i64 (count (into (typed-set-new [:set :keyword] :a) (typed-set-new [:set :keyword] :b :c))))\n", out: "3" },
+      ];
+      for (const pos of positives) {
+        const p = path.join(work, `${pos.id}.kotoba`);
+        writeFileSync(p, pos.src);
+        const r = runCmd(AMU_CLI, ["run", p], work);
+        assert.equal(r.status, 0, `${pos.id} must run: ${r.stderr}`);
+        assert.equal(r.stdout.trim(), pos.out, pos.id);
+      }
+      const negatives: readonly { readonly id: string; readonly src: string; readonly err: RegExp }[] = [
+        // an uncalled generic no element type admits: the :i64 trial's own error
+        { id: "uncalled_no_element_type", src: "(ns b1 (:export [main]))\n(defn- bad [s [:set :any]] :i64 (+ (count s) \"x\"))\n(defn main [] :i64 1)\n", err: /E2104/ },
+        // the provisional type is checked: a branch of another type is refused
+        { id: "mutual_wrong_branch", src: "(ns b2 (:export [main]))\n(defn- ev [s [:set :any] n :i64] [:set :any] (if (= n 0) (typed-set-new [:set :string] \"x\") (od (conj s n) (- n 1))))\n(defn- od [s [:set :any] n :i64] [:set :any] (if (= n 0) s (ev (conj s n) (- n 1))))\n(defn main [] :i64 (count (ev (typed-set-new [:set :i64] 0) 3)))\n", err: /E2104/ },
+        { id: "element_wrong_branch", src: "(ns b3 (:export [main]))\n(defn- bad [v [:vector :any] i :i64] :any (if (= i 0) \"s\" (bad v (- i 1))))\n(defn main [] :i64 (bad [1 2] 1))\n", err: /E2104/ },
+        // fn-ref of a generic needs an expected fn type of the right shape
+        { id: "fn_ref_no_type", src: "(ns b4 (:export [main]))\n(defn- u [a [:set :any] b [:set :any]] [:set :any] a)\n(defn main [] :i64 (let [f (fn-ref u)] 1))\n", err: /E2134/ },
+        { id: "fn_ref_wrong_shape", src: "(ns b5 (:export [main]))\n(defn- u [a [:set :any] b [:set :any]] [:set :any] a)\n(defn- app [f [:fn [[:i64 :i64] :i64]] a :i64] :i64 (f a a))\n(defn main [] :i64 (app (fn-ref u) 1))\n", err: /E2104/ },
+        // an entry module still cannot export a generic (ADR 0417: intentional)
+        { id: "entry_export", src: "(ns b6 (:export [main cnt]))\n(defn cnt [s [:set :any]] :i64 (count s))\n(defn main [] :i64 1)\n", err: /E2183/ },
       ];
       for (const neg of negatives) {
         const p = path.join(work, `${neg.id}.kotoba`);
@@ -899,8 +946,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-a64-sysreg-f1-f2-f3-fixedpoint-20261218.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-a64-sysreg-f1-f2-f3-fixedpoint-20261218.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-generic-completion-f1-f2-f3-fixedpoint-20261218.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-generic-completion-f1-f2-f3-fixedpoint-20261218.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;
