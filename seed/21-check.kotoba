@@ -3479,6 +3479,9 @@
             :else (recur (inc k) (vector-conj acc 0))))))
 ;; the interned type of shape p at e (after ck-gen-tys interned it; ck-ct-intern finds an existing entry)
 (defn- ck-gen-shape-ty [M :vector-i64 p :i64 e :i64] :i64 (ck-r (ck-gen-shape M p e)))
+;; zero M[a .. e)
+(defn- ck-gen-zero [M :vector-i64 a :i64 e :i64] :i64
+  (loop [i a] (if (>= i e) 0 (let [w (vector-assoc! M i 0)] (recur (+ i 1))))))
 ;; one trial of g at element type e, rolled back: true when it checked
 (defn- ck-gen-trial [M :vector-i64 g :i64 e :i64] :bool
   (let [tys (ck-gen-tys-v (ck-gen-tys M g e) g e)   ; interned first, outside the rolled-back window
@@ -3493,12 +3496,20 @@
         ;; a trial that asked for a refinement re-run (R6C: e.g. a [:set :keyword] item read through typed-set-nth) is
         ;; inconclusive here and admits g: the trials never refuse what a re-run could admit
         ok (or (not (nm-failed M1)) (nm-ne (vector-at M1 MM-CK-REFINE) rf0))
-        fn1 (vector-at M1 MM-FN-N)]
+        fn1 (vector-at M1 MM-FN-N)
+        nd1 (vector-at M1 MM-NODE-N)
+        hp1 (vector-at M1 MM-HEAP-TOP)]
     (loop [f fn0]
       (when (< f fn1)
         (let [w (loop [i 0] (when (< i FN2-W) (ck-f2-set M1 f i 0) (recur (inc i))))
               d (ck-done-set M1 f 0)]
           (recur (inc f)))))
+    ;; KOTOBA-1045 (ADR 0425): the words the trial wrote past the restored marks are zeroed too. A reader node takes only
+    ;; kind, token, aux, first and next (rd-new) and a module reset zeroes up to the marks, so a clone node's type left
+    ;; past them reached the next module's parse: a parameter vector there read NF-TYPE 1 and was taken as variadic.
+    (ck-gen-zero M1 (+ MM-NODE-BASE (* nd0 MM-NODE-W)) (+ MM-NODE-BASE (* nd1 MM-NODE-W)))
+    (ck-gen-zero M1 (+ MM-FN-BASE (* fn0 MM-FN-W)) (+ MM-FN-BASE (* fn1 MM-FN-W)))
+    (ck-gen-zero M1 hp0 hp1)
     (let [r (-> M1 (vector-assoc! MM-ERR 0) (vector-assoc! MM-ERR-POS 0) (vector-assoc! MM-ERR-A 0) (vector-assoc! MM-ERR-B 0)
                 (vector-assoc! MM-ERR-N 0) (vector-assoc! MM-FN-N fn0) (vector-assoc! MM-NODE-N nd0) (vector-assoc! MM-HEAP-TOP hp0)
                 (vector-assoc! MM-CK-STATE st0) (vector-assoc! MM-SCOPE-N sc0) (vector-assoc! MM-CK-REFINE rf0)
