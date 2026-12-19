@@ -808,6 +808,89 @@ describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-i
     }
   });
 
+  it("calls an extern-* taking or returning :f64 by System V on the kernel object route (ADR 0424, KOTOBA-1045)", () => {
+    const objdump = findLlvmTool([
+      "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump",
+      "/opt/homebrew/opt/llvm/bin/llvm-objdump",
+      "llvm-objdump",
+    ]);
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-w7-kfx-"));
+    try {
+      const sources: Record<string, string> = {
+        "ka.kotoba": [
+          "(ns ka (:export [elapsed scale mix]))",
+          "(defn- extern-o1_tsc_ns [] :f64 0.0)",
+          "(defn- extern-fscale [x :f64 k :i64] :f64 0.0)",
+          "(defn- extern-fmix [a :i64 x :f64 b :i64 y :f64 c :i64] :i64 0)",
+          "(defn elapsed [k :i64] :i64 (if (f64-gt (extern-o1_tsc_ns) 1000.5) (+ k 1) k))",
+          "(defn scale [k :i64] :i64 (if (f64-eq (extern-fscale (i64-to-f64-rounded k) 3) 7.5) 1 0))",
+          "(defn mix [a :i64 b :i64] :i64 (extern-fmix a (i64-to-f64-rounded a) b (i64-to-f64-rounded b) 7))",
+        ].join("\n"),
+        // seven integer parameters beside an :f64 would pass one on the stack: refused
+        "s7.kotoba": [
+          "(ns s7 (:export [g]))",
+          "(defn- extern-h7 [a :i64 b :i64 c :i64 d :i64 e :i64 f :i64 g :i64 x :f64] :i64 0)",
+          "(defn g [a :i64] :i64 (extern-h7 a a a a a a a (i64-to-f64-rounded a)))",
+        ].join("\n"),
+        "f32e.kotoba": [
+          "(ns f32e (:export [g]))",
+          "(defn- extern-h32 [x :f32] :i64 0)",
+          "(defn g [a :i64] :i64 (extern-h32 (i64-to-f32-rounded a)))",
+        ].join("\n"),
+        // an extern without :f64 keeps the bytes it had before ADR 0424 (amu d2048c13)
+        "i8.kotoba": [
+          "(ns i8 (:export [g]))",
+          "(defn- extern-h8 [a :i64 b :i64 c :i64 d :i64 e :i64 f :i64 g :i64 h :i64] :i64 0)",
+          "(defn g [a :i64] :i64 (extern-h8 a 2 3 4 5 6 7 8))",
+        ].join("\n") + "\n",
+      };
+      for (const [name, text] of Object.entries(sources)) writeFileSync(path.join(work, name), text);
+      const compile = (src: string, out: string, target = "x86_64-aiueos-kernel-v1", artifact = "object") =>
+        runNativeRoot(AMU_ROOT, work, ["compile", src, "--target", target, "--artifact", artifact, "--output", out]);
+      const ok = compile("ka.kotoba", "ka.o");
+      assert.equal(ok.status, 0, `ka compile failed: ${ok.stderr}`);
+      const d = runCmd(objdump, ["-dr", "--no-show-raw-insn", path.join(work, "ka.o")], work);
+      assert.equal(d.status, 0, d.stderr);
+      for (const sym of ["o1_tsc_ns", "fscale", "fmix"]) assert.match(d.stdout, new RegExp(`R_X86_64_PLT32\\s+${sym}-0x4`));
+      // fscale: x in xmm0, k in rdi; fmix: a rdi, x xmm0, b rsi, y xmm1, c rdx (the integer position skips the floats)
+      assert.match(d.stdout, /movq\s+-0x[0-9a-f]+\(%rbp\), %xmm0\n.*movq\s+-0x[0-9a-f]+\(%rbp\), %rdi\n.*callq/);
+      assert.match(
+        d.stdout,
+        /movq\s+-0x[0-9a-f]+\(%rbp\), %rdi\n.*movq\s+-0x[0-9a-f]+\(%rbp\), %xmm0\n.*movq\s+-0x[0-9a-f]+\(%rbp\), %rsi\n.*movq\s+-0x[0-9a-f]+\(%rbp\), %xmm1\n.*movq\s+-0x[0-9a-f]+\(%rbp\), %rdx\n.*callq/,
+      );
+      // an :f64 result comes back from xmm0 right after the context restore: for o1_tsc_ns and fscale, not for fmix
+      const back = [...d.stdout.matchAll(/R_X86_64_PLT32\s+(\w+)-0x4\n.*movq\s+-0x8\(%rbp\), %r9\n(.*)/g)];
+      assert.deepEqual(
+        back.map((m) => [m[1], /movq\s+%xmm0, %rax/.test(m[2])]).sort(),
+        [["fmix", false], ["fscale", true], ["o1_tsc_ns", true]],
+        d.stdout,
+      );
+      const i8 = compile("i8.kotoba", "i8.o");
+      assert.equal(i8.status, 0, `i8 compile failed: ${i8.stderr}`);
+      assert.equal(
+        sha256Hex(readFileSync(path.join(work, "i8.o"))),
+        "7f960edeffd8a437f766cbd19e0f21f8df3167f1adbfba9a6076fed80e124afd",
+        "an extern without :f64 changed its bytes",
+      );
+      // refused, nothing written: a stack argument beside an xmm one, an :f32 extern, and an :f64 extern on the
+      // ET_DYN mode, the aarch64 object and the aarch64 ET_DYN mode
+      for (const [src, out, target, artifact] of [
+        ["s7.kotoba", "s7.o", "x86_64-aiueos-kernel-v1", "object"],
+        ["f32e.kotoba", "f32e.o", "x86_64-aiueos-kernel-v1", "object"],
+        ["ka.kotoba", "ka.so", "x86_64-aiueos-kernel-v1", "shared"],
+        ["ka.kotoba", "kaa.o", "aarch64-aiueos-kernel-v1", "object"],
+        ["ka.kotoba", "kaa.so", "aarch64-aiueos-kernel-v1", "shared"],
+      ] as const) {
+        const r = compile(src, out, target, artifact);
+        assert.notEqual(r.status, 0, `${src} -> ${out} (${target}) was admitted`);
+        assert.match(r.stderr, /E7102/, `${src}: ${r.stderr}`);
+        assert.ok(!existsSync(path.join(work, out)), `${out} was written`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("emits valid ET_DYN (--dwarf), static --dwarf, PE32+, arm64-ios MH_DYLIB, refuses invalid E7100, and dlopen()-runs on gad", () => {
     const dwarfdump = findLlvmTool([
       "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-dwarfdump",
