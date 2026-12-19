@@ -462,6 +462,34 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
     }
   });
 
+  it("links a concrete export beside an uncalled generic export in either order, without a hang or E2105 (ADR 0425, KOTOBA-1045)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-k1045-genlink-"));
+    try {
+      // repro of docs/evidence/kotoba-1045-k987-relations-20261218: on main d2048c13 the [k g] order linked k's stub one
+      // FN late (the program looped in it) and the [g k] order was refused E2105 (a stale clone type read as variadic)
+      const cases: readonly { readonly id: string; readonly exp: string; readonly g: string }[] = [
+        { id: "k_g_any", exp: "k g", g: "(defn g [x :any] :any x)" },
+        { id: "g_k_any", exp: "g k", g: "(defn g [x :any] :any x)" },
+        { id: "k_g_any_i64", exp: "k g", g: "(defn g [x :any] :i64 0)" },
+        { id: "k_g_set", exp: "k g", g: "(defn g [x [:set :any]] [:set :any] x)" },
+        { id: "k_only", exp: "k", g: "" },
+      ];
+      for (const c of cases) {
+        const dir = path.join(work, c.id);
+        const lib = path.join(dir, "lib");
+        execFileSync("mkdir", ["-p", lib]);
+        writeFileSync(path.join(lib, "s.kotoba"), `(ns lib.s (:export [${c.exp}]))\n(defn k [a :i64] :i64 (+ a 1))\n${c.g}\n`);
+        writeFileSync(path.join(dir, "e.kotoba"), "(ns e (:require [lib.s :as s]) (:export [main]))\n(defn main [] :i64 (s/k 41))\n");
+        const r = runCmd(AMU_CLI, ["compile", "e.kotoba", "--source-path", ".", "-o", "e.bin"], dir);
+        assert.equal(r.status, 0, `${c.id} must compile: ${r.stderr}`);
+        const out = execFileSync(path.join(dir, "e.bin"), [], { cwd: dir, encoding: "utf8", timeout: 10_000 });
+        assert.equal(out.trim(), "42", c.id);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a ^:private / {:private true} defrecord out of the module's interface (KOTOBA-1045 frontend heads)", () => {
     const work = mkdtempSync(path.join(os.tmpdir(), "amu-k1045-privrec-"));
     try {
