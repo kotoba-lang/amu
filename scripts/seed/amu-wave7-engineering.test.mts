@@ -1138,6 +1138,57 @@ describe("Deliverable 3: Wave 7 x86_64 opt regressions (vcache/xr-scratch disjoi
     }
   });
 
+  it("rotates a loop's test onto its back edge on x86_64 without changing values (ADR 0426, KOTOBA-1045 amu-s4)", (t) => {
+    const objdump = findLlvmTool([
+      "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump",
+      "/opt/homebrew/opt/llvm/bin/llvm-objdump",
+      "llvm-objdump",
+    ]);
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-adr0426-"));
+    try {
+      writeFileSync(
+        path.join(work, "rot.kotoba"),
+        [
+          "(ns w7-rot (:export [main]))",
+          "(defn- tri [n :i64] :i64 (loop [i 0 s 0] (if (= i n) s (recur (+ i 1) (+ s i)))))",
+          "(defn- c16 [] :i64 (loop [t 0 s 0] (if (= t 16) s (recur (+ t 1) (+ s (* t t))))))",
+          "(defn- lt [n :i64] :i64 (loop [i 0 c 0] (if (< i n) (recur (+ i 2) (+ c 1)) c)))",
+          "(defn- nest [n :i64] :i64",
+          "  (loop [i 0 s 0] (if (= i n) s (recur (+ i 1) (+ s (loop [j 0 u 0] (if (= j i) u (recur (+ j 1) (+ u j)))))))))",
+          "(defn main [] :i64 (+ (* (+ (* (+ (* (tri 100) 10000) (c16)) 100) (lt 9)) 1000) (nest 10)))",
+        ].join("\n"),
+      );
+      const r = runNativeRoot(AMU_ROOT, work, ["compile", "rot.kotoba", "--target", "x86_64-linux", "--output", "rot.elf", "--format", "static"]);
+      assert.equal(r.status, 0, `rot.kotoba compile failed: ${r.stderr}`);
+      const dis = runCmd(objdump, ["-d", "--no-show-raw-insn", path.join(work, "rot.elf")], work);
+      assert.equal(dis.status, 0, dis.stderr);
+      const fn = (name: string): string => {
+        const i = dis.stdout.indexOf(`<${name}>:`);
+        assert.ok(i >= 0, `expected <${name}>: in rot.elf`);
+        const j = dis.stdout.indexOf(">:\n", i + name.length + 3);
+        return dis.stdout.slice(i, j < 0 ? undefined : j);
+      };
+      // the loop test `cmp $0x10` is emitted twice in c16: at the loop head and again on the back edge, whose jcc goes
+      // back into the body; without the rotation the back edge is a jmp to the head
+      const c16 = fn("c16");
+      assert.equal([...c16.matchAll(/cmpq\s+\$0x10, %r\w+/g)].length, 2, c16);
+      const back = [...c16.matchAll(/cmpq\s+\$0x10, %(r\w+)\n\s+([0-9a-f]+):\s+(jne|je)\s+0x([0-9a-f]+)/g)].at(-1)!;
+      assert.ok(parseInt(back[4], 16) < parseInt(back[2], 16), "the repeated test branches backwards into the body");
+      if (!canReachGad()) {
+        assert.notEqual(process.env.AMU_REQUIRE_GAD, "1");
+        t.skip("gad unreachable");
+        return;
+      }
+      const res = runElfsOnGad(work, ["rot.elf"]);
+      const out = res.get("rot.elf");
+      assert.ok(out && out.status === 0, `rot.elf failed: ${out?.stderr}`);
+      // tri 100 = 4950, c16 = 1240, lt 9 = 5, nest 10 = 120
+      assert.equal(parseStructuredResult(out.stdout), 4950124005120n);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("executes vcache + [] xr-scratch stress & linear vector-assoc parity cleanly on gad with ud2 trap", (t) => {
     if (!canReachGad()) {
       assert.notEqual(process.env.AMU_REQUIRE_GAD, "1");
@@ -1254,8 +1305,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-generic-export-link-f1-f2-f3-fixedpoint-20261219.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-generic-export-link-f1-f2-f3-fixedpoint-20261219.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s4-rotation-f1-f2-f3-fixedpoint-20261219.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-s4-rotation-f1-f2-f3-fixedpoint-20261219.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;
