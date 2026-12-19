@@ -1189,6 +1189,76 @@ describe("Deliverable 3: Wave 7 x86_64 opt regressions (vcache/xr-scratch disjoi
     }
   });
 
+  it("holds a cached vector's item pointer in a register on x86_64 without changing values (ADR 0427, KOTOBA-1045 amu-s4)", (t) => {
+    const objdump = findLlvmTool([
+      "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump",
+      "/opt/homebrew/opt/llvm/bin/llvm-objdump",
+      "llvm-objdump",
+    ]);
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-adr0427-"));
+    try {
+      const src = (tail: string) => [
+        "(ns w7-vreg (:export [main]))",
+        "(defn- mk [n :i64] :vector-i64 (loop [i 0 v []] (if (= i n) v (recur (+ i 1) (vector-conj v (* i 3))))))",
+        "(defn- vsum [v :vector-i64 n :i64] :i64 (loop [i 0 s 0] (if (= i n) s (recur (+ i 1) (+ s (vector-at v i))))))",
+        "(defn- dot [a :vector-i64 b :vector-i64 n :i64] :i64",
+        "  (loop [i 0 s 0] (if (= i n) s (recur (+ i 1) (+ s (* (vector-at a i) (vector-at b (- (- n 1) i))))))))",
+        "(defn- deep [k :i64] :i64 (if (<= k 0) 1 (+ (deep (- k 1)) (deep (- k 2)))))",
+        "(defn- vcall [v :vector-i64 n :i64] :i64",
+        "  (loop [i 0 s 0] (if (= i n) s (recur (+ i 1) (+ s (* (vector-at v i) (deep (bit-and i 3))))))))",
+        "(defn- wr [v :vector-i64 n :i64] :i64",
+        "  (loop [i 0 s 0] (if (= i n) s (let [w (vector-assoc! v i (+ i 1))] (recur (+ i 1) (+ s (vector-at v i)))))))",
+        "(defn- many [v :vector-i64 n :i64] :i64 (loop [i 0 a 0 b 1 c 2 d 3]",
+        "  (if (= i n) (+ a (+ b (+ c d))) (recur (+ i 1) (+ a (vector-at v i)) (bit-xor b a) (+ c b) (bit-xor d c)))))",
+        `(defn main [] :i64 (let [v (mk 40) w (mk 40)] ${tail}))`,
+      ].join("\n");
+      writeFileSync(path.join(work, "vreg.kotoba"),
+        src("(+ (* (+ (* (+ (* (+ (* (vsum v 40) 1000) (dot v w 40)) 10000) (vcall v 40)) 1000) (wr (mk 40) 40)) 100000) (many (mk 40) 40))"));
+      writeFileSync(path.join(work, "voob.kotoba"), src("(+ (vcall v 40) (vsum v 41))"));
+      for (const f of ["vreg", "voob"]) {
+        const r = runNativeRoot(AMU_ROOT, work, ["compile", `${f}.kotoba`, "--target", "x86_64-linux", "--output", `${f}.elf`, "--format", "static"]);
+        assert.equal(r.status, 0, `${f}.kotoba compile failed: ${r.stderr}`);
+      }
+      const dis = runCmd(objdump, ["-d", "--no-show-raw-insn", path.join(work, "vreg.elf")], work);
+      assert.equal(dis.status, 0, dis.stderr);
+      const fn = (name: string): string => {
+        const i = dis.stdout.indexOf(`<${name}>:`);
+        assert.ok(i >= 0, `expected <${name}>: in vreg.elf`);
+        const j = dis.stdout.indexOf(">:\n", i + name.length + 3);
+        return dis.stdout.slice(i, j < 0 ? undefined : j);
+      };
+      // an item load whose base is a register other than rax: the cached item pointer; without lever 4 the pointer is
+      // loaded from the frame into rax before every item load
+      const bases = (body: string) => [...body.matchAll(/movq\s+\(%(r\w+),%r\w+,8\), %rax/g)].map((m) => m[1]);
+      const callee = new Set(["rbx", "r12", "r13", "r14", "r15"]);
+      assert.deepEqual(bases(fn("vsum")).filter((b) => b !== "rax").length, 1, fn("vsum"));
+      assert.equal(bases(fn("dot")).filter((b) => b !== "rax").length, 2, fn("dot"));
+      // vcall calls deep in its loop, so the pointer lives in a callee-saved register across the call
+      const vc = fn("vcall");
+      assert.match(vc, /callq/);
+      assert.ok(bases(vc).some((b) => callee.has(b)), vc);
+      // wr fills the cache through vector-assoc! first; its vector-at reads the register that fill wrote
+      assert.ok(bases(fn("wr")).some((b) => b !== "rax"), fn("wr"));
+      // many's five locals take the registers before r13, so the pointer gets r13, whose base form needs a disp8
+      assert.deepEqual(bases(fn("many")), ["r13"], fn("many"));
+      if (!canReachGad()) {
+        assert.notEqual(process.env.AMU_REQUIRE_GAD, "1");
+        t.skip("gad unreachable");
+        return;
+      }
+      const res = runElfsOnGad(work, ["vreg.elf", "voob.elf"]);
+      const out = res.get("vreg.elf");
+      assert.ok(out && out.status === 0, `vreg.elf failed: ${out?.stderr}`);
+      // vsum 2340, dot 88920, vcall 6630, wr 820, many 47196
+      assert.equal(parseStructuredResult(out.stdout), 2428920663082047196n);
+      // an index one past the end still traps once the cache is filled
+      const oob = res.get("voob.elf");
+      assert.ok(oob && oob.status === 120, `voob.elf expected the 120 trap, got ${oob?.status}`);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("executes vcache + [] xr-scratch stress & linear vector-assoc parity cleanly on gad with ud2 trap", (t) => {
     if (!canReachGad()) {
       assert.notEqual(process.env.AMU_REQUIRE_GAD, "1");

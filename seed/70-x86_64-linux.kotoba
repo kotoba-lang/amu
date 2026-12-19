@@ -649,10 +649,10 @@
                          (if (and (> s 0) (<= s nslots))
                            (let [wu (vector-assoc! W s (+ (vector-at W s) wt))] (recur (inc j)))
                            (recur (inc j))))))))
-            ;; Lever 4: in a leaf, each cached vector's item pointer competes for a caller-saved register with the weight
-            ;; of its cached vector-at sites; the handle's LGET feeding such a site is not read on the fast path.
+            ;; Lever 4: each cached vector's item pointer competes for a register with the weight of its cached vector-at
+            ;; sites; the handle's LGET feeding such a site is not read on the fast path.
             P (vector-alloc 2)
-            zpw (if (or (= nvc 0) (not leaf)) 0
+            zpw (if (= nvc 0) 0
                   (loop [j (inc i)]
                     (if (>= j (vector-at M MM-SIR-N)) 0
                       (let [op (xg-si M j IF-OP)]
@@ -693,10 +693,12 @@
                                         (if (= k npool) -1
                                           (let [r (if leaf (case k 0 11 1 7 2 6 3 2 4 8 5 3 6 12 7 13 8 14 15)
                                                     (case k 0 3 1 12 2 13 3 14 4 15 -1))
-                                                rok (cond (>= best 100) (and leaf (cond (= r 11) (not= freg 11)
-                                                                                        (or (= r 7) (= r 6) (= r 8)) true
-                                                                                        (= r 2) (not rdx-clob?)
-                                                                                        :else false))
+                                                rok (cond (>= best 100) (cond (or (= r 3) (= r 12) (= r 13) (= r 14) (= r 15)) true
+                                                                              (not leaf) false
+                                                                              (= r 11) (not= freg 11)
+                                                                              (or (= r 7) (= r 6) (= r 8)) true
+                                                                              (= r 2) (not rdx-clob?)
+                                                                              :else false)
                                                           (or (= r 3) (= r 12) (= r 13) (= r 14) (= r 15)) true
                                                           (not leaf) false
                                                           (= r 11) (not= freg 11)
@@ -711,7 +713,12 @@
                                 (and (>= best 100) (< reg 0))
                                 (let [pskip (vector-assoc! P (- best 100) 0)] (recur round used))
                                 (>= best 100)
-                                (let [zp (vector-assoc! P (- best 100) 0) zr (vector-assoc! S (+ 190 (- best 100)) (inc reg))]
+                                (let [zp (vector-assoc! P (- best 100) 0) zr (vector-assoc! S (+ 190 (- best 100)) (inc reg))
+                                      ci (case reg 3 0 12 1 13 2 14 3 15 4 -1)
+                                      zc (if (>= ci 0)
+                                           (let [zs (vector-assoc! S (+ 3 ci) (- 99 best))]
+                                             (vector-assoc! S 2 (inc (vector-at S 2))))
+                                           S)]
                                   (recur (inc round) (bit-or used (i64-shift-left 1 reg))))
                                 (< reg 0)
                                 (let [wskip (vector-assoc! W best 0)] (recur round used))
@@ -819,6 +826,12 @@
       4 (xg-mov-rr M dst 10)
       M)))
 ;; ---- Prologue, Epilogue & Parameters ----
+;; Save word of a callee-saved register: a local's own slot, or (lever 4, saved-slot -1-k) the word for vector cache k
+;; below the cache words.
+(defn- xg-save-disp [S :vector-i64 s :i64] :i64
+  (if (> s 0) (xg-local s) (- (vector-at S 181) (* 16 (vector-at S 178)) (* 8 (- -1 s)))))
+(defn- xg-vc-saves [S :vector-i64] :i64
+  (loop [j 0] (cond (= j 5) 0 (< (vector-at S (+ 3 j)) 0) (vector-at S 178) :else (recur (inc j)))))
 (defn- xg-fn-opt [M0 :vector-i64 S :vector-i64 f :i64 n :i64] :vector-i64
   (let [sa (xg-pos M0)
         M (-> M0 (xg-bytes 0x0841c749 4) (xg-bytes 0 4) (xg-bytes 0x0b0f 2)
@@ -834,9 +847,9 @@
         z2 (vector-assoc! S 185 0)
         frame (if leaf
                 (bit-and (+ 15 (if (xg-fl-frame? M f) 16 0)
-                            (* 8 (+ 4 ns dp-eff (* 2 nvc)))) -16)
+                            (* 8 (+ 4 ns dp-eff (* 2 nvc) (xg-vc-saves S)))) -16)
                 (bit-and (+ 15 112 (if (xg-fl-frame? M f) 16 0)
-                            (* 8 (+ 4 ns dp-eff (* 2 nvc)))) -16))
+                            (* 8 (+ 4 ns dp-eff (* 2 nvc) (xg-vc-saves S)))) -16))
         freg? (= (vector-at S 184) 11)
         m-pro (-> M (xg-set 0 f) (mem-set (+ MM-FN-BASE (* f MM-FN-W) FF-CODE) at)
                   (xg-bytes 0xe5894855 4)
@@ -847,7 +860,7 @@
         m-sv (loop [j 0 cur m-pro]
                (if (= j 5) cur
                  (let [s (vector-at S (+ 3 j))]
-                   (recur (inc j) (if (> s 0) (xg-rbp-op cur 0x89 (case j 0 3 1 12 2 13 3 14 15) (xg-local s)) cur)))))
+                   (recur (inc j) (if (not= s 0) (xg-rbp-op cur 0x89 (case j 0 3 1 12 2 13 3 14 15) (xg-save-disp S s)) cur)))))
         m-vc (loop [k 0 cur m-sv]
                (if (= k nvc) cur
                    (recur (inc k) (-> cur (xg-rbp-imm 0xc7 0 (vector-at S (+ 181 k)) 0 4)
@@ -867,7 +880,7 @@
         mr (loop [j 4 cur m0]
              (if (< j 0) cur
                (let [s (vector-at S (+ 3 j))]
-                 (recur (dec j) (if (> s 0) (xg-rbp-op cur 0x8b (case j 0 3 1 12 2 13 3 14 15) (xg-local s)) cur)))))]
+                 (recur (dec j) (if (not= s 0) (xg-rbp-op cur 0x8b (case j 0 3 1 12 2 13 3 14 15) (xg-save-disp S s)) cur)))))]
     (-> mr (cond-> (= (vector-at S 1) 0) (xg-bytes 0xf84d8b4c 4)) (xg-byte 0xc9))))
 
 ;; ---- Inline static vector-count / vector-at / vector-assoc / vector-assoc! (xs-on? + profile 1) ----
@@ -921,8 +934,11 @@
         vr (xg-vc-reg S cp)
         br (if (>= vr 0) vr 0)
         m6 (-> (if (>= vr 0) m3 (xg-rbp-op m3 0x8b 0 cp))
-               (xg-byte (+ 0x48 (if (>= ir 8) 2 0) (if (>= br 8) 1 0))) (xg-byte 0x8b) (xg-byte 0x04)
-               (xg-byte (bit-or 0xc0 (bit-or (i64-shift-left (bit-and ir 7) 3) (bit-and br 7)))))]
+               (xg-byte (+ 0x48 (if (>= ir 8) 2 0) (if (>= br 8) 1 0))) (xg-byte 0x8b)
+               ;; base r13 has no mod-00 form (101 there means disp32 without a base): use mod 01 with disp8 0
+               (xg-byte (if (= br 13) 0x44 0x04))
+               (xg-byte (bit-or 0xc0 (bit-or (i64-shift-left (bit-and ir 7) 3) (bit-and br 7))))
+               (cond-> (= br 13) (xg-byte 0)))]
     (if (< k 32) m6 (xg-patch32 m6 (- p1 4) fast))))
 (defn- xg-vcache-cold [M :vector-i64 S :vector-i64] :vector-i64
   (loop [k 0 cur M]
