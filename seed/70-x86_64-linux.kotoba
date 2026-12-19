@@ -540,6 +540,21 @@
                                    (xg-inl-ok? M a (dec depth) (- cap (+ ns b))))
                             (recur (inc j) (inc cnt) nb) false)))
                     :else false))))))))
+;; KOTOBA-1045 s4 lever 4: loop weight of SIR j (1, plus 8 per enclosing loop) and the LGET feeding the handle temp bv
+;; of the vector access at j (0 when none lies within 12 SIR of straight-line code).
+(defn- xg-loop-w [L :vector-i64 nl :i64 j :i64] :i64
+  (loop [k 0 w 1]
+    (if (= k nl) w
+      (recur (inc k) (if (and (>= j (vector-at L (* 2 k))) (<= j (vector-at L (inc (* 2 k))))) (+ w 8) w)))))
+(defn- xg-vc-lget [M :vector-i64 i :i64 j :i64 bv :i64] :i64
+  (let [lim (if (> (- j 12) (inc i)) (- j 12) (inc i))]
+    (loop [k (dec j)]
+      (if (< k lim) 0
+        (let [kop (xg-si M k IF-OP)]
+          (cond (or (= kop OP-LABEL) (= kop OP-BR) (= kop OP-BRZ) (= kop OP-BRNZ) (= kop OP-FN)) 0
+                (and (= kop OP-LGET) (= (xg-si M k IF-A) bv)) k
+                (= (xg-defd M k) bv) 0
+                :else (recur (dec k))))))))
 (defn- xg-ra-init [M :vector-i64 S :vector-i64 i :i64 f :i64] :vector-i64
   (let [z-ra0 (loop [k 0] (if (= k 8) 0 (let [w (vector-assoc! S k 0)] (recur (inc k)))))
         z-ra1 (loop [k 8] (if (= k 73) 0 (let [w (vector-assoc! S k -1)] (recur (inc k)))))
@@ -608,24 +623,13 @@
                       (let [a1 (vector-assoc! S 178 nc) a2 (vector-assoc! S 179 v0)]
                         (vector-assoc! S 180 v1))
                       (let [op (xg-si M j IF-OP) a (xg-si M j IF-A)
-                            inw (loop [k 0 w 1]
-                                  (if (= k nl) w
-                                    (recur (inc k)
-                                           (if (and (>= j (vector-at L (* 2 k))) (<= j (vector-at L (inc (* 2 k)))))
-                                             (+ w 8) w))))]
+                            inw (xg-loop-w L nl j)]
                         (cond (= op OP-END)
                                 (let [a1 (vector-assoc! S 178 nc) a2 (vector-assoc! S 179 v0)]
                                   (vector-assoc! S 180 v1))
                               (and (= op OP-RT) (or (= a 176) (= a 208)) (> inw 1))
-                                (let [bv (xg-si M j IF-B)
-                                      lim (if (> (- j 12) (inc i)) (- j 12) (inc i))
-                                      s (loop [k (dec j)]
-                                          (if (< k lim) 0
-                                            (let [kop (xg-si M k IF-OP)]
-                                              (cond (or (= kop OP-LABEL) (= kop OP-BR) (= kop OP-BRZ) (= kop OP-BRNZ) (= kop OP-FN)) 0
-                                                    (and (= kop OP-LGET) (= (xg-si M k IF-A) bv)) (xg-si M k IF-B)
-                                                    (= (xg-defd M k) bv) 0
-                                                    :else (recur (dec k))))))]
+                                (let [kl (xg-vc-lget M i j (xg-si M j IF-B))
+                                      s (if (> kl 0) (xg-si M kl IF-B) 0)]
                                   (if (and (> s 0) (<= s nslots) (= (vector-at Vmod s) 0) (not= s v0))
                                     (if (= nc 0) (recur (inc j) 1 s 0) (recur (inc j) 2 v0 s))
                                     (recur (inc j) nc v0 v1)))
@@ -645,6 +649,23 @@
                          (if (and (> s 0) (<= s nslots))
                            (let [wu (vector-assoc! W s (+ (vector-at W s) wt))] (recur (inc j)))
                            (recur (inc j))))))))
+            ;; Lever 4: in a leaf, each cached vector's item pointer competes for a caller-saved register with the weight
+            ;; of its cached vector-at sites; the handle's LGET feeding such a site is not read on the fast path.
+            P (vector-alloc 2)
+            zpw (if (or (= nvc 0) (not leaf)) 0
+                  (loop [j (inc i)]
+                    (if (>= j (vector-at M MM-SIR-N)) 0
+                      (let [op (xg-si M j IF-OP)]
+                        (if (= op OP-END) 0
+                          (let [kl (if (and (= op OP-RT) (= (xg-si M j IF-A) 176)) (xg-vc-lget M i j (xg-si M j IF-B)) 0)
+                                s (if (> kl 0) (xg-si M kl IF-B) 0)
+                                pk (cond (= s 0) -1 (= s (vector-at S 179)) 0 (and (>= nvc 2) (= s (vector-at S 180))) 1 :else -1)]
+                            (if (>= pk 0)
+                              (let [zp (vector-assoc! P pk (+ (vector-at P pk) (xg-loop-w L nl j)))
+                                    wd (- (vector-at W s) (xg-loop-w L nl kl))
+                                    zd (vector-assoc! W s (if (> wd 0) wd 0))]
+                                (recur (inc j)))
+                              (recur (inc j)))))))))
             pin-state (if (not leaf) 0
                         (loop [p 0 u 0 cnt 0]
                           (if (= p 4) (+ u (* cnt 65536))
@@ -660,7 +681,10 @@
             zassign (loop [round init-round used init-used]
                       (if (>= round npool) 0
                         (let [best (loop [s 1 bs 0 bw 0]
-                                     (if (> s nslots) bs
+                                     (if (> s nslots)
+                                       (cond (and (> (vector-at P 0) bw) (>= (vector-at P 0) (vector-at P 1))) 100
+                                             (> (vector-at P 1) bw) 101
+                                             :else bs)
                                        (let [w (vector-at W s)]
                                          (if (and (< (vector-at S (+ 8 s)) 0) (> w bw))
                                            (recur (inc s) s w) (recur (inc s) bs bw)))))]
@@ -669,7 +693,11 @@
                                         (if (= k npool) -1
                                           (let [r (if leaf (case k 0 11 1 7 2 6 3 2 4 8 5 3 6 12 7 13 8 14 15)
                                                     (case k 0 3 1 12 2 13 3 14 4 15 -1))
-                                                rok (cond (or (= r 3) (= r 12) (= r 13) (= r 14) (= r 15)) true
+                                                rok (cond (>= best 100) (and leaf (cond (= r 11) (not= freg 11)
+                                                                                        (or (= r 7) (= r 6) (= r 8)) true
+                                                                                        (= r 2) (not rdx-clob?)
+                                                                                        :else false))
+                                                          (or (= r 3) (= r 12) (= r 13) (= r 14) (= r 15)) true
                                                           (not leaf) false
                                                           (= r 11) (not= freg 11)
                                                           (= r 7) (or (= best 1) (> best np))
@@ -679,8 +707,15 @@
                                                           :else false)]
                                             (if (and (= (bit-and (u64-shift-right used r) 1) 0) rok)
                                               r (recur (inc k))))))]
-                              (if (< reg 0)
+                              (cond
+                                (and (>= best 100) (< reg 0))
+                                (let [pskip (vector-assoc! P (- best 100) 0)] (recur round used))
+                                (>= best 100)
+                                (let [zp (vector-assoc! P (- best 100) 0) zr (vector-assoc! S (+ 190 (- best 100)) (inc reg))]
+                                  (recur (inc round) (bit-or used (i64-shift-left 1 reg))))
+                                (< reg 0)
                                 (let [wskip (vector-assoc! W best 0)] (recur round used))
+                                :else
                                 (let [zr (vector-assoc! S (+ 8 best) reg)
                                       ci (case reg 3 0 12 1 13 2 14 3 15 4 -1)
                                       zc (if (>= ci 0)
@@ -841,6 +876,11 @@
   (let [m0 (-> M (xg-bytes 0xc8ff48 3) (xg-bytes 0x813b49 3) (xg-bytes 1072 4))
         m1 (xg-jcc-stub m0 S 0x83 1)]
     (-> m1 (xg-bytes 0x04e0c148 4) (xg-bytes 0x810349 3) (xg-bytes 1064 4))))
+;; Lever 4: the register holding the item pointer of the cache at [rbp+cp], or -1. The frame slot stays written too.
+(defn- xg-vc-reg [S :vector-i64 cp :i64] :i64
+  (cond (and (>= (vector-at S 178) 1) (= cp (vector-at S 181))) (dec (vector-at S 190))
+        (and (>= (vector-at S 178) 2) (= cp (vector-at S 182))) (dec (vector-at S 191))
+        :else -1))
 (defn- xg-vcache-fill [M :vector-i64 S :vector-i64 t :i64 cp :i64] :vector-i64
   ;; rcx preserved; validates handle on first access and populates [rbp+cp]=items_ptr, [rbp+cp-8]=len
   (let [mj (-> (xg-spill-r10 M S) (xg-rbp-op 0x8b 10 cp) (xg-rr-op 0x85 10 10) (xg-bytes 0x0075 2))
@@ -848,7 +888,8 @@
         mc (-> mj (xg-load-t S t 0) (xg-rt-vec-bounds S)
                (xg-bytes 0x08508b4c 4) (xg-rbp-op 0x89 10 (- cp 8))
                (xg-bytes 0x108b4c 3) (xg-bytes 0x03e2c149 4)
-               (xg-bytes 0x91034d 3) (xg-bytes 1080 4) (xg-rbp-op 0x89 10 cp))]
+               (xg-bytes 0x91034d 3) (xg-bytes 1080 4) (xg-rbp-op 0x89 10 cp)
+               (xg-mov-rr (let [vr (xg-vc-reg S cp)] (if (>= vr 0) vr 10)) 10))]
     (xg-put-byte mc (dec jend) (- (xg-pos mc) jend))))
 (defn- xg-vcache-slow [M :vector-i64 S :vector-i64 cp :i64 hs :i64] :vector-i64
   ;; First access (or refusal) of cached vector-at: rcx = index. A cached vector here has an out-of-range index and
@@ -861,6 +902,7 @@
                (xg-rbp-op 0x89 1 cp) (xg-bytes 0x08488b48 4) (xg-rbp-op 0x89 1 (- cp 8)))]
     (-> mf (xg-bytes 0x008b48 3) (xg-bytes 0x03e0c148 4) (xg-bytes 0x810349 3) (xg-bytes 1080 4)
         (xg-rbp-op 0x8b 1 cp) (xg-rbp-op 0x89 0 cp)
+        (xg-mov-rr (let [vr (xg-vc-reg S cp)] (if (>= vr 0) vr 0)) 0)
         (xg-rbp-op 0x3b 1 (- cp 8)) (xg-jcc-stub S 0x83 1))))
 (defn- xg-vcache-at [M :vector-i64 S :vector-i64 t :i64 cp :i64 ir :i64] :vector-i64
   ;; KOTOBA-1045: cached vector-at, rcx = index -> rax = item; r10 untouched. The prologue zeroes [rbp+cp] and
@@ -876,8 +918,11 @@
                m1)
              (xg-vcache-slow (xg-mov-rr m1 1 ir) S cp hs))
         fast (xg-pos m3)
-        m6 (-> m3 (xg-rbp-op 0x8b 0 cp) (xg-byte (if (>= ir 8) 0x4a 0x48)) (xg-byte 0x8b) (xg-byte 0x04)
-               (xg-byte (bit-or 0xc0 (i64-shift-left (bit-and ir 7) 3))))]
+        vr (xg-vc-reg S cp)
+        br (if (>= vr 0) vr 0)
+        m6 (-> (if (>= vr 0) m3 (xg-rbp-op m3 0x8b 0 cp))
+               (xg-byte (+ 0x48 (if (>= ir 8) 2 0) (if (>= br 8) 1 0))) (xg-byte 0x8b) (xg-byte 0x04)
+               (xg-byte (bit-or 0xc0 (bit-or (i64-shift-left (bit-and ir 7) 3) (bit-and br 7)))))]
     (if (< k 32) m6 (xg-patch32 m6 (- p1 4) fast))))
 (defn- xg-vcache-cold [M :vector-i64 S :vector-i64] :vector-i64
   (loop [k 0 cur M]
