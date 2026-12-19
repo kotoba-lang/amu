@@ -1538,6 +1538,46 @@
                    (recur (inc p) cur)))))
         za (xg-clear-all S)]
     m2))
+;; KOTOBA-1045 (ADR 0426): loop rotation. A back edge (OP-BR to a label already emitted) whose target starts with a loop
+;; test -- two LGET / CONST, an integer CMP and a BRZ / BRNZ on it -- repeats that test in place of the jump:
+;; `cmp; jcc body; jmp past-test`, so each iteration takes one branch instead of `jmp` plus the test's `jcc`.
+;; The repeated bytes must equal the label's own (one fixup, same kind and target); otherwise they are rolled back and
+;; the plain jump is emitted. Equal bytes run the same instructions the jump would reach, so behaviour cannot change.
+(defn- xg-rot-ci [M :vector-i64 l :i64] :i64
+  (let [w (if (or (<= l 0) (>= l MM-LABEL-CAP)) 0 (vector-at M (+ MM-LABEL-BASE l)))
+        p (u64-shift-right w 32) ci (+ p 3) bi (+ p 4)]
+    (if (or (= (bit-and w 4294967295) 0) (>= bi (vector-at M MM-SIR-N))) 0
+      (let [o1 (xg-si M (inc p) IF-OP) o2 (xg-si M (+ p 2) IF-OP) t (xg-si M ci IF-B) bo (xg-si M bi IF-OP)
+            a1 (xg-si M (inc p) IF-A) a2 (xg-si M (+ p 2) IF-A)]
+        (if (and (or (= o1 OP-LGET) (= o1 OP-CONST)) (or (= o2 OP-LGET) (= o2 OP-CONST))
+                 (= (xg-si M ci IF-OP) OP-CMP) (>= (xg-si M ci IF-A) 1) (<= (xg-si M ci IF-A) 5)
+                 (or (and (= a1 t) (= a2 (inc t))) (and (= a2 t) (= a1 (inc t))))
+                 (or (= bo OP-BRZ) (= bo OP-BRNZ)) (= (xg-si M bi IF-A) t))
+          ci 0)))))
+(defn- xg-rot-def [S :vector-i64 M :vector-i64 j :i64] :vector-i64
+  (let [a (xg-si M j IF-A) b (xg-si M j IF-B)]
+    (xg-set-t (xg-clear-t S a) a (if (= (xg-si M j IF-OP) OP-LGET) 2 1) b)))
+(defn- xg-rot-same? [M :vector-i64 hp :i64 start :i64 len :i64 nfix :i64] :bool
+  (let [fb (+ MM-FIX-BASE (* nfix MM-FIX-W))
+        bytes? (loop [u 0] (cond (>= u len) true (not= (xg-code-byte M (+ hp u)) (xg-code-byte M (+ start u))) false :else (recur (inc u))))
+        fix? (loop [k 0]
+               (cond (>= k nfix) false
+                     (= (vector-at M (+ MM-FIX-BASE (* k MM-FIX-W))) (- (+ hp len) 4))
+                       (and (= (vector-at M (+ MM-FIX-BASE (* k MM-FIX-W) 1)) (vector-at M (+ fb 1)))
+                            (= (vector-at M (+ MM-FIX-BASE (* k MM-FIX-W) 2)) (vector-at M (+ fb 2))))
+                     :else (recur (inc k))))]
+    (and bytes? fix? (= (vector-at M fb) (- (+ start len) 4)))))
+(defn- xg-rotate [M :vector-i64 S :vector-i64 l :i64 ci :i64] :vector-i64
+  (let [hp (dec (bit-and (vector-at M (+ MM-LABEL-BASE l)) 4294967295))
+        start (xg-pos M) nfix (vector-at M MM-FIX-N)
+        z (xg-rot-def (xg-rot-def S M (- ci 2)) M (dec ci))
+        m1 (xg-emit-cmp-br M S ci (inc ci))
+        z1 (xg-clear-all S)
+        len (- (xg-pos m1) start)]
+    (if (and (= (vector-at m1 MM-ERR) 0) (> len 6) (>= hp 0) (<= (+ hp len) start)
+             (= (vector-at m1 MM-FIX-N) (inc nfix)) (xg-rot-same? m1 hp start len nfix))
+      (let [m2 (xg-byte m1 0xe9) q (xg-pos m2)] (xg-bytes m2 (- (+ hp len) (+ q 4)) 4))
+      (-> m1 (mem-set MM-CODE-N (inc start)) (mem-set MM-FIX-N nfix) (xg-rel 0xe9 1 2 l)))))
 (defn- xg-code-run [M :vector-i64 S :vector-i64 i :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
@@ -1754,8 +1794,9 @@
             (= op OP-LABEL)
               (let [m0 (-> M (xg-flush-all S) (xg-flush-fuel S)) z (xg-clear-all S)] (xg-code-run (xg-label m0 a) S (inc i)))
             (= op OP-BR)
-              (let [m0 (-> M (xg-flush-all S) (xg-flush-fuel S)) z (xg-clear-all S)]
-                (xg-code-run (xg-rel m0 0xe9 1 2 (xg-thread-lbl m0 a -1 0 8)) S (inc i)))
+              (let [m0 (-> M (xg-flush-all S) (xg-flush-fuel S)) z (xg-clear-all S)
+                    l (xg-thread-lbl m0 a -1 0 8) ci (xg-rot-ci m0 l)]
+                (xg-code-run (if (> ci 0) (xg-rotate m0 S l ci) (xg-rel m0 0xe9 1 2 l)) S (inc i)))
             (or (= op OP-BRZ) (= op OP-BRNZ))
               (xg-code-run (xg-brz-opt M S i a b (= op OP-BRNZ)) S (inc i))
             (= op OP-CALL)
