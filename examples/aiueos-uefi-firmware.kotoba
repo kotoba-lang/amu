@@ -1,0 +1,42 @@
+;; boot: a BOOTX64.EFI built by the native --target x86_64-aiueos-uefi-v1 route (ADR 0427).
+;;
+;; aiueos-uefi-console.kotoba marks its progress on ports 0xe9 and 0xf4, which are outside the
+;; output-port allowlist of ADR 0400, so the native route refuses it (E7107). This module reports
+;; through the firmware instead. Each check that holds prints the firmware's own vendor string
+;; (SystemTable->FirmwareVendor, a CHAR16* at +0x18) through ConOut->OutputString (+0x08):
+;;
+;;   1  the entry passed ImageHandle (rcx) through
+;;   2  the entry passed SystemTable (rdx) through
+;;   3  kernel-load-ptr reads firmware memory: the signature "IBI SYST" is at SystemTable+0
+;;   4  ConOut (SystemTable+0x40) is not null
+;;   5  kernel-uefi-call2 called ConOut->SetAttribute and got EFI_SUCCESS back
+;;   6  kernel-system-table answers the pointer the entry parked, after two firmware calls
+;;
+;; so a correct run prints the vendor exactly six times. Last, kernel-uefi-call4 calls
+;; RuntimeServices->ResetSystem(EfiResetShutdown): QEMU leaves on its own instead of falling back
+;; to the boot manager, which a wrong call would.
+
+(defn- uefi-say [system-table flag]
+  (if (= flag 1)
+    (let [con-out (kernel-load-ptr system-table 64)
+          vendor (kernel-load-ptr system-table 24)]
+      (kernel-uefi-call2 con-out 8 con-out vendor))
+    1))
+
+(defn- present [word]
+  (if (= word 0) 0 1))
+
+(defn efi-main [image-handle system-table]
+  (let [m1 (uefi-say system-table (present image-handle))
+        m2 (uefi-say system-table (present system-table))
+        signature (kernel-load-ptr system-table 0)
+        m3 (uefi-say system-table (if (= signature 6076298535811760713) 1 0))
+        con-out (kernel-load-ptr system-table 64)
+        m4 (uefi-say system-table (present con-out))
+        status (kernel-uefi-call2 con-out 40 con-out 15)
+        m5 (uefi-say system-table (if (= status 0) 1 0))
+        parked (kernel-system-table)
+        m6 (uefi-say system-table (if (= parked system-table) 1 0))
+        runtime (kernel-load-ptr system-table 88)
+        off (kernel-uefi-call4 runtime 104 2 0 0 0)]
+    0))
