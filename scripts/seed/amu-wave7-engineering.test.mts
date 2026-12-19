@@ -485,6 +485,14 @@ describe("Deliverable 1: KOTOBA-987 remaining 2 frontend heads", () => {
         const out = execFileSync(path.join(dir, "e.bin"), [], { cwd: dir, encoding: "utf8", timeout: 10_000 });
         assert.equal(out.trim(), "42", c.id);
       }
+      // the receipt's sel-exported variant: an exported generic select over [:fn [[:any] :bool]] beside a concrete ui
+      const dir = path.join(work, "sel_exported");
+      execFileSync("mkdir", ["-p", path.join(dir, "lib")]);
+      writeFileSync(path.join(dir, "lib", "s.kotoba"), "(ns lib.s (:export [u ui sel]))\n(defn u [s1 [:set :any] s2 [:set :any]] [:set :any]\n  (loop [i 0 acc s1] (if (< i (count s2)) (recur (+ i 1) (conj acc (nth s2 i))) acc)))\n(defn ui [a [:set :i64] b [:set :i64]] [:set :i64] (u a b))\n(defn sel [pred [:fn [[:any] :bool]] xset [:set :any]] [:set :any]\n  (loop [i 0 acc xset] (if (< i (count xset)) (let [x (nth xset i)] (recur (+ i 1) (if (pred x) acc (disj acc x)))) acc)))\n");
+      writeFileSync(path.join(dir, "e.kotoba"), "(ns e (:require [lib.s :as s]) (:export [main]))\n(defn main [] :i64 (count (s/ui (typed-set-new [:set :i64] 1) (typed-set-new [:set :i64] 2))))\n");
+      const r = runCmd(AMU_CLI, ["compile", "e.kotoba", "--source-path", ".", "-o", "e.bin"], dir);
+      assert.equal(r.status, 0, `sel_exported must compile: ${r.stderr}`);
+      assert.equal(execFileSync(path.join(dir, "e.bin"), [], { cwd: dir, encoding: "utf8", timeout: 10_000 }).trim(), "2");
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
