@@ -935,7 +935,7 @@ describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-i
       const entry = img.readUInt32LE(opt + 16);
       const at = 512 + entry - 0x1000;
       const stub = img.subarray(at, at + 39).toString("hex");
-      assert.match(stub, /^4c8d0d.{8}494989404989514857564889cf4889d64883ec08e8.{8}4883c4085e5fc3$/);
+      assert.match(stub, /^4c8d0d.{8}498949404989514857564889cf4889d64883ec08e8.{8}4883c4085e5fc3$/);
       const d = runCmd(objdump, ["-d", "--no-show-raw-insn", path.join(work, "fw.efi")], work);
       assert.equal(d.status, 0, d.stderr);
       // a firmware call keeps r9 (the context) and rsp aligned around call *%rax, with 32 bytes of shadow space
