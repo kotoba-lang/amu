@@ -40,7 +40,7 @@ evidence are recorded in gap-toc.
 
 ## Measurements (gad, x86_64)
 
-- All 19 Embench binaries change, and each one still prints its expected result.
+- All 19 Embench binaries change, and each one still returns its expected result.
 - edn-fir's inner loop now ends `sub $1, r11; jl trap; cmp $0x10, r8; jne body; jmp exit`.
 
 Embench, 19 workloads against `clang -O2` (`abelf2`, pinned to one core; the order of the two amu sets and C rotates
@@ -77,4 +77,14 @@ Mutants, each built as a Mac compiler and run against the test, both killed:
 
 ## Safety bar (2026-12-19)
 
-SAFETY_BAR
+- Repin: on the ADR 0425 tree, PASS_ALL_PINS_FIXED_POINT after 3 rounds. After merging main 9ec84d66 (amu#1974),
+  PASS_ALL_PINS_CURRENT. No capacity changed, so rule 32 was not invoked.
+- The six Mac safety checks pass. The wave1, wave6, wave7 (22/22, with gad required) and wasm32 suites pass.
+- F1=F2=F3:
+  - Mac: container 40c422e6, root 2702fb54;
+  - gad x86_64: three equal generations 35ea1466.
+- The merged compiler builds the 19 Embench binaries byte for byte as the measured set.
+- Table headroom on gad: TOK 136777, NODE 128236, FN 1329 (the lower of the two largest builds).
+- The amu-s3 (Android 17 VM dlopen) and amu-s5 (DWARF / DefCID cache produce and consume) live receipts were resealed
+  on gad 35ea1466.
+- Receipt: `docs/qualification/kotoba1045-s4-rotation-f1-f2-f3-fixedpoint-20261219.json`.
