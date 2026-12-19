@@ -87,3 +87,29 @@ Mutants: see the safety bar below.
 - `kernel-uefi-call6` is checked by its bytes only. No firmware call in part A takes five or six arguments with an
   observable effect.
 - This is a QEMU / OVMF boot. It is not physical-device qualification (KOTOBA-296).
+
+## Safety bar (2026-12-19)
+
+- Repin: merged main 319956a8 (amu#1975), PASS_ALL_PINS_FIXED_POINT after 1 round, then PASS_ALL_PINS_CURRENT.
+  No capacity changed, so rule 32 was not invoked.
+- The six Mac safety checks pass. The wave1 (7/7), wave6 (4/4), wave7 (23/23, with gad required) and wasm32 (55/55, 7/7)
+  suites pass.
+- F1=F2=F3:
+  - Mac: container a534f35b, root f5bd2776;
+  - gad x86_64: three equal generations ceec6e7e, equal to the checked-in `bin/amu-linux-x86_64`.
+- Table headroom on gad: TOK 135521, NODE 127241, FN 1322 (the lower of the two largest builds).
+- The amu-s3 (Android 17 VM dlopen) and amu-s5 (DWARF / DefCID cache produce and consume) live receipts were resealed
+  on gad ceec6e7e.
+- Receipt: `docs/qualification/kotoba1045-uefi-app-f1-f2-f3-fixedpoint-20261219.json`.
+
+Mutants. Each was built as a Mac compiler, then compiled the firmware example. All five were killed:
+
+| mutant | boot on gad OVMF | test |
+|---|---|---|
+| M1 the entry parks rdx at +0x40 | 5 vendor prints (check 6 fails) | killed |
+| M2 a firmware call does not save r9 | 6 prints, exit 0: this OVMF leaves r9 intact | killed by the disassembly check |
+| M3 rcx and rdx swapped in a firmware call | no print, QEMU timeout | killed |
+| M4 kernel-load-ptr scales the offset by 2 | no print, KVM emulation failure, timeout | killed |
+| M5 a firmware call with rsp misaligned by 8 | 6 prints, exit 0 | killed by the disassembly check |
+
+M2 and M5 show that the boot alone does not catch every ABI fault. The byte check in the test is what holds them.
