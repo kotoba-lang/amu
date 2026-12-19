@@ -80,14 +80,14 @@ before more amu-s4 work (item 1172). This node carries no route points, so leavi
 
 ## Safety bar (2026-12-19)
 
-- Repin: on main d2048c13, PASS_ALL_PINS_FIXED_POINT after 2 rounds, then PASS_ALL_PINS_CURRENT. No capacity changed,
+- Repin: on main 9d1d20f7 (amu#1973), PASS_ALL_PINS_FIXED_POINT after 1 round, then PASS_ALL_PINS_CURRENT. No capacity changed,
   so rule 32 was not invoked.
 - The six Mac safety checks pass: boundaries, cross-module, determinism, omitted, vector-bounds and
-  vector-write-bounds. The wave1, wave6, wave7 (20/20) and wasm32 suites pass.
+  vector-write-bounds. The wave1, wave6, wave7 (21/21) and wasm32 suites pass.
 - F1=F2=F3:
-  - Mac: container 3f8e52d3, root 3a729b2a;
-  - gad x86_64: three equal generations 14a0e539.
-- Table headroom on gad: TOK 137801, NODE 129036, FN 1335 (the lower of the two largest builds).
+  - Mac: container 1a5c9a60, root 4f16ac2a;
+  - gad x86_64: three equal generations cfb46485.
+- Table headroom on gad: TOK 137536, NODE 128830, FN 1333 (the lower of the two largest builds).
 - The amu-s3 (Android 17 VM dlopen) and amu-s5 (DWARF / DefCID cache produce and consume) live receipts were resealed
-  on gad 14a0e539.
+  on gad cfb46485.
 - Receipt: `docs/qualification/kotoba1045-generic-export-link-f1-f2-f3-fixedpoint-20261219.json`.
