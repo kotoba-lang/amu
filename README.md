@@ -2,10 +2,17 @@
 
 **The native compiler for Kotoba's modern Lisp machine.**
 
-Lisp lets us treat programs as data: a small, composable vocabulary for
-building and understanding systems. Amu carries that spirit toward native
-code, checking Kotoba programs before compiling them. The larger Lisp machine
-and its interactive system capabilities remain in development.
+In Lisp, programs are data. You can compose small forms and reason about
+how they change as Amu turns them into native code. The larger Lisp machine
+is still in development.
+
+**A native executable in 116.8 ms.** On Apple M4 the median of 24 clean
+builds of one helper and main was 116.8 ms with Amu, 62.2 ms with rustc
+and 38.2 ms with Apple Clang. At 128 helpers, Amu took 711.4 ms.
+[Inspect all 648 builds, including edits and the 1,024-helper case](https://github.com/kotoba-lang/kotoba-lang/tree/main/docs/benchmarks/native-build-20261221).
+The comparison uses the direct CLIs and checks every program's output.
+
+## Formal verification of one optimization
 
 **Why does an overflow test return 42?** In [this tiny Kotoba program](proofs/sir-i64-add/witness.kotoba),
 `42` means both additions passed. Adding one to the largest signed 64-bit
@@ -20,8 +27,11 @@ cd proofs/sir-i64-add
 lean -DwarningAsError=true Fold.lean
 ```
 
-This checks a single modeled rewrite. Machine-code generation is outside the
-proof. Star Amu to come back to the [growing set of compiler proofs](proofs/).
+This proves one modeled SIR rewrite within a single block. In a separate
+[Linux x86-64 self-build](docs/evidence/sir-i64-add-selfbuild-20261213/qualification.json),
+the checker verified all 338 accepted applications of that rule. The proof
+does not extend to machine-code generation. Star Amu to follow the
+[growing set of compiler proofs](proofs/).
 
 ## From Spec to Silicon, Preserve the Meaning.
 
