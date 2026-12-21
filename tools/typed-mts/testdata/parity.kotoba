@@ -1,0 +1,17 @@
+(ns parity.task
+  (:export [listOpenTasks createTaskAndList])
+  (:require ["@osdk/client" [WhereClause Osdk applyAction]])
+  (:capabilities #{:osdk/read :osdk/write})
+  (:schemas {Task {:taskId :string :status :string :title :string :priority :i64}}))
+
+(def list-open-tasks
+  (lam [client :osdk-client]
+    :osdk-instance-page
+    (perform :osdk/read Task {:status {:$eq "open"} :priority {:$gte 1}})))
+
+(def create-task-and-list
+  (lam [client :osdk-client task-id :string title :string priority :i64]
+    :osdk-instance-page
+    (do
+      (perform :osdk/write createTask {:taskId task-id :title title :status "open" :priority priority})
+      (perform :osdk/read Task {:status {:$eq "open"}}))))

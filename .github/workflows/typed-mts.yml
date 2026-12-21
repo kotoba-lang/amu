@@ -1,0 +1,39 @@
+name: typed-mts
+on:
+  pull_request:
+    paths:
+      - "tools/typed-mts/**"
+      - ".github/workflows/typed-mts.yml"
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main]
+    paths:
+      - "tools/typed-mts/**"
+      - ".github/workflows/typed-mts.yml"
+permissions:
+  contents: read
+jobs:
+  typed-mts-conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Install TypeScript pinned (test-only tooling, no repo lockfile change)
+        run: npm install --no-save --prefix "$RUNNER_TEMP/tsc" typescript@5.8.3
+      - name: Run typed-mts conformance tests (S-A/S-B, KOTOBA-1034)
+        env:
+          AMU_TSC_BIN: ${{ runner.temp }}/tsc/node_modules/typescript/bin/tsc
+        run: node --test tools/typed-mts/typed-mts.test.mts
+      - name: Verify zero .sh/.mjs in the module
+        run: |
+          if git ls-files 'tools/typed-mts/**' | grep -E '\.(sh|mjs)$'; then
+            echo "forbidden .sh/.mjs file in tools/typed-mts" >&2
+            exit 1
+          fi
+          echo "no .sh/.mjs files OK"
