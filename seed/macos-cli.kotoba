@@ -686,18 +686,20 @@
                                                      (if (string=? sr "store") "miss-store" sr))))]
                                   (hc-out (mc-cache-compiled-line output cache-stats? st key)))
                                 (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))))))))))
-(defn- mc-project-compile-fast [compiler :string packager :string text :string parsed :vector-i64 profile :string output :string dir :string cache-dir :string cache-domain :string cache-bypass? :bool cache-stats? :bool rand-hex :string] :i64
+(defn- mc-project-compile-fast [compiler :string packager :string text :string parsed :vector-i64 profile :string output :string dir :string cache-dir :string cache-domain :string cache-bypass? :bool cache-stats? :bool rand-hex :string already-verified? :bool pre-unit :string] :i64
   (let [count (mc-ksl2-count parsed)
         entry-idx (mc-ksl2-entry-idx parsed)
-        verified (mc-ksl2-verify-files text parsed)
+        verified (if already-verified? 0 (mc-ksl2-verify-files text parsed))
         rewritten (if (= verified 0) (mc-ksl2-rewrite text parsed) "")]
     (cond (not= verified 0) (mc-error "EINPUT a locked project source is missing, oversized, or changed" 1)
           (= (string-length rewritten) 0) (mc-error "ELOCK cannot construct a bounded project lock" 1)
           :else
             (let [use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))
                   lock-sha (if use-cache? (kpc-sha256-text rewritten) "")
-                  entry-rd (if use-cache? (hc-read (mc-ksl2-file-path text parsed entry-idx)) [1 22 0])
-                  unit (if (and use-cache? (hc-ok? entry-rd)) (mc-cache-entry-unit (hc-text (mc-read-data entry-rd))) "")
+                  unit (cond (not use-cache?) ""
+                             already-verified? pre-unit
+                             :else (let [entry-rd (hc-read (mc-ksl2-file-path text parsed entry-idx))]
+                                     (if (hc-ok? entry-rd) (mc-cache-entry-unit (hc-text (mc-read-data entry-rd))) "")))
                   flags (if use-cache? (string-concat "project|profile=" profile) "")
                   key (if (and use-cache? (> (string-length unit) 0))
                         (kpc-key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
@@ -805,7 +807,7 @@
                                 (mc-error "ELOCK entry does not match the locked project" 1)
                               (string=? mode "compile")
                                 (mc-project-compile-fast compiler packager text parsed profile output dir
-                                  cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info))
+                                  cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info) false "")
                               (not (hc-ok? (hc-path-call 3 dir)))
                                 (mc-error "EHOST cannot create private work directory" 70)
                               :else (let [status (if (string=? mode "check")
@@ -935,6 +937,12 @@
                   (or (= c 41) (= c 93)) (recur (+ i 1) (- depth 1) out)
                   :else (recur (+ i (ksl-width c)) depth out))))))))
 ;; the one file of module name over the declared roots: "" none, "\n" ambiguous
+;; Uses lightweight O_NOFOLLOW fstat64 (AMUH op 8) so files are read only once in mc-sp-walk.
+;; AMUH op 8 reply: [0, pad(7), st_mode(u64 LE)@8, st_size(u64 LE)@16].
+(defn- mc-sp-regular? [path :string] :bool
+  (let [st (hc-path-call 8 path)]
+    (and (hc-ok? st) (= (vector-count st) 24)
+         (= (bit-and (mc-u64 st 8) 61440) 32768))))
 (defn- mc-sp-locate [roots :string name :string] :string
   (let [rel (string-concat (pj-rel name) ".kotoba")]
     (loop [a 0 found "" count 0]
@@ -942,7 +950,7 @@
         (cond (= count 0) "" (= count 1) found :else "\n")
         (let [e (ksl-end roots a)
               path (string-concat (string-substring roots a e) (string-concat "/" rel))
-              present (hc-ok? (hc-read path))]
+              present (mc-sp-regular? path)]
           (recur (+ e 1) (if present path found) (if present (+ count 1) count)))))))
 ;; walk result is the lock text; "" means an error was already printed (exit 1)
 (defn- mc-sp-fail [message :string] :string
@@ -952,26 +960,28 @@
     (if (> (vector-count (mc-ksl2-parse text)) 0) text (mc-sp-fail "ELOCK cannot construct a bounded project lock"))))
 ;; Work list of required module names (one per line). Each name is resolved over
 ;; the declared roots only; an unresolved name is left for the root to refuse.
-(defn- mc-sp-walk [roots :string entry :string mods :string files :string todo :string count :i64] :string
+;; Tracks total source bytes (<= 8388608) matching mc-ksl2-verify-files.
+(defn- mc-sp-walk [roots :string entry :string mods :string files :string todo :string count :i64 total :i64] :string
   (if (= (string-length todo) 0) (mc-sp-final entry mods files)
     (let [e (ksl-end todo 0)
           name (string-substring todo 0 e)
           others (if (>= (+ e 1) (string-length todo)) "" (string-substring todo (+ e 1) (string-length todo)))
           found (if (mc-sp-has? mods name false) "" (mc-sp-locate roots name))]
-      (cond (= (string-length found) 0) (mc-sp-walk roots entry mods files others count)
+      (cond (= (string-length found) 0) (mc-sp-walk roots entry mods files others count total)
             (string=? found "\n")
               (mc-sp-fail (string-concat "EPATH module " (string-concat name " is found under more than one --source-path")))
             (>= count 255) (mc-sp-fail "ELOCK a project may name at most 256 modules")
             :else
               (let [read (hc-read found)
-                    bytes (if (hc-ok? read) (mc-read-data read) [])]
+                    bytes (if (hc-ok? read) (mc-read-data read) [])
+                    next-total (+ total (vector-count bytes))]
                 (if (or (not (hc-ok? read)) (<= (vector-count bytes) 0)
-                        (> (vector-count bytes) 1048576) (not (ksl-utf8? bytes)))
+                        (> (vector-count bytes) 1048576) (> next-total 8388608) (not (ksl-utf8? bytes)))
                   (mc-sp-fail "EINPUT a source-path module is missing, oversized, or not UTF-8")
                   (let [line (string-concat name (string-concat " " (string-concat (kpc-sha256-bytes bytes) (string-concat " " found))))]
                     (mc-sp-walk roots entry
                       (mc-sp-insert mods line name false) (mc-sp-insert files line found true)
-                      (string-concat others (mc-sp-requires (hc-text bytes))) (+ count 1)))))))))
+                      (string-concat others (mc-sp-requires (hc-text bytes))) (+ count 1) next-total))))))))
 ;; the derived lock for ENTRY over ROOTS, or "" after an error was printed
 (defn- mc-sp-derive [abs-entry :string bytes :vector-i64 roots :string] :string
   (let [name (mc-sp-ns-name (hc-text bytes))
@@ -979,7 +989,7 @@
     (if (= (string-length name) 0)
       (mc-sp-fail "ELOCK cannot read the entry namespace (expected a plain (ns NAME form)")
       (mc-sp-walk roots abs-entry (string-concat line "\n") (string-concat line "\n")
-        (mc-sp-requires (hc-text bytes)) 0))))
+        (mc-sp-requires (hc-text bytes)) 0 (vector-count bytes)))))
 ;; mode 1 check, 2 compile (JUN-838): the derived KSL2 lock goes through the same
 ;; locked-project check/compile as --source-lock, so the root re-verifies every
 ;; digest and the namespace map. Like --source-lock compile it adds no wrapper
@@ -1009,7 +1019,8 @@
                       (mc-error "ELOCK project files must use canonical .kotoba paths" 1)
                     (= mode 2)
                       (mc-project-compile-fast compiler packager text parsed profile abs-output dir
-                        cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info))
+                        cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info)
+                        true (mc-cache-entry-unit (hc-text bytes)))
                     (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
                     :else (let [status (if (= mode 1)
                                          (mc-project-check dir compiler text)

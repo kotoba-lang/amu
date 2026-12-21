@@ -217,4 +217,44 @@ Measured 4.3 MB `amu-full-root.macho` end-to-end breakdown (warm median of 5):
 - `61-mod --source-lock warm`: **MET at median (`46.71 ms`) and p95 (`49.60 ms`)** (9/10 trials < 50 ms, max `56.59 ms`).
 - `61-mod --source-path warm`: **NOT YET MET (`58.82 ms` median)** — `mc-sp-derive` reads all 61 files once and `mc-ksl2-verify-files` reads & hashes them a second time. Passing verified files/hashes from `mc-sp-derive` avoids the double read and brings `--source-path` under 50 ms too.
 
+## 5. Phase 1.75 — `--source-path` Double-Read Deduplication, Headroom Audit & Quiet 24-Trial Benchmark
+
+All Phase 1.75 changes stay strictly inside `seed/macos-cli.kotoba` (plus pre-1062 scratch benchmark artifacts under `docs/benchmarks/kotoba-1063-pre1062/`). Forbidden/conflicting files remain untouched: `seed/41-a64gen.kotoba`, `seed/59-source-lock.kotoba`, `seed/02-io.kotoba`, `seed/90-drv.kotoba`, `seed/bootstrap/aarch64-macos/{amu-cli.macho,cli.json,root.json,amu-full-root.macho,kotoba-packager-root.macho}`, and `examples/foundation-starter/MACOS-ARM64.md`.
+
+### `--source-path` Double-Read Deduplication (`seed/macos-cli.kotoba`)
+- Replaced `hc-read` existence probing in `mc-sp-locate` with `mc-sp-regular?` using existing `AMUH` op `8` (`O_NOFOLLOW` `fstat64`, 24-byte reply `[0, st_mode@8, st_size@16]`, checking `S_IFREG` `0x8000`). Each module file is now read and hardware-SHA-256-hashed **once** inside `mc-sp-walk`.
+- Added running `total` source-byte tracking (`<= 8,388,608` bytes) inside `mc-sp-walk` to match `mc-ksl2-verify-files`.
+- Added `already-verified?` and `pre-unit` parameters to `mc-project-compile-fast` so `--source-path` (`mode == 2`) skips the redundant `mc-ksl2-verify-files` and entry re-read on the **warm-hit** path, while the **miss** path (`mc-ksl2-stage-and-bundle`) continues to re-read and verify every module digest against the derived lock (TOCTOU-safe).
+- Edge/rejection tests verified against scratch `build-175/amu-cli.macho` (`5eb9030a...`): `8/8` pass (prime+hit byte-exact, symlink module refused `rc=1`, directory named `m00.kotoba` refused `rc=1`, missing `m30.kotoba` refused `rc=1`, duplicate module across two roots incl. oversized file in root2 refused `EPATH rc=1`, single module > 1 MiB refused `EINPUT rc=1`, total > 8 MiB refused `EINPUT rc=1`, leaf edit `miss-store` stdout `66`).
+- Full `scripts/seed/check-macos-persistent-cache.cljc` passed (`PASS_KOTOBA_1063_PERSISTENT_CACHE 5eb9030a1ef440aefb9a10fa32dfb907c11c4d23ed49bcaf22ff02b40101cb45`).
+  - Note on `concurrency-8`: observed `["miss-store", "insecure", "contended", "contended", "insecure", "contended", "contended", "contended"]` — during simultaneous first-time `mkdir`, two racers failed closed on `op 40` (`0700` check) before creator `chmod` finished (safe fail-closed fallback, zero bad outputs, zero stale temps).
+
+### `test_macos_cli_build.cljc` & Combined KOTOBA-1062 + 1063 Headroom Audit
+- `macos-cli-build/source-report` audit (`scripts/seed/test_macos_cli_build.cljc` assertions run directly via `basilisp run -c`, since `pytest` is absent in the uv Basilisp env): `PASS_TEST_MACOS_CLI_BUILD_AUDIT count= 10` (includes `seed/macos-cli-cache.kotoba`; missing/extra negative controls rejected).
+- `amu-cli.raw` headroom (against `MAC-GENERAL-RAW-BYTES = 4,456,448` in `seed/macos-fs2-runtime-packager.kotoba`):
+  - Scratch `build-175/amu-cli.macho`: `3,186,560` bytes (`+49,248` bytes vs baseline `cli.json` `3,137,312` bytes).
+  - Scratch `build-175/amu-cli.raw`: `3,090,168 / 4,456,448` bytes (**`69.34%`**), **`1,366,280` bytes (`1.30 MiB`) free** (`41.7×` `check-full-build-capacity-native.cljc`'s `default-floor-raw = 32,768`).
+  - `KOTOBA-1063` adds **`0` bytes** to `amu-full-root.macho` (`4,319,232` bytes, untouched; `seed/04..09` live there, not in `amu-cli.macho`).
+  - Safe combined headroom exists for `KOTOBA-1062 + 1063` on `amu-cli.raw` (`~1.30 MiB` remaining). `amu-full-root`'s own raw headroom against `MAC-GENERAL-RAW-BYTES` should be checked during the post-1062 combined repin.
+
+### Quiet 24-Trial Benchmark on `dan-lan` (Pre-1062 Scratch — NOT Final Repin)
+Full raw JSON, host metadata, and repro recipe: [`docs/benchmarks/kotoba-1063-pre1062/`](../benchmarks/kotoba-1063-pre1062/README.md).
+- Host: `dan-lan` (Apple M4 `ARM64_T8132`, 16 GiB RAM, Darwin 25.6.0); load before `[1.76, 1.57, 1.56]`, after `[2.29, 1.74, 1.62]`.
+- `1-mod --help`: p50 `1.45 ms`, p95 `1.85 ms` (`24/24 < 50 ms`)
+- `1-mod check`: p50 `22.87 ms`, p95 `24.12 ms` (`24/24 < 50 ms`)
+- `1-mod compile warm-hit`: p50 `22.31 ms`, p95 `23.77 ms` (`24/24 < 50 ms`)
+- `1-mod compile fresh` (`--no-cache`): p50 `36.70 ms`, p95 `37.46 ms`
+- `compile-dev 1-mod`: p50 `14.79 ms`, p95 `15.18 ms`
+- **`61-mod --source-lock warm-hit`**: p50 **`23.26 ms`**, p95 **`24.14 ms`**, max `25.51 ms` (**`24/24 < 50 ms`**)
+- **`61-mod --source-path warm-hit`**: p50 **`26.35 ms`**, p95 **`27.70 ms`**, max `27.86 ms` (**`24/24 < 50 ms`**)
+- `61-mod --source-lock fresh`: p50 `276.52 ms`, p95 `289.84 ms`
+- `61-mod leaf-edit miss-store`: p50 `276.22 ms`, p95 `281.96 ms`
+- Isolated FD3 phases (24 trials): `root check = 238.13 ms`, `root compile = 237.12 ms`, `extract-native = 1.56 ms`, `packager = 1.69 ms`, `codesign = 5.80 ms` (sum `246.17 ms` vs `276.52 ms` fresh).
+- Derived p50 deltas: pin-check + check `= 21.42 ms`, 61-mod lock scan vs 1-mod `= 0.95 ms`, `--source-path` vs `--source-lock` `= 3.10 ms`.
+- Counts: warm hit `typecheck=0, codegen/regen=0, relink=0`; fresh & leaf-edit miss-store `typecheck=61, codegen/regen=61, relink=1`.
+
+### Phase 2 Follow-Up (Documented Only, NOT Edited)
+- `drv-pj-emitmod` (`seed/90-drv.kotoba:767`) still calls `io-write-text` (`FS2` form 66 string-to-string, kind 1), causing `SIGTRAP` (`rc=-5`) in `fs2-bc-helper-words` on macOS. Switching it to `io-write-bytes` (kind 8) in `seed/02-io.kotoba` / `seed/90-drv.kotoba` remains deferred to Phase 2 (`root.json` repin) to unlock per-module `KSEEDO1` reuse on Mac leaf edits.
+
+
 
