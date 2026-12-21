@@ -66,10 +66,10 @@
 
 (defn- seed-main [] :i64
   ;; 1. Verify T2 expansion budget constants (never blanket-disabled, bounded)
-  (let [e1 (k1062-expect (and (= t2-xdepth-max 3) (> t2-xtry-max 0) (<= t2-xtry-max 256)
-                              (> t2-xkept-max 0) (<= t2-xkept-max 64)
-                              (> t2-xwords-max 0) (<= t2-xwords-max 1024)
-                              (> t2-xcost-max 0) (<= t2-xcost-max 8192)) 1)
+  (let [e1 (k1062-expect (and (= t2-xdepth-max 4) (> t2-xtry-max 0) (<= t2-xtry-max 256)
+                              (> t2-xkept-max 0) (<= t2-xkept-max 128)
+                              (> t2-xwords-max 0) (<= t2-xwords-max 1536)
+                              (> t2-xcost-max 0) (<= t2-xcost-max 16384)) 1)
         ;; 2. Baseline index valid and fingerprint matches
         M (k1062-build-sample)
         idx (of-idx-build M)

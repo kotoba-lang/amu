@@ -331,5 +331,61 @@
   "evaluatedAt": "2026-12-21T10:40:31.732Z",
   "authority": "assessment-only",
   "proposalOnly": true,
-  "grantsAuthority": false
+  "grantsAuthority": false,
+  "step2ReDecision": {
+    "reason": "PR #1984 (d=3) was held after measuring a reproducible picojpeg +1.28%-+1.47% median trade-off and 3/19 Embench payload changes triggering KREFUSE:1003 in seed/bench/registry-arm.kotoba.",
+    "criteriaSetId": "design-default",
+    "criteriaSetVersion": "2026-12-18.2",
+    "weightsUnmodified": {
+      "verified-goal-throughput": 4,
+      "reversibility": 3,
+      "canonical-source-alignment": 3,
+      "impact-containment": 2,
+      "operational-simplicity": 1,
+      "cost-performance": 3
+    },
+    "options": [
+      {
+        "id": "opt-d3-pr1984",
+        "title": "Keep PR #1984 d=3 budget as-is",
+        "total": 99,
+        "breakdown": [
+          { "criterionId": "verified-goal-throughput", "weight": 4, "score": 4, "weighted": 16, "evidence": ["Held due to picojpeg +1.28%-+1.47% median regression"] },
+          { "criterionId": "reversibility", "weight": 3, "score": 8, "weighted": 24, "evidence": ["Self-contained seed/41-a64gen.kotoba commit 7a7aed62"] },
+          { "criterionId": "canonical-source-alignment", "weight": 3, "score": 8, "weighted": 24, "evidence": ["Matches prior depth<=3 comment but regresses picojpeg"] },
+          { "criterionId": "impact-containment", "weight": 2, "score": 5, "weighted": 10, "evidence": ["Changes 3/19 Embench ARM payloads (picojpeg, sglib-combined, statemate)"] },
+          { "criterionId": "operational-simplicity", "weight": 1, "score": 7, "weighted": 7, "evidence": ["Smallest diff but requires 3 registry pins"] },
+          { "criterionId": "cost-performance", "weight": 3, "score": 6, "weighted": 18, "evidence": ["chain-1024 low-level 551.4ms; fanout-1024 219.6ms"] }
+        ]
+      },
+      {
+        "id": "opt-d6-opt1",
+        "title": "opt1 + d=6, kept=128, words=1536, cost=16384",
+        "total": 120,
+        "breakdown": [
+          { "criterionId": "verified-goal-throughput", "weight": 4, "score": 7, "weighted": 28, "evidence": ["Restores picojpeg & sglib-combined byte-identity, but slower chain-1024 compile"] },
+          { "criterionId": "reversibility", "weight": 3, "score": 8, "weighted": 24, "evidence": ["Four budget constants + opt1 hash/wzero changes"] },
+          { "criterionId": "canonical-source-alignment", "weight": 3, "score": 8, "weighted": 24, "evidence": ["General budget rule with no benchmark hardcoding"] },
+          { "criterionId": "impact-containment", "weight": 2, "score": 8, "weighted": 16, "evidence": ["18/19 Embench byte-identical, but statemate grows to 279,412B (> baseline 264,508B)"] },
+          { "criterionId": "operational-simplicity", "weight": 1, "score": 7, "weighted": 7, "evidence": ["Minimal opt1 changes"] },
+          { "criterionId": "cost-performance", "weight": 3, "score": 7, "weighted": 21, "evidence": ["chain-1024 grows to 655.9ms (347,564B)"] }
+        ]
+      },
+      {
+        "id": "opt-d4-opt2",
+        "title": "opt2_d4: d=4, kept=128, words=1536, cost=16384 + 14 zero-semantic-change speedups",
+        "total": 141,
+        "breakdown": [
+          { "criterionId": "verified-goal-throughput", "weight": 4, "score": 10, "weighted": 40, "evidence": ["Zero exec regression across 24 paired trials (picojpeg/sglib-combined byte-identical, statemate 2M-iter 0.99931x); chain-1024 546.53ms end-to-end (20.6x faster than base); fanout-4096 595.06ms (beats rustc 717.99ms)"] },
+          { "criterionId": "reversibility", "weight": 3, "score": 8, "weighted": 24, "evidence": ["Strictly seed/41-a64gen.kotoba (+133/-72 lines) + single statemate id 14 pin in seed/bench/registry-arm.kotoba; seed/macos-cli.kotoba untouched"] },
+          { "criterionId": "canonical-source-alignment", "weight": 3, "score": 9, "weighted": 27, "evidence": ["General budget + algorithmic optimizations, zero hardcoding, KREFUSE:1003 preserved, 19/19 registry-arm.kotoba verified"] },
+          { "criterionId": "impact-containment", "weight": 2, "score": 9, "weighted": 18, "evidence": ["37/38 benchmark payloads byte-identical to e7de972b (Embench 18/19, release-cli-suite 19/19); statemate -13.7% bytes (264,508->228,188B); CDCI 24/24 unchanged"] },
+          { "criterionId": "operational-simplicity", "weight": 1, "score": 5, "weighted": 5, "evidence": ["14 surgical helper optimizations inside seed/41-a64gen.kotoba with bit-exact parity checks"] },
+          { "criterionId": "cost-performance", "weight": 3, "score": 9, "weighted": 27, "evidence": ["chain-1024 low-level 397.9ms (-27.8% vs PR #1984), fanout-1024 102.1ms (2.20x faster than base), fanout-4096 421.5ms (2.40x faster than base), statemate compile 3.14x faster"] }
+        ]
+      }
+    ],
+    "winner": "opt-d4-opt2",
+    "evaluatedAt": "2026-12-21T12:45:00.000Z"
+  }
 }

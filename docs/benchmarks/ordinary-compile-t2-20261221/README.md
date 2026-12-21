@@ -3,106 +3,98 @@
 **Linear:** `KOTOBA-1062`
 **Run:** `amu-helium-20261221T1024Z`
 **Base revision:** `e7de972b4778920f06ea9386e63af488c2c954fd`
-**Measurement host:** `issachar-lan` (Apple M4, 10 cores, macOS 26.7.2 / Darwin 25.6.0, SDK 26.2, Node v26.4.0, Apple clang 17.0.0, staged `rustc 1.95.0` — cleaned up after run). All seven groups passed the quiet CPU threshold (`<10%` busy at both endpoints).
+**Measurement host:** `issachar-lan` (Apple M4, 10 cores, macOS 26.7.2 / Darwin 25.6.0, SDK 26.2, Node v26.4.0, Apple clang 17.0.0, staged `rustc 1.95.0` — cleaned up after run).
 
-## Root Causes & Changes (`seed/41-a64gen.kotoba`)
+## Root Causes & Changes (`seed/41-a64gen.kotoba`, `seed/bench/registry-arm.kotoba`)
 
-1. **Unbounded recursive T2 expansion (`t2-xcall`)**:
-   - `t2-xcall` passed `d` instead of `(inc d)` to `t2-xinline`, so the documented `(<= depth 3)` guard in `t2-callee-pre?` never triggered.
-   - Fixed `t2-xcall` to pass `nd = (inc d)` to `t2-xinline` and added explicit per-function budget constants and tracking scalars (`t2-s-xkept`, `t2-s-xwords`, `t2-s-xmaxd`, `t2-s-xcost`, `t2-s-xlimit`):
-     - `t2-xdepth-max = 3` (matches existing `t2-callee-pre?` contract)
+1. **Unbounded recursive T2 expansion (`t2-xcall`) + Step 2 `opt2_d4` policy**:
+   - `t2-xcall` passed `d` instead of `(inc d)` to `t2-xinline`, so `(<= depth t2-xdepth-max)` never triggered.
+   - Initial PR #1984 (`d=3, kept=64, words=1024, cost=8192`) was held after measuring a reproducible `picojpeg` `+1.28%–+1.47%` median regression and 3/19 Embench payload changes (`picojpeg`, `sglib-combined`, `statemate`) triggering `KREFUSE:1003` in `seed/bench/registry-arm.kotoba`.
+   - Step 2 updated the general, non-hardcoded budget constants to:
+     - `t2-xdepth-max = 4`
      - `t2-xtry-max = 256` (down from `65536`)
-     - `t2-xkept-max = 64`
-     - `t2-xwords-max = 1024` (inside `t2-maxops = 2048`)
-     - `t2-xcost-max = 8192`
-   - When a budget is hit, `t2-xcall` falls back cleanly via `t2-xcall-out` (real call or ordinary already-emitted codegen), preserving semantics, fuel, diagnostics, and signatures. Rejected expansions roll back buffer/label/slot/literal/kept/words state while keeping `xtry`, `xmaxd`, `xcost`, and `xlimit`.
-   - Blanket disabling (`t2-xtry-max = 0`) is NOT used, and ordinary `amu compile` is NOT routed to `compile-dev`.
+     - `t2-xkept-max = 128`
+     - `t2-xwords-max = 1536` (inside `t2-maxops = 2048`)
+     - `t2-xcost-max = 16384`
+   - When a budget is hit, `t2-xcall` falls back cleanly via `t2-xcall-out` (real call or ordinary already-emitted codegen), preserving semantics, fuel, diagnostics, and signatures. Blanket disabling (`t2-xtry-max = 0`) is NOT used, and ordinary `amu compile` is NOT routed to `compile-dev`.
 
 2. **Quadratic `of-run` / `cf-run` rescans**:
-   - Added a single-pass flat CSR index (`of-idx-build`) using iterative heapsort over `FF-CODE` to compute exact `sf-codeend`, `label-by-fn`, `fix-by-fn`, `fix-target-by-fn`, `fix_lit32_before`, and external raw-branch / `ADR` / literal-load flags.
-   - Includes a 64-bit FNV-1a content fingerprint (`of-idx-fp`, `of-idx-valid?`) covering counts, code words, fixups, labels, and `FF-CODE` entries so any mutation — including **same-length mutations** — invalidates a stale index.
-   - Functions sharing duplicate `FF-CODE` values fall back to the original unindexed checks.
-   - Driver/packaging/signing stages in `seed/macos-cli.kotoba` (~52 ms combined at 1,024 functions per PR #1980 `default-stages.json`) were left unchanged to avoid unnecessary CLI/security-boundary churn.
+   - Single-pass flat CSR index (`of-idx-build`) using iterative heapsort over `FF-CODE` to compute exact `sf-codeend`, `label-by-fn`, `fix-by-fn`, `fix-target-by-fn`, `fix_lit32_before`, and external raw-branch / `ADR` / literal-load flags.
+   - 64-bit FNV-1a content fingerprint (`of-idx-fp`, `of-idx-valid?`) invalidates on any mutation, including **same-length mutations**.
+   - Duplicate `FF-CODE` values fall back to the original unindexed checks.
+
+3. **Zero-semantic-change T2 compile-time speedups (`opt2_d4`, +133/-72 lines in `seed/41-a64gen.kotoba`)**:
+   - Hoisted `t2-base` in `t2-wzero`, `t2-wfill`, `t2-new`, `t2-clear-x`, `t2-clear-defs`.
+   - Generation-stamped `t2-a-hash` (`t2-a-hgen` using unused `t2-a-lpos[0]`, `t2-hclear`/`t2-hget`/`t2-hput`), eliminating 4×4096-slot clears per function.
+   - Trimmed `t2-expand` `t2-a-lref` clear to `xlab`, and bounded `t2-clear-blocks`, `t2-dom-init`, `t2-freach`, `t2-loopplan` (`t2-a-bloop`), and `t2-hstats` clears to `nb` instead of `t2-maxb` (512).
+   - Single-check `t2-gvn-vals`, change-gated `t2-reassoc` extra `t2-gvn-blocks` passes (`t2-s-rach`, `t2-s-ldch`), acyclic `t2-loopplan` fast-skip (`t2-has-backedge?`).
+   - Fast skips via `t2-s-hasmem`/`t2-s-hashnd` (covering `t2-vat`, `t2-vset`, `t2-slen`, `t2-cpa`, `t2-cpz`, `t2-vcnt`, `t2-tab`, `t2-dtab`) for `t2-ldcse`, `t2-chk`, and `t2-handles`, guarding external `t2-a-cls`/`t2-a-cmx` readers (`t2-mid`, `t2-alias-arg`, `t2-hslot`) on `t2-s-nslot > 0`.
+   - Variable-width liveness bitsets `nw = min(32, (nv + 64) / 64)` in `t2-ue-all`, `t2-orw`, `t2-newin-w`, `t2-cpw` (with `t2-cpw4` in `t2-descliveness`), and `t2-eqw?`.
+   - `seed/macos-cli.kotoba` was intentionally left untouched for `KOTOBA-1063` (HW SHA-256 CLI floor work).
+
+4. **`seed/bench/registry-arm.kotoba` pin refresh (`KREFUSE:1003` preserved)**:
+   - Only `id=14 statemate` changed among the 19 Embench `--no-crypto-hw` payloads (`bytes 264184 -> 227864`, `bench 262552 -> 226232`, `verify 263320 -> 227000`, `sha256 46dd8bd8bdf07f397df77edd9fb85a92246ae9e94e505947c69c23f318bb9bbf`). All other 18/19 payloads matched unchanged pins.
 
 ## Design Decision Scoring
 
-Evaluated via canonical `design-decision-policy.mts` (`design-default@2026-12-18.2`, weights unmodified): [design-decision.json](design-decision.json).
+Evaluated with unmodified canonical `design-decision-policy.mts` weights (`design-default@2026-12-18.2`: `4, 3, 3, 2, 1, 3`): [design-decision.json](design-decision.json).
 
-- `opt-c-bounded-t2-and-indexed-passes`: **136** (winner, `agent-executes`, `requiresOwner: false`)
-- `opt-d-partial-budget-only`: 111
-- `opt-a-disable-t2`: 73
-- `opt-b-route-compile-dev`: 47
-- `inputsDigest`: `31f7f0100fc938b713c06b6ff3969df4bab1efeda015a5459745833fc5a46644`
+- Step 1: `opt-c-bounded-t2-and-indexed-passes` (**136**) > `opt-d` (111) > `opt-a` (73) > `opt-b` (47).
+- Step 2 re-decision: `opt-d4-opt2` (**141**) > `opt-d6-opt1` (120) > `opt-d3-pr1984` (99).
 
-## Clean-Build Benchmark Results (Median / p95 ms)
+## Clean-Build Benchmark Results (End-to-End CLI, Median / p95 ms)
 
-All cells in `chain-small`, `chain-large`, and `fanout` ran **24 fresh-process trials** with `okCount = 24, failedCount = 0` (`quiet = true`).
+All cells ran **24 fresh-process trials** (`okCount = 24, failedCount = 0`).
+Note on quietness: `raw/opt2-chain.json` recorded `cpuBusyBeforePct = 12.5%, cpuBusyAfterPct = 3.16%` (`load 1.78 -> 2.43`); `raw/opt2-fanout.json` recorded `cpuBusyBeforePct = 4.97%, cpuBusyAfterPct = 10.2%` (`load 2.43 -> 2.46`). Earlier `raw/chain-*.json`, `raw/fanout.json` all had `<10%` at both endpoints.
 
-| Workload | Size | Post `amu compile` | Pre `amu compile` | Apple Clang 17 | rustc 1.95.0 | Amu Output Bytes (Pre → Post) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `chain` | 1 | 131.86 / 136.20 | 106.49 / 133.24 | 45.38 / 67.54 | 58.90 / 84.54 | 51,072 → 51,072 |
-| `chain` | 128 | **222.99 / 228.18** | 710.69 / 729.09 | 54.05 / 74.28 | 75.21 / 97.47 | 346,560 → **100,320 (-71.1%)** |
-| `chain` | 1,024 | **632.21 / 642.89** | 11,281.20 / 11,656.40\* | 92.88 / 100.88 | 161.67 / 184.44 | 2,611,968 → **412,224 (-84.2%)** |
-| `chain` | 4,096 | **2,370.31 / 2,429.85** | FAILED (`EHOST native packaging failed`)\* | 176.45 / 181.25 | 469.17 / 484.22 | overflow → **1,101,696** |
-| `fanout` | 1 | 132.65 / 136.34 | 124.25 / 136.17 | 44.14 / 71.12 | 57.93 / 86.07 | 51,072 → 51,072 |
-| `fanout` | 128 | 192.57 / 200.00 | 180.23 / 202.76 | 54.53 / 68.03 | 77.79 / 102.16 | 67,488 → 67,488 |
-| `fanout` | 1,024 | 337.10 / 347.97 | 332.77 / 361.10 | 79.93 / 96.10 | 188.70 / 212.99 | 182,400 → 182,400 |
-| `fanout` | 4,096 | **974.18 / 998.53** | 1,087.48 / 1,124.02 | 167.35 / 184.23 | 717.99 / 744.56 | 559,968 → 559,968 |
+| Workload | Size | `opt2_d4` `amu compile` | PR #1984 (`d=3`) | Pre `amu compile` | Apple Clang 17 | rustc 1.95.0 | Output Bytes (`Pre -> opt2_d4`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `chain` | 1 | **118.19 / 132.87** | 131.86 / 136.20 | 106.49 / 133.24 | 45.38 / 67.54 | 58.90 / 84.54 | 51,072 -> 51,072 |
+| `chain` | 128 | **211.58 / 225.88** | 222.99 / 228.18 | 710.69 / 729.09 | 54.05 / 74.28 | 75.21 / 97.47 | 346,560 -> **100,320 (-71.1%)** |
+| `chain` | 1,024 | **546.53 / 567.37** | 632.21 / 642.89 | 11,281.20 / 11,656.40\* | 92.88 / 100.88 | 161.67 / 184.44 | 2,611,968 -> **428,640 (-83.6%)** |
+| `chain` | 4,096 | **2,117.51 / 2,232.55** | 2,370.31 / 2,429.85 | FAILED\* | 176.45 / 181.25 | 469.17 / 484.22 | overflow -> **1,150,944** |
+| `fanout` | 1 | **109.27 / 114.12** | 132.65 / 136.34 | 124.25 / 136.17 | 44.14 / 71.12 | 57.93 / 86.07 | 51,072 -> 51,072 |
+| `fanout` | 128 | **168.80 / 188.56** | 192.57 / 200.00 | 180.23 / 202.76 | 54.53 / 68.03 | 77.79 / 102.16 | 67,488 -> 67,488 |
+| `fanout` | 1,024 | **230.07 / 241.67** | 337.10 / 347.97 | 332.77 / 361.10 | 79.93 / 96.10 | 188.70 / 212.99 | 182,400 -> 182,400 |
+| `fanout` | 4,096 | **595.06 / 612.66** | 974.18 / 998.53 | 1,087.48 / 1,124.02 | 167.35 / 184.23 | 717.99 / 744.56 | 559,968 -> 559,968 |
 
 \* Pre-change `chain-1024` used 3 reps (`raw/base-chain.json`); pre-change `chain-4096` failed in 1 rep (`raw/base-chain-4096.json`).
 
-**Highlights:**
-- `chain-1024`: **17.8× faster** (`11,281.20 → 632.21 ms`), **6.34× smaller** (`2.61 MB → 412 KB`).
-- `chain-4096`: **previously failed**, now compiles cleanly in **2.37 s** (`1.10 MB`, smaller than `rustc`'s `1.63 MB`), scaling linearly (`3.75×` from `chain-1024`).
-- `fanout-4096`: **11.6% faster** (`1,087.48 → 974.18 ms`, p95 `1,124.02 → 998.53 ms`), byte-for-byte identical.
+**Low-level `amu-full-root.macho` (`fd3`) vs End-to-End CLI & `KOTOBA-1063` estimate (`~23 ms` HW SHA-256 CLI floor):**
+- `chain-1024`: low-level **`397.9 ms`** (`-27.8%` vs PR #1984 `551.4 ms`; `~421 ms` est. with `KOTOBA-1063` vs `rustc` `161.67 ms` / Clang `92.88 ms` — clear Step 3 target after `KOTOBA-1063` lands).
+- `fanout-1024`: low-level **`102.1 ms`** (`2.20x` faster than base `224.9 ms`; `~125 ms` est. with `KOTOBA-1063`, faster than `rustc` `188.70 ms`).
+- `fanout-4096`: low-level **`421.5 ms`** (`2.40x` faster than base `1,012.1 ms`); **end-to-end `595.06 ms` already beats `rustc` (`717.99 ms`) even before `KOTOBA-1063`.**
 
-## Embench 19 & Native CDCI Parity (vs Pre-Change Ordinary `amu compile`)
+## Embench 19, `release-cli-suite`, Execution Speed & CDCI Parity
 
-- **`bench/embench/release-cli-suite` (19/19 kernels)**: `ok=True`, **19/19 byte-for-byte identical** (`raw` SHA-256 unchanged).
-- **`bench/embench/reproduce-20261015/ports` (19/19 official ports via `bench-verify`)**: `ok=True`, **16/19 byte-for-byte identical**, 3 changed:
-  - `sglib-combined`: `49,872 → 49,848 B`, exec `152.83 → 152.81 ms` (`0.9999×`, 20,000 iters × 11 interleaved)
-  - `statemate`: `264,604 → 199,404 B` (**-24.6%**), compile `1,955.5 → 604.4 ms` (**3.24× faster**), exec `26.00 → 26.04 ms` (`1.0014×`, 50,000×10 iters × 11 interleaved)
-  - `picojpeg`: `109,292 → 108,268 B` (**-0.9%**), exec `251.77 → 255.00 ms` (`1.0128×` median, **p95 `619.29 → 591.55 ms`, -4.5%**, 20,000 iters × 15 interleaved) — noted transparently as a minor +1.28% median trade-off from enforcing the documented `depth <= 3` contract.
-- **Native CDCI case images (`seed/cdci/kotoba-gate.kotoba`)**: **unchanged** (all 24 static ELF case images byte-for-byte identical).
+Raw per-trial arrays (24 interleaved paired trials per workload): [raw/verify_opt2_results.json](raw/verify_opt2_results.json).
 
-## Tool Hashes
+- **`bench/embench/release-cli-suite` (19/19 kernels)**: **19/19 byte-for-byte identical** to `e7de972b`.
+- **`bench/embench/reproduce-20261015/ports` (19/19 official ports via `bench-verify`)**: **18/19 byte-for-byte identical** to `e7de972b` (including `picojpeg` `109,196 B`, `sglib-combined` `49,776 B`, `xgboost` `66,512 B`). Only `statemate` changed (`264,508 -> 228,188 B`, **-13.7%**, compile `2,133.9 -> 680.5 ms`, **3.14x faster**).
+- **24 interleaved paired execution trials (zero regression vs `e7de972b`):**
+  - `picojpeg` (20,000 iters, `byte_eq = true`): `243.645 -> 243.717 ms` (`1.00030x`)
+  - `sglib-combined` (20,000 iters, `byte_eq = true`): `143.242 -> 142.761 ms` (`0.99664x`)
+  - `statemate` (50,000 iters, `byte_eq = false`): `3.670 -> 3.647 ms` (`0.99373x`)
+  - `statemate` (2,000,000 iters, `byte_eq = false`): `84.664 -> 84.606 ms` (**`0.99931x`**, paired median `0.99900x`, min `0.985`, p95 `1.006`, max `1.027`)
+- **`seed/bench/registry-arm.kotoba` (`--no-crypto-hw`)**: **19/19 match** (18/19 unchanged; `id=14 statemate` refreshed).
+- **`seed/cdci/kotoba-gate.kotoba`**: **unchanged** (all 24 static ELF case images byte-for-byte identical).
 
-- Post-change `amu-cli.macho`: `16ae4a562d9157c95dadf2176b723d3e976f063b2a5fbe1a03b873b3ec7bea65`
-- Post-change `amu-full-root.macho`: `89734a6b3a17d18fee14d056c8b52e402021a35f2aa6ef1621b14d64bf7952a4`
-- Post-change `kotoba-packager-root.macho`: `606bc476257ad93aa116e51319d103570f84db673ec0fc03e326644762253e90`
+## Tool Hashes (`opt2_d4` Repinned)
+
+- Post-change `amu-cli.macho`: `56d1bdfbde84ceb21e7470e7505dc07bda80c5b1dec63105f76ec8509bbd43ab`
+- Post-change `amu-full-root.macho`: `5595cb7128b18f2463544ba9551eb63519dfd0d8556416691af72ee93a62ee81`
+- Post-change `kotoba-packager-root.macho`: `1c2490df64839244d428c43d6b1ac20257b33c2e5cf9b4a3a95f7bcdb1584fdd`
 - Pre-change `amu-cli.macho`: `c66e53c7e20db535c9d279ff4d5d9da0cb4832ed8b3cc3136beecfd463a769a8`
 - Pre-change `amu-full-root.macho`: `f5bd27763e131bfe8bae988a2358b8dda3a5cc9813e7de2942ea08297504861b`
 - Pre-change `kotoba-packager-root.macho`: `1c95379508efade22b0504c63fec01e0a6212d1b64fc74497862c3b7e42231ea`
 - Apple clang 17.0.0 (`issachar-lan`): `61e77a2d557f8677a9da3b403c054c8b6e2d2ba5f6389bce100b55b65977df2e`
 - rustc 1.95.0 (`b829b733131d4e1673eeebd1f34d06ae1e9ff4977b051313cf42e2a9e79ecf1c`)
 
-## Verification Commands & Results
-
-```console
-basilisp run -p scripts/seed scripts/seed/repin-all-pins.cljc -- --work "$WORK/repin"
-# PASS_ALL_PINS_FIXED_POINT after 2 round(s)
-# PASS_ORDINARY_MACOS_CLI 135 native observations
-# PASS_PUBLIC_MACOS_PRODUCT native rebuild, three public aliases, ordinary check/compile/run
-
-basilisp run -p scripts/seed scripts/seed/repin-all-pins.cljc -- --check --work "$WORK/check-pins"
-# PASS_ALL_PINS_CURRENT
-
-basilisp run -p scripts/seed scripts/seed/check-macos-core-adoption.cljc -- --mac-build "$WORK/check-pins/mac-root" --output "$WORK/check-core"
-# PASS_MAC_CORE_ADOPTION_FIXED_POINT 1fb66195a13b4d5849fb1174535fa596c0f0e51cea212f2fe5ce591cb81d9381 108ddae30b7514f7135fda0f0a5023f53b669d37b17556e92ed562bda5257da9
-
-basilisp run -p scripts/seed scripts/seed/check-kotoba-1062-controls.cljc -- --output "$WORK/check-controls"
-# PASS_KOTOBA_1062_CONTROLS
-
-basilisp run -p scripts/seed scripts/seed/check-macos-compile-dev.cljc -- --output "$WORK/check-dev"
-# PASS_MACOS_COMPILE_DEV 16ae4a562d9157c95dadf2176b723d3e976f063b2a5fbe1a03b873b3ec7bea65
-```
-
 ## Reproduction
 
 ```console
 B="docs/benchmarks/ordinary-compile-t2-20261221"
 (cd "$B" && shasum -a 256 -c SHA256SUMS)
-node "$B/bench-1062.mts" --amu="$POST_AMU" --pre-amu="$PRE_AMU" --rustc="$RUSTC" --mode=compile --kind=chain --sizes=1,128 --reps=24 --compilers=amu,pre,clang,rustc --out=chain-small.json
-node "$B/bench-1062.mts" --amu="$POST_AMU" --rustc="$RUSTC" --mode=compile --kind=chain --sizes=1024,4096 --reps=24 --compilers=amu,clang,rustc --out=chain-large.json
-node "$B/bench-1062.mts" --amu="$POST_AMU" --pre-amu="$PRE_AMU" --rustc="$RUSTC" --mode=compile --kind=fanout --sizes=1,128,1024,4096 --reps=24 --compilers=amu,pre,clang,rustc --out=fanout.json
+node "$B/bench-1062.mts" --amu="$POST_AMU" --mode=compile --kind=chain --sizes=1,128,1024,4096 --reps=24 --compilers=amu --out=opt2-chain.json
+node "$B/bench-1062.mts" --amu="$POST_AMU" --mode=compile --kind=fanout --sizes=1,128,1024,4096 --reps=24 --compilers=amu --out=opt2-fanout.json
 ```
