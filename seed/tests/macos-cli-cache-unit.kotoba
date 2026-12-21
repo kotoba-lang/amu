@@ -71,4 +71,8 @@
       (< (string-index-of removed3 expected-tie) 0) (kpt-fail 15 "expected victim missing from removed")
       (> (kpc-idx-total i4) 250) (kpt-fail 16 "byte cap not enforced")
       (not= (kpc-idx-count i5) 1) (kpt-fail 17 "expired rows not pruned")
+      (not (string=? (kpc-sha256-text "") (sh-text ""))) (kpt-fail 18 "hw sha256 empty mismatch")
+      (not (string=? (kpc-sha256-text "hello") (sh-text "hello"))) (kpt-fail 19 "hw sha256 hello mismatch")
+      (not (string=? (kpc-sha256-bytes []) (sh-bytes []))) (kpt-fail 20 "hw sha256 empty bytes mismatch")
+      (not (string=? (kpc-sha256-bytes [1 2 3 4 5]) (sh-bytes [1 2 3 4 5]))) (kpt-fail 21 "hw sha256 vec mismatch")
       :else (let [w (hc-out "PASS_KPC_UNIT\n")] 0))))

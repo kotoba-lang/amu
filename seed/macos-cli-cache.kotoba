@@ -28,6 +28,20 @@
 (def KPC-ERRNO-EWOULDBLOCK 35)
 (def KPC-INDEX-NAME "index.kci")
 
+;; ---- Hardware-accelerated FIPS 180-4 SHA-256 (ARMv8 Crypto via seed/43) ----
+(defn- kpc-hex32 [b :bytes] :string
+  (loop [i 0 acc ""]
+    (if (= i 32) acc
+      (let [x (bytes-at b i)]
+        (recur (+ i 1) (string-concat acc (string-concat (hc-hex-digit (quot x 16))
+                                                         (hc-hex-digit (rem x 16)))))))))
+
+(defn- kpc-sha256-bytes [v :vector-i64] :string
+  (kpc-hex32 (bytes-sha256 (bytes-from-vector-i64 v))))
+
+(defn- kpc-sha256-text [s :string] :string
+  (kpc-hex32 (bytes-sha256 (string-to-utf8 s))))
+
 ;; ---- Low-level string / byte / decimal helpers (no external deps) ----
 (defn- kpc-lower-hex? [s :string n :i64] :bool
   (and (= (string-length s) n)
@@ -106,8 +120,8 @@
           (not (kpc-safe-token? dialect))
           (not (kpc-safe-token? entry-unit)))
     ""
-    (let [flags-sha (sh-text flags)
-          inline-sha (sh-text inline-meta)
+    (let [flags-sha (kpc-sha256-text flags)
+          inline-sha (kpc-sha256-text inline-meta)
           body (string-concat (kpc-lp "schema" KPC-KEY-SCHEMA)
                (string-concat (kpc-lp "domain" domain)
                (string-concat (kpc-lp "compiler" compiler)
@@ -122,7 +136,7 @@
                (string-concat (kpc-lp "defcid" defcid-tag)
                (string-concat (kpc-lp "entry" entry-unit)
                               (kpc-lp "contract" KPC-CONTRACT-TAG))))))))))))))]
-      (sh-text body))))
+      (kpc-sha256-text body))))
 
 ;; ---- KPC1 self-describing single-file envelope ----
 (defn- kpc-header-body [key :string domain :string compiler :string packager :string
@@ -154,11 +168,11 @@
             (<= plen 0) (> plen KPC-MAX-ENTRY-BYTES)
             (< created 0) (<= expires created))
       []
-      (let [psha (sh-bytes payload)
-            isha (sh-text inline-meta)
+      (let [psha (kpc-sha256-bytes payload)
+            isha (kpc-sha256-text inline-meta)
             hbody (kpc-header-body key domain compiler packager target profile dialect
                     isha lock-sha defcid-tag created expires plen psha)
-            hsha (sh-text hbody)
+            hsha (kpc-sha256-text hbody)
             hdr (string-concat hbody (string-concat (kpc-kv-line "header-sha256" hsha) "---\n"))
             hbytes (hc-bytes hdr)]
         (if (> (+ (vector-count hbytes) plen) (+ KPC-MAX-ENTRY-BYTES 4096))
@@ -203,14 +217,14 @@
           []
           (let [hbody (string-substring hfull 0 (+ hmarker 1))
                 hsha-line (string-substring hfull (+ hmarker 15) (- hlen 1))
-                expected-isha (sh-text inline-meta)
+                expected-isha (kpc-sha256-text inline-meta)
                 plen (- n poff)
                 decl-len (kpc-parse-u64 (kpc-header-val hbody "payload-bytes "))
                 decl-sha (kpc-header-val hbody "payload-sha256 ")
                 created (kpc-parse-u64 (kpc-header-val hbody "created "))
                 expires (kpc-parse-u64 (kpc-header-val hbody "expires "))]
             (if (or (not (kpc-digest? hsha-line))
-                    (not (string=? (sh-text hbody) hsha-line))
+                    (not (string=? (kpc-sha256-text hbody) hsha-line))
                     (not (string=? (kpc-header-val hbody "key ") key))
                     (not (string=? (kpc-header-val hbody "domain ") domain))
                     (not (string=? (kpc-header-val hbody "compiler ") compiler))
@@ -227,7 +241,7 @@
                     (and (> now 0) (or (<= expires now) (> created (+ now KPC-MAX-CLOCK-SKEW)))))
               []
               (let [payload (hc-slice raw poff plen)]
-                (if (string=? (sh-bytes payload) decl-sha) payload [])))))))))
+                (if (string=? (kpc-sha256-bytes payload) decl-sha) payload [])))))))))
 
 ;; ---- Secure directory / lock / atomic write / clock helpers (AMUH only) ----
 (defn- kpc-now [] :i64

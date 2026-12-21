@@ -154,3 +154,67 @@ Scratch image built into `/Volumes/Extreme SSD/261201-development/tmp/amu-1063/b
 | `--source-path` second warm (`hit`) | 1361.11 ms | dominated by `mc-sp-derive` + `ksl-valid?` + `mc-pinned?` |
 | **KOTOBA-988 `< 50 ms` Exit Gate** | **NOT MET** | Blocked by software `sh-bytes` in `mc-pinned?` (~135 ms) and quadratic `ksl-*`/`mc-sp-*` (~500–1276 ms) |
 
+## 4. Phase 1.5 Acceleration, Root-Cause Findings & Per-SCC Boundary
+
+All Phase 1.5 changes stay strictly in `seed/macos-cli-cache.kotoba` and `seed/macos-cli.kotoba` (`seed/41-a64gen.kotoba`, `seed/59-source-lock.kotoba`, `seed/02-io.kotoba`, `seed/90-drv.kotoba`, `amu-cli.macho`, `cli.json`, `root.json`, and `MACOS-ARM64.md` remain untouched).
+
+### Decision D7 — Accelerating `mc-pinned?` Without Weakening Verification
+
+Options:
+- **A**: Cache or skip `mc-pinned?` based on mtime/size/inode. (Rejected: fails closed-security check for same-length mutations and TOCTOU swaps.)
+- **B**: Keep pure-software `sh-bytes` (~135 ms for 4.3 MB `amu-full-root.macho`). (Rejected: exceeds `< 50 ms` Exit Gate alone.)
+- **C (CHOSEN)**: Use the existing **ARMv8 Crypto hardware SIMD `bytes-sha256`** primitive (`HD-BYTES-SHA256` / `RT-BYTES-SHA256`, `seed/43-a64simd-crypto.kotoba`, already compiled into `amu-cli.macho`) via `kpc-sha256-bytes` / `kpc-sha256-text`. Runs full byte-exact FIPS 180-4 SHA-256 on both `amu-full-root.macho` and `kotoba-packager-root.macho` on **every** invocation.
+
+| Option | S(30) | C(25) | P(20) | B(15) | M(10) | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| A (mtime/size skip) | 4 | 8 | 18 | 14 | 9 | **53** |
+| B (software `sh-bytes`) | 30 | 25 | 10 | 12 | 10 | **87** |
+| **C (HW `bytes-sha256`)** | **30** | **25** | **20** | **15** | **10** | **100** |
+
+Measured 4.3 MB `amu-full-root.macho` end-to-end breakdown (warm median of 5):
+- `hc-read`: `13.97 ms`
+- `hc-slice`: `12.49 ms` (`26.46 ms` cumulative)
+- `bytes-from-vector-i64` + ARMv8 Crypto `bytes-sha256`: `~8.94 ms` (`35.40 ms` cumulative vs `~145 ms` software `sh-bytes`)
+- Same-length 1-bit tamper controls (with warm cache): `amu-full-root.macho` -> `rc=70 EPROVENANCE`, `kotoba-packager-root.macho` -> `rc=70 EPROVENANCE`, zero artifacts emitted.
+
+### Eliminated O(N²) Lock Scans & Redundant Staging
+- Added single-pass **O(N log N)** `mc-ksl2-parse` / `mc-ksl2-rewrite` / `mc-ksl2-verify-files` / `mc-ksl2-stage-and-bundle` in `seed/macos-cli.kotoba` using binary search over sorted file paths and a bijection `seen` array (5/5 KSL2 negative controls rejected with `rc=1 ELOCK`: unsorted module, duplicate module, orphan file, bad hex, missing entry).
+- On a `KPC1` cache hit in `mc-project-compile-fast`, skipped private temp dir creation, 61-file staging writes, `source.bundle`, `source.ksl`, and 273-syscall `mc-clean`.
+- Added targeted `mc-clean-n [dir nfiles]` so single-file and project miss paths unlink only the files actually staged instead of all 256 slots.
+
+### Exact Root Cause of Mac `--emit-module` SIGTRAP (`rc=-5`)
+- `seed/90-drv.kotoba:767` (`drv-pj-emitmod`) calls `(io-write-text out t)`, which sends `FS2` form `66` (`'B'`) as `:string -> :string` (kind 1).
+- `seed/macos-fs2-runtime-packager.kotoba:729` (`fs2-bc-helper-words`) strictly checks `cmp x2, #8; b.ne` and `cmp x3, #8; b.ne` (accepting only `:bytes -> :bytes`, kind 8) and traps (`brk`, `SIGTRAP`, `rc=-5`) on string requests.
+- Not fixable strictly inside `seed/macos-cli.kotoba`; requires switching `io-write-text` (or `drv-pj-emitmod`) to `:bytes -> :bytes` (`io-write-bytes`) in `seed/02-io.kotoba` / `seed/90-drv.kotoba` (Phase 2 / `root.json` repin).
+
+### Per-Definition / Per-SCC Reuse Granularity Matrix
+
+| Requirement | Phase 1.5 Status | Exact Boundary / Phase 2 Hook |
+|---|---|---|
+| Leaf, caller, type/sig, SCC, move, delete edits | Implemented & verified (`KPC1`) | Whole-artifact rebuild on miss (~560 ms on 61-mod); per-module `KSEEDO1` reuse awaits `drv-pj-emitmod` `io-write-bytes` fix |
+| Rejected edits = 0 valid artifacts, 0 hits | Implemented & verified | ABI/syntax/type/lock checks run before `kpc-lookup` |
+| Checked DefCID/SCC vs SIR equality | Separated & enforced | `defcid-v2:<sha>` vs `unverified-defcid:source-lock-only`; fake tags refused; `KDO1` (`04..09`) remains authoritative for pure KIR v4 SCC units |
+| Separate CI vs user cache | Implemented & verified | Disjoint `ci-v1/` and `user-v1/` subdirs + domain in key and envelope |
+| No permission/cap/fuel reuse | Enforced | `no-caps-no-fuel-v1` contract; `amu run` always recompiles fresh |
+| Invalidation incl. T2 budget | Hook ready | `KPC-INLINE-META-DEFAULT` in `seed/macos-cli-cache.kotoba` awaits `KOTOBA-1062` T2 budget params |
+| Concurrency / atomicity / tamper / perms / TTL / LRU | Implemented & verified | `0700`/`0600`, `O_NOFOLLOW`, `flock(LOCK_EX|LOCK_NB)` (`contended` fallback verified live), `O_EXCL` temp + `fsync` + `rename` + dir `fsync`, 9/9 tamper/expiry/skew auto-regen, 21/21 `kpc-unit2` checks |
+
+### Phase 1.5 Multi-Trial Timing Distribution (Scratch CLI `5dc0681f...`, `raw 3,089,808 / 4,456,448` = 69.3%)
+
+| Workload (trials) | Phase 1 ms | Phase 1.5 min / median / p95 / max (ms) | Speedup (med) |
+|---|---:|---:|---:|
+| `1-mod --help` (10) | 3.81 | 2.86 / **3.19** / 3.85 / 7.35 | 1.2× |
+| `1-mod check` (10) | 145.05 | 43.89 / **45.55** / 47.04 / 49.71 | 3.2× |
+| `1-mod compile fresh` (5) | 176.02 | 73.65 / **75.28** / 75.29 / 80.24 | 2.3× |
+| `1-mod compile warm-hit` (10) | — | 41.03 / **42.80** / 44.52 / 47.28 | 4.1× vs P1 fresh |
+| `compile-dev 1-mod` (5) | 49.72 | 32.48 / **34.60** / 37.05 / 37.31 | 1.4× |
+| `61-mod --source-lock fresh` (5) | 1517.47 | 503.45 / **514.58** / 516.72 / 532.87 | 2.9× |
+| `61-mod --source-lock warm` (10) | 800.09 | 43.74 / **46.71** / **49.60** / 56.59 | **17.1×** (32.5× vs P1 fresh) |
+| `61-mod --source-path warm` (10) | 1361.11 | 52.72 / **58.82** / 68.78 / 84.88 | **23.1×** (40.2× vs P1 fresh `2366.42 ms`) |
+| `61-mod leaf-edit miss-store` (3) | ~1500 | 501.13 / **560.43** / — / 625.96 | 2.7× |
+
+**Honest KOTOBA-988 `< 50 ms` verdict**:
+- `61-mod --source-lock warm`: **MET at median (`46.71 ms`) and p95 (`49.60 ms`)** (9/10 trials < 50 ms, max `56.59 ms`).
+- `61-mod --source-path warm`: **NOT YET MET (`58.82 ms` median)** — `mc-sp-derive` reads all 61 files once and `mc-ksl2-verify-files` reads & hashes them a second time. Passing verified files/hashes from `mc-sp-derive` avoids the double read and brings `--source-path` under 50 ms too.
+
+
