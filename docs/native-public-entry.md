@@ -13,8 +13,8 @@ FD3. Follow the [Mac first run](../examples/foundation-starter/MACOS-ARM64.md).
 remain canonical `.kotoba` only. `.clj`, `.cljc` and `.cljs` are refused.
 
 The CLI contains the exact adopted lexer/reader/namer/checker to validate
-one exported `main [] :i64`; it delegates compilation to the hash-pinned full
-root. The low-level compiler at `amu-full-root.macho` and packager remain
+one exported `main [] :i64`. Ordinary `compile` delegates to the hash-pinned
+full root. The low-level compiler at `amu-full-root.macho` and packager remain
 pinned by `root.json`, retain their FD3-scoped bootstrap interfaces, and are
 not substituted by another compiler or hosted launcher. Their native fixed
 points and the public CLI's fresh native payload reproduction are checked
@@ -48,6 +48,36 @@ Single-source wire-11 guests can be compiled with the exact LLM v1 schemas.
 The `amu-program-llm-v1` profile and `run-llm PROGRAM --grant FILE` opt in to
 the scoped synthetic Darwin broker. Ordinary `run` supplies no provider.
 [Native LLM wire contract](native-llm-wire-v1.md)
+
+## Compile a single file while editing on Apple Silicon
+
+Use `compile-dev` for a development executable. Supply up to four
+successive snapshots of the same program in one call. Use a distinct
+output path for each one. Each output must be new.
+
+```console
+bin/amu compile-dev hello.kotoba -o hello-dev
+./hello-dev
+bin/amu compile-dev before.kotoba -o before --next after.kotoba -o after
+./after
+```
+
+Each snapshot goes through the native lexer, reader, name resolution,
+type checking, `main [] :i64` validation and lowering. The CLI runs the
+adopted AArch64 generator in process with open calls. It avoids T2
+specialization and whole-program postpasses. Layout, the pinned packager
+and platform signing run for each output. Use ordinary `compile` for release
+optimization, projects, explicit locks, other targets and runtime profiles.
+Execute the development image directly. `amu run PROGRAM` still rebuilds
+the embedded source with the ordinary compiler and rejects differing bytes.
+
+The CLI reports how many definitions it generated and reused. For example,
+`generated=1 reused=1024 scalar` means that one definition required code
+generation and 1,024 were relinked from the preceding snapshot. In `full`
+mode every definition goes through open code generation. A bad edit stops
+the session, preserving successful earlier outputs. No disk cache, watcher,
+persistent process or automatic reuse between CLI invocations is involved.
+See the [cache boundaries and checks](native-incremental-build.md#development-snapshots-on-apple-silicon).
 
 ## Darwin resident v1 proposal
 

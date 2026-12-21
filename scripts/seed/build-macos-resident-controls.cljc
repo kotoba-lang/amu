@@ -135,11 +135,12 @@
           compiler (.joinpath boot "amu-full-root.macho")
           pins (build/cli-pins (digest compiler) (digest bootstrap))
           unity (.decode (build/cli-unity-bytes u/root core pins))
-          before "(cond (string=? command \"init-resident-state\")"
-          after (str "(cond (and (= n 3) (string=? command \"test-tool-pin\")) "
+          ;; Inject next to this command, even when another command precedes it.
+          before "(string=? command \"init-resident-state\")"
+          after (str "(and (= n 3) (string=? command \"test-tool-pin\")) "
                      "(let [tool (mr-tool-path 0 source (hc-arg 2)) closed (hc-call 50 [])] "
                      "(if (and (not (string=? tool \"\")) (hc-ok? closed)) 0 70)) "
-                     "(string=? command \"init-resident-state\")")]
+                     before)]
       (u/chk (= (.count unity before) 1) "digest control lost its anchor")
       (.mkdir dir ** :mode 0700)
       (build/native-image compiler bootstrap dir "amu-cli" "amu-cli-host"

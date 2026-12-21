@@ -1,5 +1,5 @@
-;; Native public Darwin host CLI. The adopted frontend below is used only
-;; for the freshly checked main ABI; compilation stays in the pinned full root.
+;; Native public Darwin host CLI. Ordinary compilation uses the pinned full root.
+;; compile-dev uses the same adopted core in this native unity, with open calls.
 ;; Host privileges never become grants in an emitted ordinary program.
 (defn- mc-error [message :string code :i64] :i64
   (let [w (hc-err (string-concat "amu: " (string-concat message "\n")))] code))
@@ -118,19 +118,20 @@
   (if (> (vector-at M MM-ERR) 0) M
     (let [next (ck-run-h M S H)]
       (if (ck-hint-again? H next) (mc-checked (drv-reread next S) S H) next))))
-(defn- mc-main-checked? [original :string wire? :bool] :bool
-  (let [S (string-concat original (ck-r6b-lib original))
-        M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
+(defn- mc-front [arena :vector-i64 S :string wire? :bool] :vector-i64
+  (let [M0 (lx-run (mem-set arena MM-SRC-LEN (string-length S)) S)
         M1 (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
-    (if (or (> (vector-at M1 MM-ERR) 0) (= (pj-needed M1 S) 1)) false
+    (if (or (> (vector-at M1 MM-ERR) 0) (= (pj-needed M1 S) 1)) []
       (let [M (mc-checked (nm-run M1 S) S (ck-hint-new))
             f (if (= (vector-at M MM-ERR) 0) (pj-fn-named M S "main") 0)]
-        (and (> f 0) (or (not wire?) (drv-llm-wire? M)) (= (pj-ff M f FF-KIND) FK-DEFN)
+        (if (and (> f 0) (or (not wire?) (drv-llm-wire? M)) (= (pj-ff M f FF-KIND) FK-DEFN)
              (= (pj-ff M f FF-NPARAMS) 0) (= (pj-ff M f FF-RTYPE) TY-I64)
              (= (pj-ff M f FF-EXPORT) 1)
              (= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0)
              (or (>= (+ f 1) (vector-at M MM-FN-N))
-                 (not= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM))))))))
+                 (not= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))) M [])))))
+(defn- mc-main-checked? [original :string wire? :bool] :bool
+  (> (vector-count (mc-front (mem-new) (string-concat original (ck-r6b-lib original)) wire?)) 0))
 (defn- mc-main-abi? [original :string] :bool (mc-main-checked? original false))
 (defn- mc-lock [digest :string] :string
   (string-concat "KSL1\nentry /source.kotoba\nfile " (string-concat digest " /source.kotoba\n")))
@@ -826,6 +827,206 @@
                                              (if (hc-ok? log) (hc-out (hc-text (mc-read-data log))) 0))))
                                     clean (mc-clean dir)]
                                 st))))))
+;; Development builds use the native compiler in this CLI unity. Keep every
+;; call open (no callee body proofs, T2 or global peepholes). Only cache
+;; straight-line scalar functions. In particular no literals, indirect calls,
+;; capabilities, extra results, imported bodies or local branch relocations.
+;; A cache belongs to one invocation, target, profile and compiler. There is
+;; no reader for external objects. The ABI and SIR come from fresh checking
+;; and lowering, never from a previous executable or a caller-supplied key.
+(defn- md-scalar? [M :vector-i64 f :i64] :bool
+  (let [k (gn-fnf M f FF-KIND) n (gn-fnf M f FF-NPARAMS)]
+    (and (or (= k FK-DEFN) (= k FK-PRIV)) (not (lw-aborts? M f))
+         (not (lw-spec? M f)) (not (lw-tmpl? M f)) (= (gn-fnf M f FF-RTYPE) TY-I64)
+         (<= n 5) (= n (gn-fnf M f FF-NSLOTS)) (> (gn-fnf M f FF-SIR) 0)
+         (loop [i 0] (cond (= i n) true (not= (gn-fnf M f (+ FF-PT0 i)) TY-I64) false :else (recur (inc i)))))))
+(defn- md-cacheable? [M :vector-i64] :bool
+  (and (= (vector-at M MM-LIT-N) 1)
+    (loop [f 1]
+      (cond (= f (vector-at M MM-FN-N)) true
+            (md-scalar? M f) (recur (inc f))
+            :else false))
+    (loop [i 1]
+      (if (= i (vector-at M MM-SIR-N)) true
+        (let [op (gn-op M i) a (gn-sir M i IF-A)]
+          (if (case op
+                (OP-FN OP-END OP-FUEL OP-LABEL OP-LGET OP-CONST OP-RET) true
+                OP-CALL (and (> a 0) (< a (vector-at M MM-FN-N))
+                             (= (gn-sir M i IF-C) (gn-fnf M a FF-NPARAMS)))
+                OP-BIN (and (>= a BOP-ADD) (<= a BOP-SSHR))
+                false)
+            (recur (inc i)) false))))))
+
+;; K[0] = FN count (including the null slot). K[f] points to
+;; [depth kind export SIR-words code-words fix-count entry-label-delta
+;;  SIR... unlinked-words... (relative-word target-FN)...].
+;; Compare every SIR field incl. operand, arity, slot and target, not a
+;; hash or the source extent. All callees have the same scalar ABI at a
+;; given arity. New layout always resolves calls against the new FN table.
+(defn- md-equal? [M :vector-i64 K :vector-i64 f :i64 at :i64 p :i64 n :i64] :bool
+  (and (> at 0) (= (gn-fnf M f FF-DEPTH) (vector-at K at))
+    (= (gn-fnf M f FF-KIND) (vector-at K (inc at)))
+    (= (gn-fnf M f FF-EXPORT) (vector-at K (+ at 2)))
+    (= n (vector-at K (+ at 3)))
+    (loop [i 0]
+      (cond (= i n) true (not= (vector-at M (+ p i)) (vector-at K (+ at 7 i))) false
+            :else (recur (inc i))))))
+(defn- md-reuse [M :vector-i64 K :vector-i64 at :i64 f :i64 label :i64] :vector-i64
+  (let [c (vector-at M MM-CODE-N) n (vector-at K (+ at 4)) x (vector-at K (+ at 5))
+        start (+ at 7 (vector-at K (+ at 3))) end (+ start n)
+        M0 (-> M (lw-set-ff f FF-CODE c)
+                 (gn-put (+ MM-LABEL-BASE label) (+ c (vector-at K (+ at 6)))))
+        M1 (loop [V M0 i start]
+             (if (or (= i end) (not= (vector-at V MM-ERR) 0)) V
+               (recur (gn-emit V (vector-at K i)) (inc i))))]
+    (loop [V M1 i 0]
+      (if (or (= i x) (not= (vector-at V MM-ERR) 0)) V
+        (let [b (+ end (* i 2)) j (vector-at V MM-FIX-N)
+              A (gn-fix V FX-BL26 (vector-at K (inc b)))]
+          (if (not= (vector-at A MM-ERR) 0) A
+            (recur (gn-put A (+ MM-FIX-BASE (* j MM-FIX-W) XF-AT) (+ c (vector-at K b))) (inc i))))))))
+;; Size once from real counters. vector-conj would copy the growing object
+;; on every word. The entry label is the only label in a linear body.
+(defn- md-copy [K :vector-i64 dest :i64 M :vector-i64 p :i64 n :i64] :vector-i64
+  (loop [V K i 0]
+    (if (= i n) V (recur (vector-assoc! V (+ dest i) (vector-at M (+ p i))) (inc i)))))
+(defn- md-freeze [M :vector-i64 D :vector-i64 nf :i64] :vector-i64
+  (let [cn (vector-at M MM-CODE-N) xn (vector-at M MM-FIX-N)
+        size (+ (* 8 nf) (* MM-SIR-W (vector-at M MM-SIR-N)) cn (* 2 xn))]
+    (loop [K (vector-assoc! (vector-alloc size) 0 nf) f 1 at nf x 1]
+      (if (= f nf) (if (= x xn) K [])
+        (let [i (vector-at D f) p (+ MM-SIR-BASE (* i MM-SIR-W))
+              n (* (- (vector-at D (inc f)) i) MM-SIR-W)
+              c (gn-fnf M f FF-CODE) end (if (= (inc f) nf) cn (gn-fnf M (inc f) FF-CODE))
+              words (- end c) q (+ i (if (= (gn-op M (inc i)) OP-FUEL) 2 1))
+              delta (- (vector-at M (+ MM-LABEL-BASE (gn-sir M q IF-A))) c)
+              start (+ at 7 n words)
+              next (loop [j x]
+                     (cond (or (= j xn) (>= (sf-x M j XF-AT) end)) j
+                       (or (< (sf-x M j XF-AT) c) (not= (sf-x M j XF-KIND) FX-BL26)
+                           (not= (sf-x M j XF-AUX) 0)) -1
+                       :else (recur (inc j))))
+              stop (+ start (* 2 (- next x)))]
+          (if (or (< c 1) (<= words 0) (< delta 0) (>= delta words) (< next x) (> stop size)) []
+            (let [L (-> K (vector-assoc! f at)
+                        (vector-assoc! at (gn-fnf M f FF-DEPTH))
+                        (vector-assoc! (inc at) (gn-fnf M f FF-KIND))
+                        (vector-assoc! (+ at 2) (gn-fnf M f FF-EXPORT))
+                        (vector-assoc! (+ at 3) n) (vector-assoc! (+ at 4) words)
+                        (vector-assoc! (+ at 5) (- next x)) (vector-assoc! (+ at 6) delta)
+                        (md-copy (+ at 7) M p n) (md-copy (+ at 7 n) M (+ MM-CODE-BASE c) words))
+                  B (loop [V L j x pos start]
+                      (if (= j next) V
+                        (recur (-> V (vector-assoc! pos (- (sf-x M j XF-AT) c))
+                                     (vector-assoc! (inc pos) (sf-x M j XF-TARGET)))
+                               (inc j) (+ pos 2))))]
+              (recur B (inc f) stop next))))))))
+
+;; Emit a complete open function with the adopted AArch64 instruction
+;; selector. Do not expose FF-SIR of another function to wrapper selection.
+(defn- md-fresh [M :vector-i64 i :i64 end :i64] :vector-i64
+  (loop [V M j i]
+    (cond (or (= j end) (not= (vector-at V MM-ERR) 0)) V
+      (> j end) (gn-err V E-GEN-OP OP-END)
+      :else (let [A (gn-ins V j (gn-op V j)) skip (gn-g A gn-f-skip)]
+              (recur (gn-gs A gn-f-skip 0) (+ j 1 skip))))))
+(defn- md-functions [M :vector-i64 K :vector-i64 keep :bool] :vector-i64
+  (let [nf (vector-at M MM-FN-N)
+        D (loop [V (vector-alloc (inc nf)) f 1]
+            (if (= f nf) (vector-assoc! V nf (vector-at M MM-SIR-N))
+              (recur (vector-assoc! V f (gn-fnf M f FF-SIR)) (inc f))))
+        H (loop [V M f 1] (if (= f nf) V (recur (lw-set-ff V f FF-SIR 0) (inc f))))
+        A (mem-alloc H (+ gn-a-lp MM-LABEL-CAP 91))]
+    (if (not= (vector-at A MM-ERR) 0) []
+      (loop [V (-> A (gn-put gn-cell (vector-at A MM-R0)) (ac-clear)
+                     (gn-gs gn-g-open 1) (gn-gs gn-g-open-n nf))
+             f 1 hits 0]
+        (if (= f nf)
+          (let [restored (loop [B V g 1] (if (= g nf) B
+                           (recur (lw-set-ff B g FF-SIR (vector-at D g)) (inc g))))
+                done (gn-put restored MM-R0 hits)]
+            (if keep (md-freeze done D nf) [0]))
+          (let [i (vector-at D f) end (vector-at D (inc f))
+                p (+ MM-SIR-BASE (* i MM-SIR-W)) n (* (- end i) MM-SIR-W)
+                q (+ i (if (= (gn-op V (inc i)) OP-FUEL) 2 1)) label (gn-sir V q IF-A)
+                at (if (and (> (vector-count K) 0) (< f (vector-at K 0))) (vector-at K f) 0)
+                hit (md-equal? V K f at p n)]
+            (if (or (<= end i) (not= (gn-op V i) OP-FN) (not= (gn-sir V i IF-A) f)
+                    (not= (gn-op V q) OP-LABEL) (not= (gn-op V (dec end)) OP-END)) []
+              (let [B (if hit (md-reuse V K at f label)
+                        (lw-set-ff (md-fresh (lw-set-ff V f FF-SIR i) i end) f FF-SIR 0))]
+                (if (not= (vector-at B MM-ERR) 0) []
+                  (recur B (inc f) (+ hits (if hit 1 0))))))))))))
+
+(defn- md-package [M :vector-i64 f :i64 dir :string packager :string output :string] :i64
+  (let [L (ly-run M) B (if (= (vector-at L MM-ERR) 0) (out-blob L) L)
+        offset (ly-byte-off (gn-fnf B f FF-CODE)) n (dec (vector-at B MM-OUT-N))
+        image (mc-join dir "program.macho")]
+    (cond (or (not= (vector-at B MM-ERR) 0) (< offset 0) (>= offset n)
+              (not= n (vector-at B MM-CODE-BYTES)))
+          (mc-error "EDEV native layout failed" 1)
+      (not (hc-ok? (hc-write (mc-join dir "program.raw") (hc-slice B (inc MM-OUT-BASE) n))))
+          (mc-error "EHOST cannot stage native code" 70)
+      :else
+        (let [packed (hc-spawn 1 dir "" packager 6
+              (str (mc-argv "amu-packager") (mc-argv "program.macho")
+                   (mc-argv "program.raw") (mc-argv "amu-program")
+                   (mc-argv (hc-dec offset)) (mc-argv "/source.kotoba")))]
+          (if (or (not= (mc-exit packed) 0) (not= (mc-sign dir image false) 0))
+            (mc-error "EHOST native packaging or signing failed" 70)
+            (let [r (hc-read image)]
+              (if (and (hc-ok? r) (hc-ok? (hc-write output (mc-read-data r)))
+                       (hc-ok? (hc-path-call 6 output))) 0
+                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
+(defn- md-build [arena :vector-i64 source :vector-i64 dir :string packager :string output :string K :vector-i64 keep :bool] :vector-i64
+  (let [original (hc-text source) S (string-concat original (ck-r6b-lib original))
+        M (mc-front arena S false)]
+    (if (or (= (vector-count M) 0) (drv-llm-wire? M))
+      (let [e (mc-error "EABI expected one exported main [] :i64 in a checked single source" 1)] [])
+      (let [f (pj-fn-named M S "main") A (lw-run M)]
+        (if (or (not= (vector-at A MM-ERR) 0) (out-llm-note? A))
+          (let [e (mc-error "EDEV unsupported lowering or runtime" 1)] [])
+          (let [nf (vector-at A MM-FN-N) reuse (md-cacheable? A)
+                L (if reuse (md-functions A K keep) [0])
+                G (if reuse A (gn-emit-ac (gn-run-open A 1 nf)))
+                hits (if reuse (vector-at G MM-R0) 0)]
+            (cond (or (= (vector-count L) 0) (not= (vector-at G MM-ERR) 0))
+                    (let [e (mc-error "EDEV native code generation failed" 1)] [])
+                  (= (vector-count (mc-stage-single dir source)) 0)
+                    (let [e (mc-error "EHOST cannot stage source" 70)] [])
+                  (not= (md-package G f dir packager output) 0) []
+                  :else (let [w (hc-out (str "compiled " output " generated=" (hc-dec (- nf 1 hits))
+                            " reused=" (hc-dec hits) (if reuse " scalar\n" " full\n")))] L))))))))
+;; Reuse the compiler arena with the normal project reset. No compiler\n;; buffers alias the frozen words. Each source/output pair is a separate build, in order. A failed input
+;; terminates the session; never publish its output or consume a stale hit.
+(defn- md-args? [n :i64] :bool
+  (and (or (= n 4) (= n 8) (= n 12) (= n 16))
+    (loop [i 0]
+      (cond (= i n) true
+        (and (or (= i 0) (string=? (hc-arg i) "--next"))
+             (mc-path? (hc-arg (inc i))) (mc-ends? (hc-arg (inc i)) ".kotoba")
+             (string=? (hc-arg (+ i 2)) "-o") (mc-path? (hc-arg (+ i 3))))
+          (recur (+ i 4))
+        :else false))))
+(defn- md-work [info :vector-i64 n :i64] :i64
+  (let [cwd (hc-info-cwd info)
+        packager (mc-join (mc-parent (hc-info-exe info)) "kotoba-packager-root.macho")]
+    (if (not (mc-pinned? packager MC-PACKAGER-SHA256))
+      (mc-error "EPROVENANCE native packager digest mismatch" 70)
+      (loop [i 0 arena (mem-new) K (vector-alloc 0)]
+        (let [r (hc-read (mc-absolute cwd (hc-arg (inc i))))
+              output (mc-absolute cwd (hc-arg (+ i 3)))
+              dir (str "/private/tmp/amu-" (hc-info-random info) "-" (hc-dec i))
+              more (< (+ i 4) n)]
+          (cond (or (not (hc-ok? r)) (< (vector-count r) 2) (> (vector-count r) 1048577))
+                  (mc-error "EINPUT expected a bounded regular source file" 1)
+                (not (hc-ok? (hc-path-call 3 dir)))
+                  (mc-error "EHOST cannot create private work directory" 70)
+                :else
+                  (let [L (md-build arena (mc-read-data r) dir packager output K more)
+                        clean (mc-clean dir)]
+                    (cond (= (vector-count L) 0) 1 more (recur (+ i 4) (pj-reset arena) L) :else 0))))))))
+
 (defn- seed-main [] :i64
   (let [command (hc-arg 0) source (hc-arg 1) n (hc-argc)
         project-check? (and (string=? command "check") (= n 4) (string=? (hc-arg 2) "--source-lock"))
@@ -870,7 +1071,12 @@
                      (and simple-profile-output? (= n 6)) (hc-arg 5)
                      output-flag (hc-arg 3) :else (mc-default-output source))
         guest-start (cond receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)]
-    (cond (string=? command "init-resident-state")
+    (cond (string=? command "compile-dev")
+            (if (md-args? n)
+              (let [info (hc-call 0 [])]
+                (if (hc-ok? info) (md-work info n) (mc-error "EHOST cannot resolve native host context" 70)))
+              (mc-error "usage: amu compile-dev FILE.kotoba -o OUTPUT [--next FILE.kotoba -o OUTPUT]... (up to four builds)" 2))
+      (string=? command "init-resident-state")
             (if (and (= n 2) (mc-path? source))
               (let [info (hc-call 0 [])]
                 (if (hc-ok? info) (mr-init source info)
