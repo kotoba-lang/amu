@@ -321,6 +321,8 @@ profile are fixed for the lifetime of the cache.
   a function whose code size changed. Nothing is read from saved binaries.
   This does not implement persistent DefCID identity or SCC reuse.
 
+[See timings, control programs and the T2 investigation](benchmarks/native-dev-20261221/).
+
 Run the native observation suite on macOS ARM64 with Basilisp 0.5.1 from
 the repository root. Choose a fresh directory for the report.
 
