@@ -1,0 +1,12 @@
+(ns parity.task
+  (:export [createTaskAndList])
+  (:require ["@osdk/client" [WhereClause Osdk applyAction]])
+  (:capabilities #{:osdk/write :osdk/read})
+  (:schemas {Task {:taskId :string :status :string :title :string :priority :i64}}))
+
+(def create-task-and-list
+  (lam [client :osdk-client]
+    :osdk-instance-page
+    (do
+      (perform :osdk/write createTask {:taskId 42 :priority "high"})
+      (perform :osdk/read Task {:status {:$eq "open"}}))))

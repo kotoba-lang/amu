@@ -1,0 +1,10 @@
+(ns parity.task
+  (:export [listOpenTasks])
+  (:require ["@osdk/client" [WhereClause Osdk applyAction]])
+  (:capabilities #{:osdk/read})
+  (:schemas {Task {:taskId :string :status :string :title :string :priority :i64}}))
+
+(def list-open-tasks
+  (lam [client :osdk-client]
+    :osdk-instance-page
+    (perform :osdk/read Task {:priority {:$gte "high"}})))
