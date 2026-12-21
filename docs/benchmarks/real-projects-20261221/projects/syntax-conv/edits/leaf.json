@@ -1,0 +1,20 @@
+{
+  "description": "Leaf edit in cst: reclassify #_ discard token from kind 9 to kind 8 (prefix). Propagates into syntax_conv discard cases and changes output from 0 to 3.",
+  "replacements": {
+    "kotoba": {
+      "file": "kotoba/kotoba/compiler/refactor/cst.kotoba",
+      "find": "(= c 95) (recur (+ i 2) (push-tok toks 9 0 i (+ i 2)) (fix-push st 1))",
+      "replace": "(= c 95) (recur (+ i 2) (push-tok toks 8 0 i (+ i 2)) (fix-push st 1))"
+    },
+    "c": {
+      "file": "c/cst.c",
+      "find": "push_tok(&toks, 9, 0, i, i + 2);",
+      "replace": "push_tok(&toks, 8, 0, i, i + 2);"
+    },
+    "rust": {
+      "file": "rust/src/cst.rs",
+      "find": "push_tok(&mut toks, 9, 0, i, i + 2);",
+      "replace": "push_tok(&mut toks, 8, 0, i, i + 2);"
+    }
+  }
+}
