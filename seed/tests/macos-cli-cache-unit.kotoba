@@ -1,0 +1,74 @@
+;; KOTOBA-1063 native unit test for seed/macos-cli-cache.kotoba (eviction, bounds,
+;; TTL, clock-skew, domain separation, defcid-tag validation, inline-meta invalidation).
+(defn- kpt-fail [code :i64 msg :string] :i64
+  (let [w (hc-err (string-concat "FAIL kpc-unit: " (string-concat msg "\n")))] code))
+
+(defn- kpt-assert [ok? :bool code :i64 msg :string] :i64
+  (if ok? 0 (kpt-fail code msg)))
+
+(defn main [] :i64
+  (let [comp (sh-text "compiler-a")
+        pack (sh-text "packager-a")
+        lock (sh-text "lock-a")
+        lock2 (sh-text "lock-b")
+        unit (sh-text "ns-main")
+        k-user (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                 KPC-DIALECT-KOTOBA "f1" KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" unit)
+        k-ci (kpc-key KPC-DOMAIN-CI comp pack "aarch64-macos-macho-v1" "amu-program"
+               KPC-DIALECT-KOTOBA "f1" KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" unit)
+        k-t2 (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+               KPC-DIALECT-KOTOBA "f1" "t2-budget-v2:xtry=1024" lock "unverified-defcid:source-lock-only" unit)
+        k-dial (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                 KPC-DIALECT-CLJK "f1" KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" unit)
+        k-lock (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                 KPC-DIALECT-KOTOBA "f1" KPC-INLINE-META-DEFAULT lock2 "unverified-defcid:source-lock-only" unit)
+        k-dcid (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                 KPC-DIALECT-KOTOBA "f1" KPC-INLINE-META-DEFAULT lock
+                 (string-concat "defcid-v2:" (sh-text "real-defcid")) unit)
+        k-bad-dcid (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                     KPC-DIALECT-KOTOBA "f1" KPC-INLINE-META-DEFAULT lock "sir-hash-fake" unit)
+        k-bad-tok (kpc-key KPC-DOMAIN-USER comp pack "bad\ntarget" "amu-program"
+                    KPC-DIALECT-KOTOBA "f1" KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" unit)
+        payload [7 8 9 10 11 12]
+        env (kpc-encode k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+              KPC-DIALECT-KOTOBA KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" 1000 2000 payload)
+        ok-dec (kpc-decode-verify env k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                 KPC-DIALECT-KOTOBA KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" 1500)
+        bad-t2 (kpc-decode-verify env k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                 KPC-DIALECT-KOTOBA "t2-budget-v2:xtry=1024" lock "unverified-defcid:source-lock-only" 1500)
+        bad-exp (kpc-decode-verify env k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                  KPC-DIALECT-KOTOBA KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" 2000)
+        bad-skew (kpc-decode-verify env k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                   KPC-DIALECT-KOTOBA KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" 600)
+        ;; Deterministic LRU eviction test (max-entries=2, max-bytes=500)
+        ka (sh-text "a") kb (sh-text "b") kc (sh-text "c")
+        i1 (kpc-idx-plan "" 100 ka 100 900 2 500)
+        i2 (kpc-idx-plan i1 100 kb 100 900 2 500)
+        ;; Tie atime=100: lexicographically smaller key evicted first
+        victim-tie (kpc-idx-victim i2)
+        expected-tie (if (< (string-compare ka kb) 0) ka kb)
+        i3 (kpc-idx-plan i2 110 kc 100 900 2 500)
+        removed3 (kpc-idx-removed-keys i2 i3)
+        ;; Byte cap eviction (max-entries=10, max-bytes=250): must evict oldest until total <= 250
+        i4 (kpc-idx-plan i3 120 ka 120 900 10 250)
+        ;; Expiry pruning (now=900 drops all rows with expires<=900)
+        i5 (kpc-idx-plan i4 900 kb 50 1500 10 500)]
+    (cond
+      (not (kpc-digest? k-user)) (kpt-fail 1 "k-user not digest")
+      (string=? k-user k-ci) (kpt-fail 2 "domain separation failed")
+      (string=? k-user k-t2) (kpt-fail 3 "inline-meta/T2 invalidation failed")
+      (string=? k-user k-dial) (kpt-fail 4 "dialect invalidation failed")
+      (string=? k-user k-lock) (kpt-fail 5 "lock invalidation failed")
+      (string=? k-user k-dcid) (kpt-fail 6 "defcid separation failed")
+      (not= (string-length k-bad-dcid) 0) (kpt-fail 7 "fake defcid tag accepted")
+      (not= (string-length k-bad-tok) 0) (kpt-fail 8 "newline header token accepted")
+      (not= (vector-count ok-dec) 6) (kpt-fail 9 "valid decode failed")
+      (not= (vector-count bad-t2) 0) (kpt-fail 10 "t2 mismatch decoded")
+      (not= (vector-count bad-exp) 0) (kpt-fail 11 "expired entry decoded")
+      (not= (vector-count bad-skew) 0) (kpt-fail 12 "future-skew entry decoded")
+      (not (string=? victim-tie expected-tie)) (kpt-fail 13 "deterministic LRU tie failed")
+      (not= (kpc-idx-count i3) 2) (kpt-fail 14 "entry cap not enforced")
+      (< (string-index-of removed3 expected-tie) 0) (kpt-fail 15 "expected victim missing from removed")
+      (> (kpc-idx-total i4) 250) (kpt-fail 16 "byte cap not enforced")
+      (not= (kpc-idx-count i5) 1) (kpt-fail 17 "expired rows not pruned")
+      :else (let [w (hc-out "PASS_KPC_UNIT\n")] 0))))

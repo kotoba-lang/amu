@@ -1,0 +1,156 @@
+# KOTOBA-1063 Design Decision Scoring — Persistent Cross-Process Multi-Module Incremental Cache
+
+Date: 2026-12-21
+Base revision: `e7de972b4778920f06ea9386e63af488c2c954fd` (includes PR #1980 `compile-dev` and PR #1981)
+Issue: `KOTOBA-1063` (parent Exit Gate: `KOTOBA-988`)
+Related: `KOTOBA-967` (DefCID gate), `KOTOBA-448` (CLJK/EDN DefCID equivalence), `KOTOBA-323` (CI cache), `KOTOBA-1062` (T2 budget, running concurrently — `seed/41-a64gen.kotoba` and bootstrap Mach-O pins untouched in Phase 1).
+
+## 1. Observed Baseline Facts (Apple M4, `bin/amu` SHA-256 `c66e53c7...`)
+
+Fresh 61-module project (`m00..m59` chain + `app` entry) measured directly on `/Volumes/Extreme SSD/261201-development/tmp/amu-1063/baseline60`:
+
+| Command / Phase | Measured ms | Observed cause |
+|---|---:|---|
+| `bin/amu --help` | 3.81 ms | CLI process startup (median of 5) |
+| `bin/amu compile-dev 1-mod` | 49.72 ms | Pins packager only (280 KB); in-process compile + pack + sign |
+| `bin/amu check 1-mod` | 145.05 ms | Pure-software `sh-bytes` SHA-256 over 4.3 MB `amu-full-root.macho` (~135 ms) |
+| `bin/amu compile 1-mod` | 176.02 ms | ~135 ms root hash + ~9 ms packager hash + ~11 ms compile + ~27 ms extract/pack/sign |
+| `bin/amu check --source-lock 61-mod` | 1040.21 ms | ~135 ms root hash + ~500 ms staging/`ksl-check-bytes?` (O(N²) lock scans) + ~406 ms root check |
+| `bin/amu compile --source-lock 61-mod` | 1090.57 ms | Same + ~405 ms root compile + ~27 ms extract/pack/sign |
+| `bin/amu compile --source-path 61-mod` | 2366.42 ms | +~1276 ms in `mc-sp-derive` (read + `sh-bytes` + quadratic `mc-sp-insert` + `ksl-valid?`) |
+| `amu-full-root.macho compile 61-mod` (FD3) | 404.86 ms | Full lex/read/check/lower/gen/layout/link (61 modules) |
+| `amu-full-root.macho check 61-mod` (FD3) | 406.24 ms | Full lex/read/check (61 modules) |
+| `amu-full-root.macho extract-native` | 4.43 ms | Extract raw Mach-O slice |
+| `kotoba-packager-root.macho` | 7.51 ms | Package unsigned Mach-O |
+| `/usr/bin/codesign` (ad-hoc) | 15.29 ms | Ad-hoc sign |
+| `amu definition-cids m00.kotoba --groups` | 208.32 ms | Single self-contained module only (no `:require`) |
+| `amu-full-root.macho --emit-module` (Mac) | `rc=-5` (SIGTRAP) | `pj-emitmod` calls `io-write-text` (`FS2 form 66` string-to-string, rejected by Mac FS2 runtime) |
+
+### Existing `AMUH` Native Host Ops Available in `amu-cli.macho` (No Packager Change Needed)
+
+Audited directly from `seed/macos-fs2-runtime-packager.kotoba`:
+- `0`: Host info (exe path, cwd, 16-byte CSPRNG)
+- `1`: `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` regular-file bounded read (`< 8 MiB`)
+- `2`: `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW` write with `fchmod(0600)` and unlink-on-error
+- `3`: `mkdir(0700)` + `chmod(0700)` (NOTE: guard with op `40` first to avoid following an existing symlink!)
+- `4`: `unlink`, `5`: `rmdir`, `6`: `chmod(0700)`, `7`: POSIX atomic `rename`
+- `8`: `O_NOFOLLOW` `fstat64` (mode, size)
+- `9`: `spawn`
+- `35`: trusted wall-clock `gettimeofday` (sec + usec)
+- `38`: exclusive directory lock (`flock(LOCK_EX | LOCK_NB)` on `O_NOFOLLOW_ANY | O_DIRECTORY`, requires `S_IFDIR | 0700` and `uid == geteuid()`)
+- `39`: `fsync` (requires op `38` lock held, `O_NOFOLLOW_ANY`)
+- `40`: directory identity check (`O_NOFOLLOW_ANY | O_DIRECTORY`, `S_IFDIR | 0700`, `uid == geteuid()`, returns `dev` + `ino`)
+
+**Observed gaps in `AMUH` (not modified in Phase 1):** no `readdir`, no `getenv`, no lock-release op (lock lives until process exit, which fits single-invocation CLI cleanly).
+
+### Existing Foundation Boundaries
+
+1. `seed/04-definition-cid.kotoba`..`seed/09-definition-build.kotoba`: bounded payload-v2 DAG-CBOR + CIDv1 (`profile 6`, `desugar 2`), sparse Tarjan SCC (`scc-v1` <= 8), `KDO1` private `0700`/`0400` store, 9-seal build key. Lives inside `amu-full-root.macho` (`FULL-MANIFEST`), NOT in `amu-cli.macho`'s 19-module core slice. Strictly scoped to pure scalar KIR v4 (`x86_64-linux-scalar` in `definition-cache-build`).
+2. `seed/60-proj.kotoba`: cross-module calls go through open import stubs (`gn-run-open`), so cross-module bodies are never inlined into callers. Intra-module T2 inlining *does* run inside each module, so build keys must bind T2 budget/inlining metadata once `KOTOBA-1062` lands.
+3. `seed/macos-cli.kotoba`: `mc-target-work` currently has a flat whole-source `.bin`+`.sha256` `--cache-dir` cache with no symlink/mode/owner checks, no atomic rename, no lock, no TTL/bounds/eviction, no CI/user separation, no tamper auto-regen (`ECACHE`), and no cold bypass. Ordinary Mac `compile` (`mc-work`, `mc-project-work`, `mc-source-path-work`) has no persistent cache.
+4. `.github/actions/ci-gate` & `ci-save` (`KOTOBA-323`): GitHub Actions cache keyed by tree hash + runner arch + tier. Strictly separate from user compile cache.
+
+## 2. Handan Design Decisions (Scoring Matrix)
+
+Policy note: Criteria weights are fixed a priori for security/correctness-first compiler caching (proposal-only, `requiresOwner: false`, no authority granted).
+
+Criteria weights (sum = 100):
+- **S**: Security & Fail-Closed Integrity (30) — permissions, symlink refusal, producer attestation, tamper recovery, zero cap/fuel reuse
+- **C**: Correctness & Invalidation Completeness (25) — all dimensions, DefCID separation, byte-exact equivalence, rejected edits never hit
+- **P**: Multi-Module Ordinary `compile` Coverage (20) — works on real Mac single/project/cross-target builds without widening bounded `KDO1` contracts
+- **B**: Boundedness, Atomicity & Concurrency (15) — temp+fsync+rename, flock, TTL, deterministic eviction
+- **M**: Minimal Blast Radius / Disjointness from 1062 (10) — zero edits to `seed/41-a64gen.kotoba`, `root.json`, or `amu-cli.macho` in Phase 1
+
+### Decision D1 — Storage Format & Layering
+Options:
+- **A**: Widen `seed/07-definition-objects.kotoba` (`KDO1`) to store full Mac Mach-O & multi-module objects.
+- **B (CHOSEN)**: Two-layer cache — new modular `seed/macos-cli-cache.kotoba` (`KPC1` envelope) for ordinary `amu compile` (single-file, `--source-lock`, `--source-path`, `--target`), keeping `KDO1` (`04..09`) strictly authoritative for checked pure DefCID/SCC units (`definition-cache-build`) with an explicit checked-DefCID tag slot (never relabeling source/SIR hashes as DefCIDs).
+- **C**: Keep/extend flat `.bin` + `.sha256` sidecars in `mc-target-work`.
+
+| Option | S(30) | C(25) | P(20) | B(15) | M(10) | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| A (widen KDO1) | 26 | 22 | 10 | 12 | 2 | **72** |
+| **B (KPC1 + KDO1 2-layer)** | **29** | **24** | **19** | **14** | **10** | **96** |
+| C (flat sidecar) | 5 | 8 | 12 | 3 | 9 | **37** |
+
+### Decision D2 — Cache Key & Checked-Identity Schema
+Options:
+- **A**: Whole-source SHA-256 only.
+- **B**: SIR byte equality (as in `compile-dev`).
+- **C (CHOSEN)**: Canonical length-prefixed multi-dimensional `kotoba.persistent-cache/key-v1` tuple binding: `domain` (`user-v1` | `ci-v1`), `compiler` (`MC-COMPILER-SHA256`), `packager` (`MC-PACKAGER-SHA256` | `none`), `target_abi`, `runtime_profile`, `dialect`, `flags_sha256`, `inline_meta_sha256` (T2 budget hook for `KOTOBA-1062`), `runtime_version`, `lock_sha256`, `defcid_tag` (`defcid-v2:<sha>` only when verified by `definition-cids`, else `unverified-defcid:source-lock-only`), `entry_unit`, and `no-caps-no-fuel-v1`.
+
+| Option | S(30) | C(25) | P(20) | B(15) | M(10) | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| A (source hash) | 12 | 8 | 15 | 12 | 10 | **57** |
+| B (SIR bytes) | 10 | 6 | 12 | 12 | 8 | **48** |
+| **C (key-v1 full tuple)** | **29** | **25** | **19** | **14** | **10** | **97** |
+
+### Decision D3 — Producer Attestation & Corruption Handling
+Options:
+- **A**: Separate `.bin` + `.sha256` files; abort compile with `ECACHE` on mismatch.
+- **B (CHOSEN)**: Single self-describing `KPC1` envelope with `header-sha256`, `payload-sha256`, `payload-bytes`, `created`, `expires`, and echoed producer/domain/key/lock/inline/defcid fields; fail-closed verification on every read; automatic unlink + fresh rebuild on any corruption/tamper/expiry/skew/foreign-producer mismatch.
+
+| Option | S(30) | C(25) | P(20) | B(15) | M(10) | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| A (sidecar + fail) | 10 | 12 | 12 | 5 | 9 | **48** |
+| **B (KPC1 + auto-regen)** | **29** | **24** | **19** | **15** | **10** | **97** |
+
+### Decision D4 — Locking, Atomicity & Permissions
+Options:
+- **A**: Direct `hc-write` without locking (current `mc-target-work`).
+- **B (CHOSEN)**: Use existing `AMUH` ops: check dir via op `40` (`O_NOFOLLOW_ANY | O_DIRECTORY`, `0700`, `uid == euid()`) *before* `mkdir` (op `3`); separate `user-v1/` and `ci-v1/` subdirs; exclusive `flock(LOCK_EX|LOCK_NB)` (op `38`) with clean contention fallback (compile uncached, never block or corrupt); temp write via `O_CREAT|O_EXCL|O_NOFOLLOW` `0600` (op `2`) + `fsync` (op `39`) + atomic `rename` (op `7`) + dir `fsync` (op `39`).
+
+| Option | S(30) | C(25) | P(20) | B(15) | M(10) | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| A (unlocked direct) | 8 | 12 | 15 | 2 | 10 | **47** |
+| **B (AMUH 0700/0600/flock/rename)** | **30** | **24** | **18** | **15** | **10** | **97** |
+
+### Decision D5 — Bounded Capacity, TTL & Eviction (without `readdir`)
+Options:
+- **A**: Unbounded directory (no eviction).
+- **B (CHOSEN)**: Atomic `index.kci` manifest inside the `0700` domain subdir tracking `<key> <bytes> <last_access> <expires>`, updated under `flock` with temp+fsync+rename+dir-fsync; hard caps `KPC-MAX-ENTRIES=256`, `KPC-MAX-TOTAL-BYTES=268435456` (256 MiB), `KPC-MAX-ENTRY-BYTES=8000000`, `KPC-DEFAULT-TTL-SECS=604800` (7 days); prune expired first, then deterministic LRU eviction with lexicographic key tiebreak; fail-safe reset if `index.kci` is corrupt.
+
+| Option | S(30) | C(25) | P(20) | B(15) | M(10) | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| A (unbounded) | 12 | 15 | 15 | 2 | 10 | **54** |
+| **B (index.kci LRU+TTL)** | **26** | **23** | **18** | **14** | **10** | **91** |
+
+### Decision D6 — `KOTOBA-1062` & `< 50 ms` Exit Gate Handoff
+- `kpc-inline-meta-default` is currently `"t2-default-v1:xtry=65536"`. Once `KOTOBA-1062` merges, update this hook (or accept `--t2-budget` if exposed in `seed/41-a64gen.kotoba`) so changed T2 budgets deterministically invalidate cache entries.
+- **Honest `< 50 ms` assessment (KOTOBA-988 Exit Gate)**:
+  - Even with a 100% cache hit that skips `amu-full-root.macho` compile/extract/packager/codesign completely, `mc-pinned?` currently runs pure-software `sh-bytes` SHA-256 over 4.3 MB `amu-full-root.macho` (**~135 ms** alone on M4!).
+  - Furthermore, `--source-path` derivation (`mc-sp-derive`) adds **~1,276 ms** and `--source-lock` staging (`mc-stage-project-files`) adds **~500 ms** on 61 modules due to repeated software `sh-bytes` and O(N²) `ksl-*` scans.
+  - Therefore **Phase 1 cannot truthfully claim `< 50 ms` for a 61-module unchanged rebuild** inside `bin/amu` yet. Closing `< 50 ms` requires follow-up items:
+    1. Hardware ARMv8 Crypto SHA-256 (or kernel/CDHash attestation) in `amu-cli-host` for `mc-pinned?` (~135 ms -> ~2 ms) and source hashing.
+    2. Linear O(N) KSL2 validator/lookup in `seed/59-source-lock.kotoba` and `mc-source-path-work`.
+    3. Fix `pj-emitmod` line 767 (`io-write-text` -> `io-write-bytes`) in `seed/90-drv.kotoba` so separate-mode `KSEEDO1` per-module object caching works on macOS too (avoiding whole-project rebuilds on leaf edits).
+    4. Optional `AMUH` `getenv` op to support zero-flag `$XDG_CACHE_HOME/amu/cache` and `AMU_NO_CACHE=1`.
+
+## 3. Phase 1 Live Verification Results (Scratch CLI, Pins Untouched)
+
+Scratch image built into `/Volumes/Extreme SSD/261201-development/tmp/amu-1063/build/amu-cli.macho` (NOT committed; committed `seed/41-a64gen.kotoba`, `amu-cli.macho`, `cli.json`, `root.json`, and `MACOS-ARM64.md` untouched):
+- `amu-cli.macho`: `3,170,144` bytes, SHA-256 `34e92a1ff57e49349184e14e275cacd1c9b4ad9a4f24bf7aa6f2fd2538964534`
+- `amu-cli.raw`: `3,071,824 / 4,456,448` bytes (68.9%, ~1.38 MB headroom)
+- `seed/tests/macos-cli-cache-unit.kotoba`: `PASS_KPC_UNIT` (17/17 native assertions: domain separation, T2/inline-meta invalidation, dialect/lock/defcid invalidation, fake defcid & newline-token refusal, valid decode, expired TTL & future clock-skew refusal, deterministic LRU tiebreak, entry/byte cap eviction, expiry pruning)
+- `scripts/seed/check-macos-persistent-cache.cljc`: `PASS_KOTOBA_1063_PERSISTENT_CACHE`
+  - Single-file fresh/miss-store/hit byte-exact equivalence, `user-v1`/`ci-v1` domain separation, `--runtime-profile` invalidation, `--no-cache` cold bypass (does not create cache dir), `0700` dir / `0600` entry modes, `EOUTPUT` preservation on hit
+  - Edit matrix: SCC (mutually recursive pair), repeat, signature edit, dead-def add/delete (restoring prior source hits prior key)
+  - Rejected edits (syntax, type, wrong `main` ABI, lock mismatch): 0 artifacts and 0 cache hits even when warm
+  - Tamper/corruption auto-regen (9/9): payload flip, header flip, truncate, forged domain/compiler/packager/defcid, expired TTL, future clock skew
+  - Security: `0755` loose dir refused (never chmodded), symlink cache dir refused, symlink cache entry refused and auto-regenerated
+  - Concurrency stress (8 parallel processes): `["miss-store", "hit", "hit", "hit", "hit", "hit", "hit", "hit"]`, zero stale `tmp-*` files, byte-exact outputs
+  - Cross-target `wasm32` `KPC1` cache + domain separation: PASS
+  - `compile-dev` sanity: PASS
+  - Note: `basilisp test` for `scripts/seed/test_macos_cli_build.cljc` was skipped locally because `pytest` is not installed in the uv Basilisp tool environment.
+
+### 61-Module Project Measurement (`m00..m59` + `app`, single sample on scratch CLI)
+
+| Mode | Measured ms | Status |
+|---|---:|---|
+| `--source-lock` fresh (no cache) | 1517.47 ms | uncached baseline |
+| `--source-lock` cold (`miss-store`) | 1240.65 ms | wrote `KPC1` entry |
+| `--source-lock` warm (`hit`) | 800.09 ms | skipped root compile/extract/pack/sign (~432 ms saved) |
+| `--source-path` (`hit` after `--source-lock` populated) | 754.83 ms | same rewritten KSL2 key |
+| `--source-path` second warm (`hit`) | 1361.11 ms | dominated by `mc-sp-derive` + `ksl-valid?` + `mc-pinned?` |
+| **KOTOBA-988 `< 50 ms` Exit Gate** | **NOT MET** | Blocked by software `sh-bytes` in `mc-pinned?` (~135 ms) and quadratic `ksl-*`/`mc-sp-*` (~500–1276 ms) |
+

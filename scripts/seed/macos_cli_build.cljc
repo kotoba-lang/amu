@@ -11,12 +11,13 @@
 (def resident-peer-source "seed/tests/macos-resident-provider-fixture.kotoba")
 (def cli-sources ["seed/macos-cli-api.kotoba" "seed/runtime/llm-v1-wire.kotoba"
                   "seed/macos-cli-llm.kotoba" "seed/macos-cli-resident-provider.kotoba"
-                  "seed/macos-cli-resident.kotoba" "seed/macos-cli.kotoba" resident-peer-source])
+                  "seed/macos-cli-resident.kotoba" "seed/macos-cli-cache.kotoba"
+                  "seed/macos-cli.kotoba" resident-peer-source])
 
 (defn pin-of [d key] (u/pydict-from (for [k pin-keys] [k (u/geti (u/geti d key) k)])))
 
 (defn cli-unity-bytes [root names pins]
-  (let [[api codec broker provider resident cli] (mapv #(.joinpath root %) cli-sources)
+  (let [[api codec broker provider resident cache cli] (mapv #(.joinpath root %) cli-sources)
         text (.read_text codec)
         mark (.index text "\n;; KLM1/KLR1")
         ns-head (.rstrip (subs text 0 mark))
@@ -34,6 +35,7 @@
               (operator/add (.read_bytes broker) (.encode "\n"))
               (operator/add (.read_bytes provider) (.encode "\n"))
               (operator/add (.read_bytes resident) (.encode "\n"))
+              (operator/add (.read_bytes cache) (.encode "\n"))
               (operator/add (.read_bytes cli) (.encode "\n"))])))))
 
 (defn source-report [root names]
