@@ -7,6 +7,22 @@ building and understanding systems. Amu carries that spirit toward native
 code, checking Kotoba programs before compiling them. The larger Lisp machine
 and its interactive system capabilities remain in development.
 
+**Why does an overflow test return 42?** In [this tiny Kotoba program](proofs/sir-i64-add/witness.kotoba),
+`42` means both additions passed. Adding one to the largest signed 64-bit
+integer must wrap to the smallest, and adding one to `-1` must give zero.
+
+With [Elan](https://github.com/leanprover/elan) installed, check the
+[Lean model for this constant-folding rule](proofs/sir-i64-add/#reproduce)
+from the repository root.
+
+```sh
+cd proofs/sir-i64-add
+lean -DwarningAsError=true Fold.lean
+```
+
+This checks a single modeled rewrite. Machine-code generation is outside the
+proof. Star Amu to come back to the [growing set of compiler proofs](proofs/).
+
 ## From Spec to Silicon, Preserve the Meaning.
 
 **Amu's correctness goal is to preserve the behavior specified by Kotoba.**
@@ -15,9 +31,8 @@ sets the direction for executable rewrite rules and graph reduction over
 checked S-forms. Amu aims to verify its lowering, optimization, and code
 generation against the specified observations for each supported profile,
 including values, traps, fuel, and ordered effects where applicable.
-The [Lean proof for one modeled i64 constant-addition rewrite](proofs/sir-i64-add/)
-is a first step. Connecting the proof to the compiler's actual transformations
-and extending verification to code generation remain separate milestones.
+Connecting each model to the transformations Amu actually emits remains a
+separate verification step.
 
 In an exploratory Apple M4 measurement, translated Kotoba ports ran in
 **0.80× the time of C** across 19 Embench workloads. This was one sample per
