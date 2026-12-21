@@ -1,0 +1,335 @@
+{
+  "schema": "design-decision.v1",
+  "scope": "codex:design-decision-scoring",
+  "version": "2026-12-18.1",
+  "decisionId": "kotoba-1062-t2-budget-and-indexing",
+  "question": "How should ordinary `amu compile` eliminate exponential T2 expansion blowup and quadratic of-run/cf-run rescans without weakening semantics, fuel, diagnostics, signatures, or generated execution speed?",
+  "handanScope": "codex:KOTOBA-1062",
+  "criteriaSet": {
+    "id": "design-default",
+    "version": "2026-12-18.2",
+    "source": "codex:design-decision-scoring; owner directive 2026-12-18 (Bot item 1314 follow-up: measure the unknown costs, add a cost criterion, re-decide)",
+    "criteria": [
+      {
+        "id": "verified-goal-throughput",
+        "weight": 4,
+        "meaning": "more independently verified Goal units per week",
+        "source": "JUN-1841 Handan TOC Throughput"
+      },
+      {
+        "id": "reversibility",
+        "weight": 3,
+        "meaning": "easier and verified rollback",
+        "source": "handan-deploy-policy.mts rollback / owner-gates-policy.mts computeConsentScope (KOTOBA-164)"
+      },
+      {
+        "id": "canonical-source-alignment",
+        "weight": 3,
+        "meaning": "keeps one canonical .mts / Ontology SDK source and generated projections",
+        "source": "JUN-1823 / JUN-1841 canonical .mts governance"
+      },
+      {
+        "id": "impact-containment",
+        "weight": 2,
+        "meaning": "smaller impact scope (owned repo before owned org before public)",
+        "source": "owner-gates-policy.mts computeConsentScope (KOTOBA-164)"
+      },
+      {
+        "id": "operational-simplicity",
+        "weight": 1,
+        "meaning": "fewer moving parts and dependencies to operate",
+        "source": "owner-gates-policy.mts evaluateRuntimeDependency (KOTOBA-262)"
+      },
+      {
+        "id": "cost-performance",
+        "weight": 3,
+        "meaning": "lower monthly cost for the same verified work; scored by cost-performance-policy.mts costPerformanceScores from measured / public-listed intervals, and missing (owner decides) while the cost interval is indeterminate",
+        "source": "owner directive 2026-12-18 (Bot item 1314 follow-up); docs/research/cost-performance-1314-addendum-2026-12-18.md"
+      }
+    ],
+    "rationale": "Weight 3 puts cost in the second tier with reversibility and canonical-source alignment and below verified-goal-throughput (4): cost per unit of verified work matters, but cheaper unverified work is no gain (JUN-1841). The weight was fixed before the re-decision was scored; at 4 or more it can flip the 2026-12-18 CI plane decision (see the addendum), and that is recorded rather than hidden.",
+    "validation": "pending: set under the owner directive by the implementing agent, which earns no reward from the CI plane outcome; an independent verifier must confirm the weight against comparable decisions before it counts as an adopted trial weight (JUN-1841); until then it is the canonical default with this note",
+    "supersedes": "design-default@2026-12-18.1"
+  },
+  "options": [
+    {
+      "id": "opt-a-disable-t2",
+      "title": "Blanket-disable T2 expansion (t2-xtry-max=0) or T2 tier",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 73,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 2,
+          "weighted": 8,
+          "evidence": [
+            "KOTOBA-1062 forbids blanket disabling T2",
+            "docs/benchmarks/native-dev-20261221/raw/no-inline.txt"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 8,
+          "weighted": 24,
+          "evidence": [
+            "Single constant change in seed/41-a64gen.kotoba:20294"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 3,
+          "weighted": 9,
+          "evidence": [
+            "Bypasses T2 optimization contract instead of fixing depth bug"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 4,
+          "weighted": 8,
+          "evidence": [
+            "Disables inlining for all programs including Embench 19"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 9,
+          "weighted": 9,
+          "evidence": [
+            "One-line change"
+          ]
+        },
+        {
+          "criterionId": "cost-performance",
+          "weight": 3,
+          "score": 5,
+          "weighted": 15,
+          "evidence": [
+            "Saves compile CPU but may degrade runtime CPU on hot call sites"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "opt-b-route-compile-dev",
+      "title": "Route ordinary `amu compile` to `compile-dev`",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 47,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 1,
+          "weighted": 4,
+          "evidence": [
+            "KOTOBA-1062 forbids routing ordinary compile to compile-dev"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 6,
+          "weighted": 18,
+          "evidence": [
+            "Changes public CLI behavior in seed/macos-cli.kotoba"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 1,
+          "weighted": 3,
+          "evidence": [
+            "Violates docs/native-public-entry.md optimizer separation"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 2,
+          "weighted": 4,
+          "evidence": [
+            "Changes default compile path for all users"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 6,
+          "weighted": 6,
+          "evidence": [
+            "Avoids fixing optimizer bugs"
+          ]
+        },
+        {
+          "criterionId": "cost-performance",
+          "weight": 3,
+          "score": 4,
+          "weighted": 12,
+          "evidence": [
+            "Compile is fast but drops all T2/postpass optimization"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "opt-c-bounded-t2-and-indexed-passes",
+      "title": "Fix t2-xcall depth bug (inc d), add per-function T2 expansion budgets with clean fallback, and index of-run/cf-run code ends and referrers with same-length mutation invalidation",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 136,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 9,
+          "weighted": 36,
+          "evidence": [
+            "Fixes missing (inc d) bug at seed/41-a64gen.kotoba:20338",
+            "Eliminates O(F*C) rescans in of-run/cf-run (309.59 ms at 1024 fns in raw/t2.txt)",
+            "baseline chain-4096 failed with EHOST native packaging failed; chain-1024 11281.2ms / 2611968B; fanout-4096 1061.8ms"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 8,
+          "weighted": 24,
+          "evidence": [
+            "Pure Kotoba changes in seed/41-a64gen.kotoba; fallback to ordinary codegen preserved; repin-all-pins.cljc regenerates pins"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "Single canonical seed/41-a64gen.kotoba selfhost lineage; enforces existing (<= depth 3) contract and adds same-length fingerprint validation"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 8,
+          "weighted": 16,
+          "evidence": [
+            "Scoped to seed/41-a64gen.kotoba T2 expansion and of-run/cf-run; preserves overlap fallback and unindexed semantics"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 6,
+          "weighted": 6,
+          "evidence": [
+            "Adds compact CSR index + iterative heapsort + 5 T2 tracking scalars; no external dependencies"
+          ]
+        },
+        {
+          "criterionId": "cost-performance",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "Reduces chain-1024 from ~11.3s/622k words and cf-run from ~310ms to near-linear time with zero runtime penalty expected"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "opt-d-partial-budget-only",
+      "title": "Fix t2-xcall depth bug and budgets only, leaving of-run/cf-run quadratic rescans unchanged",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 111,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 6,
+          "weighted": 24,
+          "evidence": [
+            "Fixes t2-xcall blowup but leaves cf-run 309.59 ms at 1024 fns and ~5s at 4096 fns (raw/t2.txt)"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 8,
+          "weighted": 24,
+          "evidence": [
+            "Small edit in seed/41-a64gen.kotoba"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 7,
+          "weighted": 21,
+          "evidence": [
+            "Leaves KOTOBA-1062 of-run/cf-run indexing requirement unmet"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 8,
+          "weighted": 16,
+          "evidence": [
+            "Smaller diff surface"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 8,
+          "weighted": 8,
+          "evidence": [
+            "Fewer lines than adding CSR index"
+          ]
+        },
+        {
+          "criterionId": "cost-performance",
+          "weight": 3,
+          "score": 6,
+          "weighted": 18,
+          "evidence": [
+            "Quadratic compile cost remains on 1024/4096 workloads"
+          ]
+        }
+      ]
+    }
+  ],
+  "ranking": [
+    "opt-c-bounded-t2-and-indexed-passes",
+    "opt-d-partial-budget-only",
+    "opt-a-disable-t2",
+    "opt-b-route-compile-dev"
+  ],
+  "winner": "opt-c-bounded-t2-and-indexed-passes",
+  "outcome": "agent-executes",
+  "ownerReason": null,
+  "requiresOwner": false,
+  "autoExecute": true,
+  "ownerAsk": null,
+  "reasons": [
+    "winner 'opt-c-bounded-t2-and-indexed-passes' total 136 is unique; its gate route is inside-existing-authority (requiresOwner: false)"
+  ],
+  "inputsDigest": "31f7f0100fc938b713c06b6ff3969df4bab1efeda015a5459745833fc5a46644",
+  "evaluatedAt": "2026-12-21T10:40:31.732Z",
+  "authority": "assessment-only",
+  "proposalOnly": true,
+  "grantsAuthority": false
+}
