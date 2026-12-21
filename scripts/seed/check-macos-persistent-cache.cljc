@@ -206,6 +206,7 @@
                  ["forged-compiler" (fn [p] (patch-kpc-header p "compiler" (.hexdigest (hashlib/sha256 (.encode "evil")))))]
                  ["forged-packager" (fn [p] (patch-kpc-header p "packager" (.hexdigest (hashlib/sha256 (.encode "evil")))))]
                  ["forged-defcid" (fn [p] (patch-kpc-header p "defcid" (str "defcid-v2:" (.hexdigest (hashlib/sha256 (.encode "fake"))))))]
+                 ["forged-pre-opt2-inline" (fn [p] (patch-kpc-header p "inline" (.hexdigest (hashlib/sha256 (.encode "t2-default-v1:xtry=65536")))))]
                  ["expired-ttl" (fn [p] (patch-kpc-header p "expires" "1"))]
                  ["future-skew" (fn [p] (patch-kpc-header p "created" "4102444800"))]]]
       (doseq [[label mutate] cases]
@@ -217,7 +218,7 @@
           (u/chk (= st "corrupt-regen") (str label " got " st " err=" (u/geti r "err")))
           (u/chk (= ref-sha (sha256-file ob)) (str label " rebuilt wrong bytes"))
           (verify-and-run cli ob "99")))
-      (println "PASS tamper/corruption/expiry/skew auto-regen (9/9)"))
+      (println "PASS tamper/corruption/expiry/skew auto-regen (10/10)"))
 
     ;; ---- 5. Permission & symlink refusal ----
     (let [sdir (.joinpath out "security")
@@ -269,7 +270,12 @@
                      (u/chk (= ref-sha (sha256-file ob)))
                      (first (cache-status (u/geti r "out")))))]
       (with [pool (concurrent.futures/ThreadPoolExecutor ** :max_workers 8)]
-        (let [statuses (python/list (.map pool worker (range 8)))]
+        (let [statuses (python/list (.map pool worker (range 8)))
+              sset (set statuses)
+              stores (count (filter #(= % "miss-store") statuses))]
+          (u/chk (every? #{"miss-store" "contended" "hit"} statuses)
+                 (str "unexpected concurrency-8 status (must have 0 insecure): " statuses))
+          (u/chk (>= stores 1) (str "expected at least 1 miss-store in concurrency-8: " statuses))
           (println "PASS concurrency-8 statuses:" (str statuses))))
       (let [tmps (python/list (.glob (.joinpath cache "user-v1") "tmp-*"))]
         (u/chk (= 0 (count tmps)) (str "stale tmp files left: " tmps)))

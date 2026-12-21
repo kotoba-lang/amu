@@ -17,7 +17,9 @@
         k-ci (kpc-key KPC-DOMAIN-CI comp pack "aarch64-macos-macho-v1" "amu-program"
                KPC-DIALECT-KOTOBA "f1" KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" unit)
         k-t2 (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
-               KPC-DIALECT-KOTOBA "f1" "t2-budget-v2:xtry=1024" lock "unverified-defcid:source-lock-only" unit)
+               KPC-DIALECT-KOTOBA "f1" "t2-default-v1:xtry=65536" lock "unverified-defcid:source-lock-only" unit)
+        k-t2-v2 (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                  KPC-DIALECT-KOTOBA "f1" "t2-budget-v2:xtry=1024" lock "unverified-defcid:source-lock-only" unit)
         k-dial (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
                  KPC-DIALECT-CLJK "f1" KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" unit)
         k-lock (kpc-key KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
@@ -35,7 +37,11 @@
         ok-dec (kpc-decode-verify env k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
                  KPC-DIALECT-KOTOBA KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" 1500)
         bad-t2 (kpc-decode-verify env k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
-                 KPC-DIALECT-KOTOBA "t2-budget-v2:xtry=1024" lock "unverified-defcid:source-lock-only" 1500)
+                 KPC-DIALECT-KOTOBA "t2-default-v1:xtry=65536" lock "unverified-defcid:source-lock-only" 1500)
+        old-env (kpc-encode k-t2 KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                  KPC-DIALECT-KOTOBA "t2-default-v1:xtry=65536" lock "unverified-defcid:source-lock-only" 1000 2000 payload)
+        bad-old (kpc-decode-verify old-env k-t2 KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
+                  KPC-DIALECT-KOTOBA (kpc-inline-meta-current) lock "unverified-defcid:source-lock-only" 1500)
         bad-exp (kpc-decode-verify env k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
                   KPC-DIALECT-KOTOBA KPC-INLINE-META-DEFAULT lock "unverified-defcid:source-lock-only" 2000)
         bad-skew (kpc-decode-verify env k-user KPC-DOMAIN-USER comp pack "aarch64-macos-macho-v1" "amu-program"
@@ -56,7 +62,10 @@
     (cond
       (not (kpc-digest? k-user)) (kpt-fail 1 "k-user not digest")
       (string=? k-user k-ci) (kpt-fail 2 "domain separation failed")
-      (string=? k-user k-t2) (kpt-fail 3 "inline-meta/T2 invalidation failed")
+      (string=? k-user k-t2) (kpt-fail 3 "pre-opt2_d4 inline-meta/T2 invalidation failed")
+      (string=? k-user k-t2-v2) (kpt-fail 22 "t2-budget-v2 inline-meta invalidation failed")
+      (not (string=? (kpc-inline-meta-current) KPC-INLINE-META-DEFAULT)) (kpt-fail 23 "live T2 budget constants drifted from KPC-INLINE-META-DEFAULT")
+      (not= (vector-count bad-old) 0) (kpt-fail 24 "pre-opt2_d4 cached entry decoded under opt2_d4")
       (string=? k-user k-dial) (kpt-fail 4 "dialect invalidation failed")
       (string=? k-user k-lock) (kpt-fail 5 "lock invalidation failed")
       (string=? k-user k-dcid) (kpt-fail 6 "defcid separation failed")

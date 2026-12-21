@@ -460,12 +460,12 @@
               key (if use-cache?
                     (kpc-key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                       "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA flags
-                      KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only" unit)
+                      (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only" unit)
                     "")
               look (if use-cache?
                      (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                        "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
-                       KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only")
+                       (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only")
                      [4])
               lstat (vector-at look 0)
               warn (cond (= lstat 3) (hc-err "amu: ECACHE insecure cache directory refused (bypassing cache)\n")
@@ -487,7 +487,7 @@
                                    :else
                                      (let [sr (kpc-store cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                                                 "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
-                                                KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only"
+                                                (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
                                                 (mc-read-data r) rand-hex)]
                                        (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                          (if (string=? sr "store") "miss-store" sr))))]
@@ -614,12 +614,12 @@
                   key (if use-cache?
                         (kpc-key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                           "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA flags
-                          KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only" unit)
+                          (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only" unit)
                         "")
                   look (if use-cache?
                          (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                            "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
-                           KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only")
+                           (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only")
                          [4])
                   lstat (vector-at look 0)
                   warn (cond (= lstat 3) (hc-err "amu: ECACHE insecure cache directory refused (bypassing cache)\n")
@@ -680,7 +680,7 @@
                                                :else
                                                  (let [sr (kpc-store cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                                                             "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
-                                                            KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only"
+                                                            (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
                                                             (mc-read-data packaged) rand-hex)]
                                                    (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                      (if (string=? sr "store") "miss-store" sr))))]
@@ -704,12 +704,12 @@
                   key (if (and use-cache? (> (string-length unit) 0))
                         (kpc-key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                           "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA flags
-                          KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only" unit)
+                          (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only" unit)
                         "")
                   look (if (and use-cache? (> (string-length key) 0))
                          (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                            "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
-                           KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only")
+                           (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only")
                          [4])
                   lstat (vector-at look 0)
                   warn (cond (= lstat 3) (hc-err "amu: ECACHE insecure cache directory refused (bypassing cache)\n")
@@ -769,7 +769,7 @@
                                                                   :else
                                                                     (let [sr (kpc-store cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                                                                                "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
-                                                                               KPC-INLINE-META-DEFAULT lock-sha "unverified-defcid:source-lock-only"
+                                                                               (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
                                                                                (mc-read-data packaged) rand-hex)]
                                                                       (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                                         (if (string=? sr "store") "miss-store" sr))))]
@@ -802,7 +802,10 @@
                             parsed (mc-ksl2-parse text)
                             dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
                         (cond (= (vector-count parsed) 0)
-                                (mc-error "ELOCK expected a valid bounded KSL2 source lock with canonical .kotoba paths" 1)
+                                (mc-error (if (and (ksl-valid? text) (ksl-mapped? text)
+                                                   (not (mc-project-kotoba-paths? text 0 (ksl-file-count text))))
+                                            "ELOCK project files must use canonical .kotoba paths"
+                                            "ELOCK expected a valid bounded KSL2 source lock") 1)
                               (not (string=? abs-entry (mc-ksl2-file-path text parsed (mc-ksl2-entry-idx parsed))))
                                 (mc-error "ELOCK entry does not match the locked project" 1)
                               (string=? mode "compile")
@@ -1153,12 +1156,12 @@
                                 unit (if use-cache? (mc-cache-entry-unit (hc-text src)) "")
                                 key (if use-cache?
                                       (kpc-key dom MC-COMPILER-SHA256 "none" tgt "cross-target-v1"
-                                        KPC-DIALECT-KOTOBA flags KPC-INLINE-META-DEFAULT
+                                        KPC-DIALECT-KOTOBA flags (kpc-inline-meta-current)
                                         lock-sha "unverified-defcid:source-lock-only" unit)
                                       "")
                                 look (if use-cache?
                                        (kpc-lookup abs-cache dom key MC-COMPILER-SHA256 "none" tgt
-                                         "cross-target-v1" KPC-DIALECT-KOTOBA KPC-INLINE-META-DEFAULT
+                                         "cross-target-v1" KPC-DIALECT-KOTOBA (kpc-inline-meta-current)
                                          lock-sha "unverified-defcid:source-lock-only")
                                        [4])
                                 lstat (vector-at look 0)
@@ -1196,7 +1199,7 @@
                                                                          (= lstat 3) "insecure"
                                                                          :else
                                                                            (let [sr (kpc-store abs-cache dom key MC-COMPILER-SHA256 "none" tgt
-                                                                                      "cross-target-v1" KPC-DIALECT-KOTOBA KPC-INLINE-META-DEFAULT
+                                                                                      "cross-target-v1" KPC-DIALECT-KOTOBA (kpc-inline-meta-current)
                                                                                       lock-sha "unverified-defcid:source-lock-only"
                                                                                       odata (hc-info-random info))]
                                                                              (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"

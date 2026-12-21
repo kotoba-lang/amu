@@ -5,8 +5,8 @@
 ;; Permissions, capabilities, approvals, receipts and fuel are NEVER cached or reused.
 ;; SIR byte equality is NEVER treated as DefCID or producer proof.
 ;;
-;; Phase 1 keeps seed/41-a64gen.kotoba and bootstrap Mach-O pins untouched.
-;; Hook for KOTOBA-1062: update kpc-inline-meta-default when T2 budget params land.
+;; Phase 2 (after KOTOBA-1062 / PR #1984): KPC-INLINE-META-DEFAULT and kpc-inline-meta-current
+;; bind opt2_d4's exact T2 expansion budget constants from seed/41-a64gen.kotoba directly.
 
 (def KPC-MAGIC "KPC1\n")
 (def KPC-KEY-SCHEMA "kotoba.persistent-cache/key-v1")
@@ -16,7 +16,7 @@
 (def KPC-CONTRACT-TAG "no-caps-no-fuel-v1")
 (def KPC-DIALECT-KOTOBA "kotoba-canonical-v1")
 (def KPC-DIALECT-CLJK "cljk-sugar-v1")
-(def KPC-INLINE-META-DEFAULT "t2-default-v1:xtry=65536")
+(def KPC-INLINE-META-DEFAULT "opt2_d4:depth=4,tries=256,kept=128,words=1536,cost=16384")
 (def KPC-MAX-ENTRIES 256)
 (def KPC-MAX-TOTAL-BYTES 268435456)
 (def KPC-MAX-ENTRY-BYTES 8000000)
@@ -25,8 +25,22 @@
 (def KPC-MAX-INDEX-BYTES 65536)
 (def KPC-DIR-MODE-0700 16832)  ; 0o040700 (S_IFDIR | 0700)
 (def KPC-ERRNO-ENOENT 2)
+(def KPC-ERRNO-EEXIST 17)
 (def KPC-ERRNO-EWOULDBLOCK 35)
 (def KPC-INDEX-NAME "index.kci")
+
+;; Live T2 expansion metadata read straight from seed/41-a64gen.kotoba budget constants
+;; so any future budget change always invalidates stale cache entries.
+(defn- kpc-inline-meta-current [] :string
+  (string-concat "opt2_d4:depth="
+  (string-concat (hc-dec t2-xdepth-max)
+  (string-concat ",tries="
+  (string-concat (hc-dec t2-xtry-max)
+  (string-concat ",kept="
+  (string-concat (hc-dec t2-xkept-max)
+  (string-concat ",words="
+  (string-concat (hc-dec t2-xwords-max)
+  (string-concat ",cost=" (hc-dec t2-xcost-max)))))))))))
 
 ;; ---- Hardware-accelerated FIPS 180-4 SHA-256 (ARMv8 Crypto via seed/43) ----
 (defn- kpc-hex32 [b :bytes] :string
@@ -250,12 +264,16 @@
 
 ;; Verify an existing directory is owned by euid, mode 0700, no symlink (AMUH op 40).
 ;; Only calls mkdir (op 3) on ENOENT so existing symlinks or loose dirs are NEVER followed or chmodded.
+;; On EEXIST from a concurrent creator racing initial mkdir, re-verify strictly via op 40
+;; (still 100% fail-closed on symlink, foreign owner, or non-0700 mode).
 (defn- kpc-ensure-dir [path :string] :bool
   (let [chk (hc-path-call 40 path)]
     (cond (hc-ok? chk) true
           (not= (hc-errno chk) KPC-ERRNO-ENOENT) false
           :else (let [mk (hc-path-call 3 path)]
-                  (and (hc-ok? mk) (hc-ok? (hc-path-call 40 path)))))))
+                  (cond (hc-ok? mk) (hc-ok? (hc-path-call 40 path))
+                        (= (hc-errno mk) KPC-ERRNO-EEXIST) (hc-ok? (hc-path-call 40 path))
+                        :else false)))))
 
 (defn- kpc-domain-dir [root :string domain :string] :string
   (if (or (= (string-length root) 0) (not (kpc-domain-ok? domain))) ""

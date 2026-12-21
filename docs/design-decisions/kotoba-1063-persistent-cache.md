@@ -254,7 +254,33 @@ Full raw JSON, host metadata, and repro recipe: [`docs/benchmarks/kotoba-1063-pr
 - Counts: warm hit `typecheck=0, codegen/regen=0, relink=0`; fresh & leaf-edit miss-store `typecheck=61, codegen/regen=61, relink=1`.
 
 ### Phase 2 Follow-Up (Documented Only, NOT Edited)
-- `drv-pj-emitmod` (`seed/90-drv.kotoba:767`) still calls `io-write-text` (`FS2` form 66 string-to-string, kind 1), causing `SIGTRAP` (`rc=-5`) in `fs2-bc-helper-words` on macOS. Switching it to `io-write-bytes` (kind 8) in `seed/02-io.kotoba` / `seed/90-drv.kotoba` remains deferred to Phase 2 (`root.json` repin) to unlock per-module `KSEEDO1` reuse on Mac leaf edits.
+- `drv-pj-emitmod` (`seed/90-drv.kotoba:767`) still calls `io-write-text` (`FS2` form 66 string-to-string, kind 1), causing `SIGTRAP` (`rc=-5`) in `fs2-bc-helper-words` on macOS. Switching it to `io-write-bytes` (kind 8) in `seed/02-io.kotoba` / `seed/90-drv.kotoba` remains deferred to Phase 3 (`root.json` repin) to unlock per-module `KSEEDO1` reuse on Mac leaf edits.
 
+## 6. Phase 2 Final — Rebased onto PR #1984 (`opt2_d4`), Combined Repin & Final `dan-lan` Evidence
 
+Rebased cleanly onto `91b022e2587b7444c25b455be515c0558016d70a` (PR #1984 `KOTOBA-1062` `opt2_d4` + PR #1983 `KOTOBA-1064`); `seed/41-a64gen.kotoba`, `seed/bench/registry-arm.kotoba`, `amu-full-root.macho`, `kotoba-packager-root.macho`, and `root.json` remain exact as merged in #1984.
 
+### Phase 2 Fixes
+- **Live `opt2_d4` T2 budget binding** (`seed/macos-cli-cache.kotoba` + `seed/macos-cli.kotoba`): updated `KPC-INLINE-META-DEFAULT` to `"opt2_d4:depth=4,tries=256,kept=128,words=1536,cost=16384"` and added `kpc-inline-meta-current` reading `t2-xdepth-max`, `t2-xtry-max`, `t2-xkept-max`, `t2-xwords-max`, `t2-xcost-max` directly from `seed/41-a64gen.kotoba` (alongside `MC-COMPILER-SHA256` binding the entire compiler lineage). Pre-`opt2_d4` entries (`"t2-default-v1:xtry=65536"`) miss and rebuild cleanly (`corrupt-regen` / `kpc-unit2` 24/24).
+- **Fixed simultaneous initial-`mkdir` `EEXIST` race** (`kpc-ensure-dir`): on `errno == 17` (`EEXIST`), re-verify strictly via `AMUH` op `40` (`0700`, `uid == euid()`, `O_NOFOLLOW_ANY | O_DIRECTORY`). Still 100% fail-closed on real symlinks, foreign owners, and loose modes; `concurrency-8` now produces **0 `insecure` statuses** (e.g. `["contended", "contended", "miss-store", "miss-store", "contended", "contended", "contended", "miss-store"]`, byte-exact outputs, 0 stale `tmp-*`, follow-up `hit`).
+- **Preserved exact `ELOCK` diagnostic** (`seed/macos-cli.kotoba`): restored `"ELOCK project files must use canonical .kotoba paths"` when a valid KSL2 lock names a non-`.kotoba` file, passing `check-public-macos-product.cljc` (`locked-project-non-kotoba-path`).
+
+### Combined Repin & Verification Gates
+- Repinned `amu-cli.macho` (`3,219,392` bytes, SHA-256 `617666e9b869c9bbb1a044cafd7f242bacf26f3665b1a58b1395224456c7cff1`), `cli.json`, and `examples/foundation-starter/MACOS-ARM64.md`.
+- `amu-cli.raw`: `3,117,232 / 4,456,448` (`69.95%`, **`1,339,216` bytes / `1.28 MiB` free**, `40.9×` `default-floor-raw = 32,768`).
+- `repin-all-pins.cljc --check`: `PASS_ALL_PINS_CURRENT` (`PASS_MAC_NATIVE_USER_TARGET_SELFHOST a4c92322...`).
+- `check-macos-core-adoption.cljc`: `PASS_MAC_CORE_ADOPTION_FIXED_POINT`.
+- `check-public-macos-product.cljc`: `PASS_ORDINARY_MACOS_CLI 135 native observations` / `PASS_PUBLIC_MACOS_PRODUCT`.
+- `check-kotoba-1062-controls.cljc`: `PASS_KOTOBA_1062_CONTROLS`.
+- `check-macos-compile-dev.cljc`: `PASS_MACOS_COMPILE_DEV 617666e9...`.
+- `test_macos_cli_build.cljc`: `PASS_TEST_MACOS_CLI_BUILD_AUDIT count= 10` (fallback runner; `pytest` absent in uv Basilisp tool env).
+- `kpc-unit2`: `PASS_KPC_UNIT` (24/24 native assertions incl. live `opt2_d4` budget match, pre-`opt2_d4` rejection, HW==SW SHA-256).
+- `check-macos-persistent-cache.cljc`: `PASS_KOTOBA_1063_PERSISTENT_CACHE 617666e9...` (10/10 tamper/stale auto-regen, 0 `insecure` in `concurrency-8`).
+- Negative controls: 2/2 same-length 1-bit tamper (`rc=70 EPROVENANCE`), 5/5 KSL2 negative (`rc=1 ELOCK`), 8/8 `--source-path` rejection checks.
+
+### Final Quiet 24-Trial `dan-lan` Results (`quiet = true`)
+Full raw JSON, host metadata, and typed `.mts` harness: [`docs/benchmarks/kotoba-1063-final-20261221/`](../benchmarks/kotoba-1063-final-20261221/README.md).
+- `61-mod --source-lock warm-hit`: **p50 `24.86 ms` / p95 `25.71 ms` / max `26.66 ms` (`24/24 < 50 ms`)**
+- `61-mod --source-path warm-hit`: **p50 `28.20 ms` / p95 `29.37 ms` / max `30.13 ms` (`24/24 < 50 ms`)**
+- `61-mod fresh` / `leaf-edit miss-store`: p50 `284.03 ms` / `282.84 ms` (FD3 root compile `241.26 ms`, extract `1.12 ms`, packager `1.28 ms`, codesign `5.26 ms`; counts `0/0/0` on hit, `61/61/1` on miss).
+- Combined `1062+1063` clean builds (`bench-1062.mts`, 24 reps vs Apple Clang 21 on `dan-lan`): `chain-1` `47.27 ms` (Clang `42.00 ms`), `chain-128` `128.28 ms`, `chain-1024` `421.19 ms`, `chain-4096` `1,767.76 ms`; `fanout-1` `54.43 ms`, `fanout-128` `100.31 ms`, `fanout-1024` `153.06 ms`, `fanout-4096` `485.97 ms`.
