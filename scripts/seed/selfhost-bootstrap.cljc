@@ -33,7 +33,7 @@
 (def float-cases-path "seed/float-cases.json")
 (def wasm-check "scripts/seed/check-wasm32-browser.py")
 (def static-capacities
-  (re/compile (.encode "\\(def MM-(WORDS|(TOK|NODE|SIR|CODE|FIX|LITB|OUT)-CAP|(NODE|SYM|HASH|FN|SCOPE|SIR|LABEL|CODE|FIX|LIT|LITB|EXP|OUT|HEAP)-BASE|HEAP-END) [0-9]+\\)")))
+  (re/compile (.encode "\\(def MM-(WORDS|(TOK|NODE|FN|SIR|CODE|FIX|LITB|OUT)-CAP|(NODE|SYM|HASH|FN|SCOPE|SIR|LABEL|CODE|FIX|LIT|LITB|EXP|OUT|HEAP)-BASE|HEAP-END) [0-9]+\\)")))
 (def adopted-stack "8388608")
 
 (defn g [m & ks] (reduce (fn [a k] (operator/getitem a k)) m ks))
@@ -71,7 +71,7 @@
 (defn static-capacity-layout []
   (let [normal (.read_bytes (rp ns-)) static (.read_bytes (rp ns-static))
         a (constants normal) bb (constants static)
-        overrides {"TOK" 1048576 "NODE" 786432 "SIR" 589824 "CODE" 2097152 "FIX" 262144 "LITB" 1048576 "OUT" 12582912}
+        overrides {"TOK" 1048576 "NODE" 851968 "FN" 9216 "SIR" 655360 "CODE" 2097152 "FIX" 262144 "LITB" 1048576 "OUT" 12582912}
         regions (str/split "TOK NODE SYM HASH FN SCOPE SIR LABEL CODE FIX LIT LITB EXP OUT" #" ")]
     (chk (= (set (keys a)) (set (keys bb))) "static constant names")
     (doseq [name regions]
@@ -363,15 +363,19 @@
         (let [refused (o (str "wasm-document-" name ".wasm"))
               r (cr/run run (str "wasm-document-" name) (concat [F "compile" src "--target" "wasm32-browser" "--output" refused] flags) senv :success false)]
           (chk (and (not= (.-returncode r) 0) (bhas? marker (.-stderr r)) (not (.exists refused))) (str [name (.-returncode r)])))))
-    (let [float-refusals (atom [])]
+    ;; ADR 0413: wasm32-browser lowers float SIR. Every float case compiles to a Wasm module; the modules go to their
+    ;; own directory, outside the Chrome job's module set (scripts/seed/wasm32-float.test.mts checks their results).
+    (let [float-refusals (atom [])
+          float-dir (o "wasm32-float")
+          _ (.mkdir float-dir)]
       (doseq [case (g (read-json (rp float-cases-path)) "cases")]
         (let [n (g case "name") src (o (str "float-" n ".kotoba"))
-              target (pathlib/Path wasm-dir (str "float-" n ".wasm"))]
+              target (pathlib/Path float-dir (str "float-" n ".wasm"))]
           (.write_text src (g case "source"))
-          (let [r (cr/run run (str "float-" n "-wasm32") [F "compile" src "--target" "wasm32-browser" "--output" target] scope :success false)
-                detail (get {"float-f32-conv" 34 "float-f64-unordered" 19} n (g case "refusalDetail"))]
-            (chk (and (= (.-returncode r) 1) (bhas? "E7101" (.-stderr r)) (bhas? (str "detail " detail) (.-stderr r)) (not (.exists target)))
-                 (str ["wasm32 float refusal" n (.-returncode r)]))
+          (let [r (cr/run run (str "float-" n "-wasm32") [F "compile" src "--target" "wasm32-browser" "--output" target] scope :success false)]
+            (chk (and (= (.-returncode r) 0) (.exists target)
+                      (= (operator/getitem (.read_bytes target) (python/slice 0 4)) (u/bytes-of 0 97 115 109)))
+                 (str ["wasm32 float module" n (.-returncode r)]))
             (swap! float-refusals conj n))))
       (let [mods (python/sorted (python/list (.glob wasm-dir "*.wasm")) ** :key (fn [p] (.-name p)))
             modules (u/pydict-from (for [p mods] [(.-name p) (pin p)]))]
@@ -386,11 +390,11 @@
               report (u/pydict "status" "PASS_WASM32_BROWSER_TARGET" "target" "wasm32-browser" "host" (host-triple)
                                "nativeBootstrap" (u/pydict "receipt" (pin (pathlib/Path boot "selfhost-bootstrap.json")) "tier" (g receipt "tier")
                                                            "F" (let [d (u/pydict "name" (g fixed "name"))] (.update d (pin F)) d))
-                               "modules" modules "floatRefusals" (python/list @float-refusals) "browser" browser-run
+                               "modules" modules "floatModules" (python/list @float-refusals) "browser" browser-run
                                "steps" (python/list (for [c (cr/calls run)] (u/pydict "name" (g c "name") "seconds" (g c "seconds") "ran" true)))
                                "cCompilerOrLoader" false "JVMNodeOrGraalFallback" false "emulation" false)]
           (.write_text (o "wasm32-browser-target.json") (u/json-dump report))
-          (println (g report "status") "F" (g fixed "name") (subs (g (pin F) "sha256") 0 16) (python/len modules) "modules" (count @float-refusals) "float refusals"
+          (println (g report "status") "F" (g fixed "name") (subs (g (pin F) "sha256") 0 16) (python/len modules) "modules" (count @float-refusals) "float modules"
                    (if (g browser-run "executed") "executed" "compiled")))))))
 
 (defn -main [& args]

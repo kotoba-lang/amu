@@ -389,10 +389,26 @@
   (let [n (kxrt-vlen h)]
     (if (or (< i 0) (>= i n)) (kxrt-fail) (let [z (kxrt-store64 (kxrt-item (kxrt-voff h) i) x)] h))))
 (defn- kxrt-assoc [h :i64 i :i64 x :i64] :i64
-  (let [n (kxrt-vlen h) off (kxrt-voff h) u (kxrt-gl 64)]
-    (cond (or (< i 0) (>= i n)) (kxrt-fail)
-          (> n (- KXRT-ITEMS u)) (kxrt-fail)
-          :else (let [z (kxrt-icopy u off n) y (kxrt-store64 (kxrt-item u i) x) w (kxrt-gs 64 (+ u n))] (kxrt-vnew u n)))))
+  (let [g (+ (kxrt-ctx) 1024) vu (kxrt-load64 (+ g 48))]
+    (if (or (<= h 0) (> h vu)) (kxrt-fail)
+      (let [vecs (kxrt-load64 (+ g 40)) p (+ vecs (* (dec h) 16))
+            off (kxrt-load64 p) n (kxrt-load64 (+ p 8)) u (kxrt-load64 (+ g 64))]
+        (cond (or (< i 0) (>= i n)) (kxrt-fail)
+              (> n (- KXRT-ITEMS u)) (kxrt-fail)
+              (>= vu KXRT-VECTORS) (let [z (kxrt-icopy u off n) y (kxrt-store64 (+ (kxrt-load64 (+ g 56)) (* 8 (+ u i))) x) w (kxrt-store64 (+ g 64) (+ u n))] (kxrt-arena 2))
+              :else
+              (let [items (kxrt-load64 (+ g 56)) dst (+ items (* 8 u)) src (+ items (* 8 off))
+                    end (+ dst (* 8 n))
+                    z (loop [d dst s src] (if (= d end) 0 (let [q (kxrt-store64 d (kxrt-load64 s))] (recur (+ d 8) (+ s 8)))))
+                    y (kxrt-store64 (+ dst (* 8 i)) x)
+                    un (+ u n)
+                    w (kxrt-store64 (+ g 64) un)
+                    dp (+ vecs (* vu 16))
+                    x1 (kxrt-store64 dp u) x2 (kxrt-store64 (+ dp 8) n)
+                    r (kxrt-store64 (+ (kxrt-load64 (+ g 688)) (* vu 8)) 0)
+                    hi (if (> un (kxrt-load64 (+ g 760))) (kxrt-store64 (+ g 760) un) 0)
+                    w2 (kxrt-store64 (+ g 48) (inc vu))]
+                (inc vu)))))))
 (defn- kxrt-count [k :i64 n :i64] :i64 (kxrt-gs k (+ (kxrt-gl k) n)))
 ;; Region metadata is private; descriptors remain the two-word ABI.
 ;; A retained prefix appends in place only at its region's current fill.
@@ -1707,7 +1723,10 @@
 (defn- kxrt-limits [sp :i64] :i64
   (let [stack (kxrt-stack-bytes (kxrt-env 0x4154535f4558454b 0x53455459425f4b43 0x3d 17))
         s (kxrt-rlimit 3 stack)
-        t (loop [k 1] (if (> (* k 4096) (- stack 65536)) 0 (let [z (kxrt-load8 (- sp (* k 4096)))] (recur (inc k)))))
+        ;; KOTOBA-1045 s4: one touch at the lowest page grows the stack mapping to the whole budget in one fault (the
+        ;; kernel extends the stack VMA down to the faulting address under RLIMIT_STACK); the pages in between are
+        ;; mapped on first use as ordinary faults, which RLIMIT_AS does not refuse. Touching every page cost ~240 faults.
+        t (kxrt-load8 (- sp (* (quot (- stack 65536) 4096) 4096)))
         cpu (kxrt-env-seconds (kxrt-env 0x5550435f4558454b 0x53444e4f4345535f 0x3d 17))
         wall (kxrt-env-seconds (kxrt-env 0x4c41575f4558454b 0x444e4f4345535f4c 0x3d53 18))
         a (kxrt-rlimit 4 0)
@@ -1929,6 +1948,8 @@
         m0 (kxrt-gs 0 (kxrt-map (* KXRT-PAIRS 16))) m1 (kxrt-gs 16 (kxrt-map KXRT-PAIRS))
         m2 (kxrt-gs 24 (kxrt-map KXRT-POOL)) m3 (kxrt-gs 40 (kxrt-map (* KXRT-VECTORS 16)))
         m4 (kxrt-gs 56 (kxrt-map (* KXRT-ITEMS 8))) m5 (kxrt-gs 96 (kxrt-map 65536))
+        m4h (kxrt-syscall 28 (kxrt-gl 56) (* KXRT-ITEMS 8) 14 0 0 0)
+        m3h (kxrt-syscall 28 (kxrt-gl 40) (* KXRT-VECTORS 16) 14 0 0 0)
         m6 (kxrt-gs 200 (kxrt-map 16384)) m7 (kxrt-gs 208 (kxrt-map 8192))
         m8 (kxrt-gs 120 (kxrt-map 4096)) m9 (kxrt-gs 136 (kxrt-map 65536)) m10 (kxrt-gs 184 (kxrt-map 4096))
         m11 (kxrt-gs 232 (kxrt-map KXRT-VALUE-MAX)) fd (kxrt-gs 112 -1)

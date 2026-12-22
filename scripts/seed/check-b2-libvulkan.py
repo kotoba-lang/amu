@@ -6,7 +6,8 @@ host's architecture (tools/b2/01-arch-x86_64.kotoba or 01-arch-aarch64.kotoba).
 The unit tools/b2 (the Kotoba loader and the libc subset) is compiled with --compiler (--format b2) and the image
 is run on this host. It maps /usr/lib/.../libvulkan.so.1 itself (no ld.so, no glibc is loaded into the image),
 binds the library's imports to the libc subset, runs its initializers, and calls vkEnumerateInstanceVersion and
-vkEnumerateInstanceExtensionProperties. No ICD is loaded: the loader refuses each ICD's dlopen by name.
+vkEnumerateInstanceExtensionProperties. Since slice 2 (check-b2-icd.py) the loader also loads the ICDs the manifests
+name, from disk with their closures, so under the default environment the instance extensions include the drivers'.
 
 Checked, with the receipt written to --output/b2-libvulkan.json:
 * the library's import table, parsed from its section headers (dynsym, versym, verneed): every undefined symbol
@@ -22,10 +23,11 @@ Checked, with the receipt written to --output/b2-libvulkan.json:
   the system's own ld.so and glibc (Python ctypes) with the drivers hidden (VK_DRIVER_FILES and, for loaders older
   than 1.3.207, VK_ICD_FILENAMES name a file that does not exist), which must give the same version, count and
   extension names and spec versions as the
-  image under the same environment, and as the image under the default environment (where each ICD's dlopen is
-  refused: the log shows every manifest found and every refusal);
-* the negative control: the same image with VK_LOADER_DEBUG=error,driver shows the loader reading each manifest through the
-  libc subset (opendir, fopen, fread, sscanf) and the refusal of each library.
+  image under the same environment; and, under the default environment (the drivers visible), the image's answer
+  equals the same calls through the system loader under the default environment;
+* the driver log: with VK_LOADER_DEBUG=error,driver the image reads each manifest through the libc subset (opendir,
+  fopen, fread, sscanf), and the manifests found and the ones whose library fails to load are the same as under the
+  system loader with the same log setting.
 
   python3 check-b2-libvulkan.py --compiler F.elf --output OUT [--libvulkan PATH]      (gad, the B70 or Xavier)
 """
@@ -252,7 +254,8 @@ def main(compiler, output, libvulkan):
     (output / "run-no-icd.stderr").write_text(err2)
     assert rc2 == 0, (rc2, out2[-500:], err2[-500:])
     no_icd = parse_run(out2)
-    rc3, out3, err3 = run_image(img, dict(base_env, VK_LOADER_DEBUG="error,driver"))
+    debug_env = dict(base_env, VK_LOADER_DEBUG="error,driver")
+    rc3, out3, err3 = run_image(img, debug_env)
     (output / "run-driver-log.stdout").write_text(out3)
     (output / "run-driver-log.stderr").write_text(err3)
     assert rc3 == 0, (rc3, err3[-500:])
@@ -262,7 +265,12 @@ def main(compiler, output, libvulkan):
     (output / "oracle.stdout").write_bytes(zo.stdout)
     oracle = parse_oracle(zo.stdout.decode())
     assert oracle["version"][0] == 0 and oracle["count"][0] == 0 and oracle["list"][0] == 0, oracle
-    assert default == no_icd == oracle, ("the image and the system loader differ", default, no_icd, oracle)
+    assert no_icd == oracle, ("the image and the system loader differ, drivers hidden", no_icd, oracle)
+    zd = subprocess.run(["python3", "-I", "-c", ORACLE], env=base_env, capture_output=True, timeout=300)
+    assert zd.returncode == 0, zd.stderr[-400:]
+    (output / "oracle-default.stdout").write_bytes(zd.stdout)
+    oracle_default = parse_oracle(zd.stdout.decode())
+    assert default == oracle_default, ("the image and the system loader differ, drivers visible", default, oracle_default)
     # the version equals the file's name (libvulkan.so.1.3.275)
     m = re.search(r"libvulkan\.so\.(\d+)\.(\d+)\.(\d+)$", lib.name)
     if m:
@@ -278,23 +286,31 @@ def main(compiler, output, libvulkan):
     starts = [int(a, 16) for a, *_ in maps]
     base = int(re.search(r"^loaded: base 0x([0-9a-f]+) ", out, re.M)[1], 16)
     assert starts == [base + v for _, _, v in expected_maps(lib, with_vaddr=True)], ("mapped at base + vaddr", hex(base), maps)
-    # the driver log: every manifest found is read and every library refused by name; none is loaded
+    # the driver log: the manifests found and the libraries that fail to load, against the system loader's log
     log = err3 + out3
-    # two loader log formats: 1.3.275 names each manifest and each refused library's JSON; 1.3.204 lists the manifests
-    # after "Found the following files:" and names the refused library
-    manifests = list(dict.fromkeys(re.findall(r"Found ICD manifest file (\S+),", log)
-                                   + re.findall(r"^DRIVER: {7}(/\S+\.json)$", log, re.M)))
-    refused = list(dict.fromkeys(re.findall(r"Failed loading library associated with ICD JSON (\S+)\. Ignoring this JSON", log)
-                                 + re.findall(r"Failed to add ICD JSON (\S+)\.  Skipping ICD JSON", log)))
-    assert len(manifests) == len(refused) >= 1 and "not loaded by this loader" in log, (manifests, refused)
-    runs = dict(default=dict(exit=rc, parsed=default), noIcd=dict(exit=rc2, parsed=no_icd), oracleNoIcd=oracle,
-                driverLog=dict(manifestsFound=manifests, librariesRefused=refused))
+    zl = subprocess.run(["python3", "-I", "-c", ORACLE], env=debug_env, capture_output=True, timeout=300)
+    assert zl.returncode == 0, zl.stderr[-400:]
+    olog = zl.stderr.decode(errors="replace") + zl.stdout.decode(errors="replace")
+    (output / "oracle-driver-log.stderr").write_bytes(zl.stderr)
+
+    def driver_log(text):
+        # two loader log formats: 1.3.275 names each manifest and each failed library's JSON; 1.3.204 lists the
+        # manifests after "Found the following files:" and names the failed library
+        found = list(dict.fromkeys(re.findall(r"Found ICD manifest file (\S+),", text) + re.findall(r"^DRIVER: {7}(/\S+\.json)$", text, re.M)))
+        failed = list(dict.fromkeys(re.findall(r"Failed loading library associated with ICD JSON (\S+)\. Ignoring this JSON", text)
+                                    + re.findall(r"Failed to add ICD JSON (\S+)\.  Skipping ICD JSON", text)))
+        return found, failed
+    manifests, refused = driver_log(log)
+    o_manifests, o_refused = driver_log(olog)
+    assert len(manifests) >= 1 and manifests == o_manifests and refused == o_refused, (manifests, refused, o_manifests, o_refused)
+    runs = dict(default=dict(exit=rc, parsed=default), noIcd=dict(exit=rc2, parsed=no_icd), oracleNoIcd=oracle, oracleDefault=oracle_default,
+                driverLog=dict(manifestsFound=manifests, librariesFailed=refused, oracleLibrariesFailed=o_refused))
     report = dict(status="PASS_B2_LIBVULKAN", arch=arch, compiler=pin(compiler), image=pin(img), unit={p: pin(ROOT / p) for p in unit_files(arch)},
                   host=[platform.system(), platform.machine(), platform.release()],
                   library=dict(path=str(lib), **pin(lib), imports=len(coverage)),
                   imports=coverage, exportsOfImage=len(table), runs=runs, maps=[list(m) for m in maps], expectedMaps=[list(w) for w in want],
-                  stubs=stubs, oracle="the same two calls through the system ld.so and glibc (Python ctypes), drivers hidden; compared, not used by the product route",
-                  noICDLoaded=True, cCompilerOrLoader=False)
+                  stubs=stubs, oracle="the same two calls through the system ld.so and glibc (Python ctypes), drivers hidden and visible; compared, not used by the product route",
+                  cCompilerOrLoader=False)
     (output / "b2-libvulkan.json").write_text(json.dumps(report, indent=2) + "\n")
     print(report["status"], "version", ".".join(map(str, default["version"][1:])), "extensions", default["count"][1],
           "imports", len(coverage), "stubs", stubs, flush=True)

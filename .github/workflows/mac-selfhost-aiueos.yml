@@ -258,6 +258,15 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-macos-core-adoption.cljc -- \
             --mac-build "$RUNNER_TEMP/mac-root" \
             --output "$RUNNER_TEMP/mac-core"
+      - name: Native safety-claim evidence (T1/T2/T3/T4/T5 slices, KOTOBA-179)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          compiler=seed/bootstrap/aarch64-macos/amu-full-root.macho
+          packager=seed/bootstrap/aarch64-macos/kotoba-packager-root.macho
+          for check in boundaries cross-module determinism omitted vector-bounds vector-write-bounds; do
+            PYTHONDONTWRITEBYTECODE=1 python3 -I "scripts/seed/check-safety-$check-macos.py" \
+              --compiler "$compiler" --packager "$packager" --output "$RUNNER_TEMP/safety-$check"
+          done
       - name: Native Darwin bounded I/O and error refusal probe
         if: steps.gate.outputs.skip != 'true'
         run: |
@@ -411,6 +420,24 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-object-xstate.cljc -- \
             --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
             --output "$RUNNER_TEMP/mac-object-xstate"
+      - name: AIUEOS kernel object route emits the kernel-entry system instructions, literal- and run-time-bounded (KOTOBA-1045, ADR 0415)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-object-sysinsn.cljc -- \
+            --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
+            --output "$RUNNER_TEMP/mac-object-sysinsn"
+      - name: AArch64 kernel object route admits only the ADR 0416 closed system-register list (KOTOBA-1045)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-a64-sysreg.cljc -- \
+            --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
+            --output "$RUNNER_TEMP/mac-a64-sysreg" --clang clang --root .
+      - name: x86_64 kernel object route emits the closed ADR 0418 PVH entry artifact (KOTOBA-1045)
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-aiueos-pvh-entry.cljc -- \
+            --compiler "$RUNNER_TEMP/mac-root/F2-signed.macho" \
+            --output "$RUNNER_TEMP/mac-pvh-entry" --clang clang
       - name: AIUEOS kernel object route truncates f32 to i64, trapping NaN and out of range (JUN-633 slice 7)
         if: steps.gate.outputs.skip != 'true'
         run: |

@@ -1,0 +1,77 @@
+{
+  "schema": "amu.aarch64-sysreg-closed-list.v1",
+  "node": "amu-aarch64-sysreg-allowlist",
+  "linear": "KOTOBA-1045",
+  "adr": "docs/adr/0416-closed-aarch64-system-register-list.md",
+  "ownerDecision": "2026-12-18, Orca item 1172: the 23 registers below, closed; EL2 registers excluded; additions stay an owner decision",
+  "checker": "scripts/seed/check-aiueos-a64-sysreg.cljc",
+  "referenceAssembler": "hosted Apple clang -target aarch64-none-elf (observer only)",
+  "compiler": {
+    "path": "seed/bootstrap/aarch64-macos/amu-full-root.macho",
+    "sha256": "813514a55ead216d1b497203c3ca3297eb9adff15e2424e3ab7b80191d8ccf8d"
+  },
+  "report": {
+    "lists": {
+      "registers": 23,
+      "reads": 15,
+      "writes": 17,
+      "seedMatches": true,
+      "adrMatches": true,
+      "widenedListCaught": true
+    },
+    "encodings": {
+      "words": {
+        "mrs SCTLR_EL1": "091038d5",
+        "mrs TTBR0_EL1": "092038d5",
+        "mrs ESR_EL1": "095238d5",
+        "mrs FAR_EL1": "096038d5",
+        "mrs ELR_EL1": "294038d5",
+        "mrs SPSR_EL1": "094038d5",
+        "mrs SP_EL0": "094138d5",
+        "mrs DAIF": "29423bd5",
+        "mrs CNTFRQ_EL0": "09e03bd5",
+        "mrs CNTVCT_EL0": "49e03bd5",
+        "mrs CNTV_CTL_EL0": "29e33bd5",
+        "mrs ICC_SRE_EL1": "a9cc38d5",
+        "mrs ICC_IAR1_EL1": "09cc38d5",
+        "mrs MPIDR_EL1": "a90038d5",
+        "mrs TPIDR_EL1": "89d038d5",
+        "msr SCTLR_EL1": "091018d5",
+        "msr TCR_EL1": "492018d5",
+        "msr MAIR_EL1": "09a218d5",
+        "msr TTBR0_EL1": "092018d5",
+        "msr TTBR1_EL1": "292018d5",
+        "msr VBAR_EL1": "09c018d5",
+        "msr ELR_EL1": "294018d5",
+        "msr SPSR_EL1": "094018d5",
+        "msr SP_EL0": "094118d5",
+        "msr DAIF": "29421bd5",
+        "msr CNTV_CTL_EL0": "29e31bd5",
+        "msr CNTV_CVAL_EL0": "49e31bd5",
+        "msr ICC_SRE_EL1": "a9cc18d5",
+        "msr ICC_PMR_EL1": "094618d5",
+        "msr ICC_IGRPEN1_EL1": "e9cc18d5",
+        "msr ICC_EOIR1_EL1": "29cc18d5",
+        "msr TPIDR_EL1": "89d018d5"
+      },
+      "matchesReferenceAssembler": true,
+      "readsObjectSha256": "f9230add977583b5b512595f7b68a61281d2aa75dea2c68f48e1b2133dceaca0",
+      "writesObjectSha256": "38db32f6c5446cf7e523d0cbcac40156e6ec479b28868007c042b1d3a125f095"
+    },
+    "el2-read": "refused E7113",
+    "el2-write": "refused E7113",
+    "unlisted-cpacr": "refused E7113",
+    "write-read-only-mpidr": "refused E7113",
+    "read-write-only-vbar": "refused E7113",
+    "register-parameter": "refused E7113",
+    "shared-artifact": "refused E7113"
+  },
+  "existingObjectsUnchanged": {
+    "aarch64SmpAtomics": "0b97970144780906122cb0b3ba6920a86e85d2b802f17182a7cf36dc2ae21e0a",
+    "aarch64SmpControl": "27df8196af53f920cfbdcf1d3b4cd2f4398aafddcf88e2f1fb8a9ec2fd870baf",
+    "smpLiveHvf": "PASS_AARCH64_SMP_LIVE (4 cores, 800000/800000) with this compiler"
+  },
+  "notCounted": [
+    "no EL1 execution of MRS/MSR yet; a QEMU run belongs with os-aarch64-smp-kernel"
+  ]
+}

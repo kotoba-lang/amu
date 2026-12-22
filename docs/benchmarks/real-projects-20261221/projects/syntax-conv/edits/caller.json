@@ -1,0 +1,20 @@
+{
+  "description": "Caller edit in syntax_conv: change the expected result for (thunk #(g)) in case-anon-fn. Does not touch leaf cst. Changes output from 0 to 1.",
+  "replacements": {
+    "kotoba": {
+      "file": "kotoba/kotoba/compiler/refactor/syntax_conv.kotoba",
+      "find": "(same? (convert \"(thunk #(g))\") \"(thunk (fn [] (g)))\")",
+      "replace": "(same? (convert \"(thunk #(g))\") \"(thunk (fn [x] (g)))\")"
+    },
+    "c": {
+      "file": "c/syntax_conv.c",
+      "find": "same_case(\"(thunk #(g))\", \"(thunk (fn [] (g)))\")",
+      "replace": "same_case(\"(thunk #(g))\", \"(thunk (fn [x] (g)))\")"
+    },
+    "rust": {
+      "file": "rust/src/main.rs",
+      "find": "same(&convert(\"(thunk #(g))\"), \"(thunk (fn [] (g)))\")",
+      "replace": "same(&convert(\"(thunk #(g))\"), \"(thunk (fn [x] (g)))\")"
+    }
+  }
+}

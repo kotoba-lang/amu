@@ -1,0 +1,58 @@
+;; Multi-module diamond DAG benchmark driver (KOTOBA-1064).
+;; Imports both kotoba.compiler.refactor.syntax-conv and test-conv,
+;; each of which depends on the shared leaf kotoba.compiler.refactor.cst.
+(ns refactor-suite.entry
+  (:export [main])
+  (:require [kotoba.compiler.refactor.cst :as cst]
+            [kotoba.compiler.refactor.syntax-conv :as scon]
+            [kotoba.compiler.refactor.test-conv :as tcon]))
+
+(defn- hash-step [h :i64 b :i64] :i64
+  (bit-and (+ (* h 131) b) 2147483647))
+
+(defn- hash-str [h :i64 s :string] :i64
+  (let [bs (string-to-utf8 s)
+        n (bytes-count bs)]
+    (loop [i 0 acc h]
+      (if (>= i n)
+        acc
+        (recur (+ i 1) (hash-step acc (bytes-at bs i)))))))
+
+(defn- hash-tok-count [h :i64 s :string] :i64
+  (let [r (cst/read s)]
+    (if (= (vector-at r 0) 0)
+      (hash-step h (cst/tok-count r))
+      (hash-step h 99))))
+
+(defn- run-once [h :i64] :i64
+  (let [s1 "(map #(+ % 1) xs)"
+        s2 "(a #(b #?(:clj % :default %2)))"
+        s3 "[1 #_2 #_#_3 4 5]"
+        s4 "(f #?(:clj 1 :kotoba 3 :default 2))"
+        s5 "[a #?@(:default [b c]) d]"
+        s6 "(ns a.b)\n(f ::x {::y 1} 'z)"
+        s7 "(f #_(dead 1) #?(:default #(inc %)))"
+        t1 "(ns a.b-test\n  (:require [kotoba.test :refer [deftest is]]\n            [a.b :as b]))\n(deftest one (is (= 1 (b/f 1))) (is (b/ok? 2)))\n(deftest two (is (b/ok? 1)))\n"
+        t2 "(ns n\n  (:require [clojure.test :refer [deftest is testing]]))\n(deftest a\n  (testing \"x\" (is (= 1 1)) (is (= 2 2) \"msg\"))\n  (let [v 3] (is (= v 3)) (is (pos? v))))\n"
+        t3 "(ns e (:export [main]) (:require [kotoba.test :refer [deftest is]]))\n(deftest a (println 1) (is (= 1 1)))\n"
+        t4 "(ns d (:require [kotoba.test :refer [deftest is]]))\n(deftest t1 (is true))(deftest t2 (is true))(deftest t3 (is true))(deftest t4 (is true))(deftest t5 (is true))(deftest t6 (is true))(deftest t7 (is true))(deftest t8 (is true))(deftest t9 (is true))(deftest t10 (is true))(deftest t11 (is true))\n"
+        t5 "(ns r (:require [kotoba.test :refer [deftest is]]))\n(deftest a (doseq [x [1 2]] (is (pos? x))))\n"
+        h1 (hash-str h (scon/convert s1))
+        h2 (hash-str h1 (scon/convert s2))
+        h3 (hash-str h2 (scon/convert s3))
+        h4 (hash-str h3 (scon/convert s4))
+        h5 (hash-str h4 (scon/convert s5))
+        h6 (hash-str h5 (scon/convert s6))
+        h7 (hash-str h6 (scon/convert s7))
+        h8 (hash-str h7 (tcon/convert t1))
+        h9 (hash-str h8 (tcon/convert t2))
+        h10 (hash-str h9 (tcon/convert t3))
+        h11 (hash-str h10 (tcon/convert t4))
+        h12 (hash-str h11 (tcon/convert t5))]
+    (hash-tok-count (hash-tok-count h12 s7) t1)))
+
+(defn main [] :i64
+  (loop [i 0 h 17]
+    (if (>= i 150)
+      h
+      (recur (+ i 1) (run-once h)))))

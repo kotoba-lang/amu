@@ -14109,6 +14109,343 @@
     (let [at (sf-x current i XF-AT)]
      (recur (if (and (>= at start) (< at end))
       (gn-put current (+ MM-FIX-BASE (* i MM-FIX-W) XF-AT) (of-map P at)) current) (inc i)))))))
+;; Single-pass code-end and referrer index for of-run/cf-run.
+;; Carries an FNV-1a 64-bit content fingerprint over counts, code words, fixups,
+;; labels, and FF-CODE entries so any mutation (including same-length mutations)
+;; invalidates a stale index. Overlapping FF-CODE entries fall back to unindexed checks.
+(defn- of-idx-mix [h :i64 v :i64] :i64
+ (* (bit-xor h v) 1099511628211))
+(defn- of-idx-fp [M :vector-i64] :i64
+ (let [fnn (vector-at M MM-FN-N) cn (vector-at M MM-CODE-N)
+       ln (vector-at M MM-LABEL-N) xn (vector-at M MM-FIX-N)
+       h0 (-> -3750763034362895579
+           (of-idx-mix fnn) (of-idx-mix cn) (of-idx-mix ln) (of-idx-mix xn))
+       h1 (loop [h h0 i 1]
+           (if (>= i cn) h (recur (of-idx-mix h (sf-word M i)) (inc i))))
+       h2 (loop [h h1 i 1]
+           (if (>= i xn) h
+            (let [b (+ MM-FIX-BASE (* i MM-FIX-W))]
+             (recur (-> h
+                     (of-idx-mix (vector-at M (+ b XF-AT)))
+                     (of-idx-mix (vector-at M (+ b XF-KIND)))
+                     (of-idx-mix (vector-at M (+ b XF-TARGET)))
+                     (of-idx-mix (vector-at M (+ b XF-AUX)))) (inc i)))))
+       h3 (loop [h h2 i 1]
+           (if (>= i ln) h
+            (recur (of-idx-mix h (vector-at M (+ MM-LABEL-BASE i))) (inc i))))]
+  (loop [h h3 f 1]
+   (if (>= f fnn) h (recur (of-idx-mix h (gn-fnf M f FF-CODE)) (inc f))))))
+(defn- of-idx-valid? [M :vector-i64 idx :vector-i64] :bool
+ (and (> (vector-count idx) 17)
+  (= (vector-at idx 0) (vector-at M MM-FN-N))
+  (= (vector-at idx 2) (vector-at M MM-CODE-N))
+  (= (vector-at idx 3) (vector-at M MM-LABEL-N))
+  (= (vector-at idx 4) (vector-at M MM-FIX-N))
+  (= (vector-at idx 6) (of-idx-fp M))))
+(defn- of-idx-ext-addr [w :i64 at :i64] :i64
+ (cond (= (bit-and w 0x9f000000) 0x10000000)
+       (+ (* at 4) (mp-sign (bit-or
+         (i64-shift-left (bit-and (i64-shift-right w 5) 0x7ffff) 2)
+         (bit-and (i64-shift-right w 29) 3)) 21))
+       (= (bit-and w 0x3b000000) 0x18000000)
+       (* 4 (+ at (mp-sign (bit-and (i64-shift-right w 5) 0x7ffff) 19)))
+       :else -1))
+(defn- of-idx-sift [V :vector-i64 oa :i64 sa :i64 root0 :i64 end :i64] :vector-i64
+ (loop [A V root root0]
+  (let [left (+ (* root 2) 1)]
+   (if (>= left end) A
+    (let [right (inc left)
+          ls (vector-at A (+ sa left))
+          lo (vector-at A (+ oa left))
+          best (if (and (< right end)
+                    (let [rs (vector-at A (+ sa right)) ro (vector-at A (+ oa right))]
+                     (or (> rs ls) (and (= rs ls) (> ro lo)))))
+                right left)
+          rs0 (vector-at A (+ sa root))
+          ro0 (vector-at A (+ oa root))
+          bs (vector-at A (+ sa best))
+          bo (vector-at A (+ oa best))]
+     (if (or (> bs rs0) (and (= bs rs0) (> bo ro0)))
+      (recur (-> A
+              (vector-assoc! (+ sa root) bs) (vector-assoc! (+ oa root) bo)
+              (vector-assoc! (+ sa best) rs0) (vector-assoc! (+ oa best) ro0))
+       best)
+      A))))))
+(defn- of-idx-sort [V :vector-i64 oa :i64 sa :i64 m :i64] :vector-i64
+ (if (<= m 1) V
+  (let [H (loop [A V i (dec (quot m 2))]
+           (if (< i 0) A (recur (of-idx-sift A oa sa i m) (dec i))))]
+   (loop [A H end (dec m)]
+    (if (<= end 0) A
+     (let [s0 (vector-at A sa) o0 (vector-at A oa)
+           se (vector-at A (+ sa end)) oe (vector-at A (+ oa end))]
+      (recur (of-idx-sift
+              (-> A
+               (vector-assoc! sa se) (vector-assoc! oa oe)
+               (vector-assoc! (+ sa end) s0) (vector-assoc! (+ oa end) o0))
+              oa sa 0 end)
+       (dec end))))))))
+(defn- of-idx-find [idx :vector-i64 os :i64 m :i64 pos :i64] :i64
+ (if (or (<= m 0) (< pos (vector-at idx os))) -1
+  (loop [lo 0 hi (dec m)]
+   (if (>= lo hi) lo
+    (let [mid (quot (+ lo hi 1) 2)]
+     (if (<= (vector-at idx (+ os mid)) pos) (recur mid hi) (recur lo (dec mid))))))))
+(defn- of-idx-build [M :vector-i64] :vector-i64
+ (let [fnn (vector-at M MM-FN-N) cn (vector-at M MM-CODE-N)
+       ln (vector-at M MM-LABEL-N) xn (vector-at M MM-FIX-N)
+       oo 18
+       os (+ oo fnn)
+       oe (+ os fnn)
+       ost (+ oe fnn)
+       olh (+ ost fnn)
+       oli (+ olh (inc fnn))
+       ofh (+ oli ln)
+       ofi (+ ofh (inc fnn))
+       oth (+ ofi xn)
+       oti (+ oth (inc fnn))
+       of2 (+ oti xn)
+       sz (+ of2 fnn)
+       V0 (-> (vector-alloc sz)
+           (vector-assoc! 0 fnn) (vector-assoc! 2 cn)
+           (vector-assoc! 3 ln) (vector-assoc! 4 xn)
+           (vector-assoc! 6 (of-idx-fp M))
+           (vector-assoc! 7 oo) (vector-assoc! 8 os)
+           (vector-assoc! 9 oe) (vector-assoc! 10 ost)
+           (vector-assoc! 11 olh) (vector-assoc! 12 oli)
+           (vector-assoc! 13 ofh) (vector-assoc! 14 ofi)
+           (vector-assoc! 15 oth) (vector-assoc! 16 oti)
+           (vector-assoc! 17 of2))
+       V1 (loop [A V0 f 1]
+           (if (>= f fnn) A
+            (recur (-> A (vector-assoc! (+ oe f) cn) (vector-assoc! (+ of2 f) -1)) (inc f))))
+       ;; Collect functions with 0 < FF-CODE < cn and sort by FF-CODE ascending.
+       mc (loop [A V1 f 1 m 0]
+           (if (>= f fnn) (vector-assoc! A 1 m)
+            (let [s (gn-fnf M f FF-CODE)]
+             (if (and (> s 0) (< s cn))
+              (recur (-> A (vector-assoc! (+ oo m) f) (vector-assoc! (+ os m) s)) (inc f) (inc m))
+              (recur A (inc f) m)))))
+       m (vector-at mc 1)
+       V2 (of-idx-sort mc oo os m)
+       ;; Fill exact sf-codeend, f2ord, and duplicate-FF-CODE overlap bits.
+       V3 (if (<= m 0) V2
+           (loop [A V2 i (dec m) next-end cn prev-s cn]
+            (if (< i 0) A
+             (let [f (vector-at A (+ oo i))
+                   s (vector-at A (+ os i))
+                   same-next (and (< (inc i) m) (= s (vector-at A (+ os (inc i)))))
+                   same-prev (and (> i 0) (= s (vector-at A (+ os (dec i)))))
+                   ne (if (< s prev-s) prev-s next-end)
+                   A1 (-> A (vector-assoc! (+ oe f) ne) (vector-assoc! (+ of2 f) i))
+                   A2 (if (or same-next same-prev)
+                       (vector-assoc! A1 (+ ost f) (bit-or (vector-at A1 (+ ost f)) 1))
+                       A1)]
+              (recur A2 (dec i) ne s)))))
+       ;; Single linear scan of code words: has_adrp + external raw branches + external adr/lit targets.
+       cr (loop [A V3 at 1 cur 0 adrp 0]
+           (if (>= at cn) (vector-assoc! A 5 (if (= adrp 1) 4 0))
+            (let [cur1 (loop [c cur]
+                        (if (and (< (inc c) m) (<= (vector-at A (+ os (inc c))) at))
+                         (recur (inc c)) c))
+                  owner (if (and (> m 0) (>= at (vector-at A (+ os cur1))))
+                         (vector-at A (+ oo cur1)) 0)
+                  w (sf-word M at)
+                  adrp1 (if (= (bit-and w 0x9f000000) 0x90000000) 1 adrp)
+                  dest (of-dest w at)
+                  A1 (if (and (>= dest 0) (< dest cn) (> m 0))
+                      (let [di (of-idx-find A os m dest)]
+                       (if (< di 0) A
+                        (let [df (vector-at A (+ oo di))
+                              ds (vector-at A (+ os di))]
+                         (if (and (not= df owner) (> dest ds))
+                          (let [bits (if (> dest (+ ds 2)) 6 2)]
+                           (vector-assoc! A (+ ost df) (bit-or (vector-at A (+ ost df)) bits)))
+                          A))))
+                      A)
+                  dbyte (of-idx-ext-addr w at)
+                  A2 (if (and (>= dbyte 0) (> m 0))
+                      (let [dw (i64-shift-right dbyte 2)
+                            di (if (< dw cn) (of-idx-find A1 os m dw) -1)]
+                       (if (< di 0) A1
+                        (let [df (vector-at A1 (+ oo di))]
+                         (if (not= df owner)
+                          (vector-assoc! A1 (+ ost df) (bit-or (vector-at A1 (+ ost df)) 8))
+                          A1))))
+                      A1)]
+             (recur A2 (inc at) cur1 adrp1))))
+       ;; Build label-by-fn CSR and global label bounds flag (bit 0).
+       V4 (loop [A cr i 1 ok 1]
+           (if (>= i ln)
+            (vector-assoc! A 5 (bit-or (vector-at A 5) ok))
+            (let [at (vector-at M (+ MM-LABEL-BASE i))]
+             (if (or (< at 0) (>= at cn))
+              (recur A (inc i) 0)
+              (let [di (of-idx-find A os m at)]
+               (if (< di 0) (recur A (inc i) ok)
+                (let [lf (vector-at A (+ oo di))]
+                 (recur (vector-assoc! A (+ olh (inc lf)) (inc (vector-at A (+ olh (inc lf))))) (inc i) ok))))))))
+       V5 (loop [A V4 f 1]
+           (if (> f fnn) A
+            (recur (vector-assoc! A (+ olh f) (+ (vector-at A (+ olh f)) (vector-at A (+ olh (dec f))))) (inc f))))
+       lcur (loop [C (vector-alloc (inc fnn)) f 0]
+             (if (> f fnn) C (recur (vector-assoc! C f (vector-at V5 (+ olh f))) (inc f))))
+       V6 (loop [A V5 C lcur i 1]
+           (if (>= i ln) A
+            (let [at (vector-at M (+ MM-LABEL-BASE i))]
+             (if (or (< at 0) (>= at cn)) (recur A C (inc i))
+              (let [di (of-idx-find A os m at)]
+               (if (< di 0) (recur A C (inc i))
+                (let [lf (vector-at A (+ oo di)) p (vector-at C lf)]
+                 (recur (vector-assoc! A (+ oli p) i) (vector-assoc! C lf (inc p)) (inc i)))))))))
+       ;; Build fix-by-fn CSR, fix-target-by-fn CSR, lit32-before bit, and global fix bounds flag (bit 1).
+       V7 (loop [A V6 i 1 ok 2]
+           (if (>= i xn)
+            (vector-assoc! A 5 (bit-or (vector-at A 5) ok))
+            (let [at (sf-x M i XF-AT) kind (sf-x M i XF-KIND) target (sf-x M i XF-TARGET)]
+             (if (or (< at 1) (>= at cn))
+              (recur A (inc i) 0)
+              (let [di (of-idx-find A os m at)
+                    ff (if (>= di 0) (vector-at A (+ oo di)) 0)
+                    A1 (if (> ff 0)
+                        (vector-assoc! A (+ ofh (inc ff)) (inc (vector-at A (+ ofh (inc ff))))) A)
+                    A2 (if (and (= kind FX-LIT32) (> m 0) (< (inc at) cn))
+                        (let [ni (of-idx-find A1 os m (inc at))]
+                         (if (and (>= ni 0) (= (inc at) (vector-at A1 (+ os ni))) (not= (vector-at A1 (+ oo ni)) ff))
+                          (let [nf (vector-at A1 (+ oo ni))]
+                           (vector-assoc! A1 (+ ost nf) (bit-or (vector-at A1 (+ ost nf)) 16)))
+                          A1))
+                        A1)
+                    A3 (if (and (or (= kind FX-BL26) (= kind FX-ADR19)) (> target 0) (< target fnn))
+                        (vector-assoc! A2 (+ oth (inc target)) (inc (vector-at A2 (+ oth (inc target)))))
+                        A2)]
+               (recur A3 (inc i) ok))))))
+       V8 (loop [A V7 f 1]
+           (if (> f fnn) A
+            (recur (-> A
+                    (vector-assoc! (+ ofh f) (+ (vector-at A (+ ofh f)) (vector-at A (+ ofh (dec f)))))
+                    (vector-assoc! (+ oth f) (+ (vector-at A (+ oth f)) (vector-at A (+ oth (dec f))))))
+             (inc f))))
+       fcur (loop [C (vector-alloc (inc fnn)) f 0]
+             (if (> f fnn) C (recur (vector-assoc! C f (vector-at V8 (+ ofh f))) (inc f))))
+       tcur (loop [C (vector-alloc (inc fnn)) f 0]
+             (if (> f fnn) C (recur (vector-assoc! C f (vector-at V8 (+ oth f))) (inc f))))]
+  (loop [A V8 FC fcur TC tcur i 1]
+   (if (>= i xn) A
+    (let [at (sf-x M i XF-AT) kind (sf-x M i XF-KIND) target (sf-x M i XF-TARGET)]
+     (if (or (< at 1) (>= at cn)) (recur A FC TC (inc i))
+      (let [di (of-idx-find A os m at)
+            ff (if (>= di 0) (vector-at A (+ oo di)) 0)
+            A1 (if (> ff 0) (vector-assoc! A (+ ofi (vector-at FC ff)) i) A)
+            FC1 (if (> ff 0) (vector-assoc! FC ff (inc (vector-at FC ff))) FC)
+            tok (and (or (= kind FX-BL26) (= kind FX-ADR19)) (> target 0) (< target fnn))
+            A2 (if tok (vector-assoc! A1 (+ oti (vector-at TC target)) i) A1)
+            TC1 (if tok (vector-assoc! TC target (inc (vector-at TC target))) TC)]
+       (recur A2 FC1 TC1 (inc i)))))))))
+(defn- of-labels-idx [M :vector-i64 P :vector-i64 idx :vector-i64 f :i64] :bool
+ (if (= (bit-and (vector-at idx 5) 1) 0) false
+  (let [olh (vector-at idx 11) oli (vector-at idx 12)
+        a (vector-at idx (+ olh f)) b (vector-at idx (+ olh (inc f)))]
+   (loop [p a]
+    (if (>= p b) true
+     (let [l (vector-at idx (+ oli p))
+           at (vector-at M (+ MM-LABEL-BASE l))]
+      (if (not (of-deleted P at)) (recur (inc p)) false)))))))
+(defn- of-adr-owned-idx [M :vector-i64 P :vector-i64 idx :vector-i64 f :i64 at :i64 start :i64 end :i64] :bool
+ (let [xn (vector-at M MM-FIX-N) ln (vector-at M MM-LABEL-N) cn (vector-at M MM-CODE-N)]
+  (if (or (<= cn 0) (> cn MM-CODE-CAP) (<= xn 0) (> xn MM-FIX-CAP) (<= ln 0) (>= ln MM-LABEL-CAP)
+          (<= at 0) (>= at cn) (not= (sf-word M at) (gn-e-adr 30))) false
+   (let [ofh (vector-at idx 13) ofi (vector-at idx 14)
+         a (vector-at idx (+ ofh f)) b (vector-at idx (+ ofh (inc f)))]
+    (loop [p a seen false]
+     (if (>= p b) seen
+      (let [k (vector-at idx (+ ofi p))]
+       (if (not= (sf-x M k XF-AT) at) (recur (inc p) seen)
+        (let [label (sf-x M k XF-TARGET)]
+         (if (or seen (not= (sf-x M k XF-KIND) FX-ADRL19) (not= (sf-x M k XF-AUX) 0)
+                 (<= label 0) (>= label ln)) false
+          (let [dest (vector-at M (+ MM-LABEL-BASE label))]
+           (if (or (< dest start) (>= dest end) (of-deleted P dest)
+                   (< (- (of-map P dest) (of-map P at)) -262144)
+                   (> (- (of-map P dest) (of-map P at)) 262143)) false
+            (recur (inc p) true)))))))))))))
+(defn- of-code-idx [M :vector-i64 P :vector-i64 idx :vector-i64 f :i64 start :i64 end :i64] :bool
+ (let [ost (vector-at idx 10)]
+  (if (or (not= (bit-and (vector-at idx 5) 4) 0)
+          (not= (bit-and (vector-at idx (+ ost f)) 12) 0)) false
+   (loop [at start]
+    (if (>= at end) true
+     (let [w (sf-word M at) dest (of-dest w at)]
+      (if (and (>= w 0) (<= w 0xffffffff)
+           (not= (bit-and w 0xfffffc1f) 0xd61f0000)
+           (not= (bit-and w 0xfffffc1f) 0xd63f0000)
+           (or (not= (bit-and w 0x9f000000) 0x10000000) (of-adr-owned-idx M P idx f at start end))
+           (not= (bit-and w 0x9f000000) 0x90000000)
+           (not= (bit-and w 0x3b000000) 0x18000000)
+           (or (= dest -1) (and (>= dest start) (< dest end) (not (of-deleted P dest)))))
+       (recur (inc at)) false)))))))
+(defn- of-fixes-idx [M :vector-i64 P :vector-i64 idx :vector-i64 f :i64 start :i64 end :i64] :bool
+ (let [ost (vector-at idx 10)]
+  (if (or (= (bit-and (vector-at idx 5) 2) 0)
+          (not= (bit-and (vector-at idx (+ ost f)) 16) 0)) false
+   (let [ofh (vector-at idx 13) ofi (vector-at idx 14)
+         fa (vector-at idx (+ ofh f)) fb (vector-at idx (+ ofh (inc f)))
+         in-ok (loop [p fa]
+                (if (>= p fb) true
+                 (let [i (vector-at idx (+ ofi p))
+                       at (sf-x M i XF-AT) kind (sf-x M i XF-KIND)]
+                  (if (and (not (of-deleted P at)) (not (of-deleted P (inc at)))
+                       (or (= kind FX-B26) (= kind FX-BL26) (= kind FX-BC19) (= kind FX-CB19)
+                           (and (= kind FX-ADRL19) (of-adr-owned-idx M P idx f at start end))))
+                   (recur (inc p)) false))))]
+    (if (not in-ok) false
+     (let [oth (vector-at idx 15) oti (vector-at idx 16)
+           ta (vector-at idx (+ oth f)) tb (vector-at idx (+ oth (inc f)))]
+      (loop [p ta]
+       (if (>= p tb) true
+        (let [i (vector-at idx (+ oti p))
+              at (sf-x M i XF-AT) kind (sf-x M i XF-KIND) aux (sf-x M i XF-AUX)]
+         (if (or (and (>= at start) (< at end))
+                 (= aux 0)
+                 (and (= kind FX-BL26) (or (= aux 1) (= aux 2))
+                  (= (bit-and (sf-word M at) 0xfc000000) 0x14000000)))
+          (recur (inc p)) false))))))))))
+(defn- cf-incoming-idx [M :vector-i64 idx :vector-i64 f :i64 start :i64 end :i64] :bool
+ (let [ost (vector-at idx 10)]
+  (if (not= (bit-and (vector-at idx (+ ost f)) 2) 0) false
+   (let [oth (vector-at idx 15) oti (vector-at idx 16)
+         ta (vector-at idx (+ oth f)) tb (vector-at idx (+ oth (inc f)))]
+    (loop [p ta]
+     (if (>= p tb) true
+      (let [i (vector-at idx (+ oti p))]
+       (if (= (sf-x M i XF-AUX) 0) (recur (inc p)) false))))))))
+(defn- of-apply-idx [M :vector-i64 P :vector-i64 idx :vector-i64 f :i64 start :i64 end :i64] :vector-i64
+ (let [cold (- end (vector-at P 0))
+       M1 (loop [current M at start]
+           (if (>= at end) current
+            (if (of-deleted P at) (recur current (inc at))
+             (let [w (sf-word current at) dest (of-dest w at) out (of-map P at)
+                   new (cond (of-deleted P (inc at)) (enc-bcond 3 (- cold out))
+                        (>= dest 0) (of-patch-word w (- (of-map P dest) out)) :else w)]
+              (recur (gn-put current (+ MM-CODE-BASE out) new) (inc at))))))
+       M2 (loop [current (gn-put M1 (+ MM-CODE-BASE cold) (enc-brk 0)) at (inc cold)]
+           (if (>= at end) current (recur (gn-put current (+ MM-CODE-BASE at) 0xd503201f) (inc at))))
+       olh (vector-at idx 11) oli (vector-at idx 12)
+       la (vector-at idx (+ olh f)) lb (vector-at idx (+ olh (inc f)))
+       M3 (loop [current M2 p la]
+           (if (>= p lb) current
+            (let [i (vector-at idx (+ oli p))
+                  at (vector-at current (+ MM-LABEL-BASE i))]
+             (recur (if (and (>= at start) (< at end))
+              (gn-put current (+ MM-LABEL-BASE i) (of-map P at)) current) (inc p)))))
+       ofh (vector-at idx 13) ofi (vector-at idx 14)
+       fa (vector-at idx (+ ofh f)) fb (vector-at idx (+ ofh (inc f)))]
+  (loop [current M3 p fa]
+   (if (>= p fb) current
+    (let [i (vector-at idx (+ ofi p))
+          at (sf-x current i XF-AT)]
+     (recur (if (and (>= at start) (< at end))
+      (gn-put current (+ MM-FIX-BASE (* i MM-FIX-W) XF-AT) (of-map P at)) current) (inc p)))))))
 (defn- of-run [M :vector-i64] :vector-i64
  (if (and (= (vector-at M MM-ERR) 0) (> (vector-at M MM-CODE-N) 6)
    (<= (vector-at M MM-CODE-N) MM-CODE-CAP) (> (vector-at M MM-FN-N) 0)
@@ -14116,19 +14453,25 @@
    (< (vector-at M MM-LABEL-N) MM-LABEL-CAP) (> (vector-at M MM-FIX-N) 0)
    (<= (vector-at M MM-FIX-N) MM-FIX-CAP) (> (vector-at M MM-SIR-N) 0)
    (<= (vector-at M MM-SIR-N) MM-SIR-CAP) (mp-sirclosed M 1))
-  (loop [current M f 1]
-   (if (>= f (vector-at current MM-FN-N)) current
-    (let [start (gn-fnf current f FF-CODE)
-          end (sf-codeend current f 1 (vector-at current MM-CODE-N))]
-     (if (and (> start 0) (> end (+ start 5)) (<= (- end start) 4096)
-       (= (sf-word current start) 0xd2800005)
-       (= (sf-word current (inc start)) (enc-ldr 8 7 CTX-FUEL))
-       (= (sf-word current (dec end)) (enc-brk 1)) (gn-chain-target current f))
-      (let [P (of-plan current start end)]
-       (recur (if (and (> (vector-at P 0) 0) (of-labels current P)
-         (of-fixes current P f start end) (of-code current P start end))
-        (of-apply current P start end) current) (inc f)))
-      (recur current (inc f)))))) M))
+  (let [idx (of-idx-build M)
+        oe (vector-at idx 9)
+        ost (vector-at idx 10)]
+   (loop [current M f 1]
+    (if (>= f (vector-at current MM-FN-N)) current
+     (let [start (gn-fnf current f FF-CODE)
+           end (vector-at idx (+ oe f))]
+      (if (and (> start 0) (> end (+ start 5)) (<= (- end start) 4096)
+        (= (sf-word current start) 0xd2800005)
+        (= (sf-word current (inc start)) (enc-ldr 8 7 CTX-FUEL))
+        (= (sf-word current (dec end)) (enc-brk 1)) (gn-chain-target current f))
+       (let [P (of-plan current start end)
+             ov (not= (bit-and (vector-at idx (+ ost f)) 1) 0)]
+        (recur (if (and (> (vector-at P 0) 0)
+          (if ov
+           (and (of-labels current P) (of-fixes current P f start end) (of-code current P start end))
+           (and (of-labels-idx current P idx f) (of-fixes-idx current P idx f start end) (of-code-idx current P idx f start end))))
+         (if ov (of-apply current P start end) (of-apply-idx current P idx f start end)) current) (inc f)))
+       (recur current (inc f))))))) M))
 
 ;; Ordinary framed charges load the currently published fuel independently.
 ;; Keep that load, SUBS and every successful STR; only outline the exact BRK0.
@@ -14167,22 +14510,28 @@
    (< (vector-at M MM-LABEL-N) MM-LABEL-CAP) (> (vector-at M MM-FIX-N) 0)
    (<= (vector-at M MM-FIX-N) MM-FIX-CAP) (> (vector-at M MM-SIR-N) 0)
    (<= (vector-at M MM-SIR-N) MM-SIR-CAP) (mp-sirclosed M 1))
-  (loop [current M f 1]
-   (if (>= f (vector-at current MM-FN-N)) current
-    (let [start (gn-fnf current f FF-CODE) p (gn-fnf current f FF-SIR)
-          end (sf-codeend current f 1 (vector-at current MM-CODE-N))]
-     (if (and (> start 0) (> end (+ start 6)) (<= (- end start) 4096)
-       (> p 0) (< p (vector-at current MM-SIR-N)) (= (gn-op current p) OP-FN)
-       (= (gn-sir current p IF-A) f)
-       (or (= (gn-fnf current f FF-KIND) FK-DEFN) (= (gn-fnf current f FF-KIND) FK-PRIV))
-       (= (sf-word current start) (enc-stp-pre 29 30 31 -16))
-       (= (sf-word current (inc start)) (enc-mov-sp 29 31))
-       (= (sf-word current (dec end)) (enc-brk 1)))
-      (let [P (cf-plan current start end)]
-       (recur (if (and (> (vector-at P 0) 0) (of-labels current P)
-         (of-fixes current P f start end) (cf-incoming current f start end)
-         (of-code current P start end)) (of-apply current P start end) current) (inc f)))
-      (recur current (inc f)))))) M))
+  (let [idx (of-idx-build M)
+        oe (vector-at idx 9)
+        ost (vector-at idx 10)]
+   (loop [current M f 1]
+    (if (>= f (vector-at current MM-FN-N)) current
+     (let [start (gn-fnf current f FF-CODE) p (gn-fnf current f FF-SIR)
+           end (vector-at idx (+ oe f))]
+      (if (and (> start 0) (> end (+ start 6)) (<= (- end start) 4096)
+        (> p 0) (< p (vector-at current MM-SIR-N)) (= (gn-op current p) OP-FN)
+        (= (gn-sir current p IF-A) f)
+        (or (= (gn-fnf current f FF-KIND) FK-DEFN) (= (gn-fnf current f FF-KIND) FK-PRIV))
+        (= (sf-word current start) (enc-stp-pre 29 30 31 -16))
+        (= (sf-word current (inc start)) (enc-mov-sp 29 31))
+        (= (sf-word current (dec end)) (enc-brk 1)))
+       (let [P (cf-plan current start end)
+             ov (not= (bit-and (vector-at idx (+ ost f)) 1) 0)]
+        (recur (if (and (> (vector-at P 0) 0)
+          (if ov
+           (and (of-labels current P) (of-fixes current P f start end) (cf-incoming current f start end) (of-code current P start end))
+           (and (of-labels-idx current P idx f) (of-fixes-idx current P idx f start end) (cf-incoming-idx current idx f start end) (of-code-idx current P idx f start end))))
+         (if ov (of-apply current P start end) (of-apply-idx current P idx f start end)) current) (inc f)))
+       (recur current (inc f))))))) M))
 
 ;; Bounded stack store forwarding: keep the successful original STR and all
 ;; effect/check instructions; only an otherwise redundant load becomes MOV.
@@ -20037,14 +20386,16 @@
                 (-> M (t2-addpred (t2-bget M t2-a-bt b) b) (t2-addpred (t2-bget M t2-a-bf b) b)) M)
               (inc b))))
 (defn- t2-pred [M :vector-i64 b :i64 k :i64] :i64 (t2-g M (+ t2-a-pred (t2-bget M t2-a-bp0 b) k)))
-(defn- t2-clear-blocks [M :vector-i64 b :i64] :vector-i64
-  (if (>= b t2-maxb) M
-    (t2-clear-blocks (-> M (t2-bset t2-a-bpn b 0) (t2-bset t2-a-bmaxp b -1) (t2-bset t2-a-bseal b 0)
-                           (t2-bset t2-a-bphi b 0) (t2-bset t2-a-breach b 0) (t2-bset t2-a-bt b -1) (t2-bset t2-a-bf b -1))
-                     (inc b))))
+(defn- t2-clear-blocks-at [M :vector-i64 base :i64 b :i64 nb :i64] :vector-i64
+  (if (>= b nb) M
+    (t2-clear-blocks-at (-> M (gn-put (+ base t2-a-bpn b) 0) (gn-put (+ base t2-a-bmaxp b) -1)
+                              (gn-put (+ base t2-a-bseal b) 0) (gn-put (+ base t2-a-bphi b) 0)
+                              (gn-put (+ base t2-a-breach b) 0) (gn-put (+ base t2-a-bt b) -1)
+                              (gn-put (+ base t2-a-bf b) -1)) base (inc b) nb)))
 (defn- t2-cfg [M :vector-i64] :vector-i64
   (let [p (t2-g M t2-s-p) end (t2-g M t2-s-end)
-        M1 (-> M (t2-clear-blocks 0) (t2-bset t2-a-bs 0 (inc p)) (t2-blocks (inc p) end 0))]
+        M0 (-> M (t2-bset t2-a-bs 0 (inc p)) (t2-blocks (inc p) end 0))
+        M1 (if (not= (t2-g M0 t2-s-fail) 0) M0 (t2-clear-blocks-at M0 (vector-at M0 t2-cell) 0 (t2-g M0 t2-s-nb)))]
     (if (not= (t2-g M1 t2-s-fail) 0) M1
       (let [M2 (t2-succs M1 0)]
         (if (not= (t2-g M2 t2-s-fail) 0) M2
@@ -20056,11 +20407,18 @@
 
 ;; ---- SSA (Braun et al.) -------------------------------------------------------------------------------------------------
 (defn- t2-new [M :vector-i64 op :i64 a :i64 b :i64 c :i64 blk :i64] :vector-i64
-  (let [v (inc (t2-g M t2-s-nv))]
+  (let [base (vector-at M t2-cell) v (inc (vector-at M (+ base t2-s-nv)))]
     (if (>= v t2-maxv)
-      (-> M (t2-fail 3) (t2-s t2-s-last 0))
-      (-> M (t2-s t2-s-nv v) (t2-vs v t2-f-op op) (t2-vs v t2-f-a a) (t2-vs v t2-f-b b) (t2-vs v t2-f-c c)
-          (t2-vs v t2-f-blk blk) (t2-vs v t2-f-link 0) (t2-vs v t2-f-repl 0) (t2-vs v t2-f-reg -1) (t2-s t2-s-last v)))))
+      (-> M (t2-fail 3) (gn-put (+ base t2-s-last) 0))
+      (let [vb (+ base t2-a-v (* v t2-vw))
+            mem (or (= op t2-vat) (= op t2-vset))
+            hnd (or mem (= op t2-slen) (t2-cpx? op) (= op t2-vcnt) (= op t2-tab) (= op t2-dtab))]
+        (-> M (gn-put (+ base t2-s-nv) v)
+            (gn-put (+ vb t2-f-op) op) (gn-put (+ vb t2-f-a) a) (gn-put (+ vb t2-f-b) b) (gn-put (+ vb t2-f-c) c)
+            (gn-put (+ vb t2-f-blk) blk) (gn-put (+ vb t2-f-link) 0) (gn-put (+ vb t2-f-repl) 0) (gn-put (+ vb t2-f-reg) -1)
+            (gn-put (+ base t2-s-last) v)
+            (cond-> mem (gn-put (+ base t2-s-hasmem) 1))
+            (cond-> hnd (gn-put (+ base t2-s-hashnd) 1)))))))
 (defn- t2-res [M :vector-i64 v :i64] :i64
   (if (or (<= v 0) (= (t2-vf M v t2-f-repl) 0)) v (t2-res M (t2-vf M v t2-f-repl))))
 (defn- t2-defget [M :vector-i64 var :i64 b :i64] :i64 (t2-g M (+ t2-a-def (* var t2-maxb) b)))
@@ -20200,7 +20558,6 @@
 ;; a callee whose call passes mostly constant arguments specializes by folding: larger branch/op limits
 (defn- t2-callee-big? [M :vector-i64 t :i64 n :i64] :bool
   (and (not= (t2-g M t2-s-xlvl) 1) (> n 1) (>= (* 2 (t2-constargs M t n)) (dec n))))
-(defn- t2-callee-ok? [M :vector-i64 g :i64 n :i64 depth :i64] :bool (t2-callee-ok2? M g n depth false))
 ;; the SIR body from i contains a call with mostly constant arguments to a callee that itself calls
 (defn- t2-spec-link? [M :vector-i64 i :i64] :bool
   (let [op (gn-op M i)]
@@ -20225,13 +20582,11 @@
           (= op OP-CALL) (let [h (gn-sir M i IF-A) q (if (and (> h 0) (< h (vector-at M MM-FN-N))) (gn-fnf M h FF-SIR) 0)]
                            (and (> q 0) (< q (vector-at M MM-SIR-N)) (t2-callfree? M (inc q)) (t2-leafy-calls? M (inc i))))
           :else (t2-leafy-calls? M (inc i)))))
-(defn- t2-callee-ok2? [M :vector-i64 g :i64 n :i64 depth :i64 big :bool] :bool
-  (and (t2-callee-pre? M g n depth big) (t2-callee-small? M g big)))
 ;; every requirement except the size: the expansion is tried (t2-xcall) and kept when it is small after branch-free
 ;; conversion (decision trees become one table lookup, cheap diamonds selects)
 (defn- t2-callee-pre? [M :vector-i64 g :i64 n :i64 depth :i64 big :bool] :bool
   (let [k (gn-fnf M g FF-KIND) p (gn-fnf M g FF-SIR)]
-    (and (> g 0) (< g (vector-at M MM-FN-N)) (<= depth 3) (not= g (t2-g M t2-s-f))
+    (and (> g 0) (< g (vector-at M MM-FN-N)) (<= depth t2-xdepth-max) (not= g (t2-g M t2-s-f))
          (or (= k FK-DEFN) (= k FK-PRIV)) (not (lw-tmpl? M g)) (not (lw-spec? M g)) (not (gn-clamp-open M g))
          (> p 0) (< p (vector-at M MM-SIR-N)) (= (gn-op M p) OP-FN) (= (gn-sir M p IF-A) g)
          (= (gn-fnf M g FF-NPARAMS) n) (= (gn-sir M p IF-B) n)
@@ -20319,7 +20674,22 @@
 (def t2-s-xleft 95)   ; ops of F's own body after its current call (an expansion leaves room for them)
 (def t2-s-xend 96)    ; SIR index of F's END
 (def t2-xstk-n 256)
-(def t2-xtry-max 65536)
+(def t2-xdepth-max 4)
+(def t2-xtry-max 256)
+(def t2-xkept-max 128)
+(def t2-xwords-max 1536)
+(def t2-xcost-max 16384)
+;; Per-function T2 expansion budget tracking (zeroed with scalars 0..127 per t2-compile):
+(def t2-s-xkept 115)   ; accepted inlined expansions in this function
+(def t2-s-xwords 116)  ; cumulative SIR words committed by accepted expansions
+(def t2-s-xmaxd 117)   ; maximum expansion depth attempted in this function
+(def t2-s-xcost 118)   ; cumulative expansion cost (accepted + rejected trials)
+(def t2-s-xlimit 119)  ; bitmask of budget limits hit (1 depth, 2 tries, 4 kept, 8 words, 16 cost)
+(def t2-s-rach 120)    ; 1 if t2-ra-pass changed any value
+(def t2-s-hasmem 121)  ; 1 if any t2-vat/t2-vset was created
+(def t2-s-hashnd 122)  ; 1 if any t2-vat/t2-vset/t2-slen/t2-cpa/t2-cpz was created
+(def t2-s-ldch 125)    ; 1 if t2-ldcse replaced any load
+(def t2-s-nw 126)      ; active liveness bitset word count (1..32)
 (def t2-a-xstk (- t2-a-sx t2-xstk-n))
 (defn- t2-xactive? [M :vector-i64 g :i64 k :i64 sp :i64] :bool
   (and (< k sp) (or (= (t2-g M (+ t2-a-xstk k)) g) (t2-xactive? M g (inc k) sp))))
@@ -20349,44 +20719,72 @@
 ;; callees count apart). A refused expansion is dropped completely (buffer, labels, slots, temps, literal tables, size
 ;; credits, failure state) before g is called or refused as before.
 (defn- t2-xcall [M :vector-i64 j :i64 g :i64 t :i64 n :i64 so :i64 d :i64 pub :i64] :vector-i64
-  (let [big (t2-callee-big? M t n) sp (t2-g M t2-s-xsp)]
-    ;; a callee already being expanded (recursion) is called; so are callees past the nesting and attempt bounds (a refused
-    ;; expansion falls back to a real call, so expansions are tried again in every enclosing copy)
-    (if (or (not (t2-callee-pre? M g n (inc d) big)) (t2-xactive? M g 0 sp) (>= sp t2-xstk-n) (>= (t2-g M t2-s-xtry) t2-xtry-max))
-      (t2-xcall-out M j g t n pub)
+  (let [big (t2-callee-big? M t n) sp (t2-g M t2-s-xsp) nd (inc d)
+        hit-depth (> nd t2-xdepth-max)
+        hit-try (>= (t2-g M t2-s-xtry) t2-xtry-max)
+        hit-kept (>= (t2-g M t2-s-xkept) t2-xkept-max)
+        hit-words (>= (t2-g M t2-s-xwords) t2-xwords-max)
+        hit-cost (>= (t2-g M t2-s-xcost) t2-xcost-max)
+        lim (bit-or (t2-g M t2-s-xlimit)
+              (bit-or (if hit-depth 1 0)
+                (bit-or (if hit-try 2 0)
+                  (bit-or (if hit-kept 4 0)
+                    (bit-or (if hit-words 8 0) (if hit-cost 16 0))))))]
+    ;; a callee already being expanded (recursion) is called; so are callees past the nesting and per-function expansion budgets
+    ;; (falling back cleanly to a real call or ordinary codegen). Pass nd=(inc d) to t2-xinline so depth <= t2-xdepth-max holds.
+    (if (or (not (t2-callee-pre? M g n nd big)) (t2-xactive? M g 0 sp) (>= sp t2-xstk-n)
+            hit-try hit-kept hit-words hit-cost)
+      (t2-xcall-out (t2-s M t2-s-xlimit lim) j g t n pub)
       (let [o0 (t2-g M t2-s-xo) lab0 (t2-g M t2-s-xlab) ns0 (t2-g M t2-s-xns) dp0 (t2-g M t2-s-xdp) nsmax0 (t2-g M t2-s-xnsmax)
             lit0 (vector-at M MM-LIT-N) litb0 (vector-at M MM-LITB-N) fail0 (t2-g M t2-s-fail) hc0 (t2-g M t2-s-hascall)
             cvb0 (t2-g M t2-s-cvb) cvo0 (t2-g M t2-s-cvo) io0 (t2-g M t2-s-inlops) ir0 (t2-g M t2-s-inlraw) cr0 (t2-g M t2-s-credit)
+            kept0 (t2-g M t2-s-xkept) words0 (t2-g M t2-s-xwords)
             small (t2-callee-small? M g big)
             ;; a callee the existing backend called plainly from F: real calls inside its inlined copy are credited
             cred0 (t2-g M t2-s-xcred)
             cred (if (or (= cred0 1) (> (t2-old-calls M g (t2-g M t2-s-fix0) 0) (t2-new-calls M g (t2-g M t2-s-xb) 0))) 1 0)
             M1 (-> (t2-xinline (-> M (t2-s t2-s-cvb 0) (t2-s t2-s-cvo 0) (t2-s t2-s-xcred cred)
-                                   (t2-s (+ t2-a-xstk sp) g) (t2-s t2-s-xsp (inc sp)) (t2-s t2-s-xtry (inc (t2-g M t2-s-xtry))))
-                               j g t n d pub)
+                                   (t2-s (+ t2-a-xstk sp) g) (t2-s t2-s-xsp (inc sp))
+                                   (t2-s t2-s-xtry (inc (t2-g M t2-s-xtry)))
+                                   (t2-s t2-s-xmaxd (gn-max (t2-g M t2-s-xmaxd) nd)))
+                               j g t n nd pub)
                    (t2-s t2-s-xcred cred0) (t2-s t2-s-xsp sp))
             o1 (t2-g M1 t2-s-xo)
             M2 (if (t2-ok? M1) (t2-cv-region M1 o0 o1 lab0) M1)
-            nbr (t2-nbr M2 o0 o1 0) nop (t2-nnop M2 o0 o1 0)]
+            nbr (t2-nbr M2 o0 o1 0) nop (t2-nnop M2 o0 o1 0)
+            dwords (gn-max 0 (- o1 o0))
+            nwords (+ words0 dwords)
+            nkept (inc (t2-g M2 t2-s-xkept))
+            ncost (+ (t2-g M2 t2-s-xcost) 1 dwords (* 8 nbr))
+            over-words (> nwords t2-xwords-max)
+            over-kept (> nkept t2-xkept-max)
+            over-cost (> ncost t2-xcost-max)
+            M3 (-> M2 (t2-s t2-s-xcost ncost)
+                   (t2-s t2-s-xlimit (bit-or (t2-g M2 t2-s-xlimit)
+                                       (bit-or (if over-kept 4 0)
+                                         (bit-or (if over-words 8 0) (if over-cost 16 0))))))]
         ;; an expansion that failed (a nested call refused) or (retry level 2) leaves no buffer room for the rest of F
         ;; falls back to calling g. Replacing a prepaid kernel, whose fast path may hold its own range-proven table for a decision tree,
         ;; a converted expansion holds no tree table.
-        (if (and (t2-ok? M2) (or (not= (t2-g M2 t2-s-xlvl) 2) (<= (- o1 (t2-g M2 t2-s-xb)) (- t2-maxops (+ (t2-g M2 t2-s-xleft) 32))))
-                 (or small (and (not= (t2-g M2 t2-s-xlvl) 1) (<= (- nbr (t2-g M2 t2-s-cvb)) (if big 8 2))
-                                (<= (- nop (t2-g M2 t2-s-cvo)) (+ (if big 194 66) n))
-                                (or (and (= (t2-g M2 t2-s-weak) 0) (= (t2-g M2 t2-s-weakr) 0)) (not (t2-has-tab? M2 o0 o1))))
+        (if (and (t2-ok? M3) (not over-words) (not over-kept) (not over-cost)
+                 (or (not= (t2-g M3 t2-s-xlvl) 2) (<= (- o1 (t2-g M3 t2-s-xb)) (- t2-maxops (+ (t2-g M3 t2-s-xleft) 32))))
+                 (or small (and (not= (t2-g M3 t2-s-xlvl) 1) (<= (- nbr (t2-g M3 t2-s-cvb)) (if big 8 2))
+                                (<= (- nop (t2-g M3 t2-s-cvo)) (+ (if big 194 66) n))
+                                (or (and (= (t2-g M3 t2-s-weak) 0) (= (t2-g M3 t2-s-weakr) 0)) (not (t2-has-tab? M3 o0 o1))))
                      ;; replacing a prepaid kernel, a loop-free callee it could not call (its fast path inlined it): a larger
                      ;; expansion without tree tables
-                     (and (not= (t2-g M2 t2-s-xlvl) 1) (or (= (t2-g M2 t2-s-weak) 1) (= (t2-g M2 t2-s-weakr) 1))
-                          (not (t2-xcred? M2 g)) (<= (- nbr (t2-g M2 t2-s-cvb)) 16) (<= (- nop (t2-g M2 t2-s-cvo)) (+ 256 n))
-                          (not (t2-has-tab? M2 o0 o1)))))
+                     (and (not= (t2-g M3 t2-s-xlvl) 1) (or (= (t2-g M3 t2-s-weak) 1) (= (t2-g M3 t2-s-weakr) 1))
+                          (not (t2-xcred? M3 g)) (<= (- nbr (t2-g M3 t2-s-cvb)) 16) (<= (- nop (t2-g M3 t2-s-cvo)) (+ 256 n))
+                          (not (t2-has-tab? M3 o0 o1)))))
           ;; the size credit of the inlined ops is at most what remains after the conversion
-          (-> M2 (t2-s t2-s-cvb (+ cvb0 nbr)) (t2-s t2-s-cvo (+ cvo0 nop))
-              (t2-s t2-s-inlops (+ io0 (gn-min (- (t2-g M2 t2-s-inlops) io0) (* (if big 2 1) nop))))
-              (t2-s t2-s-inlraw (+ ir0 (gn-min (- (t2-g M2 t2-s-inlraw) ir0) nop))))
-          (t2-xcall-out (-> M2 (t2-s t2-s-xo o0) (t2-s t2-s-xlab lab0) (t2-s t2-s-xns ns0) (t2-s t2-s-xdp dp0) (t2-s t2-s-xnsmax nsmax0)
+          (-> M3 (t2-s t2-s-cvb (+ cvb0 nbr)) (t2-s t2-s-cvo (+ cvo0 nop))
+              (t2-s t2-s-xkept nkept) (t2-s t2-s-xwords nwords)
+              (t2-s t2-s-inlops (+ io0 (gn-min (- (t2-g M3 t2-s-inlops) io0) (* (if big 2 1) nop))))
+              (t2-s t2-s-inlraw (+ ir0 (gn-min (- (t2-g M3 t2-s-inlraw) ir0) nop))))
+          (t2-xcall-out (-> M3 (t2-s t2-s-xo o0) (t2-s t2-s-xlab lab0) (t2-s t2-s-xns ns0) (t2-s t2-s-xdp dp0) (t2-s t2-s-xnsmax nsmax0)
                             (gn-put MM-LIT-N lit0) (gn-put MM-LITB-N litb0) (t2-s t2-s-fail fail0) (t2-s t2-s-hascall hc0)
                             (t2-s t2-s-cvb cvb0) (t2-s t2-s-cvo cvo0)
+                            (t2-s t2-s-xkept kept0) (t2-s t2-s-xwords words0)
                             (t2-s t2-s-inlops io0) (t2-s t2-s-inlraw ir0) (t2-s t2-s-credit cr0))
                         j g t n pub))))))
 (defn- t2-has-tab? [M :vector-i64 i :i64 e :i64] :bool
@@ -20432,7 +20830,7 @@
         M1 (t2-xcopy (t2-s M0 t2-s-lit0 (vector-at M0 MM-LIT-N)) (inc p) 0 0 1 lo 0 pub 0)
         M2 (t2-xput M1 OP-END f 0 0)]
     (-> M2 (t2-s t2-s-p B) (t2-s t2-s-end (dec (t2-g M2 t2-s-xo)))
-        (t2-wzero t2-a-lref 0 t2-maxlab) (t2-lrefs B (t2-g M2 t2-s-xo)) (t2-cpz-scan B (t2-g M2 t2-s-xo))
+        (t2-wzero t2-a-lref 0 (gn-min t2-maxlab (t2-g M2 t2-s-xlab))) (t2-lrefs B (t2-g M2 t2-s-xo)) (t2-cpz-scan B (t2-g M2 t2-s-xo))
         (cond-> (t2-ok? M2) (-> (t2-s t2-s-trk 0) (t2-tr-scan B (t2-g M2 t2-s-xo) 0) (t2-cv-top B (t2-g M2 t2-s-xo))
                                 (t2-bth-fix B (t2-g M2 t2-s-xo) 0)))
         ;; the FN copy carries the grown slot count
@@ -20953,7 +21351,18 @@
 ;; change; a dominating identical lookup already passed its range check) are replaced by an identical dominating value.
 ;; Ordinary values replaced this way (repl != 0) are skipped by every later stage.
 (def t2-a-idom (+ (+ t2-a-st MM-FN-CAP) 4096))   ; per block immediate dominator (-1 = none)
-(def t2-a-hash (+ t2-a-idom t2-maxb))            ; 4096-slot open-addressing table of value ids
+(def t2-a-hash (+ t2-a-idom t2-maxb))            ; 4096-slot generation-stamped table of value ids
+(def t2-a-hgen t2-a-lpos)
+(defn- t2-hclear [M :vector-i64] :vector-i64
+  (let [g (inc (t2-g M t2-a-hgen))]
+    (if (>= g 1073741824)
+      (-> M (t2-wzero t2-a-hash 0 t2-hsize) (t2-s t2-a-hgen 1))
+      (t2-s M t2-a-hgen g))))
+(defn- t2-hget [M :vector-i64 h :i64] :i64
+  (let [raw (t2-g M (+ t2-a-hash h)) g (t2-g M t2-a-hgen)]
+    (if (= (i64-shift-right raw 16) g) (bit-and raw 65535) 0)))
+(defn- t2-hput [M :vector-i64 h :i64 v :i64] :vector-i64
+  (t2-s M (+ t2-a-hash h) (bit-or (i64-shift-left (t2-g M t2-a-hgen) 16) v)))
 (def t2-hsize 4096)
 (defn- t2-idom [M :vector-i64 b :i64] :i64 (t2-g M (+ t2-a-idom b)))
 (defn- t2-isect [M :vector-i64 a :i64 b :i64] :i64
@@ -20974,8 +21383,10 @@
 (defn- t2-dominators [M :vector-i64 iter :i64] :vector-i64
   (if (>= iter 32) (t2-fail M 25)
     (let [M1 (t2-dom-pass M 0 false)] (if (= (t2-last M1) 1) (t2-dominators M1 (inc iter)) M1))))
+(defn- t2-dom-init-at [M :vector-i64 base :i64 b :i64 nb :i64] :vector-i64
+  (if (>= b nb) M (t2-dom-init-at (gn-put M (+ base b) (if (= b 0) 0 -1)) base (inc b) nb)))
 (defn- t2-dom-init [M :vector-i64 b :i64] :vector-i64
-  (if (>= b t2-maxb) M (t2-dom-init (t2-s M (+ t2-a-idom b) (if (= b 0) 0 -1)) (inc b))))
+  (t2-dom-init-at M (+ (vector-at M t2-cell) t2-a-idom) b (t2-g M t2-s-nb)))
 ;; does block a dominate block b?
 (defn- t2-dom? [M :vector-i64 a :i64 b :i64] :bool
   (cond (= a b) true (<= b 0) (= a 0) (< (t2-idom M b) 0) false :else (t2-dom? M a (t2-idom M b))))
@@ -21007,9 +21418,9 @@
   (bit-and (+ (* op 1000003) (* a 9176) (* b 31) (* c 131071)) (dec t2-hsize)))
 ;; find a dominating equal value starting at slot h; else insert v at the first empty slot. M[last] = replacement or 0.
 (defn- t2-gvn-probe [M :vector-i64 v :i64 op :i64 a :i64 b :i64 c :i64 h :i64 n :i64] :vector-i64
-  (let [w (t2-g M (+ t2-a-hash h))]
+  (let [w (t2-hget M h)]
     (cond (>= n t2-hsize) (t2-s M t2-s-last 0)
-          (= w 0) (-> M (t2-s (+ t2-a-hash h) v) (t2-s t2-s-last 0))
+          (= w 0) (-> M (t2-hput h v) (t2-s t2-s-last 0))
           ;; (a compare only within its block: elsewhere it is recomputed, so each branch fuses its own)
           (and (t2-gvn-same? M w op a b c) (t2-dom? M (t2-vf M w t2-f-blk) (t2-vf M v t2-f-blk))
                (or (not= op t2-cmp) (= (t2-vf M w t2-f-blk) (t2-vf M v t2-f-blk))))
@@ -21018,19 +21429,18 @@
 (defn- t2-gvn-vals [M :vector-i64 b :i64 v :i64 v1 :i64] :vector-i64
   (if (>= v v1) M
     (let [op (t2-op-of M v)]
-      (cond
-        (and (t2-gvn-op? op) (= (t2-vf M v t2-f-repl) 0) (= (t2-vf M v t2-f-blk) b) (t2-foldable? M v))
-        (let [M1 (t2-new M t2-const (t2-foldk M v) 0 0 b) k (t2-last M1)]
-          (t2-gvn-vals (if (> k 0) (t2-vs M1 v t2-f-repl k) M1) b (inc v) v1))
-        (and (t2-gvn-op? op) (= (t2-vf M v t2-f-repl) 0) (= (t2-vf M v t2-f-blk) b) (> (t2-identity M v) 0))
-        (t2-gvn-vals (t2-vs M v t2-f-repl (t2-identity M v)) b (inc v) v1)
-        :else
       (if (and (t2-gvn-op? op) (= (t2-vf M v t2-f-repl) 0) (= (t2-vf M v t2-f-blk) b))
-        (let [a (t2-gvn-a M v) bb (t2-gvn-b M v) cc (t2-gvn-c M v)
-              M1 (t2-gvn-probe M v op a bb cc (t2-hash op a bb cc) 0)
-              w (t2-last M1)]
-          (t2-gvn-vals (if (> w 0) (t2-vs M1 v t2-f-repl w) M1) b (inc v) v1))
-        (t2-gvn-vals M b (inc v) v1))))))
+        (if (t2-foldable? M v)
+          (let [M1 (t2-new M t2-const (t2-foldk M v) 0 0 b) k (t2-last M1)]
+            (t2-gvn-vals (if (> k 0) (t2-vs M1 v t2-f-repl k) M1) b (inc v) v1))
+          (let [idv (t2-identity M v)]
+            (if (> idv 0)
+              (t2-gvn-vals (t2-vs M v t2-f-repl idv) b (inc v) v1)
+              (let [a (t2-gvn-a M v) bb (t2-gvn-b M v) cc (t2-gvn-c M v)
+                    M1 (t2-gvn-probe M v op a bb cc (t2-hash op a bb cc) 0)
+                    w (t2-last M1)]
+                (t2-gvn-vals (if (> w 0) (t2-vs M1 v t2-f-repl w) M1) b (inc v) v1)))))
+        (t2-gvn-vals M b (inc v) v1)))))
 ;; integer BIN (the old backend's gn-foldable/gn-fold: no trapping quotient), CMP and UN of constants fold to a constant
 (defn- t2-foldable? [M :vector-i64 v :i64] :bool
   (let [op (t2-op-of M v)
@@ -21097,7 +21507,7 @@
 (defn- t2-gvn [M :vector-i64] :vector-i64
   (let [M1 (-> M (t2-dom-init 0) (t2-dominators 0))]
     (if (not= (t2-g M1 t2-s-fail) 0) M1
-      (-> M1 (t2-wzero t2-a-hash 0 t2-hsize) (t2-gvn-blocks 0)))))
+      (-> M1 (t2-hclear) (t2-gvn-blocks 0)))))
 ;; ---- reassociation of constant offsets (after GVN; then GVN again) ----------------------------------------------------
 ;; v = x + k or x - k with x = y + k2: v := y + (k + k2). v = x << s or x * m (s, m constants) with x = y + k used only by v:
 ;; x := y << s (y * m), v := x + (k << s) (k * m). x - k is x + (-k). All exact modulo 2^64; folded values die, and equal
@@ -21116,13 +21526,13 @@
 ;; v := y op k (a new constant)
 (defn- t2-ra-set [M :vector-i64 v :i64 bop :i64 y :i64 k :i64] :vector-i64
   (let [M1 (t2-new M t2-const k 0 0 (t2-vf M v t2-f-blk)) c (t2-last M1)]
-    (if (= c 0) M1 (-> M1 (t2-vs v t2-f-a bop) (t2-vs v t2-f-b y) (t2-vs v t2-f-c c)))))
+    (if (= c 0) M1 (-> M1 (t2-vs v t2-f-a bop) (t2-vs v t2-f-b y) (t2-vs v t2-f-c c) (t2-s t2-s-rach 1)))))
 ;; a branch on (not x) of a boolean x used only there: a branch on x with the other polarity (the not dies)
 (defn- t2-ra-brz [M :vector-i64 v :i64] :vector-i64
   (let [c (t2-res M (t2-vf M v t2-f-a))]
     (if (and (> c 0) (= (t2-op-of M c) t2-un) (= (t2-vf M c t2-f-a) UOP-NOT) (= (t2-vf M c t2-f-repl) 0)
              (= (t2-xf M c t2-x-uses) 1) (t2-bool? M (t2-vf M c t2-f-b) 0))
-      (-> M (t2-vs v t2-f-a (t2-res M (t2-vf M c t2-f-b))) (t2-vs v t2-f-b (- 1 (t2-vf M v t2-f-b))) (t2-xs c t2-x-uses 0))
+      (-> M (t2-vs v t2-f-a (t2-res M (t2-vf M c t2-f-b))) (t2-vs v t2-f-b (- 1 (t2-vf M v t2-f-b))) (t2-xs c t2-x-uses 0) (t2-s t2-s-rach 1))
       M)))
 ;; sign extension: sel(n >= 2^(k-1), n - 2^k, n) (or sel(n < 2^(k-1), n, n - 2^k)) with n = z & (2^k - 1) is the low k
 ;; bits of z sign-extended: one sbfx (an UN with a = 1000 + k)
@@ -21150,7 +21560,7 @@
                        (cond (= (t2-ra-kof M b) (dec (* 2 H))) a (= (t2-ra-kof M a) (dec (* 2 H))) b :else 0)) 0)]
         (if (or (not ok) (= z 0) (t2-isconst? M z)) M
           (-> M (t2-vs v t2-f-op t2-un) (t2-vs v t2-f-a (+ 1000 k)) (t2-vs v t2-f-b z) (t2-vs v t2-f-c 0)
-              (t2-ra-uses c -1) (t2-ra-uses x -1) (t2-ra-uses y -1) (t2-ra-uses z 1)))))))
+              (t2-ra-uses c -1) (t2-ra-uses x -1) (t2-ra-uses y -1) (t2-ra-uses z 1) (t2-s t2-s-rach 1)))))))
 ;; not(x cc y) of a compare used only there: the compare with the negated condition (T2's private NE = 6 for not =)
 (def t2-cc-ne 6)
 (defn- t2-cc-neg [cc :i64] :i64
@@ -21161,7 +21571,7 @@
              (= (t2-xf M c t2-x-uses) 1) (> (t2-cc-neg (t2-vf M c t2-f-a)) 0))
       (let [a (t2-res M (t2-vf M c t2-f-b)) b (t2-res M (t2-vf M c t2-f-c))]
         (-> M (t2-vs v t2-f-op t2-cmp) (t2-vs v t2-f-a (t2-cc-neg (t2-vf M c t2-f-a))) (t2-vs v t2-f-b a) (t2-vs v t2-f-c b)
-            (t2-xs c t2-x-uses 0) (t2-ra-uses a 1) (t2-ra-uses b 1)))
+            (t2-xs c t2-x-uses 0) (t2-ra-uses a 1) (t2-ra-uses b 1) (t2-s t2-s-rach 1)))
       M)))
 (defn- t2-ra-val [M :vector-i64 v :i64] :vector-i64
   (if (and (= (t2-op-of M v) t2-un) (not (t2-gone? M v))) (t2-ra-not M v)
@@ -21191,11 +21601,11 @@
 (defn- t2-reassoc [M :vector-i64] :vector-i64
   (if (or (= t2-ra-on 0) (not (t2-ok? M))) M
     (let [nv (t2-g M t2-s-nv)
-          M1 (-> M (t2-clear-x 1 nv) (t2-uses 1 nv) (t2-ra-pass 1 nv))]
-      ;; GVN again (folded index expressions meet), then redundant loads, then GVN once more for their users
+          M1 (-> M (t2-s t2-s-rach 0) (t2-s t2-s-ldch 0) (t2-clear-x 1 nv) (t2-uses 1 nv) (t2-ra-pass 1 nv))]
       (if (not (t2-ok? M1)) M1
-        (-> M1 (t2-wzero t2-a-hash 0 t2-hsize) (t2-gvn-blocks 0) (t2-ldcse (t2-g M1 t2-s-nv))
-            (t2-wzero t2-a-hash 0 t2-hsize) (t2-gvn-blocks 0))))))
+        (let [M2 (if (= (t2-g M1 t2-s-rach) 1) (-> M1 (t2-hclear) (t2-gvn-blocks 0)) M1)
+              M3 (if (= (t2-g M2 t2-s-hasmem) 1) (t2-ldcse M2 (t2-g M2 t2-s-nv)) M2)]
+          (if (= (t2-g M3 t2-s-ldch) 1) (-> M3 (t2-hclear) (t2-gvn-blocks 0)) M3))))))
 (def t2-ra-on 1)
 ;; ---- redundant loads: a vat with the same handle and index as a dominating vat w, with no store (vset) or real call on
 ;; any path from w to it, reads the same item (w's check already passed): it is w. Blocks on such paths: reachable from
@@ -21260,7 +21670,7 @@
                                (t2-ld-path-ok? m w v)) w
                           (= (t2-op-of m w) t2-vat) (recur (dec w) (inc k))
                           :else (recur (dec w) k)))]
-            (recur (inc v) (if (> w 0) (t2-vs m v t2-f-repl w) m) (inc n))))))))
+            (recur (inc v) (if (> w 0) (-> m (t2-vs v t2-f-repl w) (t2-s t2-s-ldch 1)) m) (inc n))))))))
 (def t2-ldcse-on 1)
 ;; an ordinary value replaced by GVN is not emitted
 (defn- t2-gone? [M :vector-i64 v :i64] :bool (and (not= (t2-op-of M v) t2-phi) (not= (t2-vf M v t2-f-repl) 0)))
@@ -21324,11 +21734,15 @@
                    (or (= op t2-ret) (= op t2-brz)) (t2-use1 M a)
                    :else M)]
       (t2-uses M1 (inc v) nv))))
+(defn- t2-clear-x-at [M :vector-i64 addr :i64 end :i64] :vector-i64
+  (if (>= addr end) M
+    (t2-clear-x-at (-> M (gn-put addr -1) (gn-put (+ addr 1) 999999) (gn-put (+ addr 2) -1)
+                         (gn-put (+ addr 3) 0) (gn-put (+ addr 4) 0) (gn-put (+ addr 5) 0))
+                   (+ addr t2-xw) end)))
 (defn- t2-clear-x [M :vector-i64 v :i64 nv :i64] :vector-i64
   (if (> v nv) M
-    (t2-clear-x (-> M (t2-xs v t2-x-pos -1) (t2-xs v t2-x-start 999999) (t2-xs v t2-x-end -1)
-                      (t2-xs v t2-x-flags 0) (t2-xs v t2-x-next 0) (t2-xs v t2-x-uses 0))
-                (inc v) nv)))
+    (let [base (+ (vector-at M t2-cell) t2-a-vx)]
+      (t2-clear-x-at M (+ base (* v t2-xw)) (+ base (* (inc nv) t2-xw))))))
 ;; First experiment: three adjacent, same-block integer BINs with only checked
 ;; entry parameters as leaves. No load, call, trap or charge can be moved.
 (defn- t2-factor-bin? [M :vector-i64 v :i64 op :i64 b :i64] :bool
@@ -21598,9 +22012,10 @@
     (let [M1 (t2-cls-merge M 1 nv 0)]
       (if (and (t2-ok? M1) (= (t2-last M1) 1)) (t2-cls-merges (t2-cls-close M1 nv 0) nv (inc iter)) M1))))
 (defn- t2-handles [M :vector-i64 nv :i64] :vector-i64
-  (-> M (t2-wzero t2-a-uf 0 (inc nv)) (t2-wzero t2-a-cls 0 (inc nv)) (t2-wzero t2-a-cmx 0 (inc nv)) (t2-wzero t2-a-cmn 0 16)
-      (t2-s t2-s-nslot 0)
-      (t2-check 1 nv) (t2-cls-close nv 0) (t2-cls-merges nv 0) (t2-cls-slots 1 nv) (t2-cls-roots 0)))
+  (if (= (t2-g M t2-s-hashnd) 0) (t2-s M t2-s-nslot 0)
+    (-> M (t2-wzero t2-a-uf 0 (inc nv)) (t2-wzero t2-a-cls 0 (inc nv)) (t2-wzero t2-a-cmx 0 (inc nv)) (t2-wzero t2-a-cmn 0 16)
+        (t2-s t2-s-nslot 0)
+        (t2-check 1 nv) (t2-cls-close nv 0) (t2-cls-merges nv 0) (t2-cls-slots 1 nv) (t2-cls-roots 0))))
 ;; descriptor slot of the handle operand of access v
 (defn- t2-pk [M :vector-i64 v :i64] :i64 (dec (t2-g M (+ t2-a-cls (t2-res M (t2-vf M v t2-f-a))))))
 ;; ---- class interference (with calls; after liveness) ----
@@ -21663,7 +22078,7 @@
 (def t2-a-dl (+ t2-a-cmx t2-maxv))      ; per block 8 words: desc-live in (after the phis) and out, over member ids
 (defn- t2-dlin [b :i64] :i64 (+ t2-a-dl (* 8 b)))
 (defn- t2-dlout [b :i64] :i64 (+ t2-a-dl (* 8 b) 4))
-(defn- t2-mid [M :vector-i64 h :i64] :i64 (if (> h 0) (dec (t2-g M (+ t2-a-cmx h))) -1))
+(defn- t2-mid [M :vector-i64 h :i64] :i64 (if (and (> h 0) (> (t2-g M t2-s-nslot) 0)) (dec (t2-g M (+ t2-a-cmx h))) -1))
 ;; the member whose descriptor ordinary value w reads (0 none): an access's handle, a tail call's handed-off argument
 ;; (also a non-tail call's to a callee known to read it, t2-hent-known?)
 (defn- t2-dreads [M :vector-i64 w :i64] :i64
@@ -21673,7 +22088,6 @@
           (t2-handoff-x M w)
           :else 0)))
 ;; member h is an ordinary value (a call result) of block b
-(defn- t2-odef? [M :vector-i64 h :i64 b :i64] :bool (and (= (t2-vf M h t2-f-blk) b) (not= (t2-op-of M h) t2-phi)))
 ;; out(b) |= what entering s from b needs: in(s) minus s's phis, plus the operand from b of each desc-live phi of s
 (defn- t2-dl-succ [M :vector-i64 b :i64 s :i64] :vector-i64
   (if (< s 0) M
@@ -21691,7 +22105,7 @@
 ;; M[last] = 1 when in(b) changed
 (defn- t2-dl-block [M :vector-i64 b :i64] :vector-i64
   (let [i (t2-dlin b) o (t2-dlout b) v0 (t2-bget M t2-a-bv0 b) v1 (t2-bget M t2-a-bv1 b)
-        M0 (-> M (t2-cpw t2-a-tmp i 0) (t2-wzero o 0 4) (t2-dl-succ b (t2-bget M t2-a-bt b)) (t2-dl-succ b (t2-bget M t2-a-bf b)))
+        M0 (-> M (t2-cpw4 t2-a-tmp i) (t2-wzero o 0 4) (t2-dl-succ b (t2-bget M t2-a-bt b)) (t2-dl-succ b (t2-bget M t2-a-bf b)))
         M1 (loop [k 0 m M0] (if (>= k 4) m (recur (inc k) (t2-s m (+ i k) (t2-g m (+ o k))))))
         M3 (loop [w (dec v1) m M1]
              (if (< w v0) m
@@ -21716,8 +22130,9 @@
 (defn- t2-cpw4 [M :vector-i64 dst :i64 src :i64] :vector-i64
   (loop [k 0 m M] (if (>= k 4) m (recur (inc k) (t2-s m (+ dst k) (t2-g m (+ src k)))))))
 (defn- t2-alias-arg [M :vector-i64 w :i64] :i64
-  (let [a (if (and (not= (t2-obj M w) w) (> (t2-vf M w t2-f-c) 0)) (t2-res M (t2-g M (+ t2-a-phiop (t2-vf M w t2-f-b)))) 0)]
-    (if (and (> a 0) (> (t2-g M (+ t2-a-cls w)) 0) (= (t2-g M (+ t2-a-cls a)) (t2-g M (+ t2-a-cls w)))) a 0)))
+  (if (= (t2-g M t2-s-nslot) 0) 0
+    (let [a (if (and (not= (t2-obj M w) w) (> (t2-vf M w t2-f-c) 0)) (t2-res M (t2-g M (+ t2-a-phiop (t2-vf M w t2-f-b)))) 0)]
+      (if (and (> a 0) (> (t2-g M (+ t2-a-cls w)) 0) (= (t2-g M (+ t2-a-cls a)) (t2-g M (+ t2-a-cls w)))) a 0))))
 (defn- t2-dl-call [M :vector-i64 w :i64 i :i64] :vector-i64
   (if (or (t2-mcd? M (t2-vf M w t2-f-a)) (t2-tailcall? M w (t2-bget M t2-a-bv1 (t2-vf M w t2-f-blk)))) (t2-wzero M i 0 4)
     (let [mw (t2-mid M w) live (and (>= mw 0) (t2-bit? M i mw)) M1 (if (>= mw 0) (t2-bitclr M i mw) M) a (t2-alias-arg M1 w)]
@@ -21849,13 +22264,17 @@
   (cond (>= v v1) M
         (or (= (t2-op-of M v) t2-phi) (t2-gone? M v)) (t2-ue-vals M b (inc v) v1)
         :else (t2-ue-vals (t2-ue-val M b v) b (inc v) v1)))
+(defn- t2-wzero-at [M :vector-i64 addr :i64 end :i64] :vector-i64
+  (if (>= addr end) M (t2-wzero-at (gn-put M addr 0) (inc addr) end)))
 (defn- t2-wzero [M :vector-i64 base :i64 k :i64 n :i64] :vector-i64
-  (if (>= k n) M (t2-wzero (t2-s M (+ base k) 0) base (inc k) n)))
+  (if (>= k n) M (let [b (+ (vector-at M t2-cell) base)] (t2-wzero-at M (+ b k) (+ b n)))))
 (defn- t2-ue-all [M :vector-i64 b :i64] :vector-i64
-  (if (>= b (t2-g M t2-s-nb)) M
-    (t2-ue-all (-> M (t2-wzero (t2-ue b) 0 32) (t2-wzero (t2-in b) 0 64)
-                   (cond-> (= (t2-bget M t2-a-breach b) 1) (t2-ue-vals b (t2-bget M t2-a-bv0 b) (t2-bget M t2-a-bv1 b))))
-               (inc b))))
+  (let [nw (gn-min 32 (quot (+ (t2-g M t2-s-nv) 64) 64))
+        M0 (if (= b 0) (t2-s M t2-s-nw nw) M)]
+    (if (>= b (t2-g M0 t2-s-nb)) M0
+      (t2-ue-all (-> M0 (t2-wzero (t2-ue b) 0 nw) (t2-wzero (t2-in b) 0 nw) (t2-wzero (t2-out b) 0 nw)
+                     (cond-> (= (t2-bget M0 t2-a-breach b) 1) (t2-ue-vals b (t2-bget M0 t2-a-bv0 b) (t2-bget M0 t2-a-bv1 b))))
+                 (inc b)))))
 ;; index of pred b among the preds of s (-1 when absent)
 (defn- t2-predidx [M :vector-i64 s :i64 b :i64 k :i64] :i64
   (cond (>= k (t2-bget M t2-a-bpn s)) -1
@@ -21868,15 +22287,18 @@
     (t2-live-phis (if (and (= (t2-vf M p t2-f-repl) 0) (> (t2-xf M p t2-x-uses) 0))
                     (let [x (t2-phiarg M p k)] (if (t2-regval? M x) (t2-bitset M (t2-out b) x) M)) M)
                   b (t2-vf M p t2-f-link) k)))
+(defn- t2-orw-at [M :vector-i64 da :i64 sa :i64 end :i64] :vector-i64
+  (if (>= da end) M (t2-orw-at (gn-put M da (bit-or (vector-at M da) (vector-at M sa))) (inc da) (inc sa) end)))
 (defn- t2-orw [M :vector-i64 dst :i64 src :i64 k :i64] :vector-i64
-  (if (>= k 32) M (t2-orw (t2-s M (+ dst k) (bit-or (t2-g M (+ dst k)) (t2-g M (+ src k)))) dst src (inc k))))
+  (let [base (vector-at M t2-cell) nw (vector-at M (+ base t2-s-nw)) da (+ base dst k)]
+    (t2-orw-at M da (+ base src k) (+ da (- nw k)))))
 (defn- t2-out-succ [M :vector-i64 b :i64 s :i64] :vector-i64
   (if (< s 0) M
     (t2-live-phis (t2-orw M (t2-out b) (t2-in s) 0) b (t2-bget M t2-a-bphi s) (t2-predidx M s b 0))))
 ;; live-in of b: UE(b) | (out(b) minus the ordinary values of b), plus phis of OTHER blocks numbered inside b's range,
 ;; minus b's own phis. M[last] = 1 when it changed.
 (defn- t2-newin-w [M :vector-i64 b :i64 k :i64] :vector-i64
-  (if (>= k 32) M
+  (if (>= k (t2-g M t2-s-nw)) M
     (let [lo (* k 64) v0 (t2-bget M t2-a-bv0 b) v1 (t2-bget M t2-a-bv1 b)
           a (gn-max lo v0) z (gn-min (+ lo 64) v1)
           m (if (>= a z) 0 (if (= (- z a) 64) -1 (i64-shift-left (dec (i64-shift-left 1 (- z a))) (- a lo))))
@@ -21890,15 +22312,21 @@
 (defn- t2-in-nophi [M :vector-i64 b :i64 p :i64] :vector-i64
   (if (= p 0) M (t2-in-nophi (t2-bitclr M (t2-in b) p) b (t2-vf M p t2-f-link))))
 (def t2-a-tmp (+ t2-a-re 32))   ; 32 words, inside the 64 reserved after t2-a-re
+(defn- t2-cpw-at [M :vector-i64 da :i64 sa :i64 end :i64] :vector-i64
+  (if (>= da end) M (t2-cpw-at (gn-put M da (vector-at M sa)) (inc da) (inc sa) end)))
 (defn- t2-cpw [M :vector-i64 dst :i64 src :i64 k :i64] :vector-i64
-  (if (>= k 32) M (t2-cpw (t2-s M (+ dst k) (t2-g M (+ src k))) dst src (inc k))))
+  (let [base (vector-at M t2-cell) nw (vector-at M (+ base t2-s-nw)) da (+ base dst k)]
+    (t2-cpw-at M da (+ base src k) (+ da (- nw k)))))
+(defn- t2-eqw-at? [M :vector-i64 xa :i64 ya :i64 end :i64] :bool
+  (or (>= xa end) (and (= (vector-at M xa) (vector-at M ya)) (t2-eqw-at? M (inc xa) (inc ya) end))))
 (defn- t2-eqw? [M :vector-i64 x :i64 y :i64 k :i64] :bool
-  (or (>= k 32) (and (= (t2-g M (+ x k)) (t2-g M (+ y k))) (t2-eqw? M x y (inc k)))))
+  (let [base (vector-at M t2-cell) nw (vector-at M (+ base t2-s-nw)) xa (+ base x k)]
+    (t2-eqw-at? M xa (+ base y k) (+ xa (- nw k)))))
 (defn- t2-live-pass [M :vector-i64 b :i64 changed :i64] :vector-i64
   (if (< b 0) (t2-s M t2-s-last changed)
     (if (= (t2-bget M t2-a-breach b) 0) (t2-live-pass M (dec b) changed)
       (let [M1 (-> M (t2-cpw t2-a-tmp (t2-in b) 0)
-                   (t2-wzero (t2-out b) 0 32) (t2-out-succ b (t2-bget M t2-a-bt b)) (t2-out-succ b (t2-bget M t2-a-bf b))
+                   (t2-wzero (t2-out b) 0 (t2-g M t2-s-nw)) (t2-out-succ b (t2-bget M t2-a-bt b)) (t2-out-succ b (t2-bget M t2-a-bf b))
                    (t2-newin-w b 0)
                    (t2-in-foreign b (t2-bget M t2-a-bv0 b) (t2-bget M t2-a-bv1 b)))
             M2 (t2-in-nophi M1 b (t2-bget M1 t2-a-bphi b))]
@@ -22040,9 +22468,9 @@
 ;; a handle's length never changes, so the dominated check cannot fail: flag bit 8 = unchecked. (Handle values, not slots:
 ;; members of one class share a slot.)
 (defn- t2-chk-probe [M :vector-i64 v :i64 hv :i64 ix :i64 h :i64 n :i64] :vector-i64
-  (let [w (t2-g M (+ t2-a-hash h))]
+  (let [w (t2-hget M h)]
     (cond (>= n t2-hsize) M
-          (= w 0) (t2-s M (+ t2-a-hash h) v)
+          (= w 0) (t2-hput M h v)
           (and (= (t2-res M (t2-vf M w t2-f-a)) hv) (= (t2-res M (t2-vf M w t2-f-b)) ix) (t2-dom? M (t2-vf M w t2-f-blk) (t2-vf M v t2-f-blk)))
           (t2-xs M v t2-x-flags (bit-or (t2-xf M v t2-x-flags) 8))
           :else (t2-chk-probe M v hv ix (bit-and (inc h) (dec t2-hsize)) (inc n)))))
@@ -22120,7 +22548,8 @@
 (defn- t2-chk-blocks [M :vector-i64 b :i64] :vector-i64
   (if (>= b (t2-g M t2-s-nb)) M
     (t2-chk-blocks (if (= (t2-bget M t2-a-breach b) 1) (t2-chk-vals M b (t2-bget M t2-a-bv0 b) (t2-bget M t2-a-bv1 b)) M) (inc b))))
-(defn- t2-chk [M :vector-i64] :vector-i64 (-> M (t2-wzero t2-a-hash 0 t2-hsize) (t2-hmin-all) (t2-chk-blocks 0)))
+(defn- t2-chk [M :vector-i64] :vector-i64
+  (if (= (t2-g M t2-s-hasmem) 0) M (-> M (t2-hclear) (t2-hmin-all) (t2-chk-blocks 0))))
 ;; ---- linear scan --------------------------------------------------------------------------------------------------------
 ;; preference order: x9..x15, x0..x6, x19..x28
 (defn- t2-rk [k :i64] :i64 (cond (< k 7) (+ 9 k) (< k 14) (- k 7) :else (+ 5 k)))
@@ -22392,8 +22821,10 @@
 (defn- t2-l-cold [M :vector-i64 b :i64] :i64 (+ (t2-lab M (* 7 (t2-g M t2-s-nb))) 3 b))
 (defn- t2-l-trap [M :vector-i64 n :i64] :i64 (+ (t2-lab M (* 9 (t2-g M t2-s-nb))) 11 n))
 (defn- t2-l-dstub [M :vector-i64 n :i64] :i64 (+ (t2-lab M (* 9 (t2-g M t2-s-nb))) 43 (* 2 n)))
+(defn- t2-wfill-at [M :vector-i64 addr :i64 end :i64 x :i64] :vector-i64
+  (if (>= addr end) M (t2-wfill-at (gn-put M addr x) (inc addr) end x)))
 (defn- t2-wfill [M :vector-i64 base :i64 k :i64 n :i64 x :i64] :vector-i64
-  (if (>= k n) M (t2-wfill (t2-s M (+ base k) x) base (inc k) n x)))
+  (if (>= k n) M (let [b (+ (vector-at M t2-cell) base)] (t2-wfill-at M (+ b k) (+ b n) x))))
 ;; u after value v
 (defn- t2-u1 [M :vector-i64 v :i64 u :i64] :i64
   (let [op (t2-op-of M v)]
@@ -22463,7 +22894,7 @@
       (t2-freach-pass (-> M (t2-bset (+ t2-a-kd t2-maxb) b 1) (t2-fsucc-mark b)) (inc b) 1)
       (t2-freach-pass M (inc b) changed))))
 (defn- t2-freach [M :vector-i64] :vector-i64
-  (let [M1 (loop [m (-> M (t2-wzero t2-a-kd 0 (* 2 t2-maxb)) (t2-bset t2-a-kd 0 1)) i 0]
+  (let [M1 (loop [m (-> M (t2-wzero t2-a-kd 0 (t2-g M t2-s-nb)) (t2-wzero (+ t2-a-kd t2-maxb) 0 (t2-g M t2-s-nb)) (t2-bset t2-a-kd 0 1)) i 0]
              (if (>= i 300) m (let [m1 (t2-freach-pass m 0 0)] (if (= (t2-last m1) 1) (recur m1 (inc i)) m1))))]
     (loop [b 0 m M1] (if (>= b (t2-g m t2-s-nb)) m
                        (recur (inc b) (if (and (= (t2-bget m t2-a-breach b) 1) (= (t2-bget m (+ t2-a-kd t2-maxb) b) 0))
@@ -22818,10 +23249,18 @@
     (t2-find-loops (if (and (= (t2-bget M t2-a-breach h) 1) (= (t2-bget M t2-a-bloop h) 0))
                      (let [M1 (t2-try-loop M h)] (if (and (= t2-sloop-on 1) (= (t2-g M1 t2-s-nlp) (t2-g M t2-s-nlp))) (t2-try-sloop M1 h) M1)) M)
                    (inc h))))
+(defn- t2-has-backedge? [M :vector-i64 b :i64 nb :i64] :bool
+  (cond (>= b nb) false
+        (and (= (t2-bget M t2-a-breach b) 1)
+             (let [t (t2-bget M t2-a-bt b) f (t2-bget M t2-a-bf b)]
+               (or (and (>= t 0) (<= t b)) (and (>= f 0) (<= f b))))) true
+        :else (t2-has-backedge? M (inc b) nb)))
 (defn- t2-loopplan [M :vector-i64] :vector-i64
-  (-> M (t2-s t2-s-nlp 0) (t2-s t2-s-nacc 0) (t2-s t2-s-fastl 0) (t2-wzero t2-a-bloop 0 t2-maxb) (t2-wzero t2-a-sr 0 256)
-      (t2-wzero t2-a-srg 0 (inc (t2-g M t2-s-nv))) (t2-s t2-s-srskip 0)
-      (cond-> (= t2-loops-on 1) (t2-find-loops 1))))
+  (let [nb (t2-g M t2-s-nb)
+        M0 (-> M (t2-s t2-s-nlp 0) (t2-s t2-s-nacc 0) (t2-s t2-s-fastl 0) (t2-s t2-s-srskip 0) (t2-wzero t2-a-bloop 0 nb))]
+    (if (and (= t2-loops-on 1) (> nb 1) (t2-has-backedge? M0 0 nb))
+      (-> M0 (t2-wzero t2-a-sr 0 256) (t2-wzero t2-a-srg 0 (inc (t2-g M0 t2-s-nv))) (t2-find-loops 1))
+      M0)))
 (def t2-loops-on 1)
 ;; ---- precheck and fast copies ----
 ;; register x := (p or L) + d
@@ -24133,7 +24572,6 @@
   (let [M1 (t2-src M (t2-vf M v t2-f-a) 0) r (t2-last M1)]
     (-> M1 (gn-mov 0 r) (t2-unframe) (gn-emit (enc-ret)))))
 ;; arguments of call v into x0.. (parallel move)
-(defn- t2-call-args [M :vector-i64 v :i64] :vector-i64 (t2-call-args2 M v false))
 ;; with a handoff to a callee of 4 to 7 parameters: x9/x10 := the handed-over slot's base/length in the same parallel move
 ;; (the slot may live in argument registers, x4/x3 in a chain link), then x11 := the handle unless the length is 0
 (defn- t2-call-args2 [M :vector-i64 v :i64 h7 :bool] :vector-i64
@@ -24219,7 +24657,7 @@
                       (and (> p 0) (= (t2-op-of M p) t2-phi) (= (t2-vf M p t2-f-blk) R) (>= k 0)
                            (= (t2-phiarg M p k) v) (= (t2-xf M p t2-x-uses) 1)))))))))
 ;; descriptor slot of handle value x (a member of a handle class), -1 when none
-(defn- t2-hslot [M :vector-i64 x :i64] :i64 (if (and (> x 0) (> (t2-g M (+ t2-a-cls x)) 0)) (dec (t2-g M (+ t2-a-cls x))) -1))
+(defn- t2-hslot [M :vector-i64 x :i64] :i64 (if (and (> x 0) (> (t2-g M t2-s-nslot) 0) (> (t2-g M (+ t2-a-cls x)) 0)) (dec (t2-g M (+ t2-a-cls x))) -1))
 ;; the member whose descriptor a tail call v hands off (its first argument, at most 3 arguments), 0 when none. The
 ;; argument is desc-live at the call (t2-dreads), so its slot holds its descriptor.
 (defn- t2-handoff-x [M :vector-i64 v :i64] :i64
@@ -24227,9 +24665,6 @@
     (if (and (> n 0) (<= n 7) (>= (t2-hslot M x) 0)) x 0)))
 ;; handoff registers for a callee of n parameters: key, items base, length -- x5, x4, x3 (at most 3 parameters, the
 ;; existing chain protocol) or x11, x9, x10 (4 to 7 parameters; T2 callees only)
-(defn- t2-hk [n :i64] :i64 (if (<= n 3) 5 11))
-(defn- t2-hb [n :i64] :i64 (if (<= n 3) 4 9))
-(defn- t2-hl [n :i64] :i64 (if (<= n 3) 3 10))
 ;; d1 := s1, d2 := s2 at once (through x16/x17 when a destination is the other's source)
 (defn- t2-mov2 [M :vector-i64 d1 :i64 s1 :i64 d2 :i64 s2 :i64] :vector-i64
   (cond (and (not= d1 s2) (not= d2 s1)) (-> M (gn-mov d1 s1) (gn-mov d2 s2))
@@ -24761,7 +25196,7 @@
                        (inc n) n)))))
 ;; region counts: accesses + 4096 refreshes + 16777216 non-tail calls
 (defn- t2-hstats [M :vector-i64 lp :bool] :i64
-  (let [M0 (if lp (t2-inloop (t2-wzero M (+ t2-a-kd t2-maxb) 0 t2-maxb) 1 0) (t2-wfill M (+ t2-a-kd t2-maxb) 0 t2-maxb 1))]
+  (let [M0 (if lp (t2-inloop (t2-wzero M (+ t2-a-kd t2-maxb) 0 (t2-g M t2-s-nb)) 1 0) (t2-wfill M (+ t2-a-kd t2-maxb) 0 (t2-g M t2-s-nb) 1))]
     (loop [v 1 a 0 r 0 c 0]
       (if (> v (t2-g M0 t2-s-nv)) (+ a (* 4096 r) (* 16777216 c))
         (let [op (t2-op-of M0 v)]
@@ -24958,8 +25393,13 @@
        (let [d (t2-bdisp (vector-at M (+ MM-CODE-BASE a)))]
          (or (and (< d 0) (>= (+ a d) s) (t2-tight-loop? M (+ a d) a false)) (t2-tight? M s (inc a) b)))))
 (def t2-s-tight 63)
+(defn- t2-clear-defs-at [M :vector-i64 base :i64 var :i64 nvar :i64 nb :i64] :vector-i64
+  (if (>= var nvar) M
+    (let [a (+ base (* var t2-maxb))]
+      (t2-clear-defs-at (t2-wzero-at M a (+ a nb)) base (inc var) nvar nb))))
 (defn- t2-clear-defs [M :vector-i64 var :i64 nvar :i64 nb :i64] :vector-i64
-  (if (>= var nvar) M (t2-clear-defs (t2-wzero M (+ t2-a-def (* var t2-maxb)) 0 nb) (inc var) nvar nb)))
+  (if (or (>= var nvar) (<= nb 0)) M
+    (t2-clear-defs-at M (+ (vector-at M t2-cell) t2-a-def) var nvar nb)))
 (defn- t2-ok? [M :vector-i64] :bool (= (t2-g M t2-s-fail) 0))
 ;; sp = 1: spill mode (part4c), a retry after running out of registers
 (defn- t2-compile [M :vector-i64 p0 :i64 end0 :i64 f :i64 pub :i64 lvl :i64 sp :i64] :vector-i64

@@ -1,0 +1,6794 @@
+{
+  "schema": "amu.real-projects-layer.v1",
+  "project": "ksl-manifest",
+  "modules": 5,
+  "topology": "fan-in",
+  "layer": "incremental",
+  "optPolicy": {
+    "amu": "compile (ordinary; no multi-module incremental cache — rebuilds fresh)",
+    "c": "split clang -std=c17 -O0 -c per TU + link (header-aware minimal TU rebuild; leaf/caller edit rebuilds 1 TU + link; noop skips)",
+    "rs": "cargo build --offline (dev profile, incremental=true)"
+  },
+  "startedAt": "2026-12-21T10:57:11.490Z",
+  "endedAt": "2026-12-21T10:59:04.476Z",
+  "loadStart": [
+    2.791,
+    2.697,
+    2.467
+  ],
+  "loadEnd": [
+    2.402,
+    2.535,
+    2.424
+  ],
+  "quietBefore": {
+    "samples": [
+      0.1122,
+      0.0273
+    ],
+    "finalBusy": 0.0273,
+    "quiet": true
+  },
+  "quietAfter": {
+    "samples": [
+      0.2109,
+      0.0245
+    ],
+    "finalBusy": 0.0245,
+    "quiet": true
+  },
+  "reps": 24,
+  "scenarios": [
+    "clean",
+    "noop",
+    "leaf",
+    "caller"
+  ],
+  "summary": {
+    "clean": {
+      "amu": {
+        "n": 24,
+        "p50Ms": 147.799,
+        "p95Ms": 160.01,
+        "minMs": 141.328,
+        "maxMs": 175.98,
+        "outputBytes": 116736,
+        "maxRssBytes": 127827968,
+        "peakFootprintBytes": 127320592,
+        "ratioToCP50": 1.178,
+        "ratioToCP95": 1.132
+      },
+      "c": {
+        "n": 24,
+        "p50Ms": 125.446,
+        "p95Ms": 141.405,
+        "minMs": 124.08,
+        "maxMs": 148.14,
+        "outputBytes": 35496,
+        "maxRssBytes": 37060608,
+        "peakFootprintBytes": 2490656,
+        "ratioToCP50": 1,
+        "ratioToCP95": 1
+      },
+      "rs": {
+        "n": 24,
+        "p50Ms": 137.672,
+        "p95Ms": 155.663,
+        "minMs": 135.982,
+        "maxMs": 156.272,
+        "outputBytes": 569104,
+        "maxRssBytes": 136822784,
+        "peakFootprintBytes": 6046152,
+        "ratioToCP50": 1.097,
+        "ratioToCP95": 1.101
+      }
+    },
+    "noop": {
+      "amu": {
+        "n": 24,
+        "p50Ms": 144.289,
+        "p95Ms": 156.128,
+        "minMs": 140.647,
+        "maxMs": 157.568,
+        "outputBytes": 116736,
+        "maxRssBytes": 127827968,
+        "peakFootprintBytes": 127320592,
+        "ratioToCP50": 7594.158,
+        "ratioToCP95": 6788.174
+      },
+      "c": {
+        "n": 24,
+        "p50Ms": 0.019,
+        "p95Ms": 0.023,
+        "minMs": 0.015,
+        "maxMs": 0.023,
+        "outputBytes": 35496,
+        "maxRssBytes": 37060608,
+        "peakFootprintBytes": 2490656,
+        "ratioToCP50": 1,
+        "ratioToCP95": 1
+      },
+      "rs": {
+        "n": 24,
+        "p50Ms": 8.551,
+        "p95Ms": 12.991,
+        "minMs": 7.797,
+        "maxMs": 13.071,
+        "outputBytes": 569104,
+        "maxRssBytes": 136822784,
+        "peakFootprintBytes": 6046152,
+        "ratioToCP50": 450.053,
+        "ratioToCP95": 564.826
+      }
+    },
+    "leaf": {
+      "amu": {
+        "n": 24,
+        "p50Ms": 147.093,
+        "p95Ms": 159.314,
+        "minMs": 139.448,
+        "maxMs": 163.912,
+        "outputBytes": 116736,
+        "maxRssBytes": 127827968,
+        "peakFootprintBytes": 127320592,
+        "ratioToCP50": 3.291,
+        "ratioToCP95": 3.12
+      },
+      "c": {
+        "n": 24,
+        "p50Ms": 44.696,
+        "p95Ms": 51.054,
+        "minMs": 42.408,
+        "maxMs": 54.255,
+        "outputBytes": 35496,
+        "maxRssBytes": 37060608,
+        "peakFootprintBytes": 2490656,
+        "ratioToCP50": 1,
+        "ratioToCP95": 1
+      },
+      "rs": {
+        "n": 24,
+        "p50Ms": 94.141,
+        "p95Ms": 104.801,
+        "minMs": 92.008,
+        "maxMs": 106.051,
+        "outputBytes": 569104,
+        "maxRssBytes": 136822784,
+        "peakFootprintBytes": 6046152,
+        "ratioToCP50": 2.106,
+        "ratioToCP95": 2.053
+      }
+    },
+    "caller": {
+      "amu": {
+        "n": 24,
+        "p50Ms": 145.92,
+        "p95Ms": 160.869,
+        "minMs": 140.789,
+        "maxMs": 162.163,
+        "outputBytes": 116736,
+        "maxRssBytes": 127827968,
+        "peakFootprintBytes": 127320592,
+        "ratioToCP50": 3.03,
+        "ratioToCP95": 3.224
+      },
+      "c": {
+        "n": 24,
+        "p50Ms": 48.166,
+        "p95Ms": 49.893,
+        "minMs": 46.764,
+        "maxMs": 51.473,
+        "outputBytes": 35496,
+        "maxRssBytes": 37060608,
+        "peakFootprintBytes": 2490656,
+        "ratioToCP50": 1,
+        "ratioToCP95": 1
+      },
+      "rs": {
+        "n": 24,
+        "p50Ms": 96.655,
+        "p95Ms": 104.803,
+        "minMs": 91.482,
+        "maxMs": 104.975,
+        "outputBytes": 569104,
+        "maxRssBytes": 136822784,
+        "peakFootprintBytes": 6046152,
+        "ratioToCP50": 2.007,
+        "ratioToCP95": 2.101
+      }
+    }
+  },
+  "rssProbes": [
+    {
+      "lang": "amu",
+      "scenario": "clean",
+      "wallMs": 160.773,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127320592
+    },
+    {
+      "lang": "rs",
+      "scenario": "clean",
+      "wallMs": 154.053,
+      "maxRssBytes": 136822784,
+      "peakFootprintBytes": 6193608
+    },
+    {
+      "lang": "c",
+      "scenario": "clean",
+      "wallMs": 19.928,
+      "maxRssBytes": 37126144,
+      "peakFootprintBytes": 2507064
+    },
+    {
+      "lang": "amu",
+      "scenario": "noop",
+      "wallMs": 160.773,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127320592
+    },
+    {
+      "lang": "rs",
+      "scenario": "noop",
+      "wallMs": 154.053,
+      "maxRssBytes": 136822784,
+      "peakFootprintBytes": 6193608
+    },
+    {
+      "lang": "c",
+      "scenario": "noop",
+      "wallMs": 19.928,
+      "maxRssBytes": 37126144,
+      "peakFootprintBytes": 2507064
+    },
+    {
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallMs": 160.773,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127320592
+    },
+    {
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallMs": 154.053,
+      "maxRssBytes": 136822784,
+      "peakFootprintBytes": 6193608
+    },
+    {
+      "lang": "c",
+      "scenario": "leaf",
+      "wallMs": 19.928,
+      "maxRssBytes": 37126144,
+      "peakFootprintBytes": 2507064
+    },
+    {
+      "lang": "amu",
+      "scenario": "caller",
+      "wallMs": 160.773,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127320592
+    },
+    {
+      "lang": "rs",
+      "scenario": "caller",
+      "wallMs": 154.053,
+      "maxRssBytes": 136822784,
+      "peakFootprintBytes": 6193608
+    },
+    {
+      "lang": "c",
+      "scenario": "caller",
+      "wallMs": 19.928,
+      "maxRssBytes": 37126144,
+      "peakFootprintBytes": 2507064
+    },
+    {
+      "lang": "amu",
+      "scenario": "clean",
+      "wallMs": 146.738,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127304184
+    },
+    {
+      "lang": "rs",
+      "scenario": "clean",
+      "wallMs": 139.011,
+      "maxRssBytes": 136757248,
+      "peakFootprintBytes": 6046152
+    },
+    {
+      "lang": "c",
+      "scenario": "clean",
+      "wallMs": 20.316,
+      "maxRssBytes": 36913152,
+      "peakFootprintBytes": 2474296
+    },
+    {
+      "lang": "amu",
+      "scenario": "noop",
+      "wallMs": 146.738,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127304184
+    },
+    {
+      "lang": "rs",
+      "scenario": "noop",
+      "wallMs": 139.011,
+      "maxRssBytes": 136757248,
+      "peakFootprintBytes": 6046152
+    },
+    {
+      "lang": "c",
+      "scenario": "noop",
+      "wallMs": 20.316,
+      "maxRssBytes": 36913152,
+      "peakFootprintBytes": 2474296
+    },
+    {
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallMs": 146.738,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127304184
+    },
+    {
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallMs": 139.011,
+      "maxRssBytes": 136757248,
+      "peakFootprintBytes": 6046152
+    },
+    {
+      "lang": "c",
+      "scenario": "leaf",
+      "wallMs": 20.316,
+      "maxRssBytes": 36913152,
+      "peakFootprintBytes": 2474296
+    },
+    {
+      "lang": "amu",
+      "scenario": "caller",
+      "wallMs": 146.738,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127304184
+    },
+    {
+      "lang": "rs",
+      "scenario": "caller",
+      "wallMs": 139.011,
+      "maxRssBytes": 136757248,
+      "peakFootprintBytes": 6046152
+    },
+    {
+      "lang": "c",
+      "scenario": "caller",
+      "wallMs": 20.316,
+      "maxRssBytes": 36913152,
+      "peakFootprintBytes": 2474296
+    },
+    {
+      "lang": "amu",
+      "scenario": "clean",
+      "wallMs": 142.248,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127320592
+    },
+    {
+      "lang": "rs",
+      "scenario": "clean",
+      "wallMs": 137.884,
+      "maxRssBytes": 138297344,
+      "peakFootprintBytes": 6013384
+    },
+    {
+      "lang": "c",
+      "scenario": "clean",
+      "wallMs": 19.829,
+      "maxRssBytes": 37060608,
+      "peakFootprintBytes": 2490656
+    },
+    {
+      "lang": "amu",
+      "scenario": "noop",
+      "wallMs": 142.248,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127320592
+    },
+    {
+      "lang": "rs",
+      "scenario": "noop",
+      "wallMs": 137.884,
+      "maxRssBytes": 138297344,
+      "peakFootprintBytes": 6013384
+    },
+    {
+      "lang": "c",
+      "scenario": "noop",
+      "wallMs": 19.829,
+      "maxRssBytes": 37060608,
+      "peakFootprintBytes": 2490656
+    },
+    {
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallMs": 142.248,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127320592
+    },
+    {
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallMs": 137.884,
+      "maxRssBytes": 138297344,
+      "peakFootprintBytes": 6013384
+    },
+    {
+      "lang": "c",
+      "scenario": "leaf",
+      "wallMs": 19.829,
+      "maxRssBytes": 37060608,
+      "peakFootprintBytes": 2490656
+    },
+    {
+      "lang": "amu",
+      "scenario": "caller",
+      "wallMs": 142.248,
+      "maxRssBytes": 127827968,
+      "peakFootprintBytes": 127320592
+    },
+    {
+      "lang": "rs",
+      "scenario": "caller",
+      "wallMs": 137.884,
+      "maxRssBytes": 138297344,
+      "peakFootprintBytes": 6013384
+    },
+    {
+      "lang": "c",
+      "scenario": "caller",
+      "wallMs": 19.829,
+      "maxRssBytes": 37060608,
+      "peakFootprintBytes": 2490656
+    }
+  ],
+  "trials": [
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 175980375,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.791,
+        2.697,
+        2.467
+      ],
+      "loadAfter": [
+        2.791,
+        2.697,
+        2.467
+      ],
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125485084,
+      "outputBytes": 35496,
+      "outputSha256": "b1734537c5096e99522f8f7b5ce6a04ac60ecef2699ceca1ab84c3756352aa38",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.791,
+        2.697,
+        2.467
+      ],
+      "loadAfter": [
+        2.791,
+        2.697,
+        2.467
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 150003667,
+      "outputBytes": 568992,
+      "outputSha256": "ea12c13134bf5a6bf38afebf1f151f1d2389adfb9f87deb3971eb592ad34bbfe",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 146206041,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 23250,
+      "outputBytes": 35496,
+      "outputSha256": "b1734537c5096e99522f8f7b5ce6a04ac60ecef2699ceca1ab84c3756352aa38",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 7880542,
+      "outputBytes": 568992,
+      "outputSha256": "ea12c13134bf5a6bf38afebf1f151f1d2389adfb9f87deb3971eb592ad34bbfe",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 154493125,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 51053583,
+      "outputBytes": 35496,
+      "outputSha256": "a9f1a4e262f94d9f32f3ab36c8b3aa2cc53d91c28adf2d6a2ab71c271118ad26",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 93909875,
+      "outputBytes": 568992,
+      "outputSha256": "044df31277ef341c1e97505d00b7c3b2a5bcf39eeb7f7848b9dc9a6ed3152892",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 146416417,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48095541,
+      "outputBytes": 35496,
+      "outputSha256": "675cee87d129813a596cb00d31b78a41c27c9adfa8a92cbe684e97bbdf358fa9",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 0,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 104154125,
+      "outputBytes": 568992,
+      "outputSha256": "4b4f197423cf88de6dee824aefb4241afa3e0834916e4addf9451af2cf6a5c26",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 138555667,
+      "outputBytes": 568992,
+      "outputSha256": "5b086200497074303ef3e8b5f4954e7a57c548572eb126a838be1b4cec708c5e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 124893791,
+      "outputBytes": 35496,
+      "outputSha256": "b7f4ef8b4b5ba8b77a9dd7d36ffd8c93fc053a7ca3322db2c7dffa0c1c61d1fd",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "loadAfter": [
+        2.647,
+        2.668,
+        2.458
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 160010375,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8846875,
+      "outputBytes": 568992,
+      "outputSha256": "5b086200497074303ef3e8b5f4954e7a57c548572eb126a838be1b4cec708c5e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 17583,
+      "outputBytes": 35496,
+      "outputSha256": "b7f4ef8b4b5ba8b77a9dd7d36ffd8c93fc053a7ca3322db2c7dffa0c1c61d1fd",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 144476583,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 92008417,
+      "outputBytes": 568992,
+      "outputSha256": "ecef1590dff4a138de212d5c63d1c6df470ba382ef33cdf742a09cfbcf08537e",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 45173291,
+      "outputBytes": 35496,
+      "outputSha256": "ce35d8c2c076b942eebb4f83edd92c1f5a43290bd9469104c161b834f8d941df",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 163911667,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 100304792,
+      "outputBytes": 568992,
+      "outputSha256": "d9a3af401c24a0da2222bbc4bf158c61931ae85f9b1c055f807ba64a0483eb17",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 49892583,
+      "outputBytes": 35496,
+      "outputSha256": "0e08455444694cd3cfa9af75e56f2ffbd90bd57070654dc234309849eafc0f32",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 1,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 152896583,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 126135959,
+      "outputBytes": 35496,
+      "outputSha256": "47042503085375425cf5384d647cfdd0323104f95ff76e4f7a04cc87fdec3e38",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 151476250,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 136770500,
+      "outputBytes": 568992,
+      "outputSha256": "9ff4e9e7c52447e5a7dd83eb59f4af83d2aaea47c3a1670a560b11a48b5683b9",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 20250,
+      "outputBytes": 35496,
+      "outputSha256": "47042503085375425cf5384d647cfdd0323104f95ff76e4f7a04cc87fdec3e38",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 147239750,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "loadAfter": [
+        2.595,
+        2.657,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8616709,
+      "outputBytes": 568992,
+      "outputSha256": "9ff4e9e7c52447e5a7dd83eb59f4af83d2aaea47c3a1670a560b11a48b5683b9",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 44389500,
+      "outputBytes": 35496,
+      "outputSha256": "d6e642dac11f9d21ce688d3d8fc5f7e62878c41955db249f45892b6ac30d22af",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 157892042,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 94058667,
+      "outputBytes": 568992,
+      "outputSha256": "c308c7679ecc787dcd3251f2ce95cd92924aff4bd9d41b63d4a1f4d9b5dd6a73",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47258125,
+      "outputBytes": 35496,
+      "outputSha256": "38936afb0469b2649b2fd31531a4a31735ac001553d39a747045ab5aae11cf22",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 162162917,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "ok": true
+    },
+    {
+      "round": 2,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 101965375,
+      "outputBytes": 568992,
+      "outputSha256": "efb726ebf7145301cba7c888dd9bd63c1ba4ae5a96cec42019c8bca3a41f1292",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 124534708,
+      "outputBytes": 35496,
+      "outputSha256": "9b64212e15a8a34a2152ffd32eb9ca09ddccc79a1ec77b6ee13aaea74149ec3e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 147166792,
+      "outputBytes": 568992,
+      "outputSha256": "a99b23598dad93619b25bf6a632db4f59392fcd436e65f612df4393ecf11943d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 142139458,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 21375,
+      "outputBytes": 35496,
+      "outputSha256": "9b64212e15a8a34a2152ffd32eb9ca09ddccc79a1ec77b6ee13aaea74149ec3e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 7975458,
+      "outputBytes": 568992,
+      "outputSha256": "a99b23598dad93619b25bf6a632db4f59392fcd436e65f612df4393ecf11943d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 145464667,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "loadAfter": [
+        2.707,
+        2.679,
+        2.464
+      ],
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 46460792,
+      "outputBytes": 35496,
+      "outputSha256": "de282a9865dfb4c1e198bbfb9b6630bf5d77d0103742ca6d6940275574655d07",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 103457291,
+      "outputBytes": 568992,
+      "outputSha256": "effe6e73a68e87e40dd6de7436b2e1133c3e4229c71143f6760f94cfb0c13061",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 147137542,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47305958,
+      "outputBytes": 35496,
+      "outputSha256": "6bb98146fa7e493088da531d8ce80482c8d0d79c0a8c25e8fdca2fdd962c0882",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 103646708,
+      "outputBytes": 568992,
+      "outputSha256": "e13cbdc8fdf50d1e92a5b3f419350654593329c79cfdf89f6d9d99fa3296ca34",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 3,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 145657291,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 137617375,
+      "outputBytes": 568992,
+      "outputSha256": "ee411f6907cc6e28de52ea963d6e91eec6b24dd95a7b8593a120c2f9bead734b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 152603000,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125700459,
+      "outputBytes": 35496,
+      "outputSha256": "5236b31a8d74fc2bc16016c3693991dffdd6701c610fbd47a1147c929057f42a",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 12760625,
+      "outputBytes": 568992,
+      "outputSha256": "ee411f6907cc6e28de52ea963d6e91eec6b24dd95a7b8593a120c2f9bead734b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 150527625,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 20541,
+      "outputBytes": 35496,
+      "outputSha256": "5236b31a8d74fc2bc16016c3693991dffdd6701c610fbd47a1147c929057f42a",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 93341000,
+      "outputBytes": 568992,
+      "outputSha256": "bb24ea5008ae652170586a304178296708548fb894405321755a47ab8b3b9f9d",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "loadAfter": [
+        2.57,
+        2.651,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 143244958,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 46549000,
+      "outputBytes": 35496,
+      "outputSha256": "d7dc25cc0983fdb8a27ad0b3bf0ab66dc46b69cd7222eb1f9d76c71a7f3356ea",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 98263458,
+      "outputBytes": 568992,
+      "outputSha256": "bc1e66f4196e684caeba64bbd59d4120adbae0dc8c77ff9c2f5dc3fddc357fd6",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 141658167,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "ok": true
+    },
+    {
+      "round": 4,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48418125,
+      "outputBytes": 35496,
+      "outputSha256": "0bbe928670ed6a7577e5aa021c96bb32c6936e980a19d546576b69fea39821ba",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 144602250,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 137239250,
+      "outputBytes": 568992,
+      "outputSha256": "6565cd04d67fdb0ee8547199ebc3ddab583aa11f80dd5a2618f23b87291649c8",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 148140375,
+      "outputBytes": 35496,
+      "outputSha256": "3a4470838c0374e8f2d85dda461c60ab0bd8f7f6c38a8c9975aa33534d156b79",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 156128000,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8570417,
+      "outputBytes": 568992,
+      "outputSha256": "6565cd04d67fdb0ee8547199ebc3ddab583aa11f80dd5a2618f23b87291649c8",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 17125,
+      "outputBytes": 35496,
+      "outputSha256": "3a4470838c0374e8f2d85dda461c60ab0bd8f7f6c38a8c9975aa33534d156b79",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 139448250,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "loadAfter": [
+        2.524,
+        2.64,
+        2.453
+      ],
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 92282666,
+      "outputBytes": 568992,
+      "outputSha256": "98d40c407e16d615d3588a4485578db67906cff9432744833b6196681fc5b170",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 44947625,
+      "outputBytes": 35496,
+      "outputSha256": "3415535d9ee504c7cd2128483558e5957ea4a63d10f7bb286731f8110d5cf19d",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 144495333,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 92677667,
+      "outputBytes": 568992,
+      "outputSha256": "534e1e0a0a61e0c7be52f0a00d29afefaadbe9734135888e42d865b6d2cd2850",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 5,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47540000,
+      "outputBytes": 35496,
+      "outputSha256": "9bd3fad2404e99aedd964afada77ffa7f805932ce87e5c1eb68632901ad94682",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 146098500,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 124080041,
+      "outputBytes": 35496,
+      "outputSha256": "d411419a93f145edee1cf7096409e7399d66c24ca4bc7ad2eace5ed40ced4f20",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 147904042,
+      "outputBytes": 568992,
+      "outputSha256": "ab1dcb32c54af1d495b4cb97113baca74d6dae8eb4d60b595bc19850b03a4019",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 144101041,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 19375,
+      "outputBytes": 35496,
+      "outputSha256": "d411419a93f145edee1cf7096409e7399d66c24ca4bc7ad2eace5ed40ced4f20",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 7796708,
+      "outputBytes": 568992,
+      "outputSha256": "ab1dcb32c54af1d495b4cb97113baca74d6dae8eb4d60b595bc19850b03a4019",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 159314125,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 54255208,
+      "outputBytes": 35496,
+      "outputSha256": "48f59841bfd737cc86aeb902daa077a32d8b06d7ab52ea431d51a2d129246c7f",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 104283334,
+      "outputBytes": 568992,
+      "outputSha256": "6a7d556a4342d1aa157476cd6f2fb15adbf604da2bea8cf9eca972c1366554a5",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "loadAfter": [
+        2.562,
+        2.646,
+        2.456
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 143120125,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48235958,
+      "outputBytes": 35496,
+      "outputSha256": "370b91497ec834c37078b637264bd8945338296ec2d34ce2ad80b5515f527ac7",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 6,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 103721792,
+      "outputBytes": 568992,
+      "outputSha256": "2607cd7879baa1bcb6b6bb9f86e4e8ca279a637820d9f09c83e97eae8f61e2a7",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 135993209,
+      "outputBytes": 568992,
+      "outputSha256": "bc37ad95d02f97e2f9879e32a9ec2038b5544417165cde086c5900bb3f810d82",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 126459125,
+      "outputBytes": 35496,
+      "outputSha256": "aecfdd0caae8febc9b9bc6e5cdea4e8e8cafc20d6ac632ded580b3a0699488ac",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 154259791,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8523458,
+      "outputBytes": 568992,
+      "outputSha256": "bc37ad95d02f97e2f9879e32a9ec2038b5544417165cde086c5900bb3f810d82",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 17250,
+      "outputBytes": 35496,
+      "outputSha256": "aecfdd0caae8febc9b9bc6e5cdea4e8e8cafc20d6ac632ded580b3a0699488ac",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 140646709,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 93289375,
+      "outputBytes": 568992,
+      "outputSha256": "5abdd91032e9de07a9aee99afc3beb95704cedb780a2a165178de8850028ef85",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 45566959,
+      "outputBytes": 35496,
+      "outputSha256": "e70ce5d811cae264f515d02125741a3651e154a0c6c36665d6f30fc2dafa920d",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 157895667,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "loadAfter": [
+        2.356,
+        2.602,
+        2.441
+      ],
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 93366625,
+      "outputBytes": 568992,
+      "outputSha256": "ab58a18bc70f7f2bf76336916e30d5ecc7c85380fcbb51287ae53d474c95fbfd",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47888541,
+      "outputBytes": 35496,
+      "outputSha256": "46b9fc59e10aebac18cdf162b9aec8ee54ec34a85edf05cd78af395e27d6c9ca",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 7,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 155236875,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125252500,
+      "outputBytes": 35496,
+      "outputSha256": "e6081b655a330f043cffc476a410740c9fb213653a414fe3959d35cb3447b0a5",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 155148917,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 137534917,
+      "outputBytes": 568992,
+      "outputSha256": "13bcd84de29423eb8817cec5a139ac13136a15d7247b48842a73122e00601a5d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 20042,
+      "outputBytes": 35496,
+      "outputSha256": "e6081b655a330f043cffc476a410740c9fb213653a414fe3959d35cb3447b0a5",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 143378459,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8387375,
+      "outputBytes": 568992,
+      "outputSha256": "13bcd84de29423eb8817cec5a139ac13136a15d7247b48842a73122e00601a5d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 44352125,
+      "outputBytes": 35496,
+      "outputSha256": "1ba37d90ff65fb2af691c84bd9e3a409b015e3be8a2688b54b99dd66f0607c17",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 156657167,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 92391167,
+      "outputBytes": 568992,
+      "outputSha256": "8fe8188c44b769cc335d8014819ea8a9c3433f3c2e82eced21d1ecef5ab21c9a",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48408209,
+      "outputBytes": 35496,
+      "outputSha256": "99f9fd2dd80d65c3d9542d181138bf316c31159e07a1c55b903db16e01fa2c5d",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 158375542,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.408,
+        2.608,
+        2.444
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "ok": true
+    },
+    {
+      "round": 8,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 101030333,
+      "outputBytes": 568992,
+      "outputSha256": "d7783f3877a0606340923a4b3328ddcdc64c3acd814fd364055af68aa8ebfc84",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125269583,
+      "outputBytes": 35496,
+      "outputSha256": "af320c679315e366cc0c215e4106605f28f7927e346f9ca1b42aa6895168bfd8",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 152132583,
+      "outputBytes": 568992,
+      "outputSha256": "c9a2c5a3f3e6e78e9d6f8b844916cbfbe9beaa7c09f6eb91b87cf62f88455d99",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 144585541,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 22500,
+      "outputBytes": 35496,
+      "outputSha256": "af320c679315e366cc0c215e4106605f28f7927e346f9ca1b42aa6895168bfd8",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 7903166,
+      "outputBytes": 568992,
+      "outputSha256": "c9a2c5a3f3e6e78e9d6f8b844916cbfbe9beaa7c09f6eb91b87cf62f88455d99",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 145240958,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 43634083,
+      "outputBytes": 35496,
+      "outputSha256": "65c4887989ae7ae0380d0e8d8e78be68b0cca03e295e2d8d2c1e286b7f31fa38",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 102184583,
+      "outputBytes": 568992,
+      "outputSha256": "158b31e4fcbd53e60693209273a067a61ade8c7b4c74396fd956eda11152cd47",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 143333875,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 46764417,
+      "outputBytes": 35496,
+      "outputSha256": "e0ac28ea23d9d6b8d93db589edccb4f08efe02bd02bb960f54b0e82e922955a6",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 104974792,
+      "outputBytes": 568992,
+      "outputSha256": "e5fbdbdaff4e5796aaff3c81d380478a36f9e8f1fc99af83d8e352e3fde43940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "loadAfter": [
+        2.375,
+        2.598,
+        2.441
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 9,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 146182792,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 155662584,
+      "outputBytes": 569104,
+      "outputSha256": "db8ecb79dc8b12eb7fd8cfa06689e8931b1c4730a8ca98eca803e155f59f488e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 145850958,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 126475084,
+      "outputBytes": 35496,
+      "outputSha256": "9ced7cf7fe99dcb8fbfdacedd1c8874827b07b7f0d9e47139ab5727fe6c7be0e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 13071042,
+      "outputBytes": 569104,
+      "outputSha256": "db8ecb79dc8b12eb7fd8cfa06689e8931b1c4730a8ca98eca803e155f59f488e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 141704041,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 17125,
+      "outputBytes": 35496,
+      "outputSha256": "9ced7cf7fe99dcb8fbfdacedd1c8874827b07b7f0d9e47139ab5727fe6c7be0e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 92282209,
+      "outputBytes": 569104,
+      "outputSha256": "7b6d7d8fdbbb0a6d463976b4a65143d36783b1af2d4db1f6c55a920ccc8628ea",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 144683750,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 43683042,
+      "outputBytes": 35496,
+      "outputSha256": "398ff96f291953cbfbdd8792c968b60a728df8498fd2428a27ba09a892e1ac57",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 93762542,
+      "outputBytes": 569104,
+      "outputSha256": "733150a664c554209d0383c83baa313764e1a7fd1f8b0ad14b34622a543ec47c",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 143123458,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 10,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48390791,
+      "outputBytes": 35496,
+      "outputSha256": "2e393c0a6ce37074adb0b2e375f1450d2462d05fad0e36d91c8c823067456a95",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "loadAfter": [
+        2.265,
+        2.571,
+        2.432
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 144258958,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 136299000,
+      "outputBytes": 569104,
+      "outputSha256": "248dde8ea2e0ff758b97c6d3120ce8e53992ef722549cbbcbc64906cea0dc6c0",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 133471875,
+      "outputBytes": 35496,
+      "outputSha256": "90c2efc243b2bd7b4a049f321ab656fe6767e27605fa1a6f2c66650925ae74fc",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 154363750,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 9341792,
+      "outputBytes": 569104,
+      "outputSha256": "248dde8ea2e0ff758b97c6d3120ce8e53992ef722549cbbcbc64906cea0dc6c0",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 22875,
+      "outputBytes": 35496,
+      "outputSha256": "90c2efc243b2bd7b4a049f321ab656fe6767e27605fa1a6f2c66650925ae74fc",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 147048458,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 92337667,
+      "outputBytes": 569104,
+      "outputSha256": "1f6857ee2d8c4fdbfb9d91f5abc6a9b45a286dfefc04625a2cacdb1d8c08fa3e",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 43310333,
+      "outputBytes": 35496,
+      "outputSha256": "f41df27d5efeae75533f0a599bf51c0c7bc399b7aee0410c7d8db54ae8c6e24c",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 146481209,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 92513167,
+      "outputBytes": 569104,
+      "outputSha256": "239afbdfbe5364219589a10c6e134972f3b6628bcb0f9af7ff0c2243e370356e",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 11,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48998250,
+      "outputBytes": 35496,
+      "outputSha256": "a5247674223e637412a75ded5ccf1f876e015fe72c12bf6b34c9dda76b1d14e3",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 147396500,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "loadAfter": [
+        2.243,
+        2.561,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125108125,
+      "outputBytes": 35496,
+      "outputSha256": "403a387d7983add239041325899773193469296c99c18f839dcd3aec62977898",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 147800000,
+      "outputBytes": 569104,
+      "outputSha256": "fe021984aada8fde323505665314079b2e0a85bd9787ee3f35d8dbae5181066d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 143144000,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 18041,
+      "outputBytes": 35496,
+      "outputSha256": "403a387d7983add239041325899773193469296c99c18f839dcd3aec62977898",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 7985084,
+      "outputBytes": 569104,
+      "outputSha256": "fe021984aada8fde323505665314079b2e0a85bd9787ee3f35d8dbae5181066d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 153849167,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 50319750,
+      "outputBytes": 35496,
+      "outputSha256": "8e31d97f5f9835d09521a7bddf4db1c7147e5028ea29f6de97ed673cf188467b",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 106050708,
+      "outputBytes": 569104,
+      "outputSha256": "c8f5ff1e7e5d7cfd826f2790dc16fe16f7df98c89d7c91bbf7df24c9477a2ea8",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 143276041,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48391375,
+      "outputBytes": 35496,
+      "outputSha256": "6678ccc54e1a3e57394938dd68ae7ee86ebb4f6d23135cb7352e0c982e75a31b",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 12,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 104803042,
+      "outputBytes": 569104,
+      "outputSha256": "95c9e3ccc9b9e29a900b3226ce603c57b6ae270e75eef2e64cb7c392e47de438",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 135982375,
+      "outputBytes": 569104,
+      "outputSha256": "2a1f433663fe7a16eedff8cc452cd8da2798c0762bf7e46924bc5b40878bbe4b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "loadAfter": [
+        2.144,
+        2.535,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 126360542,
+      "outputBytes": 35496,
+      "outputSha256": "968be18fd93404dcd7a6a986f62f531e2a88fc6ba31b402a492467f54f6554e5",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 154907916,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 9122750,
+      "outputBytes": 569104,
+      "outputSha256": "2a1f433663fe7a16eedff8cc452cd8da2798c0762bf7e46924bc5b40878bbe4b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 15084,
+      "outputBytes": 35496,
+      "outputSha256": "968be18fd93404dcd7a6a986f62f531e2a88fc6ba31b402a492467f54f6554e5",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 143403167,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 94012542,
+      "outputBytes": 569104,
+      "outputSha256": "a8fb09ecc98eb79473a51669c14a21ea1404e706d92bfffd4bc8051fbc5f7e51",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 44014458,
+      "outputBytes": 35496,
+      "outputSha256": "4bcc5e2779e98c5eb64517a985977a2078a691c3e4e9850cfd3cac494eb364e2",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 153574917,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 92460250,
+      "outputBytes": 569104,
+      "outputSha256": "b41b616e6879a3c5f64a6485e6342f3918346f84134087d2458fe0c2b94c7b99",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48661375,
+      "outputBytes": 35496,
+      "outputSha256": "d13aea8710d712e8e33b8c014a0054885336ce0dd509ae4f29dcedb26b5dd84f",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 13,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 155301959,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 124963083,
+      "outputBytes": 35496,
+      "outputSha256": "cbb1bdbaf7a439796b8b40b401a79dd6c37d7dcf90d0696a8f887c90836f576c",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 155022541,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "loadAfter": [
+        2.212,
+        2.542,
+        2.423
+      ],
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 137726500,
+      "outputBytes": 569104,
+      "outputSha256": "b646f78bd65bfd3df3ed5b7442aa969206073d4c9db2324d68be1d80d3b2c450",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 19041,
+      "outputBytes": 35496,
+      "outputSha256": "cbb1bdbaf7a439796b8b40b401a79dd6c37d7dcf90d0696a8f887c90836f576c",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 141829083,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8679042,
+      "outputBytes": 569104,
+      "outputSha256": "b646f78bd65bfd3df3ed5b7442aa969206073d4c9db2324d68be1d80d3b2c450",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 42408042,
+      "outputBytes": 35496,
+      "outputSha256": "3d6834de2ee9352b92d29be025963580c977f37e77b219566ded41af0c3b42ce",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 153592500,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 94223958,
+      "outputBytes": 569104,
+      "outputSha256": "3fd22418a699d7b0bf4b1cdb070b8ba8dc3abe5fb41cd2ed9c731bd95c8413bb",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47592500,
+      "outputBytes": 35496,
+      "outputSha256": "3a105b08aceab9b946fda05af16798924ab547873741dcb4c1b67d3727d16712",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 154982958,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 14,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 94537083,
+      "outputBytes": 569104,
+      "outputSha256": "2503a418311bb8fe521bf57a2a27fccb1b441eb2dd12161b90df61fedfe64956",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125226208,
+      "outputBytes": 35496,
+      "outputSha256": "569cc98017bd42687829c1b6bc4daec2a6fa4dde598b0419f892ed55e9603e48",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 149541333,
+      "outputBytes": 569104,
+      "outputSha256": "241825892e5afebbc665a932ee1eb1bed876adbce328b1e27e3f39700dabd603",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 143703584,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "loadAfter": [
+        2.195,
+        2.533,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 19250,
+      "outputBytes": 35496,
+      "outputSha256": "569cc98017bd42687829c1b6bc4daec2a6fa4dde598b0419f892ed55e9603e48",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8028792,
+      "outputBytes": 569104,
+      "outputSha256": "241825892e5afebbc665a932ee1eb1bed876adbce328b1e27e3f39700dabd603",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 141009709,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 44608208,
+      "outputBytes": 35496,
+      "outputSha256": "d05fc1dd2e068454ed9eb57179265d9d889abf78ca549b56a6f775051d873f58",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 104080042,
+      "outputBytes": 569104,
+      "outputSha256": "6e90bbbfe9288d9ac4d9aa79a3a3710ac4c15d3b5ede7e498b9dc0949e235b52",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 146766625,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47870458,
+      "outputBytes": 35496,
+      "outputSha256": "7410e6b71fcdb53c2b2095b1bd02e98d6a4d4c11bde04b8007c7eba4f62334a3",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 103710750,
+      "outputBytes": 569104,
+      "outputSha256": "c472c9c90fa396d0a6b4e6827a4a87e16c8f8504dfec938ed652bb1ebce03a6a",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 15,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 160868959,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 136030500,
+      "outputBytes": 569104,
+      "outputSha256": "a4141f9ce7816b6d1c80e25407d27f7c13d36404576b0f534f2ad9c340807c0e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 141327583,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 126628708,
+      "outputBytes": 35496,
+      "outputSha256": "ebd483556b1757aa3b44b0d3577d55feeb94e51b2dede7b4e5fa93fe2cd402db",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.339,
+        2.557,
+        2.429
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 12990625,
+      "outputBytes": 569104,
+      "outputSha256": "a4141f9ce7816b6d1c80e25407d27f7c13d36404576b0f534f2ad9c340807c0e",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 143368667,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 17541,
+      "outputBytes": 35496,
+      "outputSha256": "ebd483556b1757aa3b44b0d3577d55feeb94e51b2dede7b4e5fa93fe2cd402db",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 92980500,
+      "outputBytes": 569104,
+      "outputSha256": "4fd474d3f0dffd955d97138aefb631e8c29c073c674e2d288caa10502aa6593a",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 143883292,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 43018042,
+      "outputBytes": 35496,
+      "outputSha256": "25ea81bd833f7d97c89ca2c07fd16d6bf0f0edb46c704dfd2b001cf50056cac2",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 94196875,
+      "outputBytes": 569104,
+      "outputSha256": "9ce4f5892f249420de6b163e8156b048966f850e91b56d593f64d86eee29b588",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 144157291,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 16,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 48868875,
+      "outputBytes": 35496,
+      "outputSha256": "436a4a65ba2b0202fba5ec6415d0080643e9c75acc7a4c73abe74736af68d86c",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 146518958,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 150824000,
+      "outputBytes": 569104,
+      "outputSha256": "d9d8160aec93f61fea8cab398494f16471788ea63d4b19479c4fe32ccee93b2f",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 141405042,
+      "outputBytes": 35496,
+      "outputSha256": "b9d3ae733e63b19afe468310eb831e75cd86876ff4e0bf4a183bef37dd352350",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 157567583,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "loadAfter": [
+        2.392,
+        2.564,
+        2.432
+      ],
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 9608375,
+      "outputBytes": 569104,
+      "outputSha256": "d9d8160aec93f61fea8cab398494f16471788ea63d4b19479c4fe32ccee93b2f",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 18750,
+      "outputBytes": 35496,
+      "outputSha256": "b9d3ae733e63b19afe468310eb831e75cd86876ff4e0bf4a183bef37dd352350",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 143225584,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 98375833,
+      "outputBytes": 569104,
+      "outputSha256": "6a2a4ed08fcbfa66015c8e99b8d2aa2629b0b66fbc0a0399fc5a210ffcbcfccf",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 44733833,
+      "outputBytes": 35496,
+      "outputSha256": "eb73725045f116b5932183ec40c05644c07a0c056ed7abe6f3d68ef36fc382da",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 145238541,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 95046958,
+      "outputBytes": 569104,
+      "outputSha256": "d59fda4027d1ab9e111775998c58f688c70af8fb14699d248205d4ced62a785a",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 17,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47605250,
+      "outputBytes": 35496,
+      "outputSha256": "9b5c2ca3cbf628c1a2f9906c715caf363983111eaafc4684d30ca6f222aeab85",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 145278042,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 126698375,
+      "outputBytes": 35496,
+      "outputSha256": "273037ab1746eae7165eb944015df9e0b79cf56ea5244dd9f16b232794737b90",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 156271792,
+      "outputBytes": 569104,
+      "outputSha256": "5ea03eb23360d37b01c8b127cf239c7c822d38da61e7ac2b46baccedae42a08c",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "loadAfter": [
+        2.28,
+        2.538,
+        2.423
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 144942625,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 17542,
+      "outputBytes": 35496,
+      "outputSha256": "273037ab1746eae7165eb944015df9e0b79cf56ea5244dd9f16b232794737b90",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 7857291,
+      "outputBytes": 569104,
+      "outputSha256": "5ea03eb23360d37b01c8b127cf239c7c822d38da61e7ac2b46baccedae42a08c",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 144989833,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 45164083,
+      "outputBytes": 35496,
+      "outputSha256": "732f6174313fc79c3590c19f13c3d35bf6d795a3c64c6cbd9f1d992d94c3215c",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 104522042,
+      "outputBytes": 569104,
+      "outputSha256": "98df9473515f2421cb1e3705aecd6de683cb3e904d20201100f6d25165751ebb",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 144097458,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47255042,
+      "outputBytes": 35496,
+      "outputSha256": "7efbea566ade86b5cf790d2b16a924c6637e22fc4b4d1d094b398ad332e938e3",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 18,
+      "perm": "amucrs",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 104300125,
+      "outputBytes": 569104,
+      "outputSha256": "4203f65c6d905d7fe5678cec26c5ab8d6dde945031ca2d47fd005074ce8f3c7f",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 137329500,
+      "outputBytes": 569104,
+      "outputSha256": "354fa3114947231d6621f60a0c164739e9500b0fb0ebff6e6dee0a2b834c3808",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 124522542,
+      "outputBytes": 35496,
+      "outputSha256": "53104b4a87044cfb847c407009f9349e22ecff3c90e2c8d071f1e33efb88da90",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 155371625,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 9242375,
+      "outputBytes": 569104,
+      "outputSha256": "354fa3114947231d6621f60a0c164739e9500b0fb0ebff6e6dee0a2b834c3808",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 17834,
+      "outputBytes": 35496,
+      "outputSha256": "53104b4a87044cfb847c407009f9349e22ecff3c90e2c8d071f1e33efb88da90",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 145071541,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "loadAfter": [
+        2.258,
+        2.528,
+        2.42
+      ],
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 102925458,
+      "outputBytes": 569104,
+      "outputSha256": "9d7c30e0c482c0be1f4b3b88f6777e13390224ba492f977f89ff402f54130b18",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 45088083,
+      "outputBytes": 35496,
+      "outputSha256": "c05a2b22632e16aead3ed447f2fc445274b689062754879929ea3c9cbd4ef8d0",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 158133667,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 92542708,
+      "outputBytes": 569104,
+      "outputSha256": "ef3d981e665942cb5088afea4906f4f5a620c06a836560a23565b5461ad2b706",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 49214833,
+      "outputBytes": 35496,
+      "outputSha256": "47b4240908db6835141999643873901af128a502f1c55b6369ff62a489906fc9",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 19,
+      "perm": "rscamu",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 154793167,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125256875,
+      "outputBytes": 35496,
+      "outputSha256": "6b641123bd15897bf62f98fa3ef3e694d065aae179f0df89b1deb054b25291fb",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 159232958,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 136670500,
+      "outputBytes": 569104,
+      "outputSha256": "6ab3ba3f0db1e737aabfc9dcedb31103a8cabd4b790afbb09f1f2a19231ae61d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 19125,
+      "outputBytes": 35496,
+      "outputSha256": "6b641123bd15897bf62f98fa3ef3e694d065aae179f0df89b1deb054b25291fb",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 143628250,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8531875,
+      "outputBytes": 569104,
+      "outputSha256": "6ab3ba3f0db1e737aabfc9dcedb31103a8cabd4b790afbb09f1f2a19231ae61d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 43899292,
+      "outputBytes": 35496,
+      "outputSha256": "cd2cf9ad49581da04999b826003501805da2ba47f8161fb4f73668adf67c19d9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "loadAfter": [
+        2.237,
+        2.52,
+        2.417
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 155053625,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 102976625,
+      "outputBytes": 569104,
+      "outputSha256": "09f06e24a4d6d37beed10db822b05b7624c68b1e3b1cfc4aa0061d5913bf3e90",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47904750,
+      "outputBytes": 35496,
+      "outputSha256": "0811ea0d852a865daa9c972f13ec2e05a9941a5191b085a901cc08d2ed1ff7c3",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 151809042,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "ok": true
+    },
+    {
+      "round": 20,
+      "perm": "camurs",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 91482084,
+      "outputBytes": 569104,
+      "outputSha256": "c9bd57231fc434aeffc62e307fbe26d7a2993c0ac9a7060b924dfbea2a12dc27",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125407000,
+      "outputBytes": 35496,
+      "outputSha256": "5454cb1407cec0561bde0dfc327ebea799d4d5aa41958cf6e38ccbcafa0be601",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 147794167,
+      "outputBytes": 569104,
+      "outputSha256": "c1033da0ccf4700e5a35fe270ce4ef1fa2e171dea292a0bbc181b534791cd4b2",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 147237084,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 18083,
+      "outputBytes": 35496,
+      "outputSha256": "5454cb1407cec0561bde0dfc327ebea799d4d5aa41958cf6e38ccbcafa0be601",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 7979917,
+      "outputBytes": 569104,
+      "outputSha256": "c1033da0ccf4700e5a35fe270ce4ef1fa2e171dea292a0bbc181b534791cd4b2",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 142290625,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 43821250,
+      "outputBytes": 35496,
+      "outputSha256": "6b107bfea51fcdda92e6b24d70e2724ec9299a2a387c46bad0b6a56763749cb8",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 104800709,
+      "outputBytes": 569104,
+      "outputSha256": "50f5de17110e608a53af5d62d861dd1efaf6640e018d6bd7bf89608b6b6a0f9b",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "loadAfter": [
+        2.138,
+        2.494,
+        2.409
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 143467916,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 47955000,
+      "outputBytes": 35496,
+      "outputSha256": "9343e020969f3de7e1ad66b1ca9a04b04c61d854cc5d415275da02fe0d27a5e8",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 103031708,
+      "outputBytes": 569104,
+      "outputSha256": "9d50a48ecfb136df4daa5d79c71b91fbc49f1824dac3a5798af3793b5adf9c47",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 21,
+      "perm": "crsamu",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 143111833,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 136290000,
+      "outputBytes": 569104,
+      "outputSha256": "d638c239b216f00f954b9314b450ba6089f6fc73e83c5dc56bf3502837836f24",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 148200958,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125981375,
+      "outputBytes": 35496,
+      "outputSha256": "fc5007d6a6fe4b6d2ceb6491738564604ba9e88e9184a036ea3d69a6df3da69d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 12848084,
+      "outputBytes": 569104,
+      "outputSha256": "d638c239b216f00f954b9314b450ba6089f6fc73e83c5dc56bf3502837836f24",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 143376541,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 19209,
+      "outputBytes": 35496,
+      "outputSha256": "fc5007d6a6fe4b6d2ceb6491738564604ba9e88e9184a036ea3d69a6df3da69d",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 92204208,
+      "outputBytes": 569104,
+      "outputSha256": "5cdbdc4b2f55617f5bf546b1d5dc3e17eca4f658d677620f1a2489975eb5c07e",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 146054791,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.207,
+        2.502,
+        2.412
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 44677291,
+      "outputBytes": 35496,
+      "outputSha256": "4bbae4fed8ecc57b36edc4894cd176aa4b8d08e99401f1837668fd1ad042f4d5",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 92913042,
+      "outputBytes": 569104,
+      "outputSha256": "b1a34969f1789d348ad50ab114cd0d10356abf40a963a3a8cb307c54c89d9f10",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 140789458,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "ok": true
+    },
+    {
+      "round": 22,
+      "perm": "rsamuc",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 51472875,
+      "outputBytes": 35496,
+      "outputSha256": "6b3f20d6e894fdb0f5946f598d2301b061aaba587434d125e620affd0468e3a8",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "clean",
+      "wallNs": 150318834,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "clean",
+      "wallNs": 136589166,
+      "outputBytes": 569104,
+      "outputSha256": "adadbbd176439eb3a2571999e2123b032cb2dfb57b20559ac03ad7d8b84002fa",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "clean",
+      "wallNs": 125286750,
+      "outputBytes": 35496,
+      "outputSha256": "ba808aea173bfa94ff995d31b26d2933db1f44c9b9e71a2c90f058b38410dabc",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cUnitsCompiled": 5,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "noop",
+      "wallNs": 153657750,
+      "outputBytes": 116736,
+      "outputSha256": "82aa13080d1174c4479eab986d9a3bfa961e80a96bbe43bd61b0b37e46b4533b",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "noop",
+      "wallNs": 8437917,
+      "outputBytes": 569104,
+      "outputSha256": "adadbbd176439eb3a2571999e2123b032cb2dfb57b20559ac03ad7d8b84002fa",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cargoFresh": false,
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "noop",
+      "wallNs": 17417,
+      "outputBytes": 35496,
+      "outputSha256": "ba808aea173bfa94ff995d31b26d2933db1f44c9b9e71a2c90f058b38410dabc",
+      "stdoutSha256": "f100a596840a4bb17a6675899bca5924bbe6c1b0eb2eac4e3e5e36f44f745e7c",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cUnitsCompiled": 0,
+      "cLinked": false,
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "leaf",
+      "wallNs": 144993541,
+      "outputBytes": 116736,
+      "outputSha256": "14eec2a91f31fb530cf5f7888274fa45a32a427decf952bfed530da12e3b3bc9",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "leaf",
+      "wallNs": 94422542,
+      "outputBytes": 569104,
+      "outputSha256": "4c90c29ebac90c76d73e33f9c6529e47e5b6d28ef6a5464ac7b021c0ab937e8e",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "leaf",
+      "wallNs": 44714959,
+      "outputBytes": 35496,
+      "outputSha256": "0aadbd2d373e72def65dd61afcc22ba72e7d138a33a7abaa76be93a05095de97",
+      "stdoutSha256": "e96cc9b49a3e4f89f69a5353792537df868ac6a2d63ef8a746772205b256e135",
+      "loadBefore": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "loadAfter": [
+        2.35,
+        2.527,
+        2.421
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "amu",
+      "scenario": "caller",
+      "wallNs": 143226583,
+      "outputBytes": 116736,
+      "outputSha256": "0452428e79f6c583dacf6a6f327adc322e29ac163a59e26b427409958499f940",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.402,
+        2.535,
+        2.424
+      ],
+      "loadAfter": [
+        2.402,
+        2.535,
+        2.424
+      ],
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "rs",
+      "scenario": "caller",
+      "wallNs": 94516417,
+      "outputBytes": 569104,
+      "outputSha256": "1ef09d7bee0add8172003c2fcfed4b3d252d44ba66795eb503b7a910674534c6",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.402,
+        2.535,
+        2.424
+      ],
+      "loadAfter": [
+        2.402,
+        2.535,
+        2.424
+      ],
+      "cargoFresh": true,
+      "ok": true
+    },
+    {
+      "round": 23,
+      "perm": "amursc",
+      "lang": "c",
+      "scenario": "caller",
+      "wallNs": 49435125,
+      "outputBytes": 35496,
+      "outputSha256": "3af1c898680fa2501ab893e238a153186c17ec621b3578947c107fef1facfaec",
+      "stdoutSha256": "f2a99d3cce7965ea33771139fe2ab223cec15cd789dd22a5a48f62d5bdc4db60",
+      "loadBefore": [
+        2.402,
+        2.535,
+        2.424
+      ],
+      "loadAfter": [
+        2.402,
+        2.535,
+        2.424
+      ],
+      "cUnitsCompiled": 1,
+      "cLinked": true,
+      "ok": true
+    }
+  ],
+  "excluded": []
+}

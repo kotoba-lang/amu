@@ -1,6 +1,7 @@
 # ADR-0379 -- WGSL comes from the verified SPIR-V modules, written in Kotoba
 
-- Status: **proposed**; slice 1 (`dot_rows`) is implemented and measured below.
+- Status: **proposed**; slices 1–2 (`dot_rows`, the kdot family) and slice 3 (the kusanagi engine's kernels, with
+  the headless-Chrome gate of next step 1) are implemented and measured below.
   Nothing here changes a seed, an artifact or a pin.
 - Date: 2026-10-28
 - Tracking: JUN-377 (ADR 0375 route W), JUN-375 (inference's side).
@@ -115,6 +116,27 @@ needs a `u32`), and packed-dot operands typed `i32` (cast to `u32`).
 5.2e-6 at 64 x 1024 and 1.5e-4 at 4096 x 4096, where it reads weights at
 41 GB/s. Evidence: [`docs/evidence/spirv-to-wgsl-20261028/`](../evidence/spirv-to-wgsl-20261028/README.md).
 
+## Slice 3: the engine kernels, and the headless-Chrome gate (2026-12-17)
+
+The kusanagi engine dispatches 15 kernel ids through Vulkan (`kir2-eng-*`, the engine's W / A / P ABI;
+`tools/b2/93-engine-dispatch.kotoba`). All of them now translate:
+
+- `spw-translate` writes into a byte vector allocated once. It used to grow one string with `string-concat`, so a
+  module's text cost the square of its length. The 24k-word embedding kernels trapped there.
+- `OpFNegate` and `OpSNegate` (used by swiglu, dnf, qkr and attd) are unary minus.
+- The image's new mode `image wgsl DIR` writes `DIR/eng-K.wgsl` next to `image modules DIR`'s `eng-K.spv`, and is
+  refused when a text holds an `//ERROR` line. The unit then also holds this translator.
+
+The gate (`scripts/seed/wgsl-engine-gate.mts`, next step 1 below) runs each kernel's WGSL in headless Chrome's WebGPU
+and its SPIR-V through Vulkan, with the same inputs, on gad's Radeon 8060S (RADV). Chrome is driven over the DevTools
+protocol on a pipe: no port, no Node in the page, no network.
+
+**Result:** all 20 cases (every id, mv with and without its add flag) leave an arena bit-identical to the SPIR-V's.
+Every module compiles with no messages. Evidence:
+[`docs/evidence/wgsl-engine-gate-20261217/`](../evidence/wgsl-engine-gate-20261217/README.md).
+`scripts/seed/wgsl-engine.test.mts` pins the 15 texts' bytes in Amu's Awai CI (job `b2-route`), and runs the gate
+where `AMU_WGSL_CHROME` names a browser on a GPU host.
+
 ## What this does not show
 
 * Seven kernels of 89 are translated; the deltanet, embed, nex-op, h2 and
@@ -134,8 +156,8 @@ needs a `u32`), and packed-dot operands typed `i32` (cast to `u32`).
 
 ## Next steps
 
-1. The headless-Chrome gate: feed the generated text to `createShaderModule`
-   and the f64 twins, replacing the by-hand checks.
+1. The headless-Chrome gate: done for the engine kernels (slice 3), with the
+   SPIR-V on Vulkan as the oracle in place of f64 twins.
 2. The remaining kernels, each with a feature report (`enable f16;`,
    `enable subgroups;`), then parity for every tensor type of `kdot-f32-r1`.
 3. Kernel bandwidth (AWAI-6): the dequantising kdot reads at 41 GB/s where the

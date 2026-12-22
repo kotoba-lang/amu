@@ -1,0 +1,99 @@
+;; tools/b2/91-icd-probe.kotoba -- route B2, slice 2 (ADR 0375): load a Vulkan ICD and everything it needs from disk
+;; with the Kotoba loader. Usage: image MODE ICD-PATH
+;;   closure  dlopen's mapping and relocation of the ICD's tree, without the initializers: the objects, the TLS
+;;            modules and the stubs for imports nothing implements
+;;   init     the same, then the initializers (dependencies first)
+;; or: image instance LIBVULKAN-PATH  -- through the system libvulkan.so.1 (its ICD manifests, VK_DRIVER_FILES):
+;;            vkCreateInstance, vkEnumeratePhysicalDevices and vkGetPhysicalDeviceProperties of each device
+;; or: image dispatch LIBVULKAN-PATH  -- slice 3: one compute dispatch of the KIR v2 module dot_rows (92-dispatch.kotoba)
+
+(defn- show-libs [] :i64
+  (loop [l (st ST-LIBS) k 0]
+    (if (= l 0) k
+      (let [z (say (string-concat "object " (string-concat (c-str (l64 (+ l ELF-PATH)))
+                 (string-concat " tls-module " (dec-str (l64 (+ l ELF-TLS-MOD)))))))]
+        (recur (l64 (+ l ELF-NEXT)) (inc k))))))
+(defn- show-stubs [] :i64
+  (loop [i 0]
+    (if (>= i (st ST-NSTUBS)) i
+      (let [rec (+ (st ST-STUBS) (+ STUB-NAMES (* STUB-REC i)))
+            z (say (string-concat "stub " (string-concat (c-str (l64 rec)) (string-concat " " (string-concat (c-str (path-base (l64 (+ rec 8))))
+                 (case (l64 (+ rec 16)) 1 " bionic-unreviewed" 2 " android-skipped" ""))))))]
+        (recur (inc i))))))
+
+;; vk-fn (a libvulkan entry point by name) is in 92-dispatch.kotoba, which every unit of this file carries
+(defn- dev-type [t :i64] :string
+  (case t 0 "other" 1 "integrated-gpu" 2 "discrete-gpu" 3 "virtual-gpu" 4 "cpu" "unknown"))
+(defn- uuid-hex [p :i64] :string
+  (loop [i 0 s ""] (if (= i 16) s (recur (inc i) (string-concat s (let [b (l8 (+ p i))] (string-concat (if (< b 16) "0" "") (hex-str b))))))))
+(defn- instance-probe [path :i64] :i64
+  (let [w0 (say (string-concat "b2 slice 2: loading " (c-str path)))
+        lib (vk-open path)
+        w1 (say "initializers done")
+        app (malloc-alloc 64) z1 (c-zero app 64)
+        an (malloc-alloc 32) z2 (put-str an "amu-b2-icd-probe")
+        a1 (s32 app 0) a2 (s64 (+ app 16) an) a3 (s32 (+ app 24) 1) a4 (s64 (+ app 32) an) a5 (s32 (+ app 40) 1)
+        a6 (s32 (+ app 44) 4202496)
+        ci (malloc-alloc 64) z3 (c-zero ci 64) c1 (s32 ci 1) c2 (s64 (+ ci 24) app)
+        instp (malloc-alloc 16) z4 (s64 instp 0)
+        r1 (i32 (call-c (vk-fn lib "vkCreateInstance") ci 0 instp 0 0 0))
+        w2 (say (string-concat "vkCreateInstance result=" (dec-str r1)))
+        inst (l64 instp)
+        cntp (malloc-alloc 16) z5 (s32 cntp 0)
+        enump (vk-fn lib "vkEnumeratePhysicalDevices")
+        r2 (if (= r1 0) (i32 (call-c enump inst cntp 0 0 0 0)) -1)
+        n (l32 cntp)
+        w3 (say (string-concat "vkEnumeratePhysicalDevices(count) result=" (string-concat (dec-str r2) (string-concat " count=" (dec-str n)))))
+        devs (malloc-alloc (+ 8 (* 8 n)))
+        r3 (if (and (= r2 0) (> n 0)) (i32 (call-c enump inst cntp devs 0 0 0)) -1)
+        props (malloc-alloc 1024)
+        getp (vk-fn lib "vkGetPhysicalDeviceProperties")
+        w4 (loop [k 0]
+             (if (or (< r3 0) (>= k (l32 cntp))) 0
+               (let [z (c-zero props 1024) c (call-c getp (l64 (+ devs (* 8 k))) props 0 0 0 0)
+                     v (l32 props)
+                     y (say (string-concat "device " (string-concat (dec-str k) (string-concat " name=" (string-concat (c-str (+ props 20))
+                          (string-concat " type=" (string-concat (dev-type (l32 (+ props 16)))
+                          (string-concat " vendor=0x" (string-concat (hex-str (l32 (+ props 8)))
+                          (string-concat " device=0x" (string-concat (hex-str (l32 (+ props 12)))
+                          (string-concat " api=" (string-concat (version-text v)
+                          (string-concat " driver=0x" (string-concat (hex-str (l32 (+ props 4))) (string-concat " uuid=" (uuid-hex (+ props 276))))))))))))))))))]
+                 (recur (inc k)))))
+        w5 (say (string-concat "stubs for unresolved imports: " (dec-str (st ST-NSTUBS))))
+        w6 (say (string-concat "objects loaded: " (dec-str (st ST-NLIBS))))
+        m1 (count-maps "/libc.so.6") m2 (count-maps "/ld-linux-x86-64.so.2") m3 (count-maps "/libvulkan_radeon.so") m4 (count-maps "/libLLVM.so")
+        w7 (say (string-concat "maps lines: libc.so.6 " (string-concat (dec-str m1) (string-concat " ld-linux " (string-concat (dec-str m2)
+              (string-concat " libvulkan_radeon " (string-concat (dec-str m3) (string-concat " libLLVM " (dec-str m4)))))))))
+        dv (call-c (vk-fn lib "vkDestroyInstance") inst 0 0 0 0 0)
+        w8 (say "vkDestroyInstance done")]
+    (if (and (= r1 0) (= r2 0) (= r3 0) (> n 0)) 0 1)))
+;; how many lines of /proc/self/maps contain needle
+(defn- count-maps [needle :string] :i64
+  (let [buf (malloc-alloc 1048576) fd (sys4 SYS-OPENAT AT-FDCWD (st-str "/proc/self/maps") 524288 0)
+        n (loop [k 0] (let [r (sys3 SYS-READ fd (+ buf k) (- 1048575 k))] (if (> r 0) (recur (+ k r)) k)))
+        c (sys1 SYS-CLOSE fd)]
+    (loop [i 0 start 0 hits 0]
+      (cond (>= i n) (let [z (malloc-free buf)] hits)
+            (= (l8 (+ buf i)) 10) (recur (inc i) (inc i) (if (line-has? (+ buf start) (- i start) needle) (inc hits) hits))
+            :else (recur (inc i) start hits)))))
+(defn- version-text [v :i64] :string
+  (string-concat (dec-str (bit-and (u64-shift-right v 22) 127)) (string-concat "."
+    (string-concat (dec-str (bit-and (u64-shift-right v 12) 1023)) (string-concat "." (dec-str (bit-and v 4095)))))))
+
+(defn main [] :i64
+  (let [i (b2-init)
+        mode (if (> (kxrt-b-argc) 0) (l64 (kxrt-b-argv)) 0)
+        path (if (> (kxrt-b-argc) 1) (l64 (+ (kxrt-b-argv) 8)) 0)
+        z (if (= path 0) (refuse "usage" "image closure|init ICD-PATH | image instance|dispatch LIBVULKAN-PATH") 0)]
+    (cond (c-eq? mode "instance") (instance-probe path)
+          (c-eq? mode "dispatch") (dispatch-probe path)
+          :else (icd-probe mode path))))
+(defn- icd-probe [mode :i64 path :i64] :i64
+  (let [w0 (say (string-concat "b2 slice 2: loading " (c-str path)))
+        lib (elf-open (c-str path) path)
+        n (show-libs)
+        w1 (say (string-concat "objects " (string-concat (dec-str n) (string-concat " tls-modules " (string-concat (dec-str (st ST-TLS-NMOD)) (string-concat " tls-bytes " (dec-str (st ST-TLS-USED))))))))
+        s (show-stubs)
+        w2 (say (string-concat "stubs for unresolved imports: " (dec-str (st ST-NSTUBS))))
+        it (if (c-eq? mode "init") (let [a (elf-init lib)] (say "initializers done")) 0)]
+    0))

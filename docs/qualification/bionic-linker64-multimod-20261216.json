@@ -1,0 +1,165 @@
+{
+  "schema": "amu.bionic.linker64.multimod.v1",
+  "mode": "live-gad-cuttlefish",
+  "verifiedAtUtc": "2026-12-16T01:12:00.501Z",
+  "status": "passed",
+  "hardwareValidationSignoff": 0,
+  "compiler": {
+    "path": "seed/bootstrap/aarch64-macos/amu-full-root.macho",
+    "sha256": "fbf858b061529465c8e2b512ebef2ebf2fbf01fd2aae174102070b4ac13e88d0",
+    "target": "x86_64-aiueos-kernel-v1"
+  },
+  "modules": {
+    "math": {
+      "soname": "libamu_math.so",
+      "etRelBytes": 1903,
+      "etRelSha256": "37a3b6c12faa27a149292c378f038e2facdee43b56296ff2982bcc8e02c150f6",
+      "etDynBytes": 14208,
+      "etDynSha256": "9f03e2d3698e918c1c00c5e8757b042dcc66bec8b6fb834f4818a3d7cc7e1f5d",
+      "needed": [
+        "libc.so"
+      ],
+      "exports": [
+        "amu_math_shared",
+        "amu_tls_acc",
+        "amu_tls_acc_add",
+        "amu_tls_acc_get",
+        "math_add1",
+        "math_bump_shared",
+        "math_mul2"
+      ],
+      "imports": [
+        "__tls_get_addr"
+      ],
+      "hasPtTls": true,
+      "hasGdTlsRelocs": true,
+      "verdef": [
+        "AMU_MATH_1.0"
+      ],
+      "verneed": [],
+      "hasEhFrame": true,
+      "hasDwarfV4": true,
+      "wxViolations": 0,
+      "textRelocations": 0
+    },
+    "app": {
+      "soname": "libamu_app.so",
+      "etRelBytes": 2731,
+      "etRelSha256": "005e826b764baf01c61deaa224d2f7f7abfb033583a6313c108402267ea7a2e8",
+      "etDynBytes": 14088,
+      "etDynSha256": "32e6267989bbf078443c6a9027268981e04530361de9daf77748186bab702a45",
+      "needed": [
+        "libamu_math.so",
+        "libc.so"
+      ],
+      "exports": [
+        "app_abs_diff",
+        "app_bump_shared",
+        "app_compute",
+        "app_tls_bump",
+        "app_tls_read"
+      ],
+      "imports": [
+        "amu_tls_acc_add",
+        "amu_tls_acc_get",
+        "llabs",
+        "math_add1",
+        "math_bump_shared",
+        "math_mul2"
+      ],
+      "hasPtTls": false,
+      "hasGdTlsRelocs": false,
+      "verdef": [
+        "AMU_APP_1.0"
+      ],
+      "verneed": [
+        {
+          "library": "libamu_math.so",
+          "versions": [
+            "AMU_MATH_1.0"
+          ]
+        }
+      ],
+      "hasEhFrame": true,
+      "hasDwarfV4": true,
+      "wxViolations": 0,
+      "textRelocations": 0
+    }
+  },
+  "offlineGraphResolution": {
+    "ok": true,
+    "internalBindingCount": 5,
+    "externalSystemBindings": [
+      {
+        "consumerSoname": "libamu_math.so",
+        "symbol": "__tls_get_addr"
+      },
+      {
+        "consumerSoname": "libamu_app.so",
+        "symbol": "llabs"
+      }
+    ],
+    "negativeBadVerCode": "EELF_INVALID_VERSIONING",
+    "negativeMissingDepCode": "EELF_INVALID_DYNAMIC"
+  },
+  "probeCompiler": {
+    "kind": "android-ndk-clang",
+    "binary": "x86_64-linux-android35-clang",
+    "probeBytes": 12128,
+    "probeSha256": "875464e2315fd9661c74a746b124dc310ab3597a4b55437565fee6a193be7b1e"
+  },
+  "liveExecution": {
+    "gadHost": "gad",
+    "adbSerial": "127.0.0.1:6520",
+    "productDevice": "vsoc_x86_64_only",
+    "androidRelease": "17",
+    "remoteDir": "/data/local/tmp/amu-bionic-multimod",
+    "cleanedUp": true,
+    "readelfMathChecked": true,
+    "readelfAppChecked": true,
+    "probeResult": {
+      "ok": true,
+      "dlerror": null,
+      "app_compute_13_3": 42,
+      "app_abs_diff_100_1437": 1337,
+      "app_bump_shared_17": 17,
+      "app_bump_shared_25": 42,
+      "tls": {
+        "mainInit": 100,
+        "mainBump1": 107,
+        "mainBump2": 112,
+        "threadAInit": 100,
+        "threadABump1": 1100,
+        "threadABump2": 1123,
+        "threadBInit": 100,
+        "threadBBump1": 50,
+        "threadBBump2": 42,
+        "mainAfterJoin": 112
+      },
+      "maps": {
+        "app": {
+          "segments": 4,
+          "hasRo": true,
+          "hasRx": true,
+          "hasRw": true,
+          "rwxViolations": 0
+        },
+        "math": {
+          "segments": 4,
+          "hasRo": true,
+          "hasRx": true,
+          "hasRw": true,
+          "rwxViolations": 0
+        },
+        "linker64Mapped": true
+      },
+      "dlcloseRc": 0,
+      "negativeControls": {
+        "badVersionRejected": true,
+        "badVersionDlerror": "dlopen failed: cannot locate symbol \"math_add1\" referenced by \"/data/local/tmp/amu-bionic-multimod/libamu_app_badver.so\"...",
+        "missingDepRejected": true,
+        "missingDepDlerror": "dlopen failed: library \"libamu_nonexistent_dep.so\" not found: needed by /data/local/tmp/amu-bionic-multimod/libamu_app_missingdep.so in namespace (default)"
+      }
+    }
+  }
+}

@@ -96,7 +96,7 @@
                             (let [[signed row] (mac/generation number producer packager output)
                                   rows (conj rows row)]
                               (if (and (> number 1)
-                                       (every? #(u/deq (u/geti row %) (u/geti (nth rows (- (count rows) 2)) %)) ["container" "raw" "unsigned"]))
+                                       (every? #(u/deq (u/geti row %) (u/geti (nth rows (- (count rows) 2)) %)) ["container" "raw" "unsigned" "signed"]))
                                 [signed rows]
                                 (recur (inc number) signed rows)))))
         _ (when (and (some? descriptor)

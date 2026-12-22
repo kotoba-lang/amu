@@ -65,6 +65,8 @@ import {
   R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC,
   R_AARCH64_TLS_TPREL,
   R_X86_64_64,
+  R_X86_64_DTPMOD64,
+  R_X86_64_DTPOFF64,
   R_X86_64_GLOB_DAT,
   R_X86_64_GOTPCRELX,
   R_X86_64_GOTTPOFF,
@@ -1446,6 +1448,233 @@ describe("ELF64 ET_DYN / PIC / PLT / GOT emitter (Android Bionic linker64)", () 
               assert.match(relDbgOut, /dwarfprobe_rel\.kotoba/);
               assert.match(relDbgOut, /DW_TAG_subprogram/);
             }
+          }
+        }
+      });
+    });
+
+    it("emits multi-module libamu_math.so (DT_VERDEF + PT_TLS GD __tls_get_addr) and libamu_app.so (DT_NEEDED + DT_VERNEED + libc.so PLT) with structural inspection", () => {
+      withTempDir("amu-etdyn-multimod-", (dir) => {
+        const mathSrc = [
+          "(ns amu_math_mod (:export [math_add1 math_mul2]))",
+          "(defn math_add1 [x :i64] :i64 (+ x 1))",
+          "(defn math_mul2 [x :i64 y :i64] :i64 (* x y))",
+          "",
+        ].join("\n");
+        const appSrc = [
+          "(ns amu_app_mod (:export [app_compute app_tls_read app_tls_bump app_abs]))",
+          "(defn- extern-math_add1 [x :i64] :i64 0)",
+          "(defn- extern-math_mul2 [x :i64 y :i64] :i64 0)",
+          "(defn- extern-amu_tls_acc_get [] :i64 0)",
+          "(defn- extern-amu_tls_acc_add [delta :i64] :i64 0)",
+          "(defn- extern-llabs [x :i64] :i64 0)",
+          "(defn app_compute [x :i64 y :i64] :i64 (extern-math_mul2 (extern-math_add1 x) y))",
+          "(defn app_tls_read [] :i64 (extern-amu_tls_acc_get))",
+          "(defn app_tls_bump [d :i64] :i64 (extern-amu_tls_acc_add d))",
+          "(defn app_abs [x :i64] :i64 (extern-llabs x))",
+          "",
+        ].join("\n");
+
+        const mathObj = compileKotobaToEtRel(dir, "amu_math_mod", mathSrc, "x86_64-aiueos-kernel-v1");
+        const appObj = compileKotobaToEtRel(dir, "amu_app_mod", appSrc, "x86_64-aiueos-kernel-v1");
+
+        const tlsSeed = Buffer.alloc(8);
+        tlsSeed.writeBigInt64LE(100n, 0);
+        const mathSo = emitElf64EtDyn(mathObj.objectBytes, {
+          soname: "libamu_math.so",
+          needed: ["libc.so"],
+          tls: {
+            tdata: tlsSeed,
+            tbssSize: 24,
+            align: 16,
+            symbols: [{ name: "amu_tls_acc", offset: 0n, size: 8n }],
+            gdI64Accessors: [
+              { tlsSymbol: "amu_tls_acc", getName: "amu_tls_acc_get", addName: "amu_tls_acc_add" },
+            ],
+          },
+          symbolVersioning: { versionName: "AMU_MATH_1.0" },
+          emitEhFrame: true,
+          emitDwarf: { sourceFile: "amu_math_mod.kotoba" },
+        });
+        const appSo = emitElf64EtDyn(appObj.objectBytes, {
+          soname: "libamu_app.so",
+          needed: ["libamu_math.so", "libc.so"],
+          symbolVersioning: {
+            versionName: "AMU_APP_1.0",
+            neededVersions: [
+              {
+                library: "libamu_math.so",
+                versions: ["AMU_MATH_1.0"],
+                symbols: {
+                  math_add1: "AMU_MATH_1.0",
+                  math_mul2: "AMU_MATH_1.0",
+                  amu_tls_acc_get: "AMU_MATH_1.0",
+                  amu_tls_acc_add: "AMU_MATH_1.0",
+                },
+              },
+            ],
+          },
+          emitEhFrame: true,
+          emitDwarf: { sourceFile: "amu_app_mod.kotoba" },
+        });
+
+        const mathRep = verifyElf64EtDyn(mathSo.bytes, {
+          expectedMachine: EM_X86_64,
+          expectedSoname: "libamu_math.so",
+          requirePlt: true,
+          requireRelro: true,
+          requireTls: true,
+          requireVersioning: true,
+          requireEhFrame: true,
+          requireDwarf: true,
+        });
+        assert.equal(mathRep.wxViolations, 0);
+        assert.equal(mathRep.textRelocations, 0);
+        assert.ok(mathSo.tlsGdSlots.has("amu_tls_acc"));
+        assert.equal(
+          mathRep.relaDyn.some((r) => r.type === R_X86_64_DTPMOD64 && r.symName === "amu_tls_acc"),
+          true,
+        );
+        assert.equal(
+          mathRep.relaDyn.some((r) => r.type === R_X86_64_DTPOFF64 && r.symName === "amu_tls_acc"),
+          true,
+        );
+        assert.equal(
+          mathRep.relaPlt.some((r) => r.type === R_X86_64_JUMP_SLOT && r.symName === "__tls_get_addr"),
+          true,
+        );
+        assert.equal(mathRep.versioning?.symbolVersions.get("amu_tls_acc")?.versionName, "AMU_MATH_1.0");
+        assert.equal(mathRep.versioning?.symbolVersions.get("amu_tls_acc_get")?.versionName, "AMU_MATH_1.0");
+        assert.equal(mathRep.versioning?.symbolVersions.get("amu_tls_acc_add")?.versionName, "AMU_MATH_1.0");
+        assert.equal(mathRep.ehFrame!.fdeCount, 4);
+
+        const appRep = verifyElf64EtDyn(appSo.bytes, {
+          expectedMachine: EM_X86_64,
+          expectedSoname: "libamu_app.so",
+          requirePlt: true,
+          requireRelro: true,
+          requireVersioning: true,
+          requireEhFrame: true,
+          requireDwarf: true,
+        });
+        assert.deepEqual(appRep.needed, ["libamu_math.so", "libc.so"]);
+        assert.equal(appRep.wxViolations, 0);
+        assert.equal(appRep.textRelocations, 0);
+        assert.equal(appRep.relaPlt.some((r) => r.symName === "llabs"), true);
+        assert.equal(appRep.relaPlt.some((r) => r.symName === "amu_tls_acc_get"), true);
+        assert.equal(appRep.relaPlt.some((r) => r.symName === "amu_tls_acc_add"), true);
+        assert.equal(appRep.versioning?.symbolVersions.get("math_add1")?.versionName, "AMU_MATH_1.0");
+        assert.equal(appRep.versioning?.symbolVersions.get("llabs")?.versionName, null);
+
+        const graph = resolveMultiModuleEtDynGraph([mathSo.bytes, appSo.bytes]);
+        assert.equal(graph.ok, true);
+        assert.equal(graph.bindings.length, 4);
+        assert.deepEqual(
+          graph.externalSystemBindings.map((b) => `${b.consumerSoname}:${b.symbol}`).sort(),
+          ["libamu_app.so:llabs", "libamu_math.so:__tls_get_addr"],
+        );
+
+        // Fail-closed negative controls:
+        // 1. gdI64Accessors referencing unknown/non-TLS symbol -> EELF_INVALID_TLS
+        expectValidationError(
+          () =>
+            emitElf64EtDyn(mathObj.objectBytes, {
+              soname: "libbad_tls.so",
+              tls: {
+                tdata: tlsSeed,
+                gdI64Accessors: [{ tlsSymbol: "missing_tls", getName: "g", addName: "a" }],
+              },
+            }),
+          "EELF_INVALID_TLS",
+        );
+
+        // 2. gdI64Accessors colliding with existing exported symbol -> EELF_INVALID_TLS
+        expectValidationError(
+          () =>
+            emitElf64EtDyn(mathObj.objectBytes, {
+              soname: "libbad_collide.so",
+              tls: {
+                tdata: tlsSeed,
+                symbols: [{ name: "amu_tls_acc", offset: 0n, size: 8n }],
+                gdI64Accessors: [{ tlsSymbol: "amu_tls_acc", getName: "math_add1", addName: "a" }],
+              },
+            }),
+          "EELF_INVALID_TLS",
+        );
+
+        // 3. gdI64Accessors on AArch64 -> EELF_UNSUPPORTED_MACHINE
+        const a64Obj = compileKotobaToEtRel(dir, "amu_math_a64", mathSrc, "aarch64-aiueos-kernel-v1");
+        expectValidationError(
+          () =>
+            emitElf64EtDyn(a64Obj.objectBytes, {
+              soname: "libbad_a64_gd.so",
+              tls: {
+                tdata: tlsSeed,
+                symbols: [{ name: "amu_tls_acc", offset: 0n, size: 8n }],
+                gdI64Accessors: [{ tlsSymbol: "amu_tls_acc", getName: "g", addName: "a" }],
+              },
+            }),
+          "EELF_UNSUPPORTED_MACHINE",
+        );
+
+        // 4. Corrupt DTPMOD64 pointing at non-TLS symbol -> EELF_INVALID_TLS
+        const badDtpmod = Buffer.from(mathSo.bytes);
+        const relaDynSec = mathRep.sections.get(".rela.dyn")!;
+        const dtpIdx = mathRep.relaDyn.findIndex((r) => r.type === R_X86_64_DTPMOD64);
+        assert.ok(dtpIdx >= 0);
+        const funcSymIdx = mathRep.dynsym.find((s) => s.name === "math_add1")!.index;
+        badDtpmod.writeBigUInt64LE(
+          (BigInt(funcSymIdx) << 32n) | BigInt(R_X86_64_DTPMOD64),
+          Number(relaDynSec.offset) + dtpIdx * 24 + 8,
+        );
+        expectValidationError(() => verifyElf64EtDyn(badDtpmod), "EELF_INVALID_TLS");
+
+        // 5. Missing DT_NEEDED library referenced by .gnu.version_r -> EELF_INVALID_VERSIONING
+        const badVerNeed = Buffer.from(appSo.bytes);
+        const dynOff = Number(appRep.dynamicSegment.offset);
+        for (let off = 0; off < Number(appRep.dynamicSegment.filesz); off += 16) {
+          if (badVerNeed.readBigInt64LE(dynOff + off) === DT_NEEDED) {
+            // Point first DT_NEEDED to libc.so's string offset (dropping libamu_math.so)
+            const libcNeedOff = badVerNeed.readBigUInt64LE(dynOff + off + 24);
+            badVerNeed.writeBigUInt64LE(libcNeedOff, dynOff + off + 8);
+            break;
+          }
+        }
+        expectValidationError(() => verifyElf64EtDyn(badVerNeed), "EELF_INVALID_VERSIONING");
+
+        // 6. External llvm-objdump / readelf structural check on both DSOs
+        const mathPath = path.join(dir, "libamu_math.so");
+        const appPath = path.join(dir, "libamu_app.so");
+        writeFileSync(mathPath, mathSo.bytes);
+        writeFileSync(appPath, appSo.bytes);
+        const inspector = findExternalElfInspector();
+        if (inspector) {
+          if (inspector.kind === "readelf") {
+            const mOut = execFileSync(inspector.bin, ["-h", "-l", "-V", "-d", "-r", mathPath], { encoding: "utf8" });
+            assert.match(mOut, /TLS/);
+            assert.match(mOut, /GNU_RELRO/);
+            assert.match(mOut, /AMU_MATH_1\.0/);
+            assert.match(mOut, /R_X86_64_DTPMOD64/);
+            assert.match(mOut, /R_X86_64_DTPOFF64/);
+            assert.match(mOut, /__tls_get_addr/);
+            const aOut = execFileSync(inspector.bin, ["-d", "-V", "-r", appPath], { encoding: "utf8" });
+            assert.match(aOut, /libamu_math\.so/);
+            assert.match(aOut, /AMU_MATH_1\.0/);
+            assert.match(aOut, /llabs/);
+          } else {
+            const mHdr = execFileSync(inspector.bin, ["-p", "-h", "-T", "-R", "-d", mathPath], { encoding: "utf8" });
+            assert.match(mHdr, /TLS/);
+            assert.match(mHdr, /RELRO/);
+            assert.match(mHdr, /R_X86_64_DTPMOD64|R_X86_64_TLS/);
+            assert.match(mHdr, /R_X86_64_DTPOFF64/);
+            assert.match(mHdr, /__tls_get_addr/);
+            assert.match(mHdr, /<amu_tls_acc_get>/);
+            assert.match(mHdr, /<amu_tls_acc_add>/);
+            const aHdr = execFileSync(inspector.bin, ["-p", "-T", "-R", appPath], { encoding: "utf8" });
+            assert.match(aHdr, /NEEDED\s+libamu_math\.so/);
+            assert.match(aHdr, /NEEDED\s+libc\.so/);
+            assert.match(aHdr, /AMU_MATH_1\.0/);
+            assert.match(aHdr, /R_X86_64_JUMP_SLOT\s+llabs/);
           }
         }
       });

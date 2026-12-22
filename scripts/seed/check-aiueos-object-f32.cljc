@@ -14,8 +14,8 @@
 ;; * minmax (KOTOBA-1047): f32-min and f32-max are admitted via xg-fl-minmax (IEEE 754-2019 minimum/maximum matching
 ;;   AArch64 fmin/fmax: -0.0 < +0.0, quiet-NaN propagation, no bare minss/maxss);
 ;; * refused, nothing written: f64-min / f64-max and f64 -> i64 truncation (E7101), f32-min on the image route (E7101),
-;;   and an export whose parameter or result is a float (System V would pass it in an xmm register): E7102, or the shared
-;;   check stage's E2104 before it. f32 -> i64 truncation is admitted since slice 7 (ADR 0395); check-aiueos-object-f2i covers it.
+;;   an :f32 export (the shared check stage's E2104) and an :f64 export of six parameters (E7102; ADR 0421 admits
+;;   :f64 exports of at most five, through a System V wrapper). f32 -> i64 truncation is admitted since slice 7 (ADR 0395); check-aiueos-object-f2i covers it.
 ;;
 ;; Not shown here: execution. docs/evidence/f32-sse-20261030/ runs fops under QEMU against the same operations in C.
 ;; Ported from check-aiueos-object-f32.py (Basilisp, JUN-974).
@@ -49,7 +49,8 @@
    ["f64-max" "(ns r (:export [f]))\n(defn f [x :i64] :i64 (f64-to-bits (f64-max (f64-from-bits x) (f64-from-bits x))))\n" ["E7101"]]
    ["f64-to-i64" "(ns r (:export [f]))\n(defn f [x :i64] :i64 (f64-to-i64-truncating (f64-from-bits x)))\n" ["E7101"]]
    ["export-f32-param" "(ns r (:export [f]))\n(defn f [x :f32] :i64 (f32-to-bits x))\n" ["E7102" "E2104"]]
-   ["export-f64-result" "(ns r (:export [f]))\n(defn f [x :i64] :f64 (f64-from-bits x))\n" ["E7102" "E2104"]]])
+   ;; ADR 0421: an :f64 export of at most five parameters is admitted (System V wrapper); six are refused
+   ["export-f64-six" "(ns r (:export [f]))\n(defn f [a :i64 b :i64 c :i64 d :i64 e :i64 x :f64] :f64 x)\n" ["E7102"]]])
 
 (defn main [compiler output]
   (lib/start! compiler output)

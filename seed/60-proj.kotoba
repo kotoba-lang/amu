@@ -290,11 +290,28 @@
   (let [nm (pj-next M (pj-first M n))]
     (if (and (or (pj-head? M S n "defn") (pj-head? M S n "defn-") (pj-head? M S n "def")) (= (pj-kind M nm) ND-SYM)) nm 0)))
 
+(defn- pj-priv-meta? [M :vector-i64 S :string n :i64] :bool
+  (let [nm (pj-next M (pj-first M n))
+        d (pj-next M nm)
+        a (if (and (= (pj-kind M d) ND-STR) (not= (pj-next M d) 0)) (pj-next M d) d)]
+    (or (pj-caret-priv? M S n nm)
+        (and (= (pj-kind M a) ND-MAP) (not= (pj-next M a) 0)
+             (loop [c (pj-first M a) priv false]
+               (let [v (if (= c 0) 0 (pj-next M c))]
+                 (cond (= v 0) priv
+                       (and (= (pj-kind M c) ND-KW) (pj-is M S c ":private"))
+                       (recur (pj-next M v) (and (= (pj-kind M v) ND-SYM) (pj-is M S v "true")))
+                       :else (recur (pj-next M v) priv))))))))
+;; KOTOBA-987: ^:private / ^{:private true} between the head and the name of form n (the lexer skipped it; 20-names
+;; nm-cp-private? reads the skipped bytes), so such a defn is not counted as public either
+(defn- pj-caret-priv? [M :vector-i64 S :string n :i64 nm :i64] :bool
+  (and (not= nm 0) (= (pj-kind M nm) ND-SYM) (nm-cp-private? S (pj-b M (pj-first M n)) (pj-a M nm))))
+
 ;; number of public defns
 (defn- pj-count-pub [M :vector-i64 S :string] :i64
   (loop [n (pj-first M (vector-at M MM-ROOT)) k 0]
     (cond (= n 0) k
-          (pj-head? M S n "defn") (recur (pj-next M n) (+ k 1))
+          (and (pj-head? M S n "defn") (not (pj-priv-meta? M S n))) (recur (pj-next M n) (+ k 1))
           :else (recur (pj-next M n) k))))
 
 ;; a top-level definition is spelled s
@@ -703,6 +720,52 @@
                       w2 (loop [k 0] (if (>= k ncl) 0 (let [x (pj-iset L e (+ pj-if-off0 k) (+ base (* (- (pj-ff M (+ f0 k) FF-CODE) 1) 4)))] (recur (+ k 1)))))]
                   (pj-padd L (pj-padd L (pj-padd L P s) txt) sch)))))
 
+;; ---- KOTOBA-1045: exported generics ----
+;; A generic (a defn with an :any-shaped parameter, 21-check ck-row-gen?) has no code of its own: it is checked and lowered once
+;; per specialization. Its interface entry is therefore its source -- "[params] R body", no clauses -- and each importer's
+;; trailer carries it as (defn- alias/name [params] R body), specialized at the importer's own calls. The body is copied, so it
+;; may call only its parameters, locals and built-ins: a symbol that names a function of its own module (itself included) is
+;; refused here (E6027).
+;; the byte after the form that opens at S[i]
+(defn- pj-gen-close [S :string i :i64] :i64
+  (loop [j (+ i 1) d 1]
+    (if (or (zero? d) (>= j (string-length S)))
+      j
+      (let [c (string-code-point-at S j)]
+        (cond (= c 59) (recur (lx-eol S j) d)
+              (= c 34) (recur (ck-r6b-strend S j) d)
+              (= c 92) (recur (ck-r6b-charend S j) d)
+              (or (= c 40) (= c 91) (= c 123)) (recur (+ j 1) (+ d 1))
+              (or (= c 41) (= c 93) (= c 125)) (recur (+ j 1) (- d 1))
+              :else (recur (+ j (lx-cpw c)) d))))))
+;; the first byte in S[a, b) of a symbol that names a function of the module in M, -1 when none
+(defn- pj-gen-ref [M :vector-i64 S :string a :i64 b :i64] :i64
+  (loop [i a]
+    (if (>= i b)
+      -1
+      (let [c (string-code-point-at S i)]
+        (cond (= c 59) (recur (lx-eol S i))
+              (= c 34) (recur (ck-r6b-strend S i))
+              (= c 92) (recur (ck-r6b-charend S i))
+              (= c 58) (recur (ck-r6b-symend S (+ i 1)))
+              (lx-symch? c) (let [e (ck-r6b-symend S i)] (if (> (pj-fn-named M S (string-substring S i e)) 0) i (recur e)))
+              :else (recur (+ i (lx-cpw c))))))))
+;; record the interface entry of generic export s (FN f)
+(defn- pj-iface-gen [M :vector-i64 L :vector-i64 P :string S :string s :string f :i64] :string
+  (let [n (pj-ff M f FF-NODE)
+        a (nm-tok-end M (nm-nf M (nm-nth M n 1) NF-TOK))
+        z (- (pj-gen-close S (nm-tok-start M (nm-nf M n NF-TOK))) 1)
+        r (pj-gen-ref M S a z)
+        e (pj-l L pj-k-nif)]
+    (cond (>= r 0) (let [w (pj-err-span M 6027 r r (ck-r6b-symend S r))] P)
+          (>= e pj-i-cap) (let [w (pj-err M E-PROJ-EDGES 0)] P)
+          :else (let [w (-> L (pj-iset e pj-if-name (pj-n L)) (pj-iset e pj-if-text (+ (pj-n L) 1)) (pj-iset e pj-if-sch (+ (pj-n L) 2))
+                            (pj-iset e pj-if-ncl 0) (pj-ls pj-k-nif (+ e 1)))]
+                  (pj-padd L (pj-padd L (pj-padd L P s) (string-substring S a z)) "")))))
+;; the interface entry of export s (FN f): a generic's source, or the stub of compiled clauses
+(defn- pj-iface-any [M :vector-i64 L :vector-i64 P :string S :string s :string f :i64] :string
+  (if (ck-row-gen? M f) (pj-iface-gen M L P S s f) (pj-iface-one M L P S s f)))
+
 ;; the interface of library module m (compiled, still in M; S = its source with the trailer)
 (defn- pj-iface [M :vector-i64 L :vector-i64 P :string S :string m :i64] :string
   (let [w (-> L (pj-mset m pj-mf-if0 (pj-l L pj-k-nif)))
@@ -711,13 +774,15 @@
                (cond (or (>= k (pj-mf L m pj-mf-nexp)) (not (pj-ok M))) P
                      :else (let [s (pj-p L P (pj-l L (+ pj-x-base (pj-mf L m pj-mf-exp0) k)))
                                  f (pj-fn-named M S s)]
-                             (if (= f 0)
-                               (let [w2 (pj-err-span M E-PROJ-EXPORT-FN -1 0 0)] P)
-                               (recur (+ k 1) (pj-iface-one M L P S s f))))))
+                             (cond (= f 0) (let [w2 (pj-err-span M E-PROJ-EXPORT-FN -1 0 0)] P)
+                                   ;; KOTOBA-1045: a named export whose signature reaches a private record (21-check E2009)
+                                   (ck-priv-sig? M f) (let [w2 (pj-err M 2009 (nm-nth M (pj-ff M f FF-NODE) 1))] P)
+                                   :else (recur (+ k 1) (pj-iface-any M L P S s f))))))
              (loop [f 1 P P]
                (cond (or (>= f (vector-at M MM-FN-N)) (not (pj-ok M))) P
-                     (and (= (pj-ff M f FF-KIND) FK-DEFN) (= (pj-sf M (pj-ff M f FF-SYM) SF-FN) f))
-                     (recur (+ f 1) (pj-iface-one M L P S (string-substring S (pj-sf M (pj-ff M f FF-SYM) SF-START) (pj-sf M (pj-ff M f FF-SYM) SF-END)) f))
+                     (and (= (pj-ff M f FF-KIND) FK-DEFN) (= (pj-sf M (pj-ff M f FF-SYM) SF-FN) f) (not (ck-row-spec? M f))
+                          (not (ck-priv-sig? M f)))   ; KOTOBA-1045: a signature that reaches a private record stays inside
+                     (recur (+ f 1) (pj-iface-any M L P S (string-substring S (pj-sf M (pj-ff M f FF-SYM) SF-START) (pj-sf M (pj-ff M f FF-SYM) SF-END)) f))
                      :else (recur (+ f 1) P))))]
     (let [w3 (pj-mset L m pj-mf-nif (- (pj-l L pj-k-nif) (pj-mf L m pj-mf-if0)))] P2)))
 
@@ -748,8 +813,12 @@
 ;; is built (every typed-list-conj is a new loader vector: KEXE_VECTORS).
 (defn- pj-small [small :string p :string] :string (string-concat small p))
 
-;; the stubs of require edge r
-(defn- pj-stubs-req [L :vector-i64 P :string r :i64] :string
+;; the stubs of require edge r: its generic entries (no clauses, gen true) or its clause stubs (gen false).
+;; KOTOBA-1045 (ADR 0425): the trailer emits every generic stub before any clause stub. A generic stub is an FN record with no
+;; clause, so a generic after a clause stub broke pj-c3's stub0 = FN-N - nstub: the clause stubs were patched one FN late,
+;; the first clause stub kept its self-call body and an importer's call of it never returned.
+(defn- pj-gen-pick? [L :vector-i64 e :i64 gen :bool] :bool (if gen (= (pj-if L e pj-if-ncl) 0) (> (pj-if L e pj-if-ncl) 0)))
+(defn- pj-stubs-req [L :vector-i64 P :string r :i64 gen :bool] :string
   (let [t (pj-rf L r pj-rf-mod)
         al (pj-rf L r pj-rf-alias)
         e0 (pj-mf L t pj-mf-if0)
@@ -760,10 +829,12 @@
       (if (>= k n)
         (string-concat big small)
         (let [p (if (< k na)
-                  (pj-stub L P (+ e0 k) (string-concat (pj-p L P al) (string-concat "/" (pj-p L P (pj-if L (+ e0 k) pj-if-name)))) r)
+                  (if (pj-gen-pick? L (+ e0 k) gen)
+                    (pj-stub L P (+ e0 k) (string-concat (pj-p L P al) (string-concat "/" (pj-p L P (pj-if L (+ e0 k) pj-if-name)))) r)
+                    "")
                   (let [s (pj-p L P (pj-l L (+ pj-f-base (* (+ f0 (- k na)) pj-f-w))))
                         e (pj-if-find L P t s)]
-                    (if (< e 0) "" (pj-stub L P e s r))))
+                    (if (or (< e 0) (not (pj-gen-pick? L e gen))) "" (pj-stub L P e s r))))
               s2 (pj-small small p)]
           (if (> (string-length s2) 4096) (recur (+ k 1) (string-concat big s2) "") (recur (+ k 1) big s2)))))))
 
@@ -796,8 +867,10 @@
 (defn- pj-trailer [L :vector-i64 P :string m :i64] :string
   (let [w (pj-ls L pj-k-nstub 0)
         r0 (pj-mf L m pj-mf-req0)
-        body (loop [k 0 big ""]
-               (if (>= k (pj-mf L m pj-mf-nreq)) big (recur (+ k 1) (string-concat big (pj-stubs-req L P (+ r0 k))))))
+        gens (loop [k 0 big ""]
+               (if (>= k (pj-mf L m pj-mf-nreq)) big (recur (+ k 1) (string-concat big (pj-stubs-req L P (+ r0 k) true)))))
+        body (loop [k 0 big gens]
+               (if (>= k (pj-mf L m pj-mf-nreq)) big (recur (+ k 1) (string-concat big (pj-stubs-req L P (+ r0 k) false)))))
         imp (loop [k 0 acc ""]
               (if (>= k (pj-mf L m pj-mf-nreq)) acc (recur (+ k 1) (pj-sch-req L P (+ r0 k) acc))))
         own (if (< (pj-mf L m pj-mf-sch) 0) "" (pj-p L P (pj-mf L m pj-mf-sch)))
@@ -874,9 +947,8 @@
         d (pj-next M nm)
         dn (pj-next M d)
         defn? (or (pj-head? M S n "defn") (pj-head? M S n "defn-"))
-        M1 (if (and (or defn? (pj-head? M S n "def")) (= (pj-kind M d) ND-STR) (not= dn 0)) (pj-unlink-after M n nm) M)
-        a (pj-next M1 nm)]
-    (if (and defn? (= (pj-kind M1 a) ND-MAP) (not= (pj-next M1 a) 0)) (pj-unlink-after M1 n nm) M1)))
+        M1 (if (and (or defn? (pj-head? M S n "def")) (= (pj-kind M d) ND-STR) (not= dn 0)) (pj-unlink-after M n nm) M)]
+    M1))
 (defn- pj-norm [M :vector-i64 L :vector-i64 S :string] :vector-i64
   (let [root (vector-at M MM-ROOT)
         trail (pj-l L pj-k-trail)]
@@ -1067,7 +1139,7 @@
 (defn- pj-c4 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
   (let [M1 (ck-run-h M S H)]   ; R6C: with the parameter refinements so far
     (if (pj-ok M1)
-      (let [M2 (lw-run M1)] (if (pj-ok M2) (let [M3 (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
+      (let [M2 (lw-run M1)] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
       M1)))
 (defn- pj-c3 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
   (let [M1 (nm-run M S)]
@@ -1494,10 +1566,10 @@
                   (loop [k 0]
                     (if (>= k (pj-mf L m pj-mf-nexp)) 0
                       (let [f (pj-fn-named M S (pj-p L P (pj-l L (+ pj-x-base (pj-mf L m pj-mf-exp0) k))))]
-                        (if (and (> f 0) (pj-r5b-tmpl? M f)) f (recur (+ k 1))))))
+                        (if (and (> f 0) (pj-r5b-tmpl? M f) (not (ck-row-gen? M f))) f (recur (+ k 1))))))
                   :else (loop [f 1]
                           (cond (>= f (vector-at M MM-FN-N)) 0
-                                (and (= (pj-ff M f FF-KIND) FK-DEFN) (pj-r5b-tmpl? M f)) f
+                                (and (= (pj-ff M f FF-KIND) FK-DEFN) (pj-r5b-tmpl? M f) (not (ck-row-gen? M f))) f
                                 :else (recur (+ f 1)))))]
     (cond (> bad 0) (pj-r5b-err-sym M E-STATE-EXPORT bad)
           (not= extra 0) (-> (pj-err-span M E-CAP-UNDECLARED -1 0 0) (vector-assoc! MM-ERR-N extra))

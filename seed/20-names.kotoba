@@ -704,7 +704,7 @@
 ;; intern the token of every ND-SYM / ND-KW node, nodes n .. NODE-N-1, in node index order.
 (defn- nm-intern-nodes [M :vector-i64 S :string n :i64] :vector-i64
   (cond
-    (>= n (vector-at M MM-NODE-N)) (nm-touch M)
+    (>= n (vector-at M MM-NODE-N)) (nm-cp-forms M S (nm-first M (vector-at M MM-ROOT)))   ; KOTOBA-987: + ^:private
     (nm-failed M) (nm-touch M)
     :else
     (let [k (nm-kind M n)]
@@ -718,6 +718,76 @@
               M2 (nm-set-nf M1 n NF-SYM s)]
           (nm-intern-nodes M2 S (+ n 1)))
         (nm-intern-nodes M S (+ n 1))))))
+
+;; ==== KOTOBA-987: ^:private metadata on a definition name (was: skipped by the lexer without effect, so a ^:private
+;; function stayed exported). The lexer reads ^meta as nothing, so the bytes it skipped between a top-level form's head
+;; token and its name token are exactly whitespace, comments and that metadata. ^:private or ^{.. :private true ..} there
+;; marks the form private with NF-RES = 1, as the attr-map {:private true} does (nm-meta-check): FK-PRIV, never an implicit
+;; export, and named in :export it is refused (E2008). Applies to defn, defn- and a (def NAME (lam ..)) that nm-pure-norm
+;; turns into a defn; a plain def is never an export.
+(defn- nm-cp-cpw [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))
+(defn- nm-cp-delim? [c :i64] :bool
+  (or (= c 32) (= c 10) (= c 9) (= c 13) (= c 44) (= c 40) (= c 41) (= c 91) (= c 93) (= c 123) (= c 125) (= c 34)
+      (= c 59) (= c 94)))
+;; S[p, b) starts with word w followed by a delimiter or b
+(defn- nm-cp-word? [S :string p :i64 b :i64 w :string] :bool
+  (let [e (+ p (string-length w))]
+    (cond (> e b) false
+          (not (string=? (string-substring S p e) w)) false
+          (= e b) true
+          :else (nm-cp-delim? (string-code-point-at S e)))))
+;; past whitespace from p (bounded by b)
+(defn- nm-cp-ws1? [c :i64] :bool (or (= c 32) (= c 10) (= c 9) (= c 13) (= c 44)))
+(defn- nm-cp-ws [S :string p :i64 b :i64] :i64
+  (loop [q p]
+    (cond (>= q b) b
+          (nm-cp-ws1? (string-code-point-at S q)) (recur (+ q 1))
+          :else q)))
+;; after the end of the line comment at p
+(defn- nm-cp-eol [S :string p :i64 b :i64] :i64
+  (loop [q p]
+    (cond (>= q b) b
+          (= (string-code-point-at S q) 10) (+ q 1)
+          :else (recur (+ q (nm-cp-cpw (string-code-point-at S q)))))))
+;; after the closing quote of the string whose first content byte is p
+(defn- nm-cp-str [S :string p :i64 b :i64] :i64
+  (loop [q p]
+    (cond (>= q b) b
+          (= (string-code-point-at S q) 34) (+ q 1)
+          (= (string-code-point-at S q) 92) (recur (min b (+ q 1 (nm-cp-cpw (string-code-point-at S (min (- b 1) (+ q 1)))))))
+          :else (recur (+ q (nm-cp-cpw (string-code-point-at S q)))))))
+;; true when the skipped bytes S[a, b) carry ^:private or a ^{..} map with :private true
+(defn- nm-cp-private? [S :string a :i64 b :i64] :bool
+  (loop [p a]
+    (if (>= p b)
+      false
+      (let [c (string-code-point-at S p)]
+        (cond (= c 59) (recur (nm-cp-eol S p b))
+              (= c 34) (recur (nm-cp-str S (+ p 1) b))
+              (and (= c 58) (> p a) (nm-cp-word? S p b ":private") (nm-cp-delim? (string-code-point-at S (- p 1))))
+              (cond (= (string-code-point-at S (- p 1)) 94) true
+                    (nm-cp-word? S (nm-cp-ws S (+ p 8) b) b "true") true
+                    :else (recur (+ p 8)))
+              :else (recur (+ p (nm-cp-cpw c))))))))
+;; the top-level form n names a definition whose name may carry metadata: defn, defn-, a def of a pure lam, or a
+;; defrecord (a private record stays out of the module's interface: 21-check ck-priv-sig?)
+(defn- nm-cp-form? [M :vector-i64 n :i64] :bool
+  (let [hd (nm-form-head M n)]
+    (cond (or (= hd HD-DEFN) (= hd HD-DEFN-PRIV) (= hd HD-DEFRECORD)) true
+          (= hd HD-DEF) (nm-pf-head? M (nm-nth M n 2) nm-pf-lam)
+          :else false)))
+(defn- nm-cp-forms [M :vector-i64 S :string n :i64] :vector-i64
+  (loop [M1 M c n]
+    (if (zero? c)
+      (nm-touch M1)
+      (let [h (nm-first M1 c)
+            nmn (if (zero? h) 0 (nm-next M1 h))
+            M2 (if (and (nm-cp-form? M1 c) (nm-ne nmn 0) (= (nm-kind M1 nmn) ND-SYM)
+                        (nm-cp-private? S (nm-tok-end M1 (nm-nf M1 h NF-TOK)) (nm-tok-start M1 (nm-nf M1 nmn NF-TOK))))
+                 (nm-set-nf M1 c NF-RES 1)
+                 (nm-touch M1))]
+        (recur M2 (nm-next M2 c))))))
+;; ==== END KOTOBA-987 ^:private ====
 
 ;; ---------------------------------------------------------------------------------------------------------
 ;; the ns form and the FN table
@@ -798,10 +868,11 @@
 (defn- nm-r0-head [hd :i64] :bool (and (>= hd 1) (<= hd HD-VECTOR-I64-FROM-BYTES)))
 
 ;; register the def form n (kind fk) as a new FN record
-(defn- nm-add-fn [M :vector-i64 n :i64 fk :i64] :vector-i64
+(defn- nm-add-fn [M :vector-i64 n :i64 fk0 :i64] :vector-i64
   (let [nm (nm-nth M n 1)
         s (nm-sym-of M nm)
-        f (vector-at M MM-FN-N)]
+        f (vector-at M MM-FN-N)
+        fk (if (and (= fk0 FK-DEFN) (= (nm-nf M n NF-RES) 1)) FK-PRIV fk0)]
     (cond
       (> (nm-sf M s SF-FN) 0) (nm-err-node M E-NAMES-DUP nm 0)
       (nm-r0-head (nm-sf M s SF-HEAD)) (nm-err-node M E-NAMES-DUP nm 0)
@@ -867,6 +938,8 @@
       (nm-failed M) (nm-touch M)
       (= f 0) (nm-err-node M E-NAMES-EXPORT c 0)
       (= (nm-ff M f FF-KIND) FK-DEF) (nm-err-node M E-NAMES-EXPORT c 0)
+      ;; KOTOBA-987: {:private true} or ^:private (NF-RES 1) is never an export
+      (and (= (nm-ff M f FF-KIND) FK-PRIV) (= (nm-nf M (nm-ff M f FF-NODE) NF-RES) 1)) (nm-err-node M E-NAMES-PRIVATE c 0)
       :else
       (let [nx (nm-next M c)
             M1 (nm-set-ff M f FF-EXPORT 1)]
@@ -920,17 +993,54 @@
   (let [x (nm-next M prev)
         M1 (nm-set-nf M prev NF-NEXT (nm-next M x))]
     (nm-set-nf M1 n NF-AUX (- (nm-nf M1 n NF-AUX) 1))))
+;; Validate one explicit pure-form metadata descriptor pair (k, v) without L0 ^ reader macros.
+(defn- nm-meta-ok? [M :vector-i64 k :i64 v :i64] :bool
+  (let [h (nm-sf M (nm-sym-of M k) SF-HASH)
+        vk (nm-kind M v)
+        vh (nm-head-of M v)
+        bool? (or (= vh HD-TRUE) (= vh HD-FALSE))]
+    (cond (nm-ne (nm-kind M k) ND-KW) false
+          (or (= h -5232051742289708716)   ; :private
+              (= h 5604462421932458829)    ; :no-doc
+              (= h -810442071019910484))   ; :const
+          bool?
+          (or (= h -9152164029711786371)   ; :doc
+              (= h -4408895569915422563)   ; :added
+              (= h 2943403145697622597))   ; :note
+          (= vk ND-STR)
+          (= h -8508766684777533780) (or (= vk ND-STR) bool?)   ; :deprecated
+          (= h 778990031527494731) (or (= vk ND-KW) (= vk ND-SYM) (= vk ND-VEC))   ; :tag
+          (= h -308483090134390148) (or (= vk ND-LIST) (= vk ND-VEC))   ; :arglists
+          :else false)))
+
+(defn- nm-meta-check [M :vector-i64 a :i64 n :i64] :vector-i64
+  (loop [M1 M c (nm-first M a)]
+    (if (zero? c)
+      (nm-touch M1)
+      (let [v (nm-next M1 c)]
+        (cond (zero? v) (nm-err-node M1 E-NAMES-TOP c 0)
+              (not (nm-meta-ok? M1 c v)) (nm-err-node M1 E-NAMES-TOP c 0)
+              (= (nm-sf M1 (nm-sym-of M1 c) SF-HASH) -5232051742289708716)
+              (let [pv (if (= (nm-head-of M1 v) HD-TRUE) 1 0)
+                    nx (nm-next M1 v)
+                    M2 (nm-set-nf M1 n NF-RES pv)]
+                (recur M2 nx))
+              :else (let [nx (nm-next M1 v)] (recur M1 nx)))))))
+
 (defn- nm-r6b-strip [M :vector-i64 n :i64] :vector-i64
   (let [hd (nm-form-head M n)
         defn? (or (= hd HD-DEFN) (= hd HD-DEFN-PRIV))
+        proto? (and (pos? (nm-first M n)) (= (nm-sf M (nm-sym-of M (nm-first M n)) SF-HASH) -1958457126718279464))
+        meta-form? (or defn? (= hd HD-DEF) (= hd HD-DEFRECORD) proto?)
         nmn (nm-nth M n 1)
         d (nm-next M nmn)
-        M1 (if (and (or defn? (= hd HD-DEF)) (nm-ne nmn 0) (= (nm-kind M d) ND-STR) (nm-ne (nm-next M d) 0))
+        M1 (if (and meta-form? (nm-ne nmn 0) (= (nm-kind M d) ND-STR) (nm-ne (nm-next M d) 0))
              (nm-r6b-unlink-after M n nmn)
              (nm-touch M))
         a (nm-next M1 nmn)]
-    (if (and defn? (nm-ne nmn 0) (= (nm-kind M1 a) ND-MAP) (nm-ne (nm-next M1 a) 0))
-      (nm-r6b-unlink-after M1 n nmn)
+    (if (and meta-form? (nm-ne nmn 0) (= (nm-kind M1 a) ND-MAP) (nm-ne (nm-next M1 a) 0))
+      (let [M2 (nm-meta-check M1 a n)]
+        (if (nm-failed M2) (nm-touch M2) (nm-r6b-unlink-after M2 n nmn)))
       (nm-touch M1))))
 ;; FNV-1a of "nil"
 (defn- nm-r6b-nil? [M :vector-i64 n :i64] :bool
@@ -938,7 +1048,7 @@
 (defn- nm-r6b-norm [M :vector-i64] :vector-i64
   (let [root (vector-at M MM-ROOT)]
     (loop [M1 M n (nm-first M root) prev 0]
-      (cond (zero? n) (nm-touch M1)
+      (cond (or (zero? n) (nm-failed M1)) (nm-touch M1)
             (nm-r6b-nil? M1 n)
             (let [M2 (if (zero? prev) (nm-set-nf M1 root NF-FIRST (nm-next M1 n)) (nm-set-nf M1 prev NF-NEXT (nm-next M1 n)))
                   M3 (nm-set-nf M2 root NF-AUX (- (nm-nf M2 root NF-AUX) 1))]
@@ -1319,9 +1429,10 @@
     (let [h (nm-first M n)
           nm (nm-next M h)
           v (nm-next M (nm-first M l))
+          hd (if (= (nm-nf M n NF-RES) 1) HD-DEFN-PRIV HD-DEFN)
           M1 (nm-set-nf M nm NF-NEXT v)
           M2 (nm-set-nf M1 l NF-FIRST 0)]
-      (nm-pf-rehead M2 h HD-DEFN))
+      (nm-pf-rehead M2 h hd))
     (nm-err-node M E-CHECK-PURE-LAM (nm-first M l) 0)))
 (defn- nm-pf-defs [M :vector-i64 n :i64] :vector-i64
   (cond (= n 0) (nm-touch M)

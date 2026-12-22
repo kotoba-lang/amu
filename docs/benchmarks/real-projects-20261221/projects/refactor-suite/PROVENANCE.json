@@ -1,0 +1,56 @@
+{
+  "project": "refactor-suite",
+  "baseRevision": "e7de972b4778920f06ea9386e63af488c2c954fd",
+  "modules": 4,
+  "topology": "diamond",
+  "iterations": 150,
+  "dependencyGraph": {
+    "entry": [
+      "cst",
+      "syntax_conv",
+      "test_conv"
+    ],
+    "syntax_conv": [
+      "cst"
+    ],
+    "test_conv": [
+      "cst"
+    ]
+  },
+  "kotobaProvenance": [
+    {
+      "benchPath": "kotoba/kotoba/compiler/refactor/cst.kotoba",
+      "repoOrigin": "src/kotoba/compiler/refactor/cst.kotoba",
+      "verbatim": true,
+      "lines": 320,
+      "sha256": "1ba0e33a647c28eddfb3e851bdd15a281007bc14d776f967eb985f202d79c6fd"
+    },
+    {
+      "benchPath": "kotoba/kotoba/compiler/refactor/syntax_conv.kotoba",
+      "repoOrigin": "src/kotoba/compiler/refactor/syntax_conv.kotoba",
+      "verbatim": false,
+      "change": "Removed duplicate main export/definition so refactor_suite.entry owns main.",
+      "lines": 268,
+      "sha256": "bc8ea02dbfcc616f96492c93d16d26e857e19753a43418616c00b057a3eca1d9",
+      "originSha256": "68cca26ecca78c569e59b7e3429490c627fcce2f1e895bbf55b31c6e0de51a17"
+    },
+    {
+      "benchPath": "kotoba/kotoba/compiler/refactor/test_conv.kotoba",
+      "repoOrigin": "src/kotoba/compiler/refactor/test_conv.kotoba",
+      "verbatim": false,
+      "change": "Removed duplicate main export/definition so refactor_suite.entry owns main.",
+      "lines": 350,
+      "sha256": "0fa00e439f151a894e854c3dca76d3d55488b62920b2d0f8af0097cbee119432",
+      "originSha256": "ef68df435502d695b289103a1153054bcab0d50012c9a070063bda4dd1db67a7"
+    },
+    {
+      "benchPath": "kotoba/refactor_suite/entry.kotoba",
+      "repoOrigin": null,
+      "verbatim": false,
+      "change": "Benchmark diamond-DAG driver with 150 iterations and 31-bit rolling hash.",
+      "lines": 58,
+      "sha256": "ee7cb588a51630c727da180534abeefb16827ca829ce4259a02989671fbf008f"
+    }
+  ],
+  "notes": "200 iterations hit SIGTRAP (rc=-5) in ordinary Amu (per-instance arena/fuel ceiling without arena-scope); pinned at 150 iterations where all 3 languages agree identically."
+}

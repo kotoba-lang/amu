@@ -298,3 +298,39 @@ These forms need the canonical abort-to-result lowering and control-effect
 contract, rather than an ordinary primitive spelling. This prototype remains
 outside FULL-MANIFEST; whole-source identity, resource equivalence, larger
 SCCs, trusted image admission and production persistent reuse remain open.
+
+## Development snapshots on Apple Silicon
+
+[`compile-dev`](native-public-entry.md#compile-a-single-file-while-editing-on-apple-silicon)
+uses an invocation-local, direct-call cache after lowering. Every snapshot
+is checked from its own source. Compiler, flags, architecture and package
+profile are fixed for the lifetime of the cache.
+
+* Only a whole module of straight-line scalar functions with direct calls,
+  integer parameters and results, at most five parameters, no extra locals,
+  no literal pool and an explicit instruction allowlist can populate it.
+  A transition through full generation discards the previous entries.
+* Functions are matched by slot, depth, declaration kind, visibility and
+  exact SIR words. Those words include the arity, operands and direct-call
+  target slots. Open code generation hides the other function bodies, so
+  changes to a callee cannot invalidate an inlined assumption. A caller
+  follows the current target even when its code is reused.
+* The CLI freezes unlinked words, the entry label offset and symbolic
+  direct-call fixes before layout. It restores relative positions at the
+  new code address and resolves all calls again, including calls across
+  a function whose code size changed. Nothing is read from saved binaries.
+  This does not implement persistent DefCID identity or SCC reuse.
+
+[See timings, control programs and the T2 investigation](benchmarks/native-dev-20261221/).
+
+Run the native observation suite on macOS ARM64 with Basilisp 0.5.1 from
+the repository root. Choose a fresh directory for the report.
+
+```console
+basilisp run -p scripts/seed scripts/seed/check-macos-compile-dev.cljc -- --output .agent-output/dev-check
+```
+
+The suite compares every incremental image byte-for-byte to a fresh
+development build, verifies its signature and runs it. It exercises a
+1,024-helper chain, a growing callee, arity changes, fallback to full
+generation, invalid edits, output collisions and packager provenance.

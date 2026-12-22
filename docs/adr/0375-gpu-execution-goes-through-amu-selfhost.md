@@ -2,7 +2,7 @@
 
 - Status: **accepted direction** (the owner, 2026-10-24). The owner set the
   order the same day: B, then W, then C. Route B2's slice 1 is implemented
-  (JUN-377, below); nothing else here is.
+  (JUN-377, below), slices 2 and 3 on RADV, multi-module programs and the kusanagi engine's kernels (2026-12-16, below); nothing else here is.
 - Date: 2026-10-24
 - Amends: ADR 0374 (where GPU execution lives) and ADR 0371 (the provider
   route).
@@ -254,6 +254,119 @@ comparison only). With `VK_LOADER_DEBUG`, the loader is seen reading eight manif
 TPOFF/DTPMOD/DTPOFF), the C++ runtime's initialization and GNU_UNIQUE symbols, floating-point arguments (E5), loading
 a dependency from disk, and threads (E3: a context and a fuel word per thread). Everything that is not there refuses
 by name.
+
+### The kusanagi engine's kernels on route B2 (2026-12-16, kusanagi amu-spirv-engine-abi)
+
+`tools/gpu_kernels_v2.kotoba` gains these `kir2-eng-*` kernels:
+- `kir2-eng-mv` (Q8_0, Q4_K, Q5_K, Q6_K, BF16) and `kir2-eng-emb`;
+- `kir2-eng-rms1` and `kir2-eng-swiglu`;
+- `kir2-eng-dnf` (the Gated DeltaNet step);
+- `kir2-eng-qkr` (q/k norm, RoPE, KV store) and `kir2-eng-attd` (decode attention);
+- `kir2-eng-argmax`.
+
+They use kusanagi's engine ABI: binding 0 W (weight bytes), 1 A (the f32 arena), 2 P (16 u32 fields a..q). The P fields
+mean the same as in the engine's Metal kernels, so a driver can use the engine's own field values. The workgroup shapes
+are their own: mv runs one 64-lane workgroup per row and reuses `kd-block`, kdot_f32_r1's dot.
+
+`tools/b2/93-engine-dispatch.kotoba` (with 92-dispatch's helpers, where `vk-fn` now lives) runs a plan of dispatches in
+one command buffer through the mapped libvulkan. W is a byte range of a file, so P.a is a tensor's own offset. Each
+submission is timed, and `image modules` writes the modules without Vulkan.
+
+RADV's compiler calls libm's `fmin` while compiling qkr. Exports take integer arguments only, so `fmin`, `fmax`, `fminf`
+and `fmaxf` are now x86_64 machine code on a page that `code-sym` binds (`math-code`, 01-arch-x86_64). aarch64 has none
+yet.
+
+Receipt `docs/evidence/b2-engine-kernels-radv-20261216/` (`scripts/seed/check-b2-engine-kernels.py`). On gad RADV:
+- 44 synthetic stages pass.
+- 19 stages on Qwen3.5-4B-Q4_K_M's real tensors pass, covering blk.0's Gated DeltaNet layer at position 0, the FFN, the
+  tied output matvec over 248320 rows and argmax.
+- Each stage is checked against an f64 reference on the GPU's own inputs. The largest error was 0.045 of its bound.
+- The bench records raw nanoseconds.
+
+The `cpu` mode pins the 15 modules' bytes in CI.
+
+### A multi-module program on route B2 (2026-12-16, kusanagi amu-vulkan-profile)
+
+The x86_64-linux and aarch64-linux compilers take one namespace, and kusanagi's engine is 18 modules that reach
+native code through ADR 0405's boot function. Two files of tools/b2, no seed change:
+* `85-boot.kotoba`: `boot(op, a, b)` with ADR 0405's five operations (load, store, store byte, a C call with the eight
+  words at b, the scratch whose word 0 is a C-callable `dlsym`), handed out as a fn value by `b2-boot-fn`. The loader's
+  `dlsym` now treats RTLD_DEFAULT (0, and macOS's -2 that the engine passes) as glibc does: the image (its data objects
+  and exports) first, then the loaded objects.
+* `95-flatten.kotoba`: a B2 program that finds a project's modules as the project route does (depth-first requires
+  under the roots, post-order), prefixes every module's top-level names with the module's name where they are defined
+  and used (an alpha-renaming, so a local that shadows a top-level name is renamed with it), points alias/name at the
+  prefixed names, replaces wire 42 with `(b2-boot-fn)`, and writes one unit with the B2 files first and a main that
+  runs `b2-init`, then the entry's. A cycle, a missing module, an undefined alias/name, `:refer`/`:use` and an ns name
+  that is not the file's are refused by name.
+
+Receipt `docs/evidence/b2-project-radv-20261216/` (`scripts/seed/check-b2-project.py`): a three-module test project
+written as the engine is reaches `vkCreateInstance` on gad RADV through the boot function only, equal to the system
+loader's device, with no libc.so.6 or ld-linux mapped; the `cpu` mode runs in CI. kusanagi's engine flattens and
+compiles (it does not run yet: its host calls are macOS's).
+
+### Slice 3 on RADV: one dispatch (2026-12-16, kusanagi s-vulkan)
+
+Receipt: `docs/evidence/b2-slice3-radv-20261216/` (`scripts/seed/check-b2-icd.py`, GPU hosts only; the same check
+as slice 2, with a dispatch step).
+
+**What was built (tools/b2, no seed change).** `92-dispatch.kotoba`: through the system libvulkan mapped by the
+Kotoba loader, a logical device on the first compute queue family, four storage buffers with host-visible coherent
+memory of their own, a descriptor set layout of four storage-buffer bindings, a compute pipeline, one command buffer
+(bind, `vkCmdDispatch`, a shader-write to host-read barrier), `vkQueueSubmit`, `vkQueueWaitIdle`, the read-back and
+the teardown. The SPIR-V module is built **in the same process** by the KIR v2 builder (`tools/gpu_kernels_v2.kotoba`
+`kir2-dot-rows`, with `tools/gpu_kernel_kir2.kotoba` and `tools/spirv_encode.kotoba` in the unit), so nothing but
+Kotoba lies between the kernel's source and `vkCreateShaderModule`. Calls with more than six arguments
+(`vkCmdBindDescriptorSets`, `vkCmdPipelineBarrier`) pass their stack words through `kxrt-b-ccall`. The loader adds
+`_setjmp` and `longjmp`/`__longjmp_chk` (RADV calls them on pipeline creation) as machine code on a page of their own
+(`jmp-code`, 01-arch-x86_64; aarch64 refuses by name).
+
+**Measured on gad** (Mesa 25.2.8, loader 1.3.275, Radeon 8060S, RADV GFX1151): `dot_rows` on 64 rows of 1000 (W and
+x from check-gpu-kernel-spirv.py's LCG, seeds 52 and 53; 66 workgroups, two past the rows). The module is 2448 bytes,
+SHA-256 `8d932ea4...`, and the 256 output bytes have SHA-256 `e4aec1b6...`: both equal the values the ADR 0371
+provider route recorded on the same GPU (`docs/evidence/gpu-kernel-kir2-kdot-20261023/gad-radv.json`), and the
+output is within 2.4e-6 of an f64 reference. Threads were not needed for this path (the shader disk cache stays
+disabled, as in slice 2).
+
+**Next:** the kernels the engine runs (the decode set of kusanagi s-vulkan, with the provider's argmax chain) through
+this route, a persistent device and pipelines across dispatches, and E3 where a driver path needs a second thread.
+
+### Slice 2 on RADV: done (2026-12-16, kusanagi s-vulkan)
+
+The order of steps 1 and 5 changed for one reason: the host with the GPU is gad, whose GPU is AMD (Radeon 8060S,
+GFX1151), so slice 2 ran on RADV with libLLVM's closure first; ANV waits for an Intel GPU host. Receipt:
+`docs/evidence/b2-slice2-radv-20261216/` (`scripts/seed/check-b2-icd.py`, GPU hosts only).
+
+**What was built (tools/b2, no seed change).**
+* **The loader (50-elf).** dlopen and DT_NEEDED load from disk (DT_RUNPATH/DT_RPATH with a leading `$ORIGIN`, then
+  the library directories); a tree is mapped breadth-first, relocated last-loaded first and initialized dependencies
+  first. The scope is the load order, with own-first binding only for DT_SYMBOLIC or non-default visibility, and a
+  definition at a hidden version (versym bit 15) binds only to that version (verdef). An import the image has at
+  another version binds to a loaded object that defines the asked version (libbsd's `arc4random_buf@LIBBSD_0.2`).
+  An undefined data object refuses at load by name. **E4 in full on x86_64:** static TLS (variant II) in a 64 KiB area
+  below the TCB, a module id and block per PT_TLS with the image copied after relocation, DTPMOD64, DTPOFF64,
+  TPOFF64 and TLSDESC (a resolver page: `mov rax, [rax+8] ; ret`), and `__tls_get_addr`. IRELATIVE runs its resolver
+  after the object's other relocations. `dl_iterate_phdr` and `dladdr` answer from the records.
+* **The libc subset (80-libc-icd-x86_64, 40-stdio).** What the RADV closure calls on the way to a physical device:
+  errno, the pthread functions with one-thread semantics (a recursive mutex counts, a held lock or a condition wait
+  refuses, `pthread_create` refuses: E3), the C locale objects libstdc++ reads (`__ctype_b`, toupper, `newlocale`,
+  `uselocale`, wide characters in ASCII), files and memory as system calls, `sysconf` (one CPU reported), the auxiliary
+  vector, the `strtoul` family, `realpath`, `scandir`, a POSIX ERE subset for drirc (top-level alternation, no groups),
+  `asprintf`, `fscanf` (it gives back what it did not consume), the signal sets, and the C library's data objects
+  (`stdout`, `stdin`, `environ`, `__libc_single_threaded`, the program names, `tzname`).
+
+**Measured on gad** (Mesa 25.2.8, loader 1.3.275): the image maps the ICD and 30 dependencies (31 objects, 5 TLS
+modules) and runs all their initializers; through the system libvulkan with only RADV's manifest,
+`vkCreateInstance`, `vkEnumeratePhysicalDevices` and `vkGetPhysicalDeviceProperties` give `Radeon 8060S Graphics
+(RADV GFX1151)`, vendor 0x1002, device 0x1586, API 1.4.318, equal in every field to the system loader's answer
+(the oracle, a comparison only), with no line of `libc.so.6` or `ld-linux-x86-64.so.2` in `/proc/self/maps`. Under
+the default environment all 8 installed Mesa ICDs load and the slice-1 probe's 24 instance extensions equal the
+system loader's. Mesa's shader disk cache is disabled for the run (`MESA_SHADER_CACHE_DISABLE=true`) because it
+starts a thread; without it the image refuses `pthread_create` by name (the negative control).
+
+**Next (slice 3 on RADV):** a logical device, a compute pipeline from a KIR v2 module and one dispatch, compared
+byte for byte with ADR 0374's receipts; E3 (threads: a context and a fuel word per thread) comes with it, and E5 where a
+float function is called.
 
 ### Slice 1 on aarch64-linux (2026-10-31, JUN-701)
 
