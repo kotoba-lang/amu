@@ -1312,13 +1312,13 @@ describe("Deliverable 3: Wave 7 x86_64 opt regressions (vcache/xr-scratch disjoi
     }
   });
 
-  it("holds a cached vector's item pointer in a register on x86_64 without changing values (ADR 0427, KOTOBA-1045 amu-s4)", (t) => {
+  it("holds a cached vector's item pointer in a register on x86_64 without changing values (ADR 0428, KOTOBA-1045 amu-s4)", (t) => {
     const objdump = findLlvmTool([
       "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump",
       "/opt/homebrew/opt/llvm/bin/llvm-objdump",
       "llvm-objdump",
     ]);
-    const work = mkdtempSync(path.join(os.tmpdir(), "amu-adr0427-"));
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-adr0428-"));
     try {
       const src = (tail: string) => [
         "(ns w7-vreg (:export [main]))",
