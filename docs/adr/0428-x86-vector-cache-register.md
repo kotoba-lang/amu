@@ -51,3 +51,28 @@ is filled.
 
 Mutants to kill the test: assigning the pointer to rax, skipping the r13 disp8 byte, or filling the slot without
 the register copy each make one of the shape assertions fail.
+
+## Boundary
+
+- This is a measurement on shared, busy hosts. It is not an official Embench score and not a ranking.
+- The stack slot stays written beside the register, so a non-leaf or non-register access keeps reading the
+  same pointer from `[rbp+cp]`; the register is an allocation choice, not a second cache.
+
+## Safety bar (2026-12-22)
+
+- Merge `origin/main` (`ef296d333`, amu#1986, carrying ADR 0427) into `kotoba-1045-s4-lever4`, then
+  `PASS_ALL_PINS_FIXED_POINT` after 3 rounds on Mac arm64. No capacity changed, so rule 32 was not invoked.
+- The six Mac safety checks pass (boundary slice, module capability, pure repeatability, omitted capability,
+  vector read boundary, vector write boundary), and table headroom passes: TOK 128381, NODE 121675,
+  FN 1276 on the kir-execution kernel (Mac root, aarch64-linux target).
+- F1=F2=F3:
+  - Mac: container `ecb00e20`, root `3bce4a28`;
+  - gad x86_64: three equal generations `c5372225` (observe-full-native-fixedpoint, single execve each).
+- The wave7 suite's lever shapes pass on gad (ADR 0428 register cache, ADR 0426 rotation, vcache stress).
+  The remaining wave7 failures bind the current F1=F2=F3 receipt and the amu-s3/amu-s5 live receipts to the
+  checked-in x86_64 compiler, and the DefCID cache-store case refuses `/tmp` cache directories on this host
+  (`ECACHE insecure cache directory refused`) identically on `origin/main`; the first three are resealed here
+  and the cache-directory refusal is pre-existing on main.
+- The amu-s3 (Android 17 VM dlopen) and amu-s5 (DWARF / DefCID cache produce and consume) live receipts were
+  resealed on gad `c5372225`; their emitted modules are byte-identical to the previous bindings.
+- Receipt: `docs/qualification/kotoba1045-s4-lever4-f1-f2-f3-fixedpoint-20261222.json`.
