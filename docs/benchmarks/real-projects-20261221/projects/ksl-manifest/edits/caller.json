@@ -1,0 +1,20 @@
+{
+  "description": "Caller edit in ksl_lock only: add +1 bias to file_count. Leaves sha256, posix_path, and source_path untouched.",
+  "replacements": {
+    "kotoba": {
+      "file": "kotoba/ksl_bench/ksl_lock.kotoba",
+      "find": "(defn file-count [text :string] :i64\n  (loop [index (+ (ksl-end text 5) 1) count 0]\n    (if (>= index (string-length text)) count",
+      "replace": "(defn file-count [text :string] :i64\n  (loop [index (+ (ksl-end text 5) 1) count 0]\n    (if (>= index (string-length text)) (+ count 1)"
+    },
+    "c": {
+      "file": "c/ksl_lock.c",
+      "find": "return count;\n}\n\nbool ksl_check_text",
+      "replace": "return count + 1;\n}\n\nbool ksl_check_text"
+    },
+    "rust": {
+      "file": "rust/src/ksl_lock.rs",
+      "find": "    count\n}\n\npub fn check_text",
+      "replace": "    count + 1\n}\n\npub fn check_text"
+    }
+  }
+}

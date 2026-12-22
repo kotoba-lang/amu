@@ -1,0 +1,40 @@
+--- measure.mts
++++ fan.mts
+@@ -2 +2 @@
+- * KOTOBA-1060. External stopwatch only. No compiler or published binary
++ * KOTOBA-1061 development profile. External stopwatch only. No compiler or published binary
+@@ -15 +15 @@
+-const revision='944d8a7bff2c715f9afa721737f11f0ebabe1ed9'
++const revision='1843dcaa07bb6d17c91fa740729839a34cc3fb47+compile-dev'
+@@ -18 +18 @@
+-const sizes=[1,128,1024]
++const sizes=[1024]
+@@ -32 +32 @@
+-const expectedPins=['36218744ca0762aaaa9918b126153606f5c8a4458360fa43fa04f9c566bf0bae','f5bd27763e131bfe8bae988a2358b8dda3a5cc9813e7de2942ea08297504861b','1c95379508efade22b0504c63fec01e0a6212d1b64fc74497862c3b7e42231ea']
++const expectedPins=['c66e53c7e20db535c9d279ff4d5d9da0cb4832ed8b3cc3136beecfd463a769a8','f5bd27763e131bfe8bae988a2358b8dda3a5cc9813e7de2942ea08297504861b','1c95379508efade22b0504c63fec01e0a6212d1b64fc74497862c3b7e42231ea']
+@@ -44 +44 @@
+-const args={a:['compile','input.kotoba','-o','result'],r:['--edition=2021','input.rs','-o','result'],c:['-std=c17','input.c','-o','result']}
++const args={a:['compile-dev','input.kotoba','-o','result'],r:['--edition=2021','input.rs','-o','result'],c:['-std=c17','input.c','-o','result']}
+@@ -48 +48 @@
+- let answer=13n
++ let answer=0n
+@@ -50 +50 @@
+-  const prev=i?'f'+(i-1)+'(x)':'x',sx=i?'(f'+(i-1)+' x)':'x'
++  const prev='x',sx='x'
+@@ -52 +52 @@
+-  answer=(answer*3n+BigInt(salt))%65536n
++  answer+=(13n*3n+BigInt(salt))%65536n
+@@ -57,3 +57,8 @@
+- k.push('(defn main [] :i64 (f'+(n-1)+' 13))')
+- c.push('int main(void) { printf("%lld\\n", f'+(n-1)+'(13)); return 0; }')
+- r.push('fn main() { println!("{}", f'+(n-1)+'(13)); }')
++ function expr(a:number,z:number,sexp:boolean):string{
++  if(z-a===1)return sexp?'(f'+a+' 13)':'f'+a+'(13)'
++  const m=(a+z)>>1
++  return '('+(sexp?'+ ':'')+expr(a,m,sexp)+(sexp?' ':' + ')+expr(m,z,sexp)+')'
++ }
++ k.push('(defn main [] :i64 '+expr(0,n,true)+')')
++ c.push('int main(void) { printf("%lld\\n", '+expr(0,n,false)+'); return 0; }')
++ r.push('fn main() { println!("{}", '+expr(0,n,false)+'); }')
+@@ -144,0 +150 @@
++

@@ -1,0 +1,30 @@
+;; Source admission rules adapted from src/kotoba/compiler/source_path_core.kotoba (KOTOBA-1064).
+(ns ksl-bench.source-path
+  (:export [admit-source? retired-source? resolve-module-path])
+  (:require [ksl-bench.posix-path :as pp]))
+
+(defn- suffix? [path :string suffix :string] :bool
+  (let [size (string-byte-length path)
+        tail (string-byte-length suffix)]
+    (and (>= size tail)
+         (string=? (string-substring path (- size tail) size) suffix))))
+
+(defn retired-source? [path :string] :bool
+  (or (suffix? path ".cljk") (suffix? path ".cljc")
+      (suffix? path ".cljs") (suffix? path ".clj")))
+
+(defn admit-source? [path :string] :bool
+  (and (suffix? path ".kotoba") (not (retired-source? path))
+       (let [base (pp/basename path)]
+         (> (string-byte-length base) 7))))
+
+(defn resolve-module-path [root :string mod-name :string] :string
+  (let [bs (string-to-utf8 mod-name)
+        n (bytes-count bs)
+        rel (loop [i 0 out ""]
+              (if (>= i n)
+                out
+                (let [b (bytes-at bs i)
+                      ch (cond (= b 46) "/" (= b 45) "_" :else (string-substring mod-name i (+ i 1)))]
+                  (recur (+ i 1) (string-concat out ch)))))]
+    (pp/join root (string-concat rel ".kotoba"))))

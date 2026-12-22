@@ -199,6 +199,13 @@
 ;; long mode and cannot leave it. A separate block after the atomics, appended only to a source that names one of them.
 (def XK-SYS-FIRST 51)
 (def XK-INTR-SYS 56)
+;; ids 56..60 (KOTOBA-1045 amu-x86-uefi-pe32-application, ADR 0427): the UEFI firmware boundary, appended only on
+;; --target x86_64-aiueos-uefi-v1 (xk-uefi-lib), so no other route can name them. kernel-system-table [] reads the
+;; SystemTable the EFI entry parked at context+0x48; kernel-load-ptr [p o] is an unchecked 64-bit read of p+o;
+;; kernel-uefi-call2/4/6 [obj off a ...] call the function pointer at obj+off on the Microsoft x64 convention (rcx rdx r8
+;; r9, then the stack above 32 bytes of shadow space) and answer rax (the EFI_STATUS).
+(def XK-UEFI-FIRST 56)
+(def XK-INTR-UEFI 61)
 (def XK-CR0-SET-ADMITTED 65570)
 (def XK-CR0-CLEAR-ADMITTED 12)
 (def XK-XCR0-ADMITTED 7)
@@ -290,7 +297,8 @@
           39 "kernel-load-u32-4k" 40 "kernel-store-u32-4k" 41 "kernel-load-u64-4k" 42 "kernel-store-u64-4k"
           43 "kernel-fence-load" 44 "kernel-fence-store" 45 "kernel-fence-full" 46 "kernel-mfence"
           47 "kernel-atomic-load-acq" 48 "kernel-atomic-store-rel" 49 "kernel-atomic-fetch-add64" 50 "kernel-atomic-cas64"
-          51 "kernel-lidt" 52 "kernel-lgdt" 53 "kernel-write-cr3" 54 "kernel-cr0-set-bits" 55 "kernel-cr0-clear-bits" ""))
+          51 "kernel-lidt" 52 "kernel-lgdt" 53 "kernel-write-cr3" 54 "kernel-cr0-set-bits" 55 "kernel-cr0-clear-bits"
+          56 "kernel-system-table" 57 "kernel-load-ptr" 58 "kernel-uefi-call2" 59 "kernel-uefi-call4" 60 "kernel-uefi-call6" ""))
 (defn- xk-memory-lib [] :string
   "\n(defn- kernel-load-u32 [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u32 [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-subregion [b :i64 n :i64 o :i64 l :i64] :i64 b)\n(defn- kernel-load-u32-16k [b :i64 n :i64 i :i64] :i64 0)\n")
 (defn- xk-lib [] :string
@@ -333,6 +341,15 @@
         ;; KOTOBA-1045 (ADR 0415): the kernel-entry system instructions
         (string-concat "(defn- kernel-lidt [b :i64 l :i64] :i64 0)\n(defn- kernel-lgdt [b :i64 l :i64] :i64 0)\n"
           "(defn- kernel-write-cr3 [p :i64] :i64 p)\n(defn- kernel-cr0-set-bits [m :i64] :i64 0)\n(defn- kernel-cr0-clear-bits [m :i64] :i64 0)\n")))))
+(defn- xk-uefi-lib [] :string
+  (string-concat (xk-lib-tier 15)
+    (string-concat "(defn- kernel-system-table [] :i64 0)\n(defn- kernel-load-ptr [p :i64 o :i64] :i64 0)\n"
+      (string-concat "(defn- kernel-uefi-call2 [f :i64 o :i64 a :i64 b :i64] :i64 0)\n"
+        (string-concat "(defn- kernel-uefi-call4 [f :i64 o :i64 a :i64 b :i64 c :i64 d :i64] :i64 0)\n"
+          "(defn- kernel-uefi-call6 [f :i64 o :i64 a :i64 b :i64 c :i64 d :i64 e :i64 g :i64] :i64 0)\n")))))
+(defn- xk-uefi-named? [S :string] :bool
+  (or (>= (string-index-of S "(kernel-system-table") 0) (>= (string-index-of S "(kernel-load-ptr") 0)
+      (>= (string-index-of S "(kernel-uefi-") 0)))
 (defn- xk-lib-for [S :string] :string
   (xk-lib-tier
     (cond (or (>= (string-index-of S "(kernel-lidt") 0) (>= (string-index-of S "(kernel-lgdt") 0)
@@ -376,7 +393,7 @@
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-CELL-ADDR-MARK) (< (xg-f M f FF-EXPORT) (+ FF-CELL-ADDR-MARK XO-MAX-CELLS))) (+ XK-CELL-ADDR f)
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-ARRAY-MARK) (< (xg-f M f FF-EXPORT) (+ FF-ARRAY-MARK XO-ARRAY-SPAN))) (+ XK-ARRAY-ADDR f)
           (and (= (vector-at M 197) 0) (>= (xg-f M f FF-EXPORT) FF-REC-MARK) (< (xg-f M f FF-EXPORT) (+ FF-REC-MARK XO-REC-SPAN))) (+ XK-RECORD f)
-          (and (= (vector-at M 197) 0) (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N XK-INTR-SYS))) k
+          (and (= (vector-at M 197) 0) (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N XK-INTR-UEFI))) k
           :else -1)))
 ;; JUN-556 E (ADR 0383): arguments of an extern call follow the System V order, not the object route's
 ;; own five-register convention: rdi rsi rdx rcx r8, then r9, then the stack. The stack arguments are
@@ -612,6 +629,22 @@
         (= c 3) (-> M (xg-load t 0x8d8b48) (xg-bytes 0xc0200f 3) (xg-bytes 0xc80948 3) (xg-bytes 0xc0220f 3) (xg-save t))
         (= c 4) (-> M (xg-load t 0x8d8b48) (xg-bytes 0xd1f748 3) (xg-bytes 0xc0200f 3) (xg-bytes 0xc82148 3) (xg-bytes 0xc0220f 3) (xg-save t))
         :else (xg-err M 7101 OP-CALL)))
+;; ADR 0427: c 0 system-table, 1 load-ptr, 2..4 uefi-call2/4/6. A call saves the context r9 (volatile on the Microsoft
+;; convention, and r9 is its fourth argument), keeps rsp 16-byte aligned (push r9 + 0x38 = 0x40) with 32 bytes of shadow
+;; space and the fifth and sixth arguments at [rsp+32] and [rsp+40], and restores r9 after. The object route keeps every
+;; value in its frame slot, so nothing else is live in a volatile register across the call.
+(defn- xk-uefi-intrinsic [M :vector-i64 c :i64 t :i64] :vector-i64
+  (cond (= c 0) (-> M (xg-bytes 0x48418b49 4) (xg-save t))
+        (= c 1) (-> M (xg-load t 0x858b48) (xg-load (inc t) 0x8d8b48) (xg-bytes 0x08048b48 4) (xg-save t))
+        :else
+          (let [n (case c 2 2 3 4 6)]
+            (-> M (xg-bytes 0x5141 2) (xg-bytes 0x38ec8348 4)
+                (xg-load t 0x858b48) (xg-load (inc t) 0x958b4c) (xg-bytes 0x10048b4a 4)
+                (cond-> (= n 6) (-> (xg-load (+ t 6) 0x958b4c) (xg-bytes 0x202454894c 5)
+                                    (xg-load (+ t 7) 0x958b4c) (xg-bytes 0x282454894c 5)))
+                (xg-load (+ t 2) 0x8d8b48) (xg-load (+ t 3) 0x958b48)
+                (cond-> (>= n 4) (-> (xg-load (+ t 4) 0x858b4c) (xg-load (+ t 5) 0x8d8b4c)))
+                (xg-bytes 0xd0ff 2) (xg-bytes 0x38c48348 4) (xg-bytes 0x5941 2) (xg-save t)))))
 (defn- xk-intrinsic [M :vector-i64 k :i64 t :i64] :vector-i64
   (cond (>= k XK-ARRAY-ADDR) (-> M (xg-rel 0x058d48 3 1 (- k XK-ARRAY-ADDR)) (xg-save t))
         (>= k XK-CELL-ADDR) (-> M (xg-rel 0x058d48 3 1 (- k XK-CELL-ADDR)) (xg-save t))
@@ -630,6 +663,8 @@
         (>= k XK-EXTERN) (xk-extern-call M (- k XK-EXTERN) t)
         ;; KOTOBA-175 (ADR 0402): the user-plc-v1 capability call
         (and (= k XK-CAP-CALL) (> (vector-at M XU-CAP-CALL-FN) 0)) (xpl-cap-call M t)
+        ;; ADR 0427: the UEFI firmware boundary, ids 56..60
+        (>= k XK-UEFI-FIRST) (xk-uefi-intrinsic M (- k XK-UEFI-FIRST) t)
         ;; KOTOBA-1045 (ADR 0415): the kernel-entry system instructions, ids 51..55
         (>= k XK-SYS-FIRST) (xk-sys-intrinsic M (- k XK-SYS-FIRST) t)
         ;; ADR-0410 L1 SMP atomics (x86_64, ids 47..50; null-guarded, TSO/LOCK)
@@ -856,7 +891,8 @@
               (recur (inc k)) (xg-err M 7102 f))))))))
 (defn- xk-scan [M :vector-i64 S :string] :vector-i64
   (xk-scan-count M S
-    (cond (>= (string-index-of S "(defn- kernel-lidt [b :i64 l :i64] :i64") 0) XK-INTR-SYS
+    (cond (>= (string-index-of S "(defn- kernel-system-table [] :i64") 0) XK-INTR-UEFI
+          (>= (string-index-of S "(defn- kernel-lidt [b :i64 l :i64] :i64") 0) XK-INTR-SYS
           (>= (string-index-of S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 0) 51
           (>= (string-index-of S "(defn- kernel-mfence [] :i64") 0) XK-INTR-MFENCE
           (>= (string-index-of S "(defn- kernel-fence-load [] :i64") 0) XK-INTR-FENCE
@@ -2219,7 +2255,52 @@
                (xg-pad data-off) (xg-out 0 8) (xg-out fuel 8) (xo-zero-words 8) (xo-zero-words ncells)
                (xg-pad (+ data-off data-raw)))]
     m7))
-;; mode: 0=relocatable ELF, 1=ET_DYN shared ELF, 2=Win64 PE32+ DLL
+;; ADR 0427: --target x86_64-aiueos-uefi-v1 writes a PE32+ EFI application (subsystem 10) whose entry is a 39-byte
+;; stub after the code. The firmware calls it on the Microsoft x64 convention with ImageHandle in rcx and SystemTable
+;; in rdx; the stub parks both at context+0x40 / +0x48 (kernel-system-table reads +0x48), keeps rdi and rsi (callee-saved
+;; there, argument registers here), moves the two to rdi / rsi and calls the efi-main export shim, which loads the
+;; context into r9, replenishes the fuel and calls efi-main; rax goes back as the EFI_STATUS. Code reaches data only
+;; rip-relative, so the image has one empty base-relocation block (two absolute entries) and loads at any address.
+(defn- xo-efi-main [S :string NS :vector-i64 i :i64 cnt :i64] :i64
+  (cond (> i cnt) 0
+        (string=? (string-substring S (vector-at NS (- (* 2 i) 1)) (vector-at NS (* 2 i))) "efi-main") i
+        :else (xo-efi-main S NS (inc i) cnt)))
+(defn- xo-efi [M :vector-i64 ei :i64 cnt :i64 SH :vector-i64 fuel :i64] :vector-i64
+  (let [stub (xg-pos M)
+        m-code (-> M (xg-bytes 0x0d8d4c 3) (xg-bytes 0 4) (xg-bytes 0x40498949 4) (xg-bytes 0x48518949 4)
+                   (xg-bytes 0x5657 2) (xg-bytes 0xcf8948 3) (xg-bytes 0xd68948 3) (xg-bytes 0x08ec8348 4)
+                   (xg-byte 0xe8) (xg-bytes (bit-and (- (vector-at SH (- (* 2 ei) 1)) (+ stub 32)) 4294967295) 4)
+                   (xg-bytes 0x08c48348 4) (xg-bytes 0xc35f5e 3))
+        tlen (xg-pos m-code)
+        L (if (xo-uses-arrays? m-code) 2 0) ncells (xo-ncells m-code 1 0) dsize (+ 80 (* 8 ncells))
+        bss-rsz (if (= L 2) (xo-section-size m-code 0) 0) hsz (if (= L 2) (xo-section-size m-code 1) 0)
+        text-rva 0x1000 text-raw (bit-and (+ tlen 511) -512)
+        data-rva (+ text-rva (bit-and (+ tlen 4095) -4096)) data-off (+ 512 text-raw)
+        bss-rva (bit-and (+ data-rva dsize 15) -16) high-rva (bit-and (+ bss-rva bss-rsz 15) -16)
+        data-vsz (if (= L 2) (- (+ high-rva hsz) data-rva) dsize) data-raw (bit-and (+ dsize 511) -512)
+        reloc-rva (+ data-rva (bit-and (+ data-vsz 4095) -4096)) reloc-off (+ data-off data-raw)
+        img-sz (+ reloc-rva 4096)
+        m0 (-> (xo-patch-code m-code 62 text-rva data-rva bss-rva high-rva 0 0 SH cnt (vector-alloc 2))
+               (xg-patch (+ stub 3) (bit-and (- data-rva (+ text-rva stub 7)) 4294967295) 4))]
+    (-> m0 (mem-set MM-OUT-N 1)
+        ;; DOS header, PE signature, COFF header (x86-64, 3 sections, executable | large-address-aware)
+        (xg-out 0x5A4D 2) (xg-pad 60) (xg-out 128 4) (xg-pad 128)
+        (xg-out 0x4550 4) (xg-out 0x8664 2) (xg-out 3 2) (xg-out 0 8) (xg-out 0 4) (xg-out 240 2) (xg-out 0x22 2)
+        ;; PE32+ optional header: EFI application, dynamic base | NX | high-entropy VA
+        (xg-out 0x20B 2) (xg-out 1 2) (xg-out text-raw 4) (xg-out (+ data-raw 512) 4) (xg-out 0 4)
+        (xg-out (+ text-rva stub) 4) (xg-out text-rva 4) (xg-out 0x400000 8) (xg-out 4096 4) (xg-out 512 4)
+        (xg-out 2 2) (xg-out 0 2) (xg-out 0 4) (xg-out 2 2) (xg-out 0 2) (xg-out 0 4)
+        (xg-out img-sz 4) (xg-out 512 4) (xg-out 0 4) (xg-out 10 2) (xg-out 0x160 2)
+        (xg-out 0x100000 8) (xg-out 4096 8) (xg-out 0x100000 8) (xg-out 4096 8) (xg-out 0 4) (xg-out 16 4)
+        ;; data directory 5: base relocations
+        (xg-pad 304) (xg-out reloc-rva 4) (xg-out 12 4) (xg-pad 392)
+        (xo-ascii ".text" 8) (xg-out tlen 4) (xg-out text-rva 4) (xg-out text-raw 4) (xg-out 512 4) (xg-out 0 12) (xg-out 0x60000020 4)
+        (xo-ascii ".data" 8) (xg-out data-vsz 4) (xg-out data-rva 4) (xg-out data-raw 4) (xg-out data-off 4) (xg-out 0 12) (xg-out 0xC0000040 4)
+        (xo-ascii ".reloc" 8) (xg-out 12 4) (xg-out reloc-rva 4) (xg-out 512 4) (xg-out reloc-off 4) (xg-out 0 12) (xg-out 0x42000040 4)
+        (xg-pad 512) (xg-out-code 1)
+        (xg-pad data-off) (xg-out 0 8) (xg-out fuel 8) (xo-zero-words 8) (xo-zero-words ncells)
+        (xg-pad reloc-off) (xg-out 0 4) (xg-out 12 4) (xg-out 0 4) (xg-pad (+ reloc-off 512)))))
+;; mode: 0=relocatable ELF, 1=ET_DYN shared ELF, 2=Win64 PE32+ DLL, 3=PE32+ EFI application (ADR 0427)
 (defn- xo-build-m [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
   (let [allow-ext (= mode 1)
         m0 (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true))
@@ -2247,6 +2328,11 @@
                                     (xg-err admitted 7102 (xg-get admitted 1))
                                     (let [fixed (xg-fix generated 1)]
                                       (cond (= mode 2) (xo-pe32 fixed S NS cnt SH fuel)
+                                            ;; ADR 0427: the application needs an exported two-parameter efi-main
+                                            (= mode 3) (let [ei (xo-efi-main S NS 1 cnt)]
+                                                         (if (or (= ei 0) (not= (xg-f admitted (vector-at E ei) FF-NPARAMS) 2))
+                                                           (xg-err admitted 7102 0)
+                                                           (xo-efi fixed ei cnt SH fuel)))
                                             ;; amu-s3: --needed without an extern import, or a name that takes __tls_get_addr, is refused
                                             ;; --system-needed names the library that provides __tls_get_addr, so it needs a TLS stub
                                             (and (= mode 1) (or (and (> (string-length (xo-arg-val "--needed" 4)) 0) (= (vector-at X 0) 0))
@@ -2322,11 +2408,14 @@
       (string-concat (string-concat (string-substring L 0 at) XO-F32-FROM-BITS)
                      (string-substring L (+ at (string-length XO-F32-FROM-BITS-LIB)) (string-length L))))))
 (defn- xo-source [S :string path :string out :string mode :i64 fuel :i64] :i64
-  (let [text (string-concat (string-concat S (xo-lib S)) (xk-lib-for S)) front (xg-front-raw text)]
-    (cond (not= (vector-at front MM-ERR) 0) (drv-fail front path)
-          (= mode 0) (xo-report (xo-build front text fuel) path out)
-          :else (let [img (xo-build-m front text fuel mode)]
-                  (xo-report-m img (io-arg 3) (if (= mode 2) "pe32-dll" "elf64-dyn") path out)))))
+  (if (and (not= mode 3) (xk-uefi-named? S))
+    ;; ADR 0427: the UEFI boundary exists on --target x86_64-aiueos-uefi-v1 only
+    (let [w (io-err "seed-x86_64-aiueos-object: E7109 kernel-system-table, kernel-load-ptr and kernel-uefi-call* need --target x86_64-aiueos-uefi-v1\n")] 1)
+    (let [text (string-concat (string-concat S (xo-lib S)) (if (= mode 3) (xk-uefi-lib) (xk-lib-for S))) front (xg-front-raw text)]
+      (cond (not= (vector-at front MM-ERR) 0) (drv-fail front path)
+            (= mode 0) (xo-report (xo-build front text fuel) path out)
+            :else (let [img (xo-build-m front text fuel mode)]
+                    (xo-report-m img (io-arg 3) (case mode 2 "pe32-dll" 3 "pe32-efi-application" "elf64-dyn") path out))))))
 
 ;; JUN-31: the image packaging step, in the same adopted compiler lineage.
 ;; This grows the existing scalar/object admission; it does not stand in for
@@ -2531,23 +2620,23 @@
                                               (string-concat name (string-concat "\", :bytes " (string-concat (mem-u2dec n) "}\n")))))]
                               (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))))))))
 (defn- xo-command [] :i64
-  (let [n (io-argc) src (io-arg 1) tgt (io-arg 3) win? (string=? tgt "x86_64-windows")
-        raw-art (xo-arg-val "--artifact" 4) kind (if (= (string-length raw-art) 0) (if win? "dll" "object") raw-art)
+  (let [n (io-argc) src (io-arg 1) tgt (io-arg 3) win? (string=? tgt "x86_64-windows") uefi? (string=? tgt "x86_64-aiueos-uefi-v1")
+        raw-art (xo-arg-val "--artifact" 4) kind (if (= (string-length raw-art) 0) (cond win? "dll" uefi? "application" :else "object") raw-art)
         out (xo-arg-val "--output" 4) raw-fuel (xo-arg-val "--fuel" 4)
         fuel (if (= (string-length raw-fuel) 0) 1000000 (xg-budget raw-fuel))
         dwarf? (loop [i 4] (cond (>= i n) false (string=? (io-arg i) "--dwarf") true :else (recur (inc i))))
-        ok-args (and (>= n 6) (xo-args-ok? (not win?) 4) (> (string-length out) 0) (= (io-exists out) 0) (>= fuel 1)
-                     (if win? (string=? kind "dll") (or (string=? kind "object") (string=? kind "image") (string=? kind "shared") (string=? kind "pvh-entry")))
+        ok-args (and (>= n 6) (xo-args-ok? (not (or win? uefi?)) 4) (> (string-length out) 0) (= (io-exists out) 0) (>= fuel 1)
+                     (cond win? (string=? kind "dll") uefi? (string=? kind "application") :else (or (string=? kind "object") (string=? kind "image") (string=? kind "shared") (string=? kind "pvh-entry")))
                      (or (not dwarf?) (string=? kind "shared"))
                      (xo-libname-arg-ok? (xo-arg-val "--soname" 4) (string=? kind "shared"))
                      (xo-libname-arg-ok? (xo-arg-val "--needed" 4) (string=? kind "shared"))
                      (xo-libname-arg-ok? (xo-arg-val "--system-needed" 4) (string=? kind "shared")))]
     (cond (not ok-args)
-            (let [w (io-err "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-kernel-v1|x86_64-windows [--artifact object|image|shared|pvh-entry|dll] [--dwarf] [--soname LIB --needed LIB --system-needed LIB (shared only)] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
+            (let [w (io-err "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-kernel-v1|x86_64-windows|x86_64-aiueos-uefi-v1 [--artifact object|image|shared|pvh-entry|dll|application] [--dwarf] [--soname LIB --needed LIB --system-needed LIB (shared only)] --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
           (= (io-exists src) 0) (drv-fail0 E-READ)
           (string=? kind "image") (xi-source (drv-read src) src out fuel)
           (string=? kind "pvh-entry") (xpe-source (drv-read src) src out fuel)
-          :else (xo-source (drv-read src) src out (cond (string=? kind "dll") 2 (string=? kind "shared") 1 :else 0) fuel))))
+          :else (xo-source (drv-read src) src out (cond (string=? kind "dll") 2 (string=? kind "application") 3 (string=? kind "shared") 1 :else 0) fuel))))
 
 ;; The selfhost AIUEOS CPL3 user-v1 ELF is the zero-argument scalar slice.
 ;; User-v2 keeps the same zero-capability context and result slot but passes

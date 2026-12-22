@@ -891,6 +891,129 @@ describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-i
     }
   });
 
+  it("writes a PE32+ EFI application on x86_64-aiueos-uefi-v1 and boots it under OVMF on gad (ADR 0427, KOTOBA-1045)", (t) => {
+    const objdump = findLlvmTool([
+      "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump",
+      "/opt/homebrew/opt/llvm/bin/llvm-objdump",
+      "llvm-objdump",
+    ]);
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-w7-efi-"));
+    try {
+      writeFileSync(
+        path.join(work, "fw.kotoba"),
+        readFileSync(path.join(ROOT, "examples/aiueos-uefi-firmware.kotoba")),
+      );
+      writeFileSync(
+        path.join(work, "console.kotoba"),
+        readFileSync(path.join(ROOT, "examples/aiueos-uefi-console.kotoba")),
+      );
+      const sources: Record<string, string> = {
+        "c6.kotoba": "(defn efi-main [h s] (kernel-uefi-call6 s 104 2 3 4 5 6 7))\n",
+        "noentry.kotoba": "(defn other [h s] 0)\n",
+        "onearg.kotoba": "(defn efi-main [h] 0)\n",
+        "kernel.kotoba": "(defn efi-main [h s] (kernel-system-table))\n",
+      };
+      for (const [name, text] of Object.entries(sources)) writeFileSync(path.join(work, name), text);
+      const compile = (src: string, out: string, target = "x86_64-aiueos-uefi-v1", extra: readonly string[] = []) =>
+        runNativeRoot(AMU_ROOT, work, ["compile", src, "--target", target, ...extra, "--output", out]);
+      const ok = compile("fw.kotoba", "fw.efi");
+      assert.equal(ok.status, 0, `fw compile failed: ${ok.stderr}`);
+      assert.match(ok.stdout, /:target :x86_64-aiueos-uefi-v1, :format :pe32-efi-application/);
+      const img = readFileSync(path.join(work, "fw.efi"));
+      assert.equal(img.readUInt16LE(0), 0x5a4d);
+      const pe = img.readUInt32LE(0x3c);
+      assert.equal(img.readUInt32LE(pe), 0x4550);
+      assert.equal(img.readUInt16LE(pe + 4), 0x8664, "machine");
+      assert.equal(img.readUInt16LE(pe + 6), 3, "sections");
+      assert.equal(img.readUInt16LE(pe + 22), 0x22, "characteristics");
+      const opt = pe + 24;
+      assert.equal(img.readUInt16LE(opt), 0x20b, "PE32+");
+      assert.equal(img.readUInt16LE(opt + 68), 10, "subsystem: EFI application");
+      assert.equal(img.readUInt16LE(opt + 70), 0x160, "DllCharacteristics");
+      assert.equal(img.readUInt32LE(opt + 152 + 4), 12, "one 12-byte base-relocation block");
+      // the entry stub: lea r9,[rip+ctx]; park rcx / rdx at +0x40 / +0x48; keep rdi rsi; call the efi-main shim
+      const entry = img.readUInt32LE(opt + 16);
+      const at = 512 + entry - 0x1000;
+      const stub = img.subarray(at, at + 39).toString("hex");
+      assert.match(stub, /^4c8d0d.{8}498949404989514857564889cf4889d64883ec08e8.{8}4883c4085e5fc3$/);
+      const d = runCmd(objdump, ["-d", "--no-show-raw-insn", path.join(work, "fw.efi")], work);
+      assert.equal(d.status, 0, d.stderr);
+      // a firmware call keeps r9 (the context) and rsp aligned around call *%rax, with 32 bytes of shadow space
+      assert.match(d.stdout, /pushq\s+%r9\n.*subq\s+\$0x38, %rsp\n(.*\n){1,12}?.*callq\s+\*%rax\n.*addq\s+\$0x38, %rsp\n.*popq\s+%r9/);
+      assert.match(d.stdout, /movq\s+0x48\(%r9\), %rax/, "kernel-system-table reads context+0x48");
+      const c6 = compile("c6.kotoba", "c6.efi");
+      assert.equal(c6.status, 0, `c6 compile failed: ${c6.stderr}`);
+      const d6 = runCmd(objdump, ["-d", "--no-show-raw-insn", path.join(work, "c6.efi")], work);
+      // the fifth and sixth arguments go above the shadow space
+      assert.match(d6.stdout, /movq\s+%r10, 0x20\(%rsp\)\n(.*\n)?.*movq\s+%r10, 0x28\(%rsp\)/);
+      // refused, nothing written: the UEFI boundary off its target, no two-parameter efi-main, another artifact, and
+      // the ADR 0291 console example, whose ports 0xe9 / 0xf4 are outside the ADR 0400 allowlist
+      for (const [src, out, target, extra, code] of [
+        ["kernel.kotoba", "k.o", "x86_64-aiueos-kernel-v1", [], /E7109/],
+        ["kernel.kotoba", "k.dll", "x86_64-windows", [], /E7109/],
+        ["noentry.kotoba", "n.efi", "x86_64-aiueos-uefi-v1", [], /E7102/],
+        ["onearg.kotoba", "o.efi", "x86_64-aiueos-uefi-v1", [], /E7102/],
+        ["fw.kotoba", "fw.dll", "x86_64-aiueos-uefi-v1", ["--artifact", "dll"], /E7100/],
+        ["console.kotoba", "console.efi", "x86_64-aiueos-uefi-v1", [], /E7107/],
+      ] as const) {
+        const r = compile(src, out, target, extra);
+        assert.notEqual(r.status, 0, `${src} -> ${out} (${target}) was admitted`);
+        assert.match(r.stderr, code, `${src}: ${r.stderr}`);
+        assert.ok(!existsSync(path.join(work, out)), `${out} was written`);
+      }
+      if (!canReachGad()) {
+        t.skip("gad unreachable: the OVMF boot was not run");
+        return;
+      }
+      const remoteDir = execFileSync(
+        "ssh",
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad", "mktemp -d /tmp/amu-w7-efi.XXXXXX"],
+        { cwd: ROOT, encoding: "utf8", timeout: 20_000 },
+      ).trim();
+      assert.ok(remoteDir.startsWith("/tmp/amu-w7-efi."), `unexpected gad remote dir: ${remoteDir}`);
+      try {
+        execFileSync("scp", ["-q", "-o", "BatchMode=yes", path.join(work, "fw.efi"), `gad:${remoteDir}/fw.efi`], {
+          cwd: ROOT,
+          timeout: 60_000,
+        });
+        const py = [
+          "import json, shutil, subprocess",
+          "from pathlib import Path",
+          `d = Path(${JSON.stringify(remoteDir)})`,
+          "(d / 'boot/EFI/BOOT').mkdir(parents=True)",
+          "shutil.copy(d / 'fw.efi', d / 'boot/EFI/BOOT/BOOTX64.EFI')",
+          "shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', d / 'vars.fd')",
+          "cmd = ['qemu-system-x86_64', '-enable-kvm', '-m', '256', '-machine', 'q35',",
+          "  '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',",
+          "  '-drive', 'if=pflash,format=raw,file=' + str(d / 'vars.fd'),",
+          "  '-drive', 'format=raw,file=fat:rw:' + str(d / 'boot'),",
+          "  '-display', 'none', '-serial', 'file:' + str(d / 'serial.log'), '-net', 'none', '-no-reboot']",
+          "try:",
+          "  status = subprocess.run(cmd, capture_output=True, timeout=60).returncode",
+          "except subprocess.TimeoutExpired:",
+          "  status = 'timeout'",
+          "log = (d / 'serial.log').read_bytes().decode('latin-1')",
+          "print(json.dumps({'status': status, 'log': log}))",
+        ].join("\n");
+        const raw = execFileSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "gad", "python3 -"], {
+          cwd: ROOT,
+          input: py,
+          encoding: "utf8",
+          timeout: 120_000,
+        });
+        const run = JSON.parse(raw) as { status: number | string; log: string };
+        // ResetSystem(EfiResetShutdown) ends QEMU by itself, after the vendor string once per check that held
+        assert.equal(run.status, 0, run.log);
+        const after = run.log.slice(run.log.indexOf("BdsDxe: starting"));
+        assert.equal((after.match(/EDK II/g) ?? []).length, 6, after);
+      } finally {
+        runCmd("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad", `rm -rf ${remoteDir}`], ROOT);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("emits valid ET_DYN (--dwarf), static --dwarf, PE32+, arm64-ios MH_DYLIB, refuses invalid E7100, and dlopen()-runs on gad", () => {
     const dwarfdump = findLlvmTool([
       "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-dwarfdump",
@@ -1375,8 +1498,8 @@ describe("Deliverable 4: Lean 4 10-package formal proofs & 3-stage F1==F2==F3 fi
     }
     assert.ok(totalTheorems >= 211, `Expected >= 211 total Lean theorems, got ${totalTheorems}`);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s4-rotation-f1-f2-f3-fixedpoint-20261219.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-s4-rotation-f1-f2-f3-fixedpoint-20261219.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-uefi-app-f1-f2-f3-fixedpoint-20261219.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-uefi-app-f1-f2-f3-fixedpoint-20261219.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;

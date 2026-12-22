@@ -1,0 +1,59 @@
+;; 5-module fan-in DAG driver: entry -> {ksl-lock, posix-path, source-path},
+;; ksl-lock -> sha256, source-path -> posix-path (KOTOBA-1064).
+(ns ksl-bench.entry
+  (:export [main])
+  (:require [ksl-bench.sha256 :as sha]
+            [ksl-bench.posix-path :as pp]
+            [ksl-bench.source-path :as sp]
+            [ksl-bench.ksl-lock :as ksl]))
+
+(defn- hash-step [h :i64 b :i64] :i64
+  (bit-and (+ (* h 131) b) 2147483647))
+
+(defn- hash-str [h :i64 s :string] :i64
+  (let [bs (string-to-utf8 s) n (bytes-count bs)]
+    (loop [i 0 acc h]
+      (if (>= i n) acc (recur (+ i 1) (hash-step acc (bytes-at bs i)))))))
+
+(defn- hash-bool [h :i64 v :bool] :i64
+  (hash-step h (if v 1 0)))
+
+(defn- run-once [h :i64] :i64
+  (let [body-a "(ns app.core (:export [main]))\n(defn main [] :i64 42)\n"
+        body-b "(ns app.util (:export [inc1]))\n(defn inc1 [x :i64] :i64 (+ x 1))\n"
+        h-a (sha/sha256-text body-a)
+        h-b (sha/sha256-text body-b)
+        p-a (sp/resolve-module-path "/proj/src/../src" "app.core")
+        p-b (sp/resolve-module-path "/proj/src/." "app.util")
+        m1 (string-concat
+             (string-concat "KSL1\nentry " p-a)
+             (string-concat "\nroot /proj/src\nfile "
+               (string-concat h-a (string-concat " " (string-concat p-a
+                 (string-concat "\nfile " (string-concat h-b (string-concat " " (string-concat p-b "\n")))))))))
+        m2 (string-concat
+             (string-concat "KSL2\nentry " p-a)
+             (string-concat "\nmodule app.core " (string-concat p-a
+               (string-concat "\nmodule app.util " (string-concat p-b
+                 (string-concat "\nfile " (string-concat h-a (string-concat " " (string-concat p-a
+                   (string-concat "\nfile " (string-concat h-b (string-concat " " (string-concat p-b "\n")))))))))))))
+        bad "KSL1\nentry /proj/../evil.kotoba\nfile 0000 /proj/a.kotoba\n"
+        s0 (sha/sha256-text "")
+        s1 (sha/sha256-text "abc")
+        s2 (sha/sha256-text "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+        x1 (hash-str h s0)
+        x2 (hash-str x1 s1)
+        x3 (hash-str x2 s2)
+        x4 (hash-str x3 (pp/normalize "/a/b/../c/./d/"))
+        x5 (hash-str x4 (pp/dirname "/a/b/c.kotoba"))
+        x6 (hash-bool x5 (sp/admit-source? p-a))
+        x7 (hash-bool x6 (sp/admit-source? "/proj/legacy.cljk"))
+        x8 (hash-bool x7 (ksl/valid? m1))
+        x9 (hash-bool x8 (ksl/valid? m2))
+        x10 (hash-bool x9 (ksl/valid? bad))
+        x11 (hash-bool x10 (ksl/check-text? m2 p-a body-a))
+        x12 (hash-bool x11 (ksl/check-text? m2 p-b body-a))]
+    (hash-step x12 (ksl/file-count m2))))
+
+(defn main [] :i64
+  (loop [i 0 h 29]
+    (if (>= i 1000) h (recur (+ i 1) (run-once h)))))
