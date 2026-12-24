@@ -21,6 +21,8 @@ under "Earlier changes (pre-release)" and "History".
 - **A missing `main`** in a program of several files is named with its place, and the line to add is shown. Before, the name was empty.
 - **Files made by `amu compile` on macOS** have the usual mode of a new file (755 or 644 with the usual `umask`), so other users can start them. They had 700 or 600.
 - **Large environments and many arguments on Linux (`amu#2025`).** A compiled program and amu itself start with as much environment and arguments as Linux allows (usually 2 MB). Before, about 60 KB ended them with a signal, and `amu run` with more than about 1,000 environment variables did too.
+- **A full disk, on Linux.** When amu cannot write the whole program, it says so in one sentence (`EOUTPUT`) and leaves no cut-off file. Before, a raw internal line was printed and the first part of the file stayed.
+- **`amu run` on Linux** ends the program also when amu itself is killed. Before, the program went on without its limit of 5 seconds.
 - **Text before a too deep recursion on Wasm (`amu#2026`)** is no longer lost, on wasmtime, Node and in the browser. The example `run.mts` for Node also prints `program stopped: recursion too deep` and exits with `120`.
 - **A failed read in the browser host.** When the page allows `:io/read` but gives no text (it aborts the read, or the answer is too long or not valid text), the program stops with `program stopped: the page gave no text for :io/read` and exit `120`. It said that `:io/read` is not allowed, with `126`.
 - **`--target wasm32` on macOS** is refused and `wasm32-wasi` proposed. It wrote an internal format before; build scripts that need that format write `internal-wasm32`.

@@ -2187,6 +2187,10 @@
 (defn- kxrt-h-eoutput [b :i64] :i64
   (let [n (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x554f45203a756d61 8) 0x6e61632054555054 8) 0x6165726320746f6e 8) 0x757074756f206574 8) 0x7473697865282074 8) 0x656c696620676e69 8) 0x7270206572612073 8) 0x2964657672657365 8) 0xa 1)
         w (kxrt-write-all 2 b n)] 1))
+;; the disk is full, or the file may not be so large: the part that was written goes away again
+(defn- kxrt-h-cut-off [sk :i64 path :i64 pn :i64] :i64
+  (let [u (kxrt-f2-mutate sk 9 path pn) b (kxrt-gl 200)]
+    (kxrt-exit (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x554f45203a756d61 8) 0x6e61632054555054 8) 0x7469727720746f6e 8) 0x6877206568742065 8) 0x656c696620656c6f 8) 0x696420656874203b 8) 0x622079616d206b73 8) 0xa6c6c75662065 7) 1))))
 ;; an error text of n bytes at b
 (defn- kxrt-h-say [b :i64 n :i64 code :i64] :i64 (let [w (kxrt-write-all 2 b n)] code))
 (defn- kxrt-h-no-tmp [b :i64 dir :i64] :i64
@@ -2205,6 +2209,8 @@
 (defn- kxrt-h-etime [b :i64] :i64
   (let [n (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x495445203a756d61 8) 0x766974616e20454d 8) 0x6172676f72702065 8) 0x646565637865206d 8) 0x6365732035206465 8) 0xa73646e6f 5)
         w (kxrt-write-all 2 b n)] 124))
+;; a child ends with the command (PR_SET_PDEATHSIG, SIGKILL): the command keeps the time limit, also when it is killed itself
+(defn- kxrt-h-bound [] :i64 (kxrt-syscall 157 1 9 0 0 0 0))
 (defn- kxrt-h-mute-out [page :i64] :i64
   (let [dn (+ page 50000)
         ln (kxrt-w dn (kxrt-w dn 0 0x7665642f 4) 0x6c6c756e2f 5)
@@ -2250,7 +2256,7 @@
         a9 (kxrt-store64 (+ av 72) 0)
         pid (kxrt-syscall 56 17 0 0 0 0 0)]
     (cond (< pid 0) 70
-          (= pid 0) (let [m (if mute? (kxrt-h-mute-out page) 0)] (kxrt-host-inner sp 8 (+ av 8) new-env))
+          (= pid 0) (let [k (kxrt-h-bound) m (if mute? (kxrt-h-mute-out page) 0)] (kxrt-host-inner sp 8 (+ av 8) new-env))
           :else (let [stp (+ page 52000) w (kxrt-syscall 61 pid stp 0 0 0 0)]
                   (if (< w 0) 70 (kxrt-h-status (bit-and (kxrt-load64 stp) 4294967295)))))))
 (defn- kxrt-h-sig [status :i64 b :i64] :i64
@@ -2285,7 +2291,7 @@
 (defn- kxrt-h-exec-guest [fd :i64 sp :i64 argc :i64 envp :i64 page :i64] :i64 (kxrt-h-exec-guest-at fd sp argc envp page 3))
 ;; dash: the position of the -- before the program arguments
 (defn- kxrt-h-exec-guest-at [fd :i64 sp :i64 argc :i64 envp :i64 page :i64 dash :i64] :i64
-  (let [cl (kxrt-h-close-except fd)
+  (let [cl (kxrt-h-close-except fd) k (kxrt-h-bound)
         av (kxrt-map (* 8 (+ argc 2))) ev (+ page 54400) emp (+ page 54392)
         ze (kxrt-store8 emp 0)
         ;; the guest gets no environment except a stack size that the caller set (KOTOBA-1080)
@@ -2464,7 +2470,7 @@
   (let [act (+ page 53000) old (+ page 53064) a0 (kxrt-store64 act 1) i (kxrt-syscall 13 2 act old 8 0 0)
         pid (kxrt-syscall 56 17 0 0 0 0 0)]
     (cond (< pid 0) (let [d (kxrt-syscall 13 2 old 0 8 0 0)] 70)
-          (= pid 0) (let [d (kxrt-syscall 13 2 old 0 8 0 0) m (if mute? (kxrt-h-mute-out page) 0)] (kxrt-host-inner sp n av env))
+          (= pid 0) (let [k (kxrt-h-bound) d (kxrt-syscall 13 2 old 0 8 0 0) m (if mute? (kxrt-h-mute-out page) 0)] (kxrt-host-inner sp n av env))
           :else (let [stp (+ page 52000) w (kxrt-syscall 61 pid stp 0 0 0 0) d (kxrt-syscall 13 2 old 0 8 0 0)]
                   (if (< w 0) 70 (kxrt-h-status (bit-and (kxrt-load64 stp) 4294967295)))))))
 (defn- kxrt-m-arg [av :i64 i :i64 v :i64] :i64 (let [z (kxrt-store64 (+ av (* 8 i)) v)] (inc i)))
@@ -2687,11 +2693,12 @@
   (let [i (string-index-of text a)]
     (if (< i 0) "" (string-concat (string-substring text 0 i) (string-concat b (string-substring text (+ i (string-length a)) (string-length text)))))))
 (defn- xs-rt-host-core [profile :i64] :string
-  (xs-rt-host-swap
+  (xs-rt-host-swap (xs-rt-host-swap
     (xs-rt-host-swap (xs-rt-core-profile profile)
       "x (kxrt-store64 how flags) y (kxrt-store64 (+ how 8) mode) z (kxrt-store64 (+ how 16) 14)]\n        (kxrt-syscall 437 (kxrt-gl 664) rest how 24 0 0)"
       "x (kxrt-store64 how flags) y (kxrt-store64 (+ how 8) mode) z (kxrt-store64 (+ how 16) (if strict 14 (if (= k 1) 18 10)))]\n        (loop [t 0] (let [r (kxrt-syscall 437 (kxrt-gl 664) rest how 24 0 0)] (if (and (= r -11) (< t 64)) (recur (inc t)) r)))")
-    "(= fd -2) (kxrt-f2-boolean sk false)" "(or (= fd -2) (= fd -20)) (kxrt-f2-boolean sk false)"))
+    "(= fd -2) (kxrt-f2-boolean sk false)" "(or (= fd -2) (= fd -20)) (kxrt-f2-boolean sk false)")
+    "(if (or (not= ok 1) (not= closed 0)) (kxrt-f2-refused 6)" "(if (or (not= ok 1) (not= closed 0)) (kxrt-h-cut-off sk path pn)"))
 (defn- xs-rt-host-at [] :string "b (kxrt-gs 80 (+ sp 16))")
 (defn- xs-rt-host-start [] :string
   (let [T (xs-rt-start)

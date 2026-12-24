@@ -289,6 +289,34 @@
     (println (if (seq problems) "FAIL" "ok  ") "interrupt" phase (str/join "; " problems))
     {"name" (str "interrupt " phase) "problems" (vec problems)}))
 
+;; amu is killed (SIGKILL reaches amu alone) while the program runs: the program ends too, because nobody keeps its time limit.
+(defn check-killed [amu d env]
+  (let [tmp (pathlib/Path d "tmp")
+        p (subprocess/Popen (python/list (map str (concat [amu "run" "spin.kotoba"] P))) ** :cwd d :env env :start_new_session true
+                            :stdout subprocess/DEVNULL :stderr subprocess/DEVNULL)
+        used? (fn [] (pos? (count (os/listdir tmp))))
+        wait (fn [n0 done?] (loop [n 0] (cond (done?) true (> n n0) false :else (do (time/sleep 0.001) (recur (inc n))))))
+        reached (and (wait 20000 used?) (wait 20000 (fn [] (not (used?)))))
+        _ (time/sleep 0.02)
+        running (nil? (.poll p))
+        _ (when running (os/kill (.-pid p) signal/SIGKILL))
+        _ (.wait p ** :timeout 60)
+        gone (wait 2000 (fn [] (try (do (os/killpg (.-pid p) 0) false) (catch python/ProcessLookupError _ true))))
+        _ (when-not gone (os/killpg (.-pid p) signal/SIGKILL))
+        problems (concat (when-not (and reached running) ["the program was not running"]) (when-not gone ["the program still runs"]))]
+    (println (if (seq problems) "FAIL" "ok  ") "killed" (str/join "; " problems))
+    {"name" "killed" "problems" (vec problems)}))
+
+;; A file that cannot be written whole (here: larger than the limit for files, 32 KiB, as on a full disk): one sentence, no file.
+(defn check-cut-off [amu d env]
+  (let [run (fn [cmd] (subprocess/run (python/list (concat ["/bin/sh" "-c" "trap '' XFSZ; ulimit -f 64; exec \"$@\"" "sh" (str amu)] cmd)) ** :cwd d :env env :capture_output true :timeout 60))
+        rows (for [cmd [["compile" "one.kotoba" "-o" "cut"] (concat ["compile" "sum.kotoba"] P ["-o" "cut"]) ["run" "one.kotoba"]]]
+               (let [r (run cmd)] [(.-returncode r) (.decode (.-stdout r)) (.decode (.-stderr r)) (os/path.exists (pathlib/Path d "cut"))]))
+        want [1 "" "amu: EOUTPUT cannot write the whole file; the disk may be full\n" false]
+        problems (vec (for [r rows :when (not= r want)] (pr-str r)))]
+    (println (if (seq problems) "FAIL" "ok  ") "cut-off" (str/join "; " problems))
+    {"name" "cut-off" "problems" problems}))
+
 (defn -main [& args]
   (let [amu (.resolve (pathlib/Path (or (u/opt args "--amu") (sys/exit "--amu is required"))))
         d (.resolve (pathlib/Path (or (u/opt args "--output") (sys/exit "--output is required"))))
@@ -299,7 +327,7 @@
         _ (write-fixtures d system)
         env (u/pydict "PATH" "/nonexistent" "HOME" (str d) "TMPDIR" (str (pathlib/Path d "tmp")))
         results (mapv (partial check-case amu d system env) cases)
-        interrupts (if (= system "linux") (mapv (partial check-interrupt amu d env) ["compile" "run"]) [])
+        interrupts (if (= system "linux") (conj (mapv (partial check-interrupt amu d env) ["compile" "run"]) (check-killed amu d env) (check-cut-off amu d env)) [])
         programs (into (conj interrupts (check-modes d)) (mapv (partial run-program d system) programs))
         left (python/sorted (map str (os/listdir (pathlib/Path d "tmp"))))
         failed (filterv #(seq (get % "problems")) (concat results programs))]
