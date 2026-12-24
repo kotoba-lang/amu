@@ -9,6 +9,12 @@ what changed for a person who uses `amu` and what action, if any, is required.
 Older pre-release notes reconstructed before the first tagged preview stay below
 under "Earlier changes (pre-release)" and "History".
 
+## [v0.1.0-preview.4] — Unreleased
+
+### What changed for you
+
+- **`amu compile --target` (`KOTOBA-1089`).** `amu compile hello.kotoba --target wasm32-wasi -o hello.wasm` writes a Wasm program for wasmtime and Node; `--target x86_64-linux` writes a Linux program, also on macOS. amu on macOS compiles for `aarch64-macos`, `x86_64-linux` and `wasm32-wasi`, amu on Linux for `x86_64-linux` and `wasm32-wasi`. Both systems write the same bytes, and programs of several files work. A permission that a Wasm program cannot have is refused when compiling (`E2176`). Node 22 needs `--no-turbo-fast-api-calls`. See `docs/native-public-entry.md`.
+
 ## [v0.1.0-preview.3] — Unreleased
 
 Drafted from `kotoba-preview-3` (`bd8d3e20a`). `amu#2018` (macOS `conj` in place
