@@ -7,24 +7,21 @@ almost all of the memory was free. Now a changed map or set is one vector, and o
 Median of user and system time, peak memory, and how many maps or rows one run can make before it stops (found by trying,
 to about 2 %).
 
-**The macOS numbers are provisional**: the compiler measured there has a fault in another part (KOTOBA-1064, a comparison can
-be removed wrongly on ARM64). They will be measured again with the repaired compiler.
-
 | Program | System | Time before | after | Memory before | after | Most in one run before | after |
 |---|---|--:|--:|--:|--:|--:|--:|
-| 4,000 maps of 30 entries, grown key by key | macOS | 60.2 ms | 8.0 ms | 651 MB | 32 MB | 4,352 | 135,168 |
+| 4,000 maps of 30 entries, grown key by key | macOS | 57.5 ms | 8.2 ms | 651 MB | 32 MB | 4,352 | 135,168 |
 | | Linux | 146.5 ms | 14.0 ms | 119 MB | 33 MB | 4,352 | 135,168 |
 | 500 of them | Wasm | 167.0 ms | 123.5 ms | 78 MB | 68 MB | 544 | 16,896 |
-| 4,000 sets of 30 items, grown item by item | macOS | 20.2 ms | 5.0 ms | 183 MB | 17 MB | 8,448 | 135,168 |
+| 4,000 sets of 30 items, grown item by item | macOS | 20.4 ms | 4.9 ms | 183 MB | 17 MB | 8,448 | 135,168 |
 | | Linux | 81.8 ms | 9.7 ms | 63 MB | 19 MB | 8,448 | 135,168 |
 | 500 of them | Wasm | 145.1 ms | 123.9 ms | 71 MB | 65 MB | 1,056 | 16,896 |
-| table, 100,000 rows of 5 string keys, each written out | macOS | 57.1 ms | 28.6 ms | 261 MB | 120 MB | 112,640 | 933,888 |
+| table, 100,000 rows of 5 string keys, each written out | macOS | 56.5 ms | 28.4 ms | 261 MB | 120 MB | 112,640 | 933,888 |
 | | Linux | 223.1 ms | 123.6 ms | 124 MB | 27 MB | 112,640 | 2,064,384 |
 | 12,000 rows | Wasm | 221.2 ms | 172.9 ms | 79 MB | 67 MB | 14,080 | 258,048 |
-| the same table, each row made with `assoc` | macOS | 56.6 ms | 31.6 ms | 261 MB | 143 MB | 112,640 | 598,016 |
+| the same table, each row made with `assoc` | macOS | 55.8 ms | 31.6 ms | 261 MB | 143 MB | 112,640 | 598,016 |
 | | Linux | 224.0 ms | 123.3 ms | 124 MB | 55 MB | 112,640 | 598,016 |
 | 12,000 rows | Wasm | 214.7 ms | 184.9 ms | 80 MB | 72 MB | 14,080 | 74,752 |
-| 110,000 words, 10,000 different (a large map) | macOS | 135.3 ms | 137.7 ms | 76 MB | 75 MB | | |
+| 110,000 words, 10,000 different (a large map) | macOS | 140.8 ms | 144.7 ms | 76 MB | 75 MB | | |
 | | Linux | 624.1 ms | 629.8 ms | 75 MB | 76 MB | | |
 | | Wasm | 1,891.5 ms | 1,789.3 ms | 139 MB | 140 MB | | |
 
