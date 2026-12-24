@@ -11,8 +11,9 @@ under "Earlier changes (pre-release)" and "History".
 
 ## [v0.1.0-preview.3] — Unreleased
 
-Drafted from `kotoba-preview-3` (`bd8d3e20a`). Re-check after any additional PRs
-(such as `amu#2018` / `KOTOBA-1085` or `KOTOBA-1089`) land before cutting the tag.
+Drafted from `kotoba-preview-3` (`bd8d3e20a`). `amu#2018` (macOS `conj` in place
+and copies of shared vectors) needs one more repair and moves to
+`v0.1.0-preview.4`; `#2010` and `#2011` stay known problems in this release.
 
 ### What changed for you
 
@@ -26,8 +27,8 @@ Drafted from `kotoba-preview-3` (`bd8d3e20a`). Re-check after any additional PRs
   - Fixed: with `--source-path`, a file with a docstring or `:capabilities` clause and an untyped parameter could fail with `E2104` (since `#1843`).
 - **Programs of several files on Linux (`KOTOBA-1081`).** `amu check`, `amu compile`, and `amu run` on Linux x86-64 now accept `--source-path DIR`, `--source-lock FILE.ksl`, and `--runtime-profile` (`amu-program`, `amu-program-fs35`, `amu-command`, `amu-command-fs35`), matching macOS. `./` relative paths work on macOS too.
 - **Stops say why, with the same sentence on every system (`KOTOBA-1080`, ADR 0429 / 0430).**
-  - Runtime stops now print `program stopped: <reason>` and exit with `120` (for example: `position outside a vector, list or string`, `division by zero`, `a map can hold at most 31 entries`, `recursion too deep`, `out of memory`, and exhausted fuel).
-  - Stopping for a missing permission prints `program stopped: it asked for <cap>, which is not allowed` and exits with `126`.
+  - Runtime stops now print `program stopped: <reason>` and exit with `120` for all stop reasons (for example: `position outside a vector, list or string`, `division by zero`, `a map can hold at most 31 entries`, `recursion too deep`, `out of memory`, and exhausted fuel).
+  - Stopping because a program asked for something that is not allowed prints `program stopped: it asked for <cap>, which is not allowed` and exits with `126`.
   - Equal sets and maps read from EDN now compare as equal regardless of entry order (`amu#1915`).
   - `f64` to `i64` conversions that are NaN or out of range now stop cleanly instead of returning a wrong number (`amu#2005`).
   - A project's `main` signature is checked by one rule on every route (`amu#1894`).
@@ -37,12 +38,18 @@ Drafted from `kotoba-preview-3` (`bd8d3e20a`). Re-check after any additional PRs
   - A definition with `assert` now has a CID.
 - **Common names work first try, with one-line hints (`KOTOBA-1076`).** Functions such as `println`, `print`, `str`, `map`, `filter`, `reduce`, `for`, `sort`, `reverse`, `concat`, `take`, `drop`, `rest`, `range`, `first`, `second`, `last`, `option-some?`, and `option-value` work as expected, with single-line hints for common mistakes. `sort`, `reverse`, `concat`, `take`, `drop`, `rest`, and `range` allocate their result once.
 
+### Known problems
+
+- **macOS `conj` in a loop (`amu#2010`):** `conj` in a loop copies the vector or list each time. Above about 16,000 elements the program runs out of memory (now exiting with `120` and a message instead of signal 5). Linux does not have this problem. Deferred to `v0.1.0-preview.4` (`amu#2018`).
+- **`vector-assoc` and shared vectors (`amu#2011`):** `vector-assoc` copies the whole vector each time. A loop that changes a vector of several thousand elements is slow, and with 20,000 elements it runs out of memory. `vector-assoc!` changes a vector of integers in place: pass its result on, and do not use the old vector again. The compiler does not check this rule yet, and a program that breaks it can give different results on macOS and Linux. Deferred to `v0.1.0-preview.4` (`amu#2018`).
+- **Map and set size limit (`amu#2012`):** a map can hold 31 entries and a set 32. One more stops the program; the message now says so and exits with `120`.
+
 ### What you must do
 
 - **Symlinks inside a granted folder are refused on Linux** (matching macOS and the capability catalog). Pass the real path instead.
 - **Check your `(:capabilities [...])` clause.** Because it now limits the whole program including libraries, a program whose library uses an unlisted permission will be refused with `E2176` until you list it or remove the call.
 - **If you track Definition CIDs:** CIDs for EDN/document functions, `string-find-byte`, and definitions calling them have changed. Other definitions keep their CIDs.
-- **If you check runtime stop exit codes:** stops with a sentence now exit with `120` (missing permission exits with `126`).
+- **If you check runtime stop exit codes:** a program that stops ends with `120` (all stop reasons), and with `126` when it asked for something that is not allowed. On macOS it was `132` or `133`.
 - **Cache folders from `preview.2`:** if you used experimental `--cache-dir` in `preview.2`, you can leave it or delete it; `preview.3` keys cache entries to the new compiler/CLI digest and safely ignores or replaces incompatible entries.
 
 ## [v0.1.0-preview.2] — 2026-12-25

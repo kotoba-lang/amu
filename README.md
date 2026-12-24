@@ -73,10 +73,21 @@ examples work as-is: `hello.kotoba` (`42`), `sum.kotoba` (`55`),
 `primes.kotoba` (`1229`), and `printing.kotoba` (3 lines + `0`).
 
 Errors print file, line, column, and a caret pointing at the location.
+A program that stops prints why and exits with `120` (all stop reasons), or
+`126` when it asked for something that is not allowed.
 The preview CLI accepts a single canonical `.kotoba` file up to 1 MiB (`.cljk`
 for `check` only) with one exported `main [] :i64` and a 5-second `run`
 timeout. Compiled programs receive only stdout, stderr, and argv by default
 (no file, process, or network access).
+
+Known problems in `v0.1.0-preview.3` (see [`CHANGELOG.md`](CHANGELOG.md)):
+on macOS, `conj` in a loop copies the vector or list each time, and above
+about 16,000 elements the program runs out of memory (Linux does not have this
+problem; [`#2010`](https://github.com/kotoba-lang/amu/issues/2010)).
+`vector-assoc` copies the whole vector each time; `vector-assoc!` changes a
+vector of integers in place, so pass its result on and do not use the old
+vector again — the compiler does not check this rule yet, and breaking it can
+give different results on macOS and Linux ([`#2011`](https://github.com/kotoba-lang/amu/issues/2011)).
 
 ### What a program may touch
 
