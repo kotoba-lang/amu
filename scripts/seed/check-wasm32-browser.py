@@ -267,17 +267,17 @@ def descriptor(ops):
 OTHER_PATH_OP = dict(READ_OP, endpoint=dict(READ_OP["endpoint"], path="/v1/other/:id"))
 # name: (probe module, operations declared, bound selector or None, consent plan, expected)
 BROKER_RUNS = {
-    "cap-unbound": ("cap", [READ_OP], None, [], dict(exit=120, dialogs=0, requests=0, cap=[])),
+    "cap-unbound": ("cap", [READ_OP], None, [], dict(exit=126, dialogs=0, requests=0, cap=[])),
     "cap-undeclared-operation": ("cap", [READ_OP], dict(selector(READ_OP), operation="write"), [],
-                                 dict(exit=120, dialogs=0, requests=0, cap=["client operation is not eligible and supported"])),
+                                 dict(exit=126, dialogs=0, requests=0, cap=["client operation is not eligible and supported"])),
     "cap-undeclared-endpoint": ("cap", [OTHER_PATH_OP], selector(READ_OP), [],
-                                dict(exit=120, dialogs=0, requests=0, cap=["request does not match declared service method/path/query"])),
+                                dict(exit=126, dialogs=0, requests=0, cap=["request does not match declared service method/path/query"])),
     "cap-denied": ("cap", [READ_OP], selector(READ_OP), ["deny"],
-                   dict(exit=120, dialogs=1, requests=0, cap=["client operation was not approved"])),
+                   dict(exit=126, dialogs=1, requests=0, cap=["client operation was not approved"])),
     "cap-approved": ("cap", [READ_OP], selector(READ_OP), ["allow"],
                      dict(exit=0, dialogs=1, requests=1, cap=["answered"])),
     "cap-approval-once": ("cap-twice", [READ_OP], selector(READ_OP), ["allow", "deny"],
-                          dict(exit=120, dialogs=2, requests=1, cap=["answered", "client operation was not approved"])),
+                          dict(exit=126, dialogs=2, requests=1, cap=["answered", "client operation was not approved"])),
 }
 
 
@@ -449,6 +449,8 @@ def check_broker(browser, out, modules, timeout=300):
             ok = ok and o["status"] == "trap" and f":wire {CAP_WIRE} :refused" in (line.get("stderr") or "")
         else:
             ok = ok and o["status"] == "trap" and (line.get("output") or "").startswith(answer)
+        if exp["exit"] == 126:
+            ok = ok and "it asked for :net/dial, which is not allowed" in (line.get("stderr") or "")
         assert ok, (name, o, exp, cap, sent, shown, line)
         report.append(dict(name=name, probe=probe, bound=bound, plan=plan, consentDialogs=shown, httpsRequests=sent,
                            capLog=line.get("capLog"), **o))
