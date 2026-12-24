@@ -199,9 +199,12 @@
                               and conj on a vector/list = RT VECTOR-CONJ; count = RT VECTOR-COUNT (a map: halved with BIN USHR)"
   "sets and maps"            "inline loops over the vector, no FUEL inside (30-lower lw-scan lw-ins lw-sdel lw-proj lw-equal):
                               scan = index of the item/key (stride 1/2) or -1 (contains, get, typed-map-get); insert = find the
-                              first item >= x, a present item is kept (set), its value replaced (assoc) or TRAP (a duplicate key
-                              in typed-map-new / a map literal), else a copy with x at its place (a small collection
-                              that would pass 32 items / 31 entries becomes a large one, :r3-large); disj/dissoc/pop/keys/vals = a copy loop with RT VECTOR-AT + VECTOR-CONJ; equal = same
+                              first item >= x, a present item is kept (set) or its value replaced (assoc), else a copy with x at its place (a small collection
+                              that would pass 32 items / 31 entries becomes a large one, :r3-large); disj/dissoc/pop/keys/vals = a copy without
+                              some words. Every copy is one RT VECTOR-ALLOC of the final length, filled with VECTOR-AT and
+                              VECTOR-ASSOC-IN-PLACE. A new set/map (a literal, typed-set-new, typed-map-new) = all words as VEC t n,
+                              then sorted in place by insertion: a set keeps one of equal items (and is copied to the shorter
+                              length), a key given twice is TRAP 18, after all keys and values were evaluated; equal = same
                               count and every item/key of the first found in the second (maps: equal values). Hidden slots:
                               hs collection, s1 item/key, s2 count, s3 index, s4 map value, s5 new vector, s6 inner index"
   "(string-from-i64 x)"      "digits of m = -|x| (no overflow at MIN) by quot 10 into a reversed vector, '-' when x < 0, reversed
