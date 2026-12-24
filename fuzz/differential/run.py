@@ -1,13 +1,13 @@
 """Compile random programs, run them, and compare each result with the evaluator in gen.py (amu#2002).
 
-  run.py --compiler AMU --target x86_64-linux|x86_64-kx64|aarch64-linux|wasm32-wasi|macos [--mode general,vector,trap,diamond,shared,owner,holder] [--seed N] [--count N]
+  run.py --compiler AMU --target x86_64-linux|x86_64-kx64|aarch64-linux|wasm32-wasi|macos [--mode general,vector,trap,diamond,shared,owner,holder,lines] [--seed N] [--count N]
          [--jobs N] [--seconds N] [--fuel] [--keep DIR] [--cases DIR]
 
 Exit 0 only when every program compiled and agreed. A program that is refused, does not agree or is not reached within
 --seconds is a failure: a short run must not look like a full one. --fuel (Linux) reruns each program with exactly the
 fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
 DIR/*.kotoba, whose first line is `;; expect: N`. x86_64-kx64 (modes shared,
-owner and holder, without --fuel) makes two or three modules of each program, links them with --format kx64-v1 and runs them with
+owner, holder and lines, without --fuel) makes two or three modules of each program, links them with --format kx64-v1 and runs them with
 the runner of the same compiler; its --cases are in cases-modules, with all modules of a program in one file. wasm32-wasi runs in the `wasmtime` of the PATH. For ARM64 Linux
 programs under qemu set KEXE_SECCOMP=if-available (it is passed on): qemu has no seccomp.
 
@@ -21,7 +21,7 @@ import argparse,collections,concurrent.futures as cf,hashlib,os,re,shutil,subpro
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import gen,gen_release
 A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",required=True,choices=["x86_64-linux","x86_64-kx64","aarch64-linux","wasm32-wasi","macos"])
-A.add_argument("--mode",default="general,vector,trap,diamond,shared,owner,holder"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
+A.add_argument("--mode",default="general,vector,trap,diamond,shared,owner,holder,lines"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
 A.add_argument("--jobs",type=int,default=4); A.add_argument("--seconds",type=int,default=600); A.add_argument("--fuel",action="store_true"); A.add_argument("--keep"); A.add_argument("--cases"); A.add_argument("--against"); A.add_argument("--project",action="store_true")
 def call(a,D,env=None,t=30):
     try: r=subprocess.run(a,cwd=D,env={"PATH":"/usr/bin:/bin",**(env or {})},capture_output=True,timeout=t)
@@ -83,12 +83,12 @@ def one(o,D,mode,seed,end):
 def main():
     o=A.parse_args()
     if not o.against and set(o.mode.split(","))&set(gen_release.MODES): sys.exit("--mode escape, nopair, hide, carry and depth need --against")
-    if o.project and (o.target not in ("macos","x86_64-linux","wasm32-wasi") or o.fuel or set(o.mode.split(","))-{"shared","owner","holder"}): sys.exit("--project: macos, x86_64-linux and wasm32-wasi, --mode shared, owner or holder, without --fuel")
+    if o.project and (o.target not in ("macos","x86_64-linux","wasm32-wasi") or o.fuel or set(o.mode.split(","))-{"shared","owner","holder","lines"}): sys.exit("--project: macos, x86_64-linux and wasm32-wasi, --mode shared, owner, holder or lines, without --fuel")
     end=time.time()+o.seconds; T=time.time(); C=collections.Counter()
     with tempfile.TemporaryDirectory(prefix="amu-diff-") as D, cf.ThreadPoolExecutor(o.jobs) as ex:
         D=os.path.realpath(D); work=[(m,s) for m in o.mode.split(",") for s in range(o.seed,o.seed+o.count)]
         if o.target=="x86_64-kx64":
-            if set(o.mode.split(","))-{"shared","owner","holder"} or o.fuel: sys.exit("x86_64-kx64: --mode shared, owner or holder, without --fuel")
+            if set(o.mode.split(","))-{"shared","owner","holder","lines"} or o.fuel: sys.exit("x86_64-kx64: --mode shared, owner, holder or lines, without --fuel")
             shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)),"../../seed/x86_64-kx64-runner.kotoba"),D+"/runner.kotoba"); q=build(o,D,"runner.kotoba","runner")
             if q[0]!=0: sys.exit("runner: "+q[1][-300:])
         cases=sorted(f[:-7] for f in os.listdir(o.cases) if f.endswith(".kotoba") and f[0]!=".") if o.cases else []

@@ -37,16 +37,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Known cases and 500 fixed-seed programs in each of the seven modes
+      - name: Known cases and 500 fixed-seed programs in each of the eight modes
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode general,vector,trap,diamond,shared,owner,holder --seed 0 --count 500 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,shared,owner,holder,lines --seed 0 --count 500 --jobs 4 --fuel
           --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - name: Known projects and 150 fixed-seed projects of two or three modules that share vectors (KOTOBA-1085)
         if: matrix.target == 'x86_64-linux'
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target x86_64-kx64
-          --mode shared,owner,holder --seed 0 --count 150 --jobs 4
+          --mode shared,owner,holder,lines --seed 0 --count 150 --jobs 4
           --cases fuzz/differential/cases-modules --keep "$RUNNER_TEMP/failed"
       - name: 150 fixed-seed programs with maps and sets of every size (KOTOBA-1086)
         if: matrix.target == 'x86_64-linux'
@@ -75,10 +75,10 @@ jobs:
         with:
           persist-credentials: false
       # The run number makes the seeds new every time; the same run repeated by hand uses the same seeds.
-      - name: 8,000 programs with new seeds in each of the seven modes
+      - name: 8,000 programs with new seeds in each of the eight modes
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode general,vector,trap,diamond,shared,owner,holder --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,shared,owner,holder,lines --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
           --seconds 3000 --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

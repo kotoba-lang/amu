@@ -485,17 +485,18 @@
           (let [t (kxrt-count 272 1) t2 (kxrt-count 280 n) z (kxrt-icopy u (kxrt-voff h) n) w (kxrt-gs 64 e)
                 x (kxrt-store64 (kxrt-vec h) u) y (kxrt-store64 r (bit-and (kxrt-load64 r) -8589934592)) high (if (> e (kxrt-gl 760)) (kxrt-gs 760 e) 0)]
             (kxrt-own-scopes h e)))))))
-; m + 4 = h is older than the innermost open arena-scope
+; m + 4 = h is older than the innermost open arena-scope, m + 8 = the region of h is full. Only then does the copy get
+; room for as many items again; otherwise it is the copy of a vector that somebody else may go on using, and gets a little
 (defn- kxrt-conj-regular [h :i64 off :i64 n :i64 x :i64 m :i64] :i64
   (let [g (kxrt-g) u (kxrt-load64 (+ g 64)) need (inc n)]
-    (cond (and (= (+ off n) u) (< m 4))
+    (cond (and (= (+ off n) u) (= (bit-and m 4) 0))
             (if (>= u KXRT-ITEMS) (kxrt-arena 3)
               (let [t (kxrt-store64 (+ g 264) (inc (kxrt-load64 (+ g 264)))) z (kxrt-store64 (+ (kxrt-load64 (+ g 56)) (* 8 u)) x)
-                    w (kxrt-store64 (+ g 64) (inc u)) r (+ (kxrt-load64 (+ g 688)) (* (dec h) 8))] (if (= n 0) (kxrt-vneww off need (if (= m 2) 8589934592 0)) (kxrt-joined r (kxrt-load64 r) off need 0 m))))
+                    w (kxrt-store64 (+ g 64) (inc u)) r (+ (kxrt-load64 (+ g 688)) (* (dec h) 8))] (if (= n 0) (kxrt-vneww off need (if (= (bit-and m 3) 2) 8589934592 0)) (kxrt-joined r (kxrt-load64 r) off need 0 (bit-and m 3)))))
           (> need (- KXRT-ITEMS u)) (kxrt-arena 3)
           :else
             (let [t (kxrt-count 272 1) t2 (kxrt-count 280 n) q (if (= (bit-and m 3) 2) 8589934592 0)
-                  capacity (if (< (* 2 need) 4) 4 (* 2 need))
+                  capacity (if (>= m 8) (* 2 need) (+ need (if (< need 32) 4 (quot need 8))))
                   reserve (and (<= capacity (- KXRT-ITEMS u)) (< (kxrt-gl 704) KXRT-REGIONS))
                   z (kxrt-icopy u off n) y (kxrt-store64 (kxrt-item u n) x)]
               (if reserve
@@ -517,7 +518,7 @@
                   (cond (or (< fill 0) (> fill end) (> end u)) (kxrt-fail)
                         (and (= (+ off n) fill) (< fill end))
                           (let [z (kxrt-store64 (+ (kxrt-load64 (+ g 56)) (* 8 fill)) x) w (kxrt-store64 p (inc fill)) t (kxrt-store64 (+ g 712) (inc (kxrt-load64 (+ g 712))))] (kxrt-joined r w0 off (inc n) id m))
-                        :else (kxrt-conj-regular h off n x m))))))
+                        :else (kxrt-conj-regular h off n x (if (= (+ off n) fill) (+ m 8) m)))))))
 ;; A drop gets k = 1 .. 7 in the bits from 32 on of its handle, written by the pass lw-ow- (seed/30); a program cannot make such a handle.
 ;; k = 1: the vector is given, 2: a call borrows it, 3: that call is over, 4: it is not given, 7: the same if no call borrows it.
 ;; 5 and 6 are the same as 2 and 3 for a vector whose items a newer one may have as well, without a mark: bit 32 is set for

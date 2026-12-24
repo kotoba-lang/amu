@@ -1,4 +1,4 @@
-# ADR-0432: memory is released automatically, with marks in the frame (KOTOBA-1071)
+# ADR-0433: memory is released automatically, with marks in the frame (KOTOBA-1071)
 
 - Status: proposed (amu#1991)
 - Date: 2026-12-25
