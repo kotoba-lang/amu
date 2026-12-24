@@ -2,7 +2,7 @@
 
 - **Proves:** Replacing the sum of two i64 constants with its value keeps the results that are still needed, the fuel and the traps.
 - **Compiler code:** [`lw-sfa-*`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L1895-L1930), which every compile runs through [`lw-sfa-run`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L2103).
-- **CI checks that they match:** Yes. The Lean rule and the compiler code come from [`rules.json`](../constant-folding/rules.json), and CI fails if they differ.
+- **CI checks that they match:** Yes. The compiler code comes from [`rules.json`](../constant-folding/rules.json), the Lean rule is translated from the compiler code, and CI fails if they differ.
 
 ## Compiler path
 
@@ -85,8 +85,10 @@ On Apple Silicon, from the repository root, `bin/amu run proofs/sir-i64-add/witn
 The entry `sir-i64-add` (`v1`) under `windows` in [`rules.json`](../constant-folding/rules.json) is the one source of this rule.
 [`generate_rules.py`](../generate_rules.py) writes, and with `--check` compares:
 
-1. The generated raw 4-word SIR predicate (`RawInstr`, `rawBeforeOk`, `rawAfterOk`, `rawAccepts`) inside [`Fold.lean`](Fold.lean).
-2. The generated native Kotoba predicate (`lw-sfa-before-ok?`, `lw-sfa-after-dead-ok?`, `lw-sfa-after-live0-ok?`, `lw-sfa-after-live1-ok?`, `lw-sfa-after-ok-at?`, `lw-sfa-accepts-at?`) inside [`seed/30-lower.kotoba`](../../seed/30-lower.kotoba).
+1. The generated native Kotoba predicate (`lw-sfa-before-ok?`, `lw-sfa-after-dead-ok?`, `lw-sfa-after-live0-ok?`, `lw-sfa-after-live1-ok?`, `lw-sfa-after-ok-at?`, `lw-sfa-accepts-at?`) inside [`seed/30-lower.kotoba`](../../seed/30-lower.kotoba).
+2. Its translation into Lean (`lw_sfa_before_ok` … `lw_sfa_accepts_at`) inside [`Fold.lean`](Fold.lean).
+
+The predicates `rawBeforeOk`, `rawAfterOk` and `rawAccepts` say by hand what must be checked. `lw_sfa_accepts_at_raw` proves that the translated compiler code checks all of it, and that the window does not reach past the end. `lw_sfa_accepts_at_sound` joins this with the theorems below.
 
 [`Fold.lean`](Fold.lean) proves the correspondence theorems `rawAccepts_implies_accepts`, `rawAccepts_sound`, and `rawAccepts_continuation_sound` (axioms strictly `[propext, Quot.sound]`, zero `sorry`/`admit`), lifting `rawAccepts` on raw 4-word SIR records directly to `SirI64Add.accepts_sound` and `SirI64Add.continuation_sound`.
 

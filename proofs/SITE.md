@@ -1,10 +1,12 @@
 # Text for the front page and for `/proofs/` on kotoba-lang.org (KOTOBA-1078)
 
-Some of the compiler's rules are proved with Lean. For example: replacing `x * 8` by a shift, or `2 + 3` by `5`, gives the same result for every 64-bit number, and a division that must stop is never removed. The compiler code of these rules and the statements in the proof are written from one file, so they cannot drift apart unnoticed.
+Some of the compiler's rules are proved with Lean. For example: replacing `x * 8` by a shift, or `2 + 3` by `5`, gives the same result for every 64-bit number, and a division that must stop is never replaced by a number. The Lean definitions are translated from the compiler code, so they cannot drift apart unnoticed. The theorems are written by hand.
 
-The compiler as a whole is not proved. How it finds the places to use a rule, and the machine code it writes, are tested, not proved.
+Most rules are for macOS. Linux x86-64 folds two constants; Linux ARM64 folds only their sum.
 
-Check that compiler and proof contain the same rules, in a copy of the Amu repository:
+The compiler as a whole is not proved. Finding places for a rule and writing machine code are tested, not proved.
+
+Check it in the Amu repository:
 
 `python3 proofs/generate_rules.py --check`
 

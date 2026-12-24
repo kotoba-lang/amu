@@ -27,7 +27,7 @@ the emitted list in each of the 81 cases, and closes each case with `bv_decide`.
 No proof holes and no custom axioms. `movImm_correct` uses `bv_decide`, so `#print axioms` lists
 `Lean.ofReduceBool` next to `propext`, `Classical.choice` and `Quot.sound`: the SAT solver's LRAT
 certificate is checked by compiled code. `movImm_length` and `movImm_fields` use only `propext` and
-`Quot.sound`. The other ten packages do not use `bv_decide`.
+`Quot.sound`. The other five packages do not use `bv_decide`.
 
 ## Boundaries
 

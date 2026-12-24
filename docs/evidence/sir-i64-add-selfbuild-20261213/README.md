@@ -12,7 +12,7 @@ C compiler / C loader / Node / JVM: **none (`false`)**
 
 ## KOTOBA-964 · Shared Specification, Correspondence Theorem & Native Verification
 
-- **Single source of truth**: [`proofs/sir-i64-add/rule-spec.json`](../../../proofs/sir-i64-add/rule-spec.json) (`specTag = 355b82d2cf6f152f`).
+- **Single source of truth**: `proofs/sir-i64-add/rule-spec.json` (`specTag = 355b82d2cf6f152f`). KOTOBA-1078 moved it to [`proofs/constant-folding/rules.json`](../../../proofs/constant-folding/rules.json), entry `windows`, and `generate_rule.py` to [`proofs/generate_rules.py`](../../../proofs/generate_rules.py).
 - **Generator & sync gate**: `python3 proofs/sir-i64-add/generate_rule.py --check` (`PASS_RULE_SPEC_SYNC`) verifies byte-exact generation into both `proofs/sir-i64-add/Fold.lean` and `seed/30-lower.kotoba`.
 - **Lean 4.21.0 kernel check** (`lean -DwarningAsError=true Fold.lean`, SHA-256 verified release `6741444a63ee`):
   - `SirI64Add.rawAccepts_implies_accepts`, `SirI64Add.rawAccepts_sound`, `SirI64Add.rawAccepts_continuation_sound`: **0 warnings, 0 `sorry`/`admit`, axioms strictly `[propext, Quot.sound]`**.
