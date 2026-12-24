@@ -21,6 +21,10 @@ file's own addition was written with a changelog in mind.
 
 ## [Unreleased]
 
+### Behavior changes
+
+- Linux now refuses links inside a granted folder, as macOS does and as the capability catalog says. Programs that read through a symlinked folder inside a granted folder must pass the real path instead.
+
 ### Each public entry names its own host target (2026-10-31, KOTOBA-174, ADR 0396)
 
 An omitted `--target` on a public entry is that entry's fixed host.
