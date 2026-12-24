@@ -1,72 +1,96 @@
-as expected | compiler seed/30-lower.kotoba [sir-i64-add-rule]: (= b (+ x y)) -> (= b (- x y)) | RULES_DIFFER seed/30-lower.kotoba:2078
-as expected | compiler seed/30-lower.kotoba [sir-i64-add-rule]: (= (lw-sir M (+ i 2) IF-B) t) -> (= (lw-sir M (+ i 2) IF-B) i) | RULES_DIFFER seed/30-lower.kotoba:2074
+as expected | compiler seed/30-lower.kotoba [sir-i64-add-rule]: (= b (+ x y)) -> (= b (- x y)) | RULES_DIFFER seed/30-lower.kotoba:2080
+as expected | compiler seed/30-lower.kotoba [sir-i64-add-rule]: (= (lw-sir M (+ i 2) IF-B) t) -> (= (lw-sir M (+ i 2) IF-B) i) | RULES_DIFFER seed/30-lower.kotoba:2076
 as expected | compiler seed/41-a64gen.kotoba [tz]: (>= n 63) -> (>= n 62) | RULES_DIFFER seed/41-a64gen.kotoba:215
 as expected | compiler seed/41-a64gen.kotoba [pow2]: (> k 1) -> (> k 0) | RULES_DIFFER seed/41-a64gen.kotoba:226
-as expected | compiler seed/41-a64gen.kotoba [fold-arm64]: BOP-SUB (- x y) -> BOP-SUB (- y x) | RULES_DIFFER seed/41-a64gen.kotoba:2351
-as expected | compiler seed/41-a64gen.kotoba [fold-arm64]: (not= y 0) -> (not= x 0) | RULES_DIFFER seed/41-a64gen.kotoba:2346
-as expected | compiler seed/41-a64gen.kotoba [fold-arm64]: (u64-shift-right x (bit-and y 63)) -> (i64-shift-right x (bit-and y 63)) | RULES_DIFFER seed/41-a64gen.kotoba:2358
-as expected | compiler seed/41-a64gen.kotoba [immediate-kinds-1-2]: (< k 4096) -> (< k 8192) | RULES_DIFFER seed/41-a64gen.kotoba:2393
-as expected | compiler seed/41-a64gen.kotoba [immediate-kinds-4-6]: (> k 2) -> (> k 1) | RULES_DIFFER seed/41-a64gen.kotoba:2400
-as expected | compiler seed/41-a64gen.kotoba [immediate-arms-1-2]: (bit-and k 63) -> (bit-and k 31) | RULES_DIFFER seed/41-a64gen.kotoba:2409
-as expected | compiler seed/41-a64gen.kotoba [immediate-arms-4-6]: gn-e-lsl -> gn-e-lsr | RULES_DIFFER seed/41-a64gen.kotoba:2415
-as expected | compiler seed/41-a64gen.kotoba [compare-arm64]: (<= x y) -> (< x y) | RULES_DIFFER seed/41-a64gen.kotoba:21481
-as expected | compiler seed/41-a64gen.kotoba [unary-arm64]: (bit-xor x 1) -> (bit-or x 1) | RULES_DIFFER seed/41-a64gen.kotoba:21486
-as expected | compiler seed/41-a64gen.kotoba [identity-arm64]: (= bop BOP-SUB) -> nothing | RULES_DIFFER seed/41-a64gen.kotoba:21525
-as expected | compiler seed/41-a64gen.kotoba [scaled-multiply]: (gn-pow2 (t2-kval M a)) -> (gn-pow2 (t2-kval M b)) | RULES_DIFFER seed/41-a64gen.kotoba:22188
-as expected | compiler seed/41-a64gen.kotoba [scaled-shift-left]: ) 0)) 2 -> ) -1)) 2 | RULES_DIFFER seed/41-a64gen.kotoba:22196
-as expected | compiler seed/41-a64gen.kotoba [commutative]: (= bop BOP-ADD) -> (= bop BOP-ADD) (= bop BOP-SUB) | RULES_DIFFER seed/41-a64gen.kotoba:24202
-as expected | compiler seed/41-a64gen.kotoba [scaled-shift]: (bit-and k 63) -> k | RULES_DIFFER seed/41-a64gen.kotoba:24248
-as expected | compiler seed/41-a64gen.kotoba [late-add-sub]: (enc-sub-i d rx ky) -> (enc-add-i d rx ky) | RULES_DIFFER seed/41-a64gen.kotoba:24266
-as expected | compiler seed/41-a64gen.kotoba [late-shift]: (gn-e-lsr d rx s) -> (gn-e-asr d rx s) | RULES_DIFFER seed/41-a64gen.kotoba:24275
-as expected | compiler seed/41-a64gen.kotoba [late-multiply]: (dec ky) -> (inc ky) | RULES_DIFFER seed/41-a64gen.kotoba:24289
+as expected | compiler seed/41-a64gen.kotoba [fold-arm64]: BOP-SUB (- x y) -> BOP-SUB (- y x) | RULES_DIFFER seed/41-a64gen.kotoba:2361
+as expected | compiler seed/41-a64gen.kotoba [fold-arm64]: (not= y 0) -> (not= x 0) | RULES_DIFFER seed/41-a64gen.kotoba:2356
+as expected | compiler seed/41-a64gen.kotoba [fold-arm64]: (u64-shift-right x (bit-and y 63)) -> (i64-shift-right x (bit-and y 63)) | RULES_DIFFER seed/41-a64gen.kotoba:2368
+as expected | compiler seed/41-a64gen.kotoba [immediate-kinds-1-2]: (< k 4096) -> (< k 8192) | RULES_DIFFER seed/41-a64gen.kotoba:2403
+as expected | compiler seed/41-a64gen.kotoba [immediate-kinds-4-6]: (> k 2) -> (> k 1) | RULES_DIFFER seed/41-a64gen.kotoba:2410
+as expected | compiler seed/41-a64gen.kotoba [immediate-arms-1-2]: (bit-and k 63) -> (bit-and k 31) | RULES_DIFFER seed/41-a64gen.kotoba:2419
+as expected | compiler seed/41-a64gen.kotoba [immediate-arms-4-6]: gn-e-lsl -> gn-e-lsr | RULES_DIFFER seed/41-a64gen.kotoba:2425
+as expected | compiler seed/41-a64gen.kotoba [compare-arm64]: (<= x y) -> (< x y) | RULES_DIFFER seed/41-a64gen.kotoba:21528
+as expected | compiler seed/41-a64gen.kotoba [compare-old-arm64]: (<= x y) -> (< x y) | RULES_DIFFER seed/41-a64gen.kotoba:2636
+as expected | compiler seed/41-a64gen.kotoba [unary-old-arm64]: (bit-not v) -> v | RULES_DIFFER seed/41-a64gen.kotoba:2618
+as expected | compiler seed/41-a64gen.kotoba [unary-arm64]: (bit-xor x 1) -> (bit-or x 1) | RULES_DIFFER seed/41-a64gen.kotoba:21533
+as expected | compiler seed/41-a64gen.kotoba [identity-arm64]: (= bop BOP-SUB) -> nothing | RULES_DIFFER seed/41-a64gen.kotoba:21572
+as expected | compiler seed/41-a64gen.kotoba [scaled-multiply]: (gn-pow2 (t2-kval M a)) -> (gn-pow2 (t2-kval M b)) | RULES_DIFFER seed/41-a64gen.kotoba:22284
+as expected | compiler seed/41-a64gen.kotoba [scaled-shift-left]: ) 0)) 2 -> ) -1)) 2 | RULES_DIFFER seed/41-a64gen.kotoba:22292
+as expected | compiler seed/41-a64gen.kotoba [commutative]: (= bop BOP-ADD) -> (= bop BOP-ADD) (= bop BOP-SUB) | RULES_DIFFER seed/41-a64gen.kotoba:24423
+as expected | compiler seed/41-a64gen.kotoba [scaled-shift]: (bit-and k 63) -> k | RULES_DIFFER seed/41-a64gen.kotoba:24469
+as expected | compiler seed/41-a64gen.kotoba [late-add-sub]: (enc-sub-i d rreg ky) -> (enc-add-i d rreg ky) | RULES_DIFFER seed/41-a64gen.kotoba:24491
+as expected | compiler seed/41-a64gen.kotoba [late-shift]: (gn-e-lsr d rx s) -> (gn-e-asr d rx s) | RULES_DIFFER seed/41-a64gen.kotoba:24501
+as expected | compiler seed/41-a64gen.kotoba [late-multiply]: (dec ky) -> (inc ky) | RULES_DIFFER seed/41-a64gen.kotoba:24515
 as expected | compiler seed/70-x86_64-linux.kotoba [fold-x86-64]: 3 (* lv rv) -> 3 (+ lv rv) | RULES_DIFFER seed/70-x86_64-linux.kotoba:1076
 as expected | compiler seed/70-x86_64-linux.kotoba [fold-x86-64]: (not= op 4) -> nothing | RULES_DIFFER seed/70-x86_64-linux.kotoba:1072
-as expected | specification only: operator: subtract the other way round | RULES_DIFFER seed/41-a64gen.kotoba:2351
-as expected | specification only: operator: logical shift where the arithmetic one is meant | RULES_DIFFER seed/41-a64gen.kotoba:2359
-as expected | specification only: constant: shift count by its low 5 bits | RULES_DIFFER seed/41-a64gen.kotoba:2357
-as expected | specification only: side condition: quot by zero is folded | RULES_DIFFER seed/41-a64gen.kotoba:2346
-as expected | specification only: side condition: the overflow of quot is folded | RULES_DIFFER seed/41-a64gen.kotoba:2346
-as expected | specification only: operator: add in the sir-i64-add rule and both tables | RULES_DIFFER seed/30-lower.kotoba:2078
-as expected | specification only: operator: less-or-equal becomes less | RULES_DIFFER seed/41-a64gen.kotoba:21481
-as expected | specification only: operator: not sets the lowest bit | RULES_DIFFER seed/41-a64gen.kotoba:21486
-as expected | specification only: side condition: subtraction commutes | RULES_DIFFER seed/41-a64gen.kotoba:24202
-as expected | specification only: side condition: 0 - x is x | RULES_DIFFER seed/41-a64gen.kotoba:21526
-as expected | specification only: constant: x & 1 is x | RULES_DIFFER seed/41-a64gen.kotoba:21530
-as expected | specification only: side condition: a shift by any even count changes nothing | RULES_DIFFER seed/41-a64gen.kotoba:21527
+as expected | specification only: operator: subtract the other way round | RULES_DIFFER seed/41-a64gen.kotoba:2361
+as expected | specification only: operator: logical shift where the arithmetic one is meant | RULES_DIFFER seed/41-a64gen.kotoba:2369
+as expected | specification only: constant: shift count by its low 5 bits | RULES_DIFFER seed/41-a64gen.kotoba:2367
+as expected | specification only: side condition: quot by zero is folded | RULES_DIFFER seed/41-a64gen.kotoba:2356
+as expected | specification only: side condition: the overflow of quot is folded | RULES_DIFFER seed/41-a64gen.kotoba:2356
+as expected | specification only: operator: add in the sir-i64-add rule and both tables | RULES_DIFFER seed/30-lower.kotoba:2080
+as expected | specification only: operator: less-or-equal becomes less | RULES_DIFFER seed/41-a64gen.kotoba:2636
+as expected | specification only: operator: not sets the lowest bit | RULES_DIFFER seed/41-a64gen.kotoba:2618
+as expected | specification only: side condition: subtraction commutes | RULES_DIFFER seed/41-a64gen.kotoba:24423
+as expected | specification only: side condition: 0 - x is x | RULES_DIFFER seed/41-a64gen.kotoba:21573
+as expected | specification only: constant: x & 1 is x | RULES_DIFFER seed/41-a64gen.kotoba:21577
+as expected | specification only: side condition: a shift by any even count changes nothing | RULES_DIFFER seed/41-a64gen.kotoba:21574
 as expected | specification only: side condition: every number above 1 is a power of two | RULES_DIFFER seed/41-a64gen.kotoba:226
 as expected | specification only: constant: trailing zeros stop at 40 | RULES_DIFFER seed/41-a64gen.kotoba:215
-as expected | specification only: constant: 13 bits in a 12-bit field | RULES_DIFFER seed/41-a64gen.kotoba:2393
-as expected | specification only: operator: the sign of a small constant | RULES_DIFFER seed/41-a64gen.kotoba:2408
-as expected | specification only: operator: x * 2^p + x computed as x * 2^p | RULES_DIFFER seed/41-a64gen.kotoba:2416
-as expected | specification only: constant: late subtraction of a negative constant | RULES_DIFFER seed/41-a64gen.kotoba:24268
-as expected | specification only: side condition: a late constant may be negative | RULES_DIFFER seed/41-a64gen.kotoba:24265
-as expected | specification only: constant: a scaled operand is shifted by all of k | RULES_DIFFER seed/41-a64gen.kotoba:24248
+as expected | specification only: constant: 13 bits in a 12-bit field | RULES_DIFFER seed/41-a64gen.kotoba:2403
+as expected | specification only: operator: the sign of a small constant | RULES_DIFFER seed/41-a64gen.kotoba:2418
+as expected | specification only: operator: x * 2^p + x computed as x * 2^p | RULES_DIFFER seed/41-a64gen.kotoba:2426
+as expected | specification only: constant: late subtraction of a negative constant | RULES_DIFFER seed/41-a64gen.kotoba:24494
+as expected | specification only: side condition: a late constant may be negative | RULES_DIFFER seed/41-a64gen.kotoba:24489
+as expected | specification only: constant: a scaled operand is shifted by all of k | RULES_DIFFER seed/41-a64gen.kotoba:24469
 as expected | specification: BOP-SUB is 3 | RULES_REFUSED SpecError: BOP-SUB is not 3 in seed/00-ns.kotoba
 as expected | compiler: BOP-SHL is 9 in seed/00-ns | RULES_REFUSED SpecError: BOP-SHL is not 8 in seed/00-ns.kotoba
-as expected | compiler: a mark is removed | RULES_REFUSED SpecError: seed/41-a64gen.kotoba: the END GENERATED marks are not exactly ['commutative', 'compare-arm64', 'fold-arm64', 'identity-arm64', 'immediate-arms-1-2', 'immediate-arms-4-6', 'immediate-kinds-1-2', 'immediate-kinds-4-6', 'late-add-sub', 'late-multiply', 'late-shift', 'pow2', 'scaled-multiply', 'scaled-shift', 'scaled-shift-left', 'tz', 'unary-arm64']
+as expected | compiler: a mark is removed | RULES_REFUSED SpecError: seed/41-a64gen.kotoba: the END GENERATED marks are not exactly ['commutative', 'compare-arm64', 'compare-old-arm64', 'fold-arm64', 'identity-arm64', 'immediate-arms-1-2', 'immediate-arms-4-6', 'immediate-kinds-1-2', 'immediate-kinds-4-6', 'late-add-sub', 'late-multiply', 'late-shift', 'pow2', 'scaled-multiply', 'scaled-shift', 'scaled-shift-left', 'tz', 'unary-arm64', 'unary-old-arm64']
 as expected | compiler: a block is there twice | RULES_REFUSED SpecError: seed/70-x86_64-linux.kotoba: the BEGIN GENERATED marks are not exactly ['fold-x86-64']
 as expected | Lean: a definition is changed by hand | RULES_DIFFER proofs/constant-folding/ConstantFolding.lean:62
 as expected | Lean: a theorem is renamed | RULES_REFUSED SpecError: proofs/constant-folding/ConstantFolding.lean has no theorem identity_sound
 as expected | coverage.edn: changed by hand | RULES_DIFFER proofs/constant-folding/coverage.edn:13
+as expected | compiler: the code next to a block is changed | RULES_REFUSED SpecError: seed/70-x86_64-linux.kotoba: the code next to the block fold-x86-64 is now: (let [lk (xg-tkind S t) lv (xg-tval S t) rk 1 rv (xg-tval S (inc t))]
 as expected | nothing changed: Lean accepts both files | no error
-as expected | written into both, for Lean: operator: subtract the other way round | ConstantFolding.lean:298:4: error: type mismatch
-as expected | written into both, for Lean: operator: logical shift where the arithmetic one is meant | ConstantFolding.lean:310:4: error: type mismatch
-as expected | written into both, for Lean: constant: shift count by its low 5 bits | ConstantFolding.lean:308:4: error: type mismatch
-as expected | written into both, for Lean: side condition: quot by zero is folded | ConstantFolding.lean:301:125: error: type mismatch
-as expected | written into both, for Lean: side condition: the overflow of quot is folded | ConstantFolding.lean:301:125: error: type mismatch
-as expected | written into both, for Lean: operator: add in the sir-i64-add rule and both tables | ConstantFolding.lean:297:4: error: type mismatch
-as expected | written into both, for Lean: operator: less-or-equal becomes less | ConstantFolding.lean:352:4: error: tactic 'rfl' failed, the left-hand side
-as expected | written into both, for Lean: operator: not sets the lowest bit | ConstantFolding.lean:371:4: error: type mismatch
-as expected | written into both, for Lean: side condition: subtraction commutes | ConstantFolding.lean:380:44: error: tactic 'subst' failed, did not find equation for eliminating 'h'
-as expected | written into both, for Lean: side condition: 0 - x is x | ConstantFolding.lean:408:46: error: tactic 'subst' failed, did not find equation for eliminating 'h'
-as expected | written into both, for Lean: constant: x & 1 is x | ConstantFolding.lean:420:37: error: tactic 'rewrite' failed, did not find instance of the pattern in the target expression
-as expected | written into both, for Lean: side condition: a shift by any even count changes nothing | ConstantFolding.lean:413:18: error: tactic 'rewrite' failed, did not find instance of the pattern in the target expression
-as expected | written into both, for Lean: side condition: every number above 1 is a power of two | ConstantFolding.lean:476:11: error: tactic 'cases' failed, nested error:
-as expected | written into both, for Lean: constant: trailing zeros stop at 40 | ConstantFolding.lean:439:107: error: tactic 'decide' proved that the proposition
-as expected | written into both, for Lean: constant: 13 bits in a 12-bit field | ConstantFolding.lean:591:58: error: Application type mismatch: In the application
-as expected | written into both, for Lean: operator: the sign of a small constant | ConstantFolding.lean:593:45: error: Application type mismatch: In the application
-as expected | written into both, for Lean: operator: x * 2^p + x computed as x * 2^p | ConstantFolding.lean:615:77: error: tactic 'rfl' failed, the left-hand side
-as expected | written into both, for Lean: constant: late subtraction of a negative constant | ConstantFolding.lean:642:8: error: type mismatch
-as expected | written into both, for Lean: side condition: a late constant may be negative | ConstantFolding.lean:632:34: error: unknown identifier 'low'
-as expected | written into both, for Lean: constant: a scaled operand is shifted by all of k | ConstantFolding.lean:690:4: error: type mismatch
-PASS: 71 of 71 as expected
+as expected | written into both, for Lean: constant: shift count by its low 5 bits | ConstantFolding.lean:333:4: error: type mismatch
+as expected | written into both, for Lean: operator: add in the sir-i64-add rule and both tables | ConstantFolding.lean:322:4: error: type mismatch
+as expected | written into both, for Lean: side condition: subtraction commutes | ConstantFolding.lean:433:44: error: tactic 'subst' failed, did not find equation for eliminating 'h'
+as expected | written into both, for Lean: side condition: a shift by any even count changes nothing | ConstantFolding.lean:466:18: error: tactic 'rewrite' failed, did not find instance of the pattern in the target expression
+as expected | written into both, for Lean: constant: 13 bits in a 12-bit field | ConstantFolding.lean:644:58: error: Application type mismatch: In the application
+as expected | written into both, for Lean: constant: late subtraction of a negative constant | ConstantFolding.lean:700:8: error: type mismatch
+as expected | generator, for Lean: identity gives the other operand | ConstantFolding.lean:457:4: error: unsolved goals
+as expected | generator, for Lean: the proposed records are not compared with the right operand | Fold.lean:359:32: error: unknown identifier 'a1'
+as expected | generator, for Lean: the older writer swaps not and bit-not | ConstantFolding.lean:428:2: error: type mismatch
+as expected | generator, for Lean: the window does not test (= (lw-sir M i IF-OP) lw-sfa-op-const) | Fold.lean:352:81: error: unsolved goals
+as expected | generator, for Lean: the window does not test (< t lw-sfa-max-temp) | Fold.lean:351:33: error: Application type mismatch: In the application
+as expected | generator, for Lean: the window does not test (= (lw-sir M (+ i 1) IF-C) 0) | Fold.lean:352:81: error: unsolved goals
+as expected | generator, for Lean: the window does not test (= (lw-sir M (+ i 2) IF-B) t) | Fold.lean:352:81: error: unsolved goals
+as expected | theorem, for Lean: the window only without fuel left | Fold.lean:506:0: error: ❌️ Docstring on `#guard_msgs` does not match generated message:
+as expected | written into both, for Lean: operator: subtract the other way round | ConstantFolding.lean:323:4: error: type mismatch
+as expected | written into both, for Lean: side condition: quot by zero is folded | ConstantFolding.lean:326:125: error: type mismatch
+as expected | written into both, for Lean: operator: less-or-equal becomes less | ConstantFolding.lean:389:4: error: tactic 'rfl' failed, the left-hand side
+as expected | written into both, for Lean: side condition: 0 - x is x | ConstantFolding.lean:461:46: error: tactic 'subst' failed, did not find equation for eliminating 'h'
+as expected | written into both, for Lean: side condition: every number above 1 is a power of two | ConstantFolding.lean:529:11: error: tactic 'cases' failed, nested error:
+as expected | written into both, for Lean: operator: the sign of a small constant | ConstantFolding.lean:646:45: error: Application type mismatch: In the application
+as expected | written into both, for Lean: side condition: a late constant may be negative | ConstantFolding.lean:686:34: error: Application type mismatch: In the application
+as expected | generator, for Lean: <= is written as < | ConstantFolding.lean:389:4: error: tactic 'rfl' failed, the left-hand side
+as expected | generator, for Lean: x86-64 folds when one operand is a constant | ConstantFolding.lean:353:12: error: unknown identifier 'left'
+as expected | generator, for Lean: a scaled product takes the constant of the wrong operand | ConstantFolding.lean:782:28: error: Application type mismatch: In the application
+as expected | generator, for Lean: the window does not test (= (lw-sir M i IF-C) 0) | Fold.lean:352:81: error: unsolved goals
+as expected | generator, for Lean: the window does not test (= (lw-sir M (+ i 1) IF-OP) lw-sfa-op-const) | Fold.lean:352:81: error: unsolved goals
+as expected | generator, for Lean: the window does not test (= (lw-sir M (+ i 2) IF-OP) lw-sfa-op-bin) | Fold.lean:352:81: error: unsolved goals
+as expected | generator, for Lean: the window does not test (= (lw-sir M (+ i 2) IF-C) 0) | Fold.lean:352:81: error: unsolved goals
+as expected | written into both, for Lean: operator: logical shift where the arithmetic one is meant | ConstantFolding.lean:335:4: error: type mismatch
+as expected | written into both, for Lean: side condition: the overflow of quot is folded | ConstantFolding.lean:326:125: error: type mismatch
+as expected | written into both, for Lean: operator: not sets the lowest bit | ConstantFolding.lean:420:4: error: type mismatch
+as expected | written into both, for Lean: constant: x & 1 is x | ConstantFolding.lean:473:37: error: tactic 'rewrite' failed, did not find instance of the pattern in the target expression
+as expected | written into both, for Lean: constant: trailing zeros stop at 40 | ConstantFolding.lean:492:107: error: tactic 'decide' proved that the proposition
+as expected | written into both, for Lean: operator: x * 2^p + x computed as x * 2^p | ConstantFolding.lean:668:77: error: tactic 'rfl' failed, the left-hand side
+as expected | written into both, for Lean: constant: a scaled operand is shifted by all of k | ConstantFolding.lean:757:2: error: type mismatch
+as expected | generator, for Lean: the window may reach past the end | Fold.lean:348:6: error: omega could not prove the goal:
+as expected | generator, for Lean: the older writer compares the other way round | ConstantFolding.lean:398:4: error: tactic 'rfl' failed, the left-hand side
+as expected | generator, for Lean: a late constant is used without knowing that it is one | ConstantFolding.lean:687:12: error: unknown identifier 'known'
+as expected | generator, for Lean: the window does not test (>= t 0) | Fold.lean:351:30: error: Application type mismatch: In the application
+as expected | generator, for Lean: the window does not test (= (lw-sir M (+ i 1) IF-A) (+ t 1)) | Fold.lean:352:81: error: unsolved goals
+as expected | generator, for Lean: the window does not test (= (lw-sir M (+ i 2) IF-A) lw-sfa-bop-add) | Fold.lean:352:81: error: unsolved goals
+as expected | theorem, for Lean: identity_sound only for x < 10 | ConstantFolding.lean:926:0: error: ❌️ Docstring on `#guard_msgs` does not match generated message:

@@ -41,10 +41,11 @@ This code also replaces or simplifies operations on constants. It is written by 
 |---|---|
 | `seed/41`, `sm-fold`, `sm-cc-true?` | folds operations and comparisons inside the state-machine loops |
 | `seed/41`, `gn-call-sign`, `gn-call-range` | computes the sign-extension and the 32-bit range check of a constant |
-| `seed/41`, `gn-op-brz` and `t2-ra-brz`; `seed/70` | takes or removes a branch on a constant |
+| `seed/41`, `gn-op-brz` | takes or removes a branch on a constant |
+| `seed/41`, `t2-tr-node`, `t2-tr-eval` | decides a comparison with a constant when the path already tells the answer |
 | `seed/41`, `t2-sel-identity` | `if` with a constant condition or equal results |
 | `seed/41`, `t2-ra-val` | moves constants together: `x-k`, `(y+j)+k`, `(y+k)*m`, `(y+k)<<s`. The three equations are proved (`sub_as_add`, `add_together`, `scale_sum`); that the code follows them is not |
-| `seed/41`, `t2-ra-not` | turns `not` of a comparison into the opposite comparison |
+| `seed/41`, `t2-ra-not` and `t2-ra-brz` | turns `not` of a comparison into the opposite comparison, and a branch on `not x` into the opposite branch on `x` |
 | `seed/41`, kinds 3 and 5 of `gn-imm-kind`, and the same arms of `t2-e-bin` | `and`, `or`, `xor` with a constant in one instruction; division by a constant |
 | `seed/41`, unused operations (`t2-dce`, `t2-e-bin`) | removes an operation whose result is not used, but keeps a division that may stop |
 | `seed/70`, `xg-bin-opt` below the block | one operand is constant: shift by a multiple of 64, small constants in the instruction, add or subtract 1, `and` with `0xffffffff` |

@@ -180,7 +180,7 @@ Apple M4 machines. These are **not** measurements of the current preview release
 
 ## Proofs and documentation
 
-- [Lean proofs of constant-folding rules, written from the same file as the compiler code they are about (`proofs/`)](proofs/), with what they do not cover
+- [Lean proofs of constant-folding rules, about definitions that are translated from the compiler code (`proofs/`)](proofs/), with what they do not cover
 - [Native product, compiler lineage, and CDCI details](docs/native-product-and-cdci.md) (moved verbatim from the previous README)
 - [Native public entry and `compile-dev` contract](docs/native-public-entry.md)
 - [Mac ARM64 first run (from checkout)](examples/foundation-starter/MACOS-ARM64.md) and [pinned Linux starter](examples/foundation-starter/README.md)
