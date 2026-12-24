@@ -16144,10 +16144,25 @@
     (and (and (alen-operands M j end ns dp) (if (or (= (gn-op M j) OP-BR) (= (gn-op M j) OP-BRZ) (= (gn-op M j) OP-BRNZ)) (> (alen-to M j end) p) true)) (recur (inc j))))))))))
 ;; A complete whole-source gate rejects indirect/foreign/unknown effects. No
 ;; descriptor mutation/observer callback or replaceable link can cross a fact.
+(defn- alen-has-vec? [M :vector-i64] :bool
+ (let [nf (vector-at M MM-FN-N) sn (vector-at M MM-SIR-N)]
+  (or (loop [f 1]
+       (if (>= f nf) false
+        (if (= (gn-fnf M f FF-RTYPE) TY-VEC) true
+         (let [np (gn-fnf M f FF-NPARAMS)
+               hp (loop [k 0]
+                   (cond (>= k np) false
+                         (= (alen-type M f k) TY-VEC) true
+                         :else (recur (inc k))))]
+          (if hp true (recur (inc f)))))))
+      (loop [i 1]
+       (if (>= i sn) false
+        (if (and (= (gn-op M i) OP-RT) (= (gn-sir M i IF-A) RT-VECTOR-ALLOC)) true
+         (recur (inc i))))))))
 (defn- alen-whole [M :vector-i64] :bool
  (let [nf (vector-at M MM-FN-N) sn (vector-at M MM-SIR-N) ln (vector-at M MM-LABEL-N)]
   (and (> nf 1) (<= nf 1024) (<= nf MM-FN-CAP) (> sn 0) (<= sn 20000) (<= sn MM-SIR-CAP)
-    (> ln 0) (<= ln MM-LABEL-CAP) (= (gn-g M gn-g-open-n) 0)
+    (> ln 0) (<= ln MM-LABEL-CAP) (= (gn-g M gn-g-open-n) 0) (alen-has-vec? M)
     (loop [f 1 expected 1]
      (if (= f nf) (= expected sn)
       (and (= (alen-owner M f) expected) (alen-closed M f)

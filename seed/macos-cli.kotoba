@@ -915,13 +915,17 @@
                              :else 0)
                   image (mc-join dir "program.macho")
                   hit? (= lstat 0)
-                  status (if hit?
-                           (if (mc-cache-write-exec image (hc-slice look 1 (- (vector-count look) 1))) 0 70)
-                           (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false))]
+                  payload-hit (if hit? (hc-slice look 1 (- (vector-count look) 1)) [])
+                  cached-exec (if (and hit? (not artifact))
+                                (kpc-ensure-exec cache-dir cache-domain key payload-hit rand-hex)
+                                "")
+                  status (cond (> (string-length cached-exec) 0) 0
+                               hit? (if (mc-cache-write-exec image payload-hit) 0 70)
+                               :else (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false))]
         (cond (not= status 0) status
           :else
             (let [r (if hit? look (hc-read image))
-                  img-data (if hit? (hc-slice look 1 (- (vector-count look) 1)) (if (hc-ok? r) (mc-read-data r) []))
+                  img-data (if hit? payload-hit (if (hc-ok? r) (mc-read-data r) []))
                   st-save (cond (and hit? (> (string-length pins-out) 0))
                                   (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)
                                 (and (not hit?) use-cache? (not= lstat 3) (> (vector-count img-data) 0))
@@ -934,17 +938,25 @@
                                                   sr (kpc-store-locked dom-dir key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                                                        "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
                                                        (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
-                                                       img-data rand-hex)] 0)
+                                                       img-data rand-hex)
+                                                  ex (if (string=? sr "store")
+                                                       (kpc-atomic-write-exec dom-dir (kpc-exec-path dom-dir key) img-data rand-hex "exec.tmp")
+                                                       false)] 0)
                                             0))
                                         0))
                                     (mc-cache-warn warn? "amu: ECACHE default cache directory unavailable; building without cache\n"))
-                                :else 0)]
+                                :else 0)
+                  run-image (cond (> (string-length cached-exec) 0) cached-exec
+                                  (and (not hit?) use-cache? (not= lstat 3) (not artifact) (> (vector-count img-data) 0))
+                                    (let [pe (kpc-ensure-exec cache-dir cache-domain key img-data rand-hex)]
+                                      (if (> (string-length pe) 0) pe image))
+                                  :else image)]
               (if (and artifact (or (not (hc-ok? r))
                     (not (string=? (kpc-sha256-bytes input) (kpc-sha256-bytes img-data)))))
                 (mc-error "EARTIFACT supplied program differs from its freshly compiled source" 1)
                 (let [receipt (not (string=? output ""))
                       captured (mc-join dir "run.out")
-                      result (hc-spawn 0 dir (if receipt captured "") image (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
+                      result (hc-spawn 0 dir (if receipt captured "") run-image (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
                       exit-st (mc-exit result)
                       out (if receipt (let [o (hc-read captured)] (if (hc-ok? o) (mc-read-data o) [])) [])
                       shown (if receipt (hc-out (hc-text out)) 0)
@@ -1129,8 +1141,10 @@
               (if (= lstat 0)
                 (let [payload (hc-slice look 1 (- (vector-count look) 1))]
                   (if run?
-                    (let [img (mc-join dir "program.macho")]
-                      (if (not (mc-cache-write-exec img payload))
+                    (let [cached-exec (kpc-ensure-exec cache-dir cache-domain key payload rand-hex)
+                          img (if (> (string-length cached-exec) 0) cached-exec (mc-join dir "program.macho"))
+                          ok? (or (> (string-length cached-exec) 0) (mc-cache-write-exec img payload))]
+                      (if (not ok?)
                         (mc-error "EHOST cannot materialize cached project image" 70)
                         (let [result (hc-spawn 0 dir "" img (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
                               status (mc-exit result)]
@@ -1185,7 +1199,11 @@
                                            (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
                                            (mc-read-data packaged) rand-hex)
                                          "")
-                                    result (hc-spawn 0 dir "" image
+                                    cached-exec (if (and use-cache? (not= lstat 3))
+                                                  (kpc-ensure-exec cache-dir cache-domain key (mc-read-data packaged) rand-hex)
+                                                  "")
+                                    run-img (if (> (string-length cached-exec) 0) cached-exec image)
+                                    result (hc-spawn 0 dir "" run-img
                                              (+ 1 (- (hc-argc) guest-start))
                                              (mc-guest-args guest-start))
                                     status (mc-exit result)]
