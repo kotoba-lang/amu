@@ -1,0 +1,6 @@
+;; expect: 3019
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- go [v :vector-i64 n :i64] :i64
+  (let [t (string-concat "a" "b") p (pair n 5)] (loop [i 0] (if (= i n) (+ (string-length t) (pair-second p)) (let [y (vector-assoc! v i (pair i 3))] (recur (+ i 1)))))))
+(defn main [] :i64 (let [v (vector-alloc 4) a (go v 4) q (pair 70 71) r (pair 72 73)] (+ a (+ (use (vector-at v 0)) (* 3 (use (vector-at v 1)))))))

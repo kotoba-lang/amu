@@ -1,8 +1,8 @@
-;; expect: 221248
+;; expect: 241248
 (ns t (:export [main]))
 (defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
-(defn- put [p :i64] :i64 (vector-at (vector-assoc [1 2] 0 p) 0))
-(defn- keep [v :vector-i64] :i64 (vector-at (vector-assoc v 1 5) 0))
-(defn- one [n :i64] :i64 (put (pair n 7)))
-(defn- two [n :i64] :i64 (keep [(pair n 8) 0]))
-(defn main [] :i64 (let [a (one 3) b (one 5) c (two 6) d (two 9)] (+ (use a) (+ (* 7 (use b)) (+ (* 11 (use c)) (* 13 (use d)))))))
+(defn- put [p :i64 k :i64] :i64 (if (= k 0) (vector-at (vector-assoc [1 2] 0 p) 0) (put p (- k 1))))
+(defn- keep [v :vector-i64 k :i64] :i64 (if (= k 0) (vector-at (vector-assoc v 1 5) 0) (keep v (- k 1))))
+(defn- one [n :i64 k :i64] :i64 (if (= k 0) 0 (let [x (put (pair n 7) 1) y (one (+ n 1) (- k 1))] (if (= y 0) x y))))
+(defn- two [n :i64 k :i64] :i64 (if (= k 0) 0 (let [x (keep [(pair n 8) 0] 1) y (two (+ n 1) (- k 1))] (if (= y 0) x y))))
+(defn main [] :i64 (let [a (one 3 1) b (one 5 2) c (two 6 1) d (two 9 2)] (+ (use a) (+ (* 7 (use b)) (+ (* 11 (use c)) (* 13 (use d)))))))

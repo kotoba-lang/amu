@@ -2194,8 +2194,9 @@
 (defn- lw-ow-open? [M :vector-i64 f :i64 proj :bool] :bool
   (or (not= (lw-ff M f FF-EXPORT) 0)
       (and proj (or (= (lw-ff M f FF-KIND) FK-DEFN) (> (lw-pos M (lw-ff M f FF-NODE)) (lw-pos M (vector-at M MM-NS-NODE)))))))
-;; the nodes of function f: its result, then its slots (a function that was never lowered has parameters and no slots)
-(defn- lw-ow-width [M :vector-i64 f :i64] :i64 (inc (lw-max (lw-ff M f FF-NSLOTS) (lw-ff M f FF-NPARAMS))))
+;; the nodes of function f: its result, then its slots (at least its parameters, for a function that was never lowered)
+(defn- lw-ow-width [M :vector-i64 f :i64] :i64
+  (let [s (lw-ff M f FF-NSLOTS) p (lw-ff M f FF-NPARAMS)] (inc (if (> s p) s p))))
 (defn- lw-ow-classes [M :vector-i64] :vector-i64
   (let [proj (lw-ow-proj? M) n (vector-at M MM-SIR-N) nf (vector-at M MM-FN-N) la (+ n nf) sl (+ la (* 2 (vector-at M MM-LABEL-N)))
         size (loop [f 1 x sl] (if (>= f nf) x (recur (inc f) (+ x (lw-ow-width M f)))))

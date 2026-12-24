@@ -12,6 +12,8 @@ the runner of the same compiler. wasm32-wasi runs in the `wasmtime` of the PATH.
 programs under qemu set KEXE_SECCOMP=if-available (it is passed on): qemu has no seccomp.
 
   run.py ... --against OTHER_AMU --mode escape,nopair,hide,carry,depth
+--project (Linux) makes two modules of each program: main calls the functions of the other one. A known program that cannot be
+divided (main uses a type or a function value of its own) counts as "skipped".
 The modes of gen_release.py have no evaluator. The wanted result is what the program gives when OTHER_AMU compiled it. A
 program that both compilers refuse counts as "skipped".
 """
@@ -20,20 +22,20 @@ sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import gen,gen_release
 A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",required=True,choices=["x86_64-linux","x86_64-kx64","aarch64-linux","wasm32-wasi","macos"])
 A.add_argument("--mode",default="general,vector,trap,diamond,shared"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
-A.add_argument("--jobs",type=int,default=4); A.add_argument("--seconds",type=int,default=600); A.add_argument("--fuel",action="store_true"); A.add_argument("--keep"); A.add_argument("--cases"); A.add_argument("--against")
+A.add_argument("--jobs",type=int,default=4); A.add_argument("--seconds",type=int,default=600); A.add_argument("--fuel",action="store_true"); A.add_argument("--keep"); A.add_argument("--cases"); A.add_argument("--against"); A.add_argument("--project",action="store_true")
 def call(a,D,env=None,t=30):
     try: r=subprocess.run(a,cwd=D,env={"PATH":"/usr/bin:/bin",**(env or {})},capture_output=True,timeout=t)
     except subprocess.TimeoutExpired: return "timeout",""
     return r.returncode,(r.stdout+r.stderr).decode("latin1")
-def kx64(o,D,src,out):
-    c=os.path.abspath(o.compiler); d=f"{D}/{out}.d"; os.makedirs(d); m,l=gen.split(open(f"{D}/{src}").read()); T=["--target","x86_64-linux"]; F=[]
+def modules(o,D,src,out):
+    c=os.path.abspath(o.compiler); d=f"{D}/{out}.d"; os.makedirs(d); t=open(f"{D}/{src}").read(); m,l=(gen.modules if src.startswith("case-") else gen.split)(t); k=o.target=="x86_64-kx64"; T=["--target",o.target.replace("kx64","linux")]; F=[]
     for n,t in (("lib",l),("main",m)): open(f"{d}/{n}.kotoba","w").write(t); F.append(f"file {hashlib.sha256(t.encode()).hexdigest()} {d}/{n}.kotoba\n")
     lock=f"KSL1\nentry {d}/main.kotoba\nroot {d}\n"+"".join(F); open(f"{D}/{out}.ksl","w").write(lock)
-    r=call([c,"compile",f"{d}/main.kotoba",*T,"--output",f"{D}/{out}.kx","--format","kx64-v1","--source-path",d,"--source-lock",f"{D}/{out}.ksl","--source-lock-sha256",hashlib.sha256(lock.encode()).hexdigest()],D,{"KEXE_CAP_RESOURCES_35":D})
-    if r[0]==0: open(f"{D}/{out}","wb").write(open(f"{D}/{out}.kx","rb").read().split(b"\n\n",1)[1])
+    r=call([c,"compile",f"{d}/main.kotoba",*T,"--output",f"{D}/{out}.kx","--format","kx64-v1" if k else "static","--source-path",d,"--source-lock",f"{D}/{out}.ksl","--source-lock-sha256",hashlib.sha256(lock.encode()).hexdigest()],D,{"KEXE_CAP_RESOURCES_35":D})
+    if r[0]==0: b=open(f"{D}/{out}.kx","rb").read(); open(f"{D}/{out}","wb").write(b.split(b"\n\n",1)[1] if k else b); os.chmod(f"{D}/{out}",0o755)
     shutil.rmtree(d); [os.path.exists(f"{D}/{out}{x}") and os.unlink(f"{D}/{out}{x}") for x in (".ksl",".kx")]; return r
 def build(o,D,src,out,compiler=None):
-    if o.target=="x86_64-kx64" and src!="runner.kotoba": return kx64(o,D,src,out)
+    if (o.project or o.target=="x86_64-kx64") and src!="runner.kotoba": return modules(o,D,src,out)
     linux=o.target!="macos"; c=os.path.abspath(compiler or o.compiler)
     a=[c,"compile",src,"--target",o.target.replace("kx64","linux"),"--output",out,*({"wasm32-wasi":[],"x86_64-kx64":["--format","kx64-runner"]}.get(o.target,["--format","static"]))] if linux else [c,"compile",src,"-o",out,"--no-cache"]
     r=call(a,D,{"KEXE_CAP_RESOURCES_35":D} if linux else {"HOME":D}); 
@@ -59,7 +61,7 @@ def one(o,D,mode,seed,end):
             if c[0]!=0: return ("skipped" if build(o,D,f+".kotoba",f+".out")[0]!=0 else "refused-by-other"),mode,seed,c[1][-200:]
             want=execute(o,D,f+".ref")[1] or "TRAP"
         c=build(o,D,f+".kotoba",f+".out")
-        if c[0]!=0: k,d="refused",c[1][-200:]
+        if c[0]!=0: k,d=("skipped" if o.project and mode=="case" and re.search(r": E2\d\d\d ",c[1]) else "refused"),c[1][-200:]
         else:
             rc,got,used,text=execute(o,D,f+".out"); k,d="ok",""
             if want=="TRAP":
@@ -77,6 +79,7 @@ def one(o,D,mode,seed,end):
 def main():
     o=A.parse_args()
     if not o.against and set(o.mode.split(","))&set(gen_release.MODES): sys.exit("--mode escape, nopair, hide, carry and depth need --against")
+    if o.project and (o.target not in ("x86_64-linux","aarch64-linux") or o.mode!="shared" or o.fuel): sys.exit("--project: Linux and --mode shared only, without --fuel")
     end=time.time()+o.seconds; T=time.time(); C=collections.Counter()
     with tempfile.TemporaryDirectory(prefix="amu-diff-") as D, cf.ThreadPoolExecutor(o.jobs) as ex:
         D=os.path.realpath(D); work=[(m,s) for m in o.mode.split(",") for s in range(o.seed,o.seed+o.count)]

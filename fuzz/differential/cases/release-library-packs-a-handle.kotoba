@@ -1,0 +1,7 @@
+;; expect: 45032
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- __pack [p :i64 k :i64] :i64 (if (= k 0) (+ (* p 2) 1) (__pack p (- k 1))))
+(defn- __unpack [w :i64 k :i64] :i64 (if (= k 0) (quot w 2) (__unpack w (- k 1))))
+(defn- item [n :i64 k :i64] :i64 (if (= k 0) 0 (let [x (__unpack (__pack (pair n 4) 1) 1) y (item (+ n 1) (- k 1))] (if (= y 0) x y))))
+(defn main [] :i64 (let [a (item 3 1) b (item 5 2)] (+ (use a) (* 7 (use b)))))

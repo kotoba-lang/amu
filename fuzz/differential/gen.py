@@ -345,6 +345,12 @@ def split(src):
     main=[l for l in rest if l.startswith("(defn main ")]; names=" ".join(re.match(r"\(defn- (g\d+)",l)[1] for l in own)
     lib="\n".join([f"(ns lib (:export [{names}]))"]+both+[l.replace("(defn- g","(defn g",1) for l in own])+"\n"
     return "\n".join(["(ns main (:require [lib :as l]) (:export [main]))"]+both+[re.sub(r"\((g\d+) ",r"(l/\1 ",l) for l in main])+"\n",lib
+def modules(src):
+    """A known program as two modules: every function but main moves to lib."""
+    i=src.index("(defn main "); body=re.sub(r"^\(ns [^\n]*\n","",re.sub(r"^;;[^\n]*\n","",src[:i],flags=re.M),count=1,flags=re.M); names=re.findall(r"^\(defn-? (\S+)",body,re.M)
+    lib=f"(ns lib (:export [{' '.join(names)}]))\n"+body.replace("(defn- ","(defn ").replace("[:ref :t/","[:ref :lib/")
+    call=re.compile(r"\(("+"|".join(map(re.escape,sorted(names,key=len,reverse=True)))+r")(?=[ )])") if names else None
+    return "(ns main (:require [lib :as l]) (:export [main]))\n"+(call.sub(r"(l/\1",src[i:]) if names else src[i:]),lib
 def prog(seed,mode="general"):
     if mode=="shared": return shared(seed)
     r=random.Random(f"{mode}:{seed}"); g=G(r,mode); trap=g.trap; out=["(ns t (:export [main]))"]; calls=[]

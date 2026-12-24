@@ -1,9 +1,9 @@
 ;; The unchanged static profile has 4,194,304 vector handles. No scope release:
 ;; the 5,000,000th allocation must remain unreachable because the arena refuses. Each round hands its vector to the next
-;; one, so that nothing is released automatically (KOTOBA-1071).
+;; one, which reads it, so that nothing is released automatically (KOTOBA-1071).
 (ns seed.static-unscoped-budget (:export [main]))
 (defn main [] :i64
   (loop [index 0 last (vector-alloc 1)]
     (if (= index 5000000) 0
       (let [values (vector-alloc 1)]
-        (if (= (vector-at values 0) 0) (recur (inc index) values) 1)))))
+        (if (= (+ (vector-at values 0) (vector-at last 0)) 0) (recur (inc index) values) 1)))))
