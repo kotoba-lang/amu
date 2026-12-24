@@ -141,7 +141,7 @@
   (if (.endswith want "...") (.startswith got (subs want 0 (- (count want) 3))) (= want got)))
 
 (defn run-step [amu bin work [n [name program options args code out err more]]]
-  (vec (for [how ["run" "compiled"]]
+  (vec (for [how (if (and mac? (= program "network")) ["run"] ["run" "compiled"])]
          (let [d (.joinpath work (str n "-" how))
                _ (.mkdir d)
                _ (fixture d)
@@ -233,12 +233,10 @@
         programs ["wc" "tool" "plain" "own-names" "network"]
         built (pmap* (fn [p] (run [amu "compile" (.joinpath sources (str p ".kotoba")) "-o" (.joinpath bin p)] :cwd work)) programs)
         ;; a compiled program that asks for the network cannot be made on macOS
-        no-network? (= 0 (first (last built)))
         made (map (fn [p r] (result (str "compile " p) (if (and mac? (= p "network"))
                                                        (= r [1 "" "amu: this program asks for :net/dial, which a compiled program cannot have on macOS\n"])
                                                        (= 0 (first r))) r)) programs built)
         table (apply concat (pmap* (fn [s] (run-step amu bin work s)) chosen))
-        table (if no-network? table (remove #(= (:name %) "another capability (compiled)") table))
         results (vec (concat made table (when (nil? only) (concat (count-steps amu bin work) (command-steps amu bin work)))))
         bad (remove :ok results)
         wc-source (.read_text (.joinpath sources "wc.kotoba"))]

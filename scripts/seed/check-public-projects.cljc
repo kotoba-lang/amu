@@ -31,8 +31,8 @@
 (def entry "src/x86_project/entry.kotoba")
 (def P ["--source-path" "lib"])
 (def L ["--source-lock" "k.ksl"])
-;; macOS names its private copy, not the file of the user
-(def named-error {"macos" "/project/000.kotoba:3:4: E6004 " "linux" "/bad.kotoba:3:4: E6004 "})
+;; the file as the user knows it
+(def named-error "bad.kotoba:3:4: E6004 ")
 ;; [name arguments exit stdout stderr]; stdout is exact, stderr is a part of the text (nil: empty).
 ;; A map gives the answer per system.
 (def cases
