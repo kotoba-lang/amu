@@ -293,6 +293,10 @@
   (if (or (= (string-length dom-dir) 0) (not (kpc-digest? key))) ""
     (mc-join dom-dir (string-concat key ".kpc"))))
 
+(defn- kpc-exec-path [dom-dir :string key :string] :string
+  (if (or (= (string-length dom-dir) 0) (not (kpc-digest? key))) ""
+    (mc-join dom-dir (string-concat key ".macho"))))
+
 ;; Exclusive non-blocking flock on domain dir (AMUH op 38).
 ;; Returns 0=acquired, 1=contended (EWOULDBLOCK), -1=refused/error.
 (defn- kpc-try-lock [dom-dir :string] :i64
@@ -417,7 +421,9 @@
         (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at keys j) 10)) j (recur (+ j 1))))
               k (string-substring keys at nl)
               p (kpc-entry-path dom-dir k)
-              rm (if (> (string-length p) 0) (hc-path-call 4 p) [1 22 0])]
+              ep (kpc-exec-path dom-dir k)
+              rm (if (> (string-length p) 0) (hc-path-call 4 p) [1 22 0])
+              rm2 (if (> (string-length ep) 0) (hc-path-call 4 ep) [1 22 0])]
           (recur (+ nl 1) (+ count (if (hc-ok? rm) 1 0))))))))
 
 ;; O(M) batch index planner: parses old-idx once into a compact integer table (no string
@@ -715,8 +721,46 @@
                     removed (kpc-idx-removed-keys old-idx new-idx)
                     unlinked (kpc-unlink-list dom-dir removed)
                     idx-ok (kpc-atomic-write dom-dir idx-path (hc-bytes new-idx) rand-hex "idx.tmp")
-                    swept (if idx-ok (kpc-sweep-orphans-locked dom-dir ".kpc" new-idx) 0)]
+                    swept (if idx-ok (kpc-sweep-orphans-locked dom-dir ".kpc" new-idx) 0)
+                    swept2 (if idx-ok (kpc-sweep-orphans-locked dom-dir ".macho" new-idx) 0)]
                 (if idx-ok "store" "error"))))))
+
+;; Atomic publish of an executable cached binary (<dom-dir>/<key>.macho) under held flock.
+(defn- kpc-atomic-write-exec [dom-dir :string dst :string data :vector-i64 rand-hex :string tag :string] :bool
+  (let [tmp (mc-join dom-dir (string-concat "tmp-" (string-concat rand-hex (string-concat "-" tag))))
+        w (hc-write tmp data)]
+    (if (not (hc-ok? w)) false
+      (let [ch (hc-path-call 6 tmp)]
+        (if (not (hc-ok? ch))
+          (let [rm (hc-path-call 4 tmp)] false)
+          (let [fs1 (hc-path-call 39 tmp)]
+            (if (not (hc-ok? fs1))
+              (let [rm (hc-path-call 4 tmp)] false)
+              (let [rn (hc-call 7 (hc-bytes (string-concat (hc-field tmp) (hc-field dst))))]
+                (if (not (hc-ok? rn))
+                  (let [rm (hc-path-call 4 tmp)] false)
+                  (hc-ok? (hc-path-call 39 dom-dir)))))))))))
+
+;; Verify or materialize the reusable in-place executable <dom-dir>/<key>.macho for `amu run`.
+;; Checks owner-only folders (op 40) and verifies the exact SHA-256 of the file before returning it.
+;; Reusing the same inode avoids macOS re-checking a newly written Mach-O on every run.
+;; Returns "" on any error/contention so the caller silently falls back to a temp copy.
+(defn- kpc-ensure-exec [cache-root :string domain :string key :string payload :vector-i64 rand-hex :string] :string
+  (if (or (= (vector-count payload) 0) (not (kpc-digest? key))
+          (not (hc-ok? (hc-path-call 40 cache-root))))
+    ""
+    (let [dom-dir (kpc-domain-dir cache-root domain)]
+      (if (or (= (string-length dom-dir) 0) (not (hc-ok? (hc-path-call 40 dom-dir))))
+        ""
+        (let [dst (kpc-exec-path dom-dir key)
+              want (kpc-sha256-bytes payload)
+              er (hc-read dst)]
+          (if (and (hc-ok? er) (string=? (kpc-sha256-bytes (mc-read-data er)) want))
+            dst
+            (let [lk (kpc-try-lock dom-dir)]
+              (if (not= lk 0) ""
+                (if (kpc-atomic-write-exec dom-dir dst payload rand-hex "exec.tmp")
+                  dst "")))))))))
 
 ;; Store returns status string: "store" | "contended" | "insecure" | "oversized" | "error"
 ;; On corrupt-regen, caller may have already received status 2 from kpc-lookup;

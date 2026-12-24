@@ -352,9 +352,9 @@
           w1 (.joinpath xdir "w1.wasm")
           w2 (.joinpath xdir "w2.wasm")
           wci (.joinpath xdir "wci.wasm")
-          r1 (run-cmd [cli "compile" src "--target" "wasm32" "-o" w1 "--cache-dir" cache "--cache-stats"])
-          r2 (run-cmd [cli "compile" src "--target" "wasm32" "-o" w2 "--cache-dir" cache "--cache-stats"])
-          rci (run-cmd [cli "compile" src "--target" "wasm32" "-o" wci "--cache-dir" cache "--cache-domain" "ci" "--cache-stats"])]
+          r1 (run-cmd [cli "compile" src "--target" "internal-wasm32" "-o" w1 "--cache-dir" cache "--cache-stats"])
+          r2 (run-cmd [cli "compile" src "--target" "internal-wasm32" "-o" w2 "--cache-dir" cache "--cache-stats"])
+          rci (run-cmd [cli "compile" src "--target" "internal-wasm32" "-o" wci "--cache-dir" cache "--cache-domain" "ci" "--cache-stats"])]
       (u/chk (= "miss-store" (first (cache-status (u/geti r1 "out")))))
       (u/chk (= "hit" (first (cache-status (u/geti r2 "out")))))
       (u/chk (= "miss-store" (first (cache-status (u/geti rci "out")))))

@@ -1198,10 +1198,10 @@ describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-i
       assert.equal(cids.status, 0, cids.stderr);
       assert.match(cids.stdout, /^add_two\tbafyrei/m);
 
-      const c1 = runCmd(AMU_CLI, ["compile", purePath, "--target", "wasm32", "--cache-dir", cacheDir, "-o", path.join(work, "w1.wasm")], work);
+      const c1 = runCmd(AMU_CLI, ["compile", purePath, "--target", "internal-wasm32", "--cache-dir", cacheDir, "-o", path.join(work, "w1.wasm")], work);
       assert.equal(c1.status, 0, c1.stderr);
       assert.match(c1.stdout, /cache-store/);
-      const c2 = runCmd(AMU_CLI, ["compile", purePath, "--target", "wasm32", "--cache-dir", cacheDir, "-o", path.join(work, "w2.wasm")], work);
+      const c2 = runCmd(AMU_CLI, ["compile", purePath, "--target", "internal-wasm32", "--cache-dir", cacheDir, "-o", path.join(work, "w2.wasm")], work);
       assert.equal(c2.status, 0, c2.stderr);
       assert.match(c2.stdout, /cache-hit/);
       assert.deepEqual(readFileSync(path.join(work, "w1.wasm")), readFileSync(path.join(work, "w2.wasm")));
@@ -1211,7 +1211,7 @@ describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-i
       const tampered = readFileSync(path.join(cacheDir, binFile));
       tampered[0] ^= 0xff;
       writeFileSync(path.join(cacheDir, binFile), tampered);
-      const cBad = runCmd(AMU_CLI, ["compile", purePath, "--target", "wasm32", "--cache-dir", cacheDir, "-o", path.join(work, "w3.wasm")], work);
+      const cBad = runCmd(AMU_CLI, ["compile", purePath, "--target", "internal-wasm32", "--cache-dir", cacheDir, "-o", path.join(work, "w3.wasm")], work);
       assert.notEqual(cBad.status, 0, "tampered cache entry must fail closed");
       assert.match(cBad.stderr, /ECACHE/);
 

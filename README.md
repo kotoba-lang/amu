@@ -43,9 +43,9 @@ Expected output on both platforms: `42` (exit `0`). No environment variables are
 The macOS binary is ad-hoc signed, not notarized by Apple; downloading via
 `curl` or Homebrew avoids browser quarantine warnings.
 
-Windows and Linux ARM64 are not included in this preview. The command builds
-programs for the system it runs on. Writing Wasm, or a program for another
-system, is not in the command yet. Independent third-party release
+Windows and Linux ARM64 are not included in this preview. The command of
+`v0.1.0-preview.3` builds programs for the system it runs on; Wasm and Linux
+programs with `--target` come with [the next preview](#compile-for-another-system-from-the-next-preview). Independent third-party release
 qualification is incomplete.
 
 ## Example
@@ -90,6 +90,24 @@ problem; [`#2010`](https://github.com/kotoba-lang/amu/issues/2010)).
 vector of integers in place, so pass its result on and do not use the old
 vector again — the compiler does not check this rule yet, and breaking it can
 give different results on macOS and Linux ([`#2011`](https://github.com/kotoba-lang/amu/issues/2011)).
+
+### Compile for another system (from the next preview)
+
+```console
+$ amu compile hello.kotoba --target wasm32-wasi -o hello.wasm
+compiled hello.wasm
+$ wasmtime hello.wasm
+42
+```
+
+| `--target` | amu on macOS | amu on Linux | runs on |
+| --- | --- | --- | --- |
+| `wasm32-wasi` | yes | yes | wasmtime, Node 24 or newer |
+| `x86_64-linux` | yes | yes (the default) | Linux x86-64 |
+| `aarch64-macos` | yes (the default) | no | macOS arm64 |
+
+Programs of several files work too, and both systems write the same bytes.
+[Node, Node 22, permissions and limits](docs/native-public-entry.md#compile-for-another-system---target-kotoba-1089).
 
 ### What a program may touch
 

@@ -50,12 +50,14 @@
                        (= (full-target? "x86_64-aiueos-kernel-v3") 1)
                        (= (full-target? "x86_64-linux") 1))
                    (or (string=? flag "--source-path") (string=? flag "--source-lock")
-                       (string=? flag "--source-lock-sha256") (string=? flag "--shown-cwd"))))
+                       (string=? flag "--source-lock-sha256") (string=? flag "--shown-cwd")
+                       (string=? flag "--shown-paths"))))
           (or (string=? command "compile") (string=? command "check"))
           (or (string=? flag "--source-path") (string=? flag "--source-lock") (string=? flag "--source-lock-sha256")
               (string=? flag "--policy") (string=? flag "--shown-paths") (string=? flag "--shown-cwd")
               (and (string=? command "compile") (or (string=? flag "--target") (string=? flag "--output")
                    (and (= (full-target? "wasm32") 1) (string=? flag "--fuel"))
+                   (and (= (full-target? "wasm32-wasi") 1) (string=? flag "--format"))
                    (and (or module (= (drv-pj-has 1 (io-argc) "--source-lock") 1)) (string=? flag "--object-dir")))))
           (string=? command "extract-native") (or (string=? flag "--symbol") (string=? flag "--output"))
           (string=? command "bench-build") (string=? flag "--runtime-profile")
@@ -146,6 +148,23 @@
                   (if (string=? mode "reference")
                     (xg-report (xg-build (dcn-front S) S fuel) src out)
                     (dcb-build K S A R dir ctx (string=? mode "cached") fuel src out)))))))))))
+;; `compile FILE` of one file in a public form that has a (:require ...): the words of the macOS command. A wrong main is
+;; drv-main-gate's.
+(defn- full-one-file-text [path :string] :string
+  (let [S (if (= (io-exists path) 1) (drv-read path) "")
+        M (if (< (string-index-of S ":require") 0) (mem-set (mem-new) MM-ERR 1) (pj-read (mem-new) S))]
+    (if (not= (vector-at M MM-ERR) 0) ""
+      (let [ns (pj-first M (vector-at M MM-ROOT))]
+        (if (and (pj-head? M S ns "ns")
+                 (loop [c (pj-first M ns)]
+                   (cond (= c 0) false
+                         (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":require")) true
+                         :else (recur (pj-next M c)))))
+          "EABI single-file compile/run does not support :require (use --source-path or --source-lock)" "")))))
+(defn- full-one-file? [] :bool
+  (and (string=? (io-arg 0) "compile") (>= (io-argc) 8) (string=? (io-arg 6) "--format") (>= (xs-public-kind (io-arg 7)) 0)
+       (= (drv-pj-has 1 (io-argc) "--source-path") 0) (= (drv-pj-has 1 (io-argc) "--source-lock") 0)
+       (or (= (full-target? "x86_64-linux") 1) (= (full-target? "wasm32-wasi") 1))))
 (defn- seed-main [] :i64
   (cond (> (io-argc) 256) (drv-usage)
         (string=? (io-arg 0) "kototama-cache-host-build") (k3-host-command)
@@ -168,6 +187,8 @@
         (and (string=? (io-arg 0) "compile") (= (drv-pj-has 1 (io-argc) "--target") 0)) (drv-fail0 E-TARGET)
         ;; Native product/CDCI have no C dynamic-loader/runtime prerequisite.
         (and (string=? (io-arg 0) "compile") (full-c-linked?)) (drv-fail0 E-TARGET)
+        (and (full-one-file?) (> (string-length (full-one-file-text (io-arg 1))) 0))
+          (let [w (io-err (string-concat "amu: " (string-concat (full-one-file-text (io-arg 1)) "\n")))] 1)
         (string=? (io-arg 0) "cdci-build") (xc-command)
         (string=? (io-arg 0) "bench-build") (xb-command)
         (string=? (io-arg 0) "package-aiueos-boot") (eb-command)
@@ -194,7 +215,7 @@
         ;; JUN-353: guest and runtime in a browser Wasm module.
         (= (full-target? "wasm32-browser") 1) (xw-command false)
         ;; ADR 0414: the same runtime over wasi_snapshot_preview1 (_start, preopen 3, the kxrt-w- platform API)
-        (= (full-target? "wasm32-wasi") 1) (xw-command true)
+        (= (full-target? "wasm32-wasi") 1) (if (= (drv-pj-has 1 (io-argc) "--format") 1) (xw-public-command) (xw-command true))
         ;; ADR 0397 (JUN-706): the same SIR as one restricted ES module.
         (= (full-target? "js-browser") 1) (xj-command)
         ;; KOTOBA-174 (ADR 0396): build the public Linux x86_64 host entry, the
