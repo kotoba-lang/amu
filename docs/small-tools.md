@@ -43,15 +43,22 @@ the exit code (0 to 255; any other value gives 255). Without the clause nothing 
 
 ## Files: the person who runs the program decides
 
-A program can read and write no file until the person who runs it names it:
+A program can read and write no file until the person who runs it names it. One profile is different: a tool that its author
+compiled for macOS with `--runtime-profile amu-command-fs35` or `amu-program-fs35` can also use the folder that is open as
+descriptor 3 when it starts, without a word ([see below](#one-profile-is-different)). For every other tool:
 
 - `--allow-read PATH` and `--allow-write PATH`, each as often as needed, up to 64 together. PATH is a file, or a directory
   with everything below it. Reading and writing are separate. A new file can be named for writing.
 - `amu run` takes the options before `--`; what follows `--` belongs to the program.
 - **A compiled tool takes the same two options itself**, in front of `--`. Whoever receives the executable therefore
-  decides, on each run, which files it may use. Without options it can use none, and nothing in the file can change that:
-  the author cannot build a grant into it. `--` is required when an option is given, so an argument that merely looks
-  like one is not taken for a grant.
+  decides, on each run, which files it may use. Without options it can use none, and the author cannot build a path into
+  it; the profile above is the one exception. `--` is required between an option and the arguments of the program, so an
+  argument that merely looks like an option is not taken for a grant; with no arguments it can be left out.
+- `--allow-read=PATH` means the same as `--allow-read PATH`.
+
+Allow writing to a folder with care: whoever gets `--allow-write` for a folder can change every script and every settings
+file in it, which you or another program may run or read later. Never allow writing to the folder where `amu` keeps its
+cache (`~/Library/Caches/amu` on macOS, or the one given with `--cache-dir`).
 
 Refused, also when the program asks for it by another name: a path outside the grant, a path with `..`, and a link that
 leads outside or anywhere else inside the grant. A link that the person names in the option itself is followed; when several
@@ -60,7 +67,10 @@ options match, the one that names the most of the path counts, in any order. Onl
 `spit` writes a new file beside the old one and renames it, so a failure leaves the old text. There are two exceptions:
 `:append`, and a file that was granted by its own name. There the directory is not granted, the text goes into the file
 itself, and a full disk can leave it incomplete. The new file has the permissions of the old one, but it belongs to the user
-who runs the program, and extended attributes of macOS are not copied. A file that is allowed by its own name, and not through its folder, stays the file it was when the program started, even when
+who runs the program. When it also belongs to another group than the old one, that group gets no more rights than everybody
+has. Access lists and extended attributes of macOS are not copied.
+A folder that is moved or replaced while the program runs stays the folder it was at the start: the program goes on in the
+moved one. A file that is allowed by its own name, and not through its folder, stays the file it was when the program started, even when
 another program puts a new one in its place. A program that is killed while it writes can leave its
 new file, `.kotoba-NUMBER-NUMBER.tmp`, in the folder.
 
@@ -70,24 +80,38 @@ The checks above are made by the runtime that Amu puts into every tool. On Linux
 system calls the process can make. On macOS there is no such second barrier in this version. The protection covers
 programs that Amu built; it says nothing about an executable of unknown origin, which can do anything your user can.
 
+### One profile is different
+
 A program can be compiled with a profile for the older capability `:fs/app-data` as well (`--runtime-profile` with `fs35`).
-It means one folder, which the person hands over in another way: on macOS as descriptor 3 (`./program 3<folder`), on Linux by
-the environment (`KEXE_ALLOW` and `KEXE_CAP_RESOURCES_35`, for a program without such a profile too). So whoever controls the
+It means one folder, which is handed over in another way. On macOS it is descriptor 3: `./program 3<folder`. The program can
+read and write below that folder, and no sentence and no option tells the person who starts it. A shell opens no descriptor
+3 by itself, but a program that starts the tool can leave one open. If you did not compile the tool yourself, start it with
+`3<&-`, which closes it. An explicit option is proposed in [amu#2031](https://github.com/kotoba-lang/amu/issues/2031).
+On Linux the folder is given by the environment (`KEXE_ALLOW` and `KEXE_CAP_RESOURCES_35`, for a program without such a profile too). So whoever controls the
 environment of a compiled program on Linux can give it that folder. `amu run` passes none of this on. `--allow-read` and `--allow-write` never open anything for it.
 
 ## When something is refused
 
 One sentence on standard error, the same on both systems. Exit code 126: not allowed. 1: something is wrong with the file
-or the input. 2: the options are wrong. 124: the time is over.
+or the input. 2: the options are wrong. 124: the time is over. 120: the program did something impossible, such as a division by zero
+([ADR 0430](adr/0430-a-stop-says-why.md)). On Linux two lines for machines (`KEXE_CAP`, `KEXE_TRAP`) can come before
+the sentence.
 
 ```
-program stopped: it asked to read notes.txt, which is not allowed. To allow it, add --allow-read notes.txt
+program stopped: it asked to read notes.txt, which is not allowed. To allow it, start it with --allow-read notes.txt -- before its arguments
+program stopped: it asked to read other.txt, which is not allowed. To allow it, add --allow-read other.txt
 program stopped: notes.txt does not exist
 program stopped: notes is a directory, not a file
 program stopped: photo.jpg is not UTF-8 text
 program stopped: it asked for :net/dial, which is not allowed
+program stopped: its output cannot be written: the disk is full
 program stopped: it used 5 seconds of processor time. To allow more, add --time-limit 60
 ```
+
+Input or output that is not ready is waited for, also when another program has set it to answer at once instead
+(`O_NONBLOCK`). Programs that use none of the names on this page do not do that yet
+([amu#2032](https://github.com/kotoba-lang/amu/issues/2032)).
+`amu run ./wc`, with a program that is compiled already, works on macOS only; on Linux start it as `./wc`.
 
 `amu check` lists the files permission with the line where it is used. `amu compile` refuses a program that asks for a
 capability a compiled program cannot have on this system, and names it.
@@ -98,12 +122,12 @@ capability a compiled program cannot have on this system, and names it.
 | --- | --- |
 | one `slurp`, one line, one `spit` | 64 MiB |
 | all text a program reads or builds in one run | 256 MiB |
-| lines by `read-line` in one run | about 3.3 million |
+| lines by `read-line` in one run | about 3.3 million on Linux, more than 5 million on macOS |
 
 Memory a program has used is not given back before it ends, so the last two are totals, also when the text is read in
 pieces: an input of 1 GiB does not fit yet. Automatic release of memory (amu#1991) is needed for that. When the table of
-lines is full, the program stops with a technical message instead of a sentence. That table also counts other calls that make
-or take text, so a loop that reads or writes a file some 300,000 to 2 million times ends in the same way. On Linux one
+lines is full, the program stops with `out of memory`. That table also counts other calls that make or take text, so a loop
+that reads or writes a file some 300,000 to 2 million times ends in the same way. On Linux one
 argument can be about 50,000 bytes long.
 
 Text is UTF-8; other bytes are refused. `wc.kotoba` separates words at ASCII white space only, so it can differ from the

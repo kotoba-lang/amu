@@ -130,7 +130,7 @@ runs the program allows it, by `amu run` and for the compiled program alike.
 $ echo hello | amu run size.kotoba
 6 bytes
 $ amu run size.kotoba -- notes.txt
-program stopped: it asked to read notes.txt, which is not allowed. To allow it, add --allow-read notes.txt
+program stopped: it asked to read notes.txt, which is not allowed. To allow it, start it with --allow-read notes.txt -- before its arguments
 $ amu run size.kotoba --allow-read notes.txt -- notes.txt
 8 bytes
 ```

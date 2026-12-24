@@ -399,9 +399,10 @@
                                               ["check" (.-name hello) "--source-path"]
                                               ["check" (.-name hello) "--source-path" "." "--source-lock" "x.ksl"]
                                               ["compile" (.-name hello) "-o"] ["garbage" (.-name hello)]
-                                              ["run" (.-name hello) "--receipt"]
-                                              ["run" (.-name hello) "--receipt" "r.json" "extra"]])]
+                                              ["run" (.-name hello) "--receipt"]])]
           (run (str "usage" i) args :expected 2 :diagnostic (b "usage:")))
+        (run "run-no-separator" ["run" (.-name hello) "--receipt" "r.json" "extra"] :expected 2
+             :stderr (b "amu: write -- before the arguments of the program: amu run hello.kotoba --receipt r.json -- extra\n"))
         (run "project-run-missing-lock" ["run" (.-name hello) "--source-lock" "missing"]
              :expected 1 :diagnostic (b "EINPUT expected a bounded regular source lock"))
         ;; removed with the C loader (docs/c-loader-removal.md): refused by name, not as unknown (JUN-282)
@@ -438,7 +439,7 @@
           (.append calls (u/pydict "name" "guest-grant-denied-fs" "exit" (.-returncode r))))
         (check-tcp-and-spawn security out run source)
         (let [lp (source "loop" "(defn main [] :i64 (loop [i 0] (recur (+ i 1))))")]
-          (run "deadline" ["run" (.-name lp)] :expected 124 :diagnostic (b "ETIME")))
+          (run "deadline" ["run" (.-name lp)] :expected 124 :diagnostic (b "program stopped: it used 5 seconds of processor time")))
         ;; Caller-controlled program bytes are recompiled and compared, never exec'd.
         (let [marker (.joinpath out "must-not-execute")
               fake (.joinpath out "untrusted")]
