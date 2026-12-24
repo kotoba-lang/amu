@@ -28,7 +28,7 @@ F=[("split-leaf-size",K,"g (- m l) b (+ p 1 (* l wd))","g (- 8 l) b (+ p 1 (* l 
 ("lower-map-item-flat",L,"(+ (if (lw-open? M) 576 64)","(+ (if (lw-open? M) 64 64)"),
 ("order-map-keys",K,"(if (= p q) 0 (__mt-words","(if (= p q) 1 (__mt-words"),
 ("order-map-keys-count",K,"(cond (< i j) -1 (> i j) 1 (= a0 b0) 0","(cond (= a0 b0) 0"),
-("project-closed-module",K,"(ck-r6b-lib-m S T (bit-or ck-mt-open-g","(ck-r6b-lib-m S T (bit-or 0"),
+("project-closed-module",K,"(ck-r6b-lib-n S T (bit-or ck-mt-open-g","(ck-r6b-lib-n S T (bit-or 0"),
 ("lower-flags-lost",L,"FN2-FLAGS) 1024)) M1 (lw-fn M1 f)","FN2-FLAGS) 1024)) (lw-set-ff M1 f FF-KIND FK-DEF) (lw-fn M1 f)"),
 ("lower-merge-with",L,"(lw-emit OP-LGET (inc t) (+ s 6)) (lw-emit OP-LSET s (inc t))","(lw-emit OP-LGET (inc t) (+ s 6))")]
 H=os.path.dirname(os.path.abspath(__file__))
