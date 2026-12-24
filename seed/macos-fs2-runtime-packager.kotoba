@@ -3167,8 +3167,11 @@
     (mh-lw 9 10 0) (mh-cmpi 9 0) (mh-b 0x54000001 20) (mh-imm 9 1) (mh-b 0x14000000 30)
     (mh-label 12) (mh-ldr 9 8 0) (mh-ldr 10 8 264) (mh-subr 9 9 10) (mh-imm 10 65536) (mh-ar 9 9 10 0)
     (mh-cmpi 9 0) (mh-b 0x5400000b 20) (mh-imm 10 131072) (mh-cmp 9 10) (mh-b 0x54000008 20) (mh-imm 9 6) (mh-b 0x14000000 30)
-    ;; no number: sigreturn, and the same instruction stops again with the default action
-    (mh-label 20) (mh-mov 0 4) (mh-mov 2 5) (mh-sys 184) (mh-imm 0 120) (mh-sys 1)
+    ;; no number: the default action (the kernel never resets SIGILL and SIGTRAP itself), then sigreturn: the same instruction
+    ;; stops again and ends the program by its signal
+    (mh-label 20) (mh-mov 9 1) (mh-mov 10 5) (mh-sub 31 31 32) (mh-str 31 31 0) (mh-str 31 31 8) (mh-str 31 31 16)
+    (mh-mov 0 2) (mh-add 1 31 0) (mh-imm 2 0) (mh-sys 46)
+    (mh-mov 0 4) (mh-mov 1 9) (mh-mov 2 10) (mh-sys 184) (mh-imm 0 120) (mh-sys 1)
     ;; the line, built on the alternate stack: x12 = end, x13 = keys still to write (low byte first)
     (mh-label 30) (mh-sub 31 31 512) (mh-add 12 31 0) (mh-cmpi 9 64) (mh-b 0x54000003 31)
     (mh-imm 14 63) (mh-and 13 9 14) (mh-add 13 13 64) (mh-i 0xd346fd2e) (mh-add 14 14 128) (mh-i 0xaa0e21ad) (mh-imm 9 0)
