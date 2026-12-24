@@ -1,0 +1,8 @@
+;; expect: 30799
+;; KOTOBA-1086: large maps as set items; they share nodes. a and c are equal but built differently; order: d < a < b
+(ns large-map-as-key (:export [main]))
+(defn- mk [n :i64] [:map :i64 :i64] (loop [i 0 m (typed-map-new [:map :i64 :i64])] (if (= i n) m (recur (+ i 1) (assoc m i i)))))
+(defn main [] :i64
+  (let [a (mk 40) b (assoc a 20 99) c (assoc b 20 20) d (assoc a 39 7)
+        s (typed-set-new [:set [:map :i64 :i64]] b c a d b)]
+    (+ (* 10000 (count s)) (* 100 (get (nth s 0) 39 0)) (get (nth s 2) 20 0))))

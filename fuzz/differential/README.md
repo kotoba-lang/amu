@@ -18,7 +18,7 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `trap` | `quot` by zero, `quot` overflow, indexes out of range |
 | `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
 
-Not generated: floats, strings, records, documents, maps and closures.
+Not generated: floats, strings, records, documents, maps and closures. Maps and sets have their own test: `../maps`.
 
 A mode and a seed always give the same program, so `WRONG diamond 13` can be repeated with `--mode diamond --seed 13
 --count 1 --keep DIR`. When a wrong result is found, reduce it by hand or with a script, and add the small program to
