@@ -2285,7 +2285,9 @@
               (let [z (kxrt-store64 (+ av (* 8 k)) (kxrt-h-arg sp i))] (recur (inc i) (inc k)))))
         zt (kxrt-store64 (+ av (* 8 n)) 0)
         limit (kxrt-o-limit sp i0 dash) rl (+ page 54360) l0 (kxrt-store64 rl limit) l1 (kxrt-store64 (+ rl 8) limit)
-        sl (kxrt-syscall 160 0 rl 0 0 0 0) cl (kxrt-h-close-except fd)
+        s0 (kxrt-syscall 160 0 rl 0 0 0 0)   ; a lower limit of the system stays: then that is the time
+        sl (if (< s0 0) (let [g (kxrt-syscall 97 0 rl 0 0 0 0) h (kxrt-store64 rl (kxrt-load64 (+ rl 8)))] (kxrt-syscall 160 0 rl 0 0 0 0)) 0)
+        cl (kxrt-h-close-except fd)
         r (if (< sl 0) 0 (kxrt-syscall 322 fd emp av ev 4096 0))]
     (kxrt-syscall 231 127 0 0 0 0 0)))
 (defn- kxrt-h-do-run [sp :i64 argc :i64 envp :i64 page :i64] :i64
@@ -3423,7 +3425,7 @@
                     (>= i n) v
                     (or (< c 48) (> c 57)) -1
                     :else (recur (inc i) (+ (* v 10) (- c 48))))))]
-    (if neg (- 0 v) v)))
+    (if (and neg (> v 0)) (- 0 v) v)))
 ;; ---- standard input: wire 41 ----
 ;; No characters: everything up to the end. A number n: at most n bytes that no answer has held yet, completed to the
 ;; end of a character, nothing only at the end. The letter l: 1 and the next line without its end, nothing at the end.
@@ -3550,6 +3552,15 @@
           (= (kxrt-load8 (+ d n)) 47) (inc n)
           :else -1)))
 (defn- kxrt-t-grant [i :i64] :i64 (+ (kxrt-q-state) 49152 (* 64 i)))
+;; Before a grant is opened: a standard input or output that is closed becomes /dev/null. Otherwise the first grant would get
+;; its number, and what the program prints would go into the file.
+(defn- kxrt-t-standard [] :i64
+  (let [p (+ (kxrt-q-state) 37888) z (kxrt-store64 p 0x6c756e2f7665642f) y (kxrt-store64 (+ p 8) 108)]
+    (loop [k 0]
+      (if (= k 3) 0
+        (if (= (kxrt-q 3 k (+ (kxrt-q-state) 36864) 0 0 0 0) -9)
+          (if (= (kxrt-q-open p 2) k) (recur (inc k)) (kxrt-q-exit 2))
+          (recur (inc k)))))))
 (defn- kxrt-t-match [g :i64 want :i64 m :i64] :i64
   (if (not= (kxrt-load64 g) want) -1
     (let [x (kxrt-t-under (kxrt-load64 (+ g 24)) (kxrt-load64 (+ g 32)) m)
@@ -3571,20 +3582,24 @@
           (= m -4) (+ 1 `the folder it was started in cannot be found, so ` (kxrt-t-path a n) ` cannot be found either`)
           (= m -3) (+ 1 (kxrt-t-path a n) ` has a zero character in it, which no file name can have`)
           (= m -2) (+ 126 (kxrt-t-path a n) ` has .. after a folder name. Write the path without it`)
-          (= m -1) (+ 1 `the path ` (kxrt-t-path a 60) `... is too long`)
+          (= m -1) (+ 1 `the path ` (kxrt-t-path a (if (< n 60) n 60)) (if (< n 60) 0 `...`) ` is too long`)
           :else
-          (loop [i 0]
-            (if (>= i (kxrt-t-g 0)) (kxrt-t-deny want a n)
-              (let [g (kxrt-t-grant i) r (kxrt-t-match g want m)]
-                (if (< r 0) (recur (inc i))
-                  (+ (kxrt-t-p 64 g) (kxrt-t-p 72 r) (kxrt-t-p 88 m)))))))))
+          ;; the grant that names the most of the path, whatever the order of the options
+          (loop [i 0 g 0 r -1]
+            (if (>= i (kxrt-t-g 0))
+              (if (< r 0) (kxrt-t-deny want a n) (+ (kxrt-t-p 64 g) (kxrt-t-p 72 r) (kxrt-t-p 88 m)))
+              (let [g1 (kxrt-t-grant i) r1 (kxrt-t-match g1 want m)]
+                (if (> r1 r) (recur (inc i) g1 r1) (recur (inc i) g r))))))))
 ;; the sentence for an error of the system: its exit code
 (defn- kxrt-t-errno [want :i64 a :i64 n :i64 e :i64] :i64
   (let [z (kxrt-t-begin)]
     (cond (or (= e -2) (= e -20))
             (if (= want 1) (+ 1 (kxrt-t-path a n) ` does not exist`) (+ 1 `the folder of ` (kxrt-t-path a n) ` does not exist`))
           (or (= e (- 0 (kxrt-q-loop))) (= e -18))
-            (+ 126 (kxrt-t-path a n) ` is reached through a link, and links are not followed. Allow the file it points to instead`)
+            (+ 126 (kxrt-t-path a n) ` is reached through a link, and links are only followed when they are allowed by name. To allow it, add ` (kxrt-t-option want) (kxrt-t-path a n))
+          (= e -17)
+            (if (= (kxrt-load64 (+ (kxrt-t-g 64) 16)) 1) (+ 1 (kxrt-t-path a n) ` cannot be written: no name is free for the new file beside it`)
+              (+ 1 (kxrt-t-path a n) ` was allowed as a new file, but something with this name is there: a link to nothing, or a file made since the start`))
           (= e -21) (+ 1 (kxrt-t-path a n) ` is a directory, not a file`)
           (= e -28) (+ 1 (kxrt-t-path a n) ` cannot be written: the disk is full`)
           (= e -6) (+ 1 (kxrt-t-path a n) ` is not a regular file`)   ; a FIFO nobody reads, a socket
@@ -3663,7 +3678,7 @@
 ;; a granted file is written itself: a second file beside it would be a write outside the grant
 (defn- kxrt-t-write-one [try :i64 add :bool a :i64 n :i64 c :i64 cn :i64] :i64
   (let [g (kxrt-t-g 64) new (= (kxrt-load64 (+ g 16)) 2)
-        fd (if new (kxrt-q 5 (kxrt-load64 (+ g 8)) (kxrt-load64 (+ g 56)) (kxrt-q-flag 3) 438 0 0) (kxrt-load64 (+ g 8)))]
+        fd (if new (kxrt-q-high (kxrt-q 5 (kxrt-load64 (+ g 8)) (kxrt-load64 (+ g 56)) (kxrt-q-flag 3) 438 0 0)) (kxrt-load64 (+ g 8)))]
     (if (< fd 0) (kxrt-t-fail-write try a n fd)
       (let [z (if new (kxrt-store64 (+ g 8) fd) 0) y (if new (kxrt-store64 (+ g 16) 0) 0)
             st (+ (kxrt-q-state) 36864) s (if add (kxrt-q 3 fd st 0 0 0 0) 0) at (if add (kxrt-q-length st) 0)
@@ -3756,15 +3771,15 @@
   (let [l (kxrt-t-last a) n (- l a) p (+ (kxrt-q-state) 32768)
         bad (or (= (kxrt-t-len l) 0) (kxrt-t-word? l 46 0 1) (kxrt-t-word? l 11822 0 2) (> n 4000))
         z (if bad 0 (if (= n 0) (kxrt-store8 p 46) (kxrt-t-copy p a n))) y (kxrt-store8 (+ p (if (= n 0) 1 (if bad 0 n))) 0)
-        fd (if bad -2 (kxrt-q-open p (kxrt-q-flag 1)))]
+        fd (if bad -2 (kxrt-q-high (kxrt-q-open p (kxrt-q-flag 1))))]
     (if (< fd 0) (kxrt-t-start-error want a fd) (kxrt-t-keep i want a fd 2))))
 (defn- kxrt-t-allow [want :i64 a :i64] :i64
-  (let [i (kxrt-t-g 0) d (if (>= i 64) 0 (kxrt-q-open a (kxrt-q-flag 1)))]
+  (let [i (kxrt-t-g 0) d (if (>= i 64) 0 (kxrt-q-high (kxrt-q-open a (kxrt-q-flag 1))))]
     (cond (>= i 64) (let [z (+ (kxrt-t-begin) `more than 64 paths are allowed. Allow their folder instead`)] (kxrt-t-start-stop))
           (>= d 0) (kxrt-t-keep i want a d 1)
           (not= d -20) (if (and (= d -2) (= want 2)) (kxrt-t-allow-new i want a) (kxrt-t-start-error want a d))
           :else
-          (let [fd (kxrt-q-open a (kxrt-q-flag (if (= want 1) 0 2))) st (+ (kxrt-q-state) 36864)
+          (let [fd (kxrt-q-high (kxrt-q-open a (kxrt-q-flag (if (= want 1) 0 2)))) st (+ (kxrt-q-state) 36864)
                 r (if (< fd 0) fd (kxrt-q 3 fd st 0 0 0 0))]
             (cond (< r 0) (kxrt-t-start-error want a r)
                   (not= (bit-and (kxrt-q-mode st) 61440) 32768) (kxrt-t-start-error want a 0)
@@ -3808,6 +3823,7 @@
   (let [p (+ (kxrt-q-state) 37888) i (kxrt-w p (kxrt-w p 0 0x65732f636f72702f 8) 0x2f64662f666c 6)
         z (kxrt-store8 (+ p i (kxrt-dec (+ p i) fd)) 0) r (kxrt-syscall 267 -100 p b 4095 0 0)]
     (if (or (<= r 0) (>= r 4095) (not= (kxrt-load8 b) 47)) -1 (let [y (kxrt-store8 (+ b r) 0)] r))))
+(defn- kxrt-q-high [fd :i64] :i64 fd)
 (defn- kxrt-q-flush [] :i64 (kxrt-flush))
 (defn- kxrt-q-exit [code :i64] :i64 (kxrt-exit code))
 (defn- kxrt-q-text [h :i64] :i64 (kxrt-saddr h))
@@ -3818,7 +3834,7 @@
   (let [u (+ (kxrt-gl 32) skip) z (kxrt-gs 32 (+ u n))] (kxrt-mark (kxrt-pair-new (- -1 u) n))))
 ;; before the sandbox: the state, the current folder and the options of the person who starts the program
 (defn- kxrt-t-start [] :i64
-  (let [s (kxrt-gs 800 (kxrt-map 1114112)) cl (kxrt-gl 192)
+  (let [s (kxrt-gs 800 (kxrt-map 1114112)) o (kxrt-t-standard) cl (kxrt-gl 192)
         z (kxrt-t-copy (+ (kxrt-q-state) 4096) (kxrt-gl 184) (inc cl)) y (kxrt-t-p 16 (cond (= cl 0) -1 (= cl 1) 0 :else cl))
         n (kxrt-t-options (kxrt-gl 72) (kxrt-gl 80)) x (kxrt-gs 72 (- (kxrt-gl 72) n))]
     (kxrt-gs 80 (+ (kxrt-gl 80) (* 8 n)))))
@@ -3847,6 +3863,10 @@
 ;; fcntl F_GETPATH
 (defn- kxrt-q-real [fd :i64 b :i64] :i64
   (if (or (< (kxrt-syscall 92 fd 50 b 0 0 0) 0) (not= (kxrt-load8 b) 47)) -1 (kxrt-t-len b)))
+;; An open grant never keeps a low number: descriptor 3 is the folder of :fs/app-data (profiles with fs35), and a grant there
+;; would be readable and writable through it. fcntl F_DUPFD_CLOEXEC, 16 or higher; the low one is closed.
+(defn- kxrt-q-high [fd :i64] :i64
+  (if (< fd 0) fd (let [h (kxrt-syscall 92 fd 67 16 0 0 0) z (kxrt-q 2 fd 0 0 0 0 0)] h)))
 (defn- kxrt-q-flush [] :i64 1)
 (defn- kxrt-q-exit [code :i64] :i64 (kxrt-syscall 1 code 0 0 0 0 0))
 (defn- kxrt-pair-at [h :i64] :i64
@@ -3873,7 +3893,7 @@
 ;; for a character of a text
 (defn- kxrt-start [c :i64] :i64
   (let [m (kxrt-syscall 197 0 1114112 3 4098 -1 0) z (if (< m 0) (kxrt-q-exit 125) (kxrt-store64 (+ (kxrt-ctx) 432) m))
-        w (kxrt-t-cwd) argc (kxrt-w8 416) av (kxrt-w8 424)
+        o (kxrt-t-standard) w (kxrt-t-cwd) argc (kxrt-w8 416) av (kxrt-w8 424)
         n (kxrt-t-options (dec argc) (+ av 8)) y (kxrt-store64 (+ (kxrt-ctx) 416) (- argc n))
         x (kxrt-store64 (+ (kxrt-ctx) 424) (+ av (* 8 n))) h (kxrt-t-p 24 (kxrt-w8 128)) g (kxrt-t-p 112 (kxrt-w8 144))
         s (kxrt-store64 (+ (kxrt-ctx) 144) (+ (kxrt-w8 440) 16))]

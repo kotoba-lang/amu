@@ -31,7 +31,7 @@
 
 (defn need [what path] (str "program stopped: it asked to " what " " path ", which is not allowed. To allow it, add --allow-" what " " path "\n"))
 (defn stop [& s] (str "program stopped: " (apply str s) "\n"))
-(def linked " is reached through a link, and links are not followed. Allow the file it points to instead")
+(defn linked [option path] (str " is reached through a link, and links are only followed when they are allowed by name. To allow it, add " option " " path))
 (def dots " has .. after a folder name. Write the path without it")
 (def too-large " is larger than 64 MiB, the most that can be read at once. Read it in pieces with read-part")
 (def R ["--allow-read" "d"])
@@ -51,11 +51,11 @@
     ["the folder above" "tool" R ["read" "../x"] 126 "" (stop "it asked to read ../x, which is outside what was allowed. To allow it, add --allow-read ../x")]
     ["dots" "tool" R ["read" "d/../out.txt"] 126 "" (stop "d/../out.txt" dots)]
     ["dots when writing" "tool" W ["write" "d/../out.txt" "x"] 126 "" (stop "d/../out.txt" dots) {:after {"out.txt" "secret"}}]
-    ["a link that leads out" "tool" R ["read" "d/leak"] 126 "" (stop "d/leak" linked)]
-    ["writing through a link" "tool" W ["write" "d/leak" "x"] 126 "" (stop "d/leak" linked) {:after {"out.txt" "secret"}}]
-    ["adding through a link" "tool" W ["append" "d/leak" "x"] 126 "" (stop "d/leak" linked) {:after {"out.txt" "secret"}}]
-    ["a link to nothing yet" "tool" W ["append" "d/dangling" "x"] 126 "" (stop "d/dangling" linked) {:after {"new-outside" nil}}]
-    ["a linked folder inside" "tool" R ["read" "d/linked/b"] 126 "" (stop "d/linked/b" linked)]
+    ["a link that leads out" "tool" R ["read" "d/leak"] 126 "" (stop "d/leak" (linked "--allow-read" "d/leak"))]
+    ["writing through a link" "tool" W ["write" "d/leak" "x"] 126 "" (stop "d/leak" (linked "--allow-write" "d/leak")) {:after {"out.txt" "secret"}}]
+    ["adding through a link" "tool" W ["append" "d/leak" "x"] 126 "" (stop "d/leak" (linked "--allow-write" "d/leak")) {:after {"out.txt" "secret"}}]
+    ["a link to nothing yet" "tool" W ["append" "d/dangling" "x"] 126 "" (stop "d/dangling" (linked "--allow-write" "d/dangling")) {:after {"new-outside" nil}}]
+    ["a linked folder inside" "tool" R ["read" "d/linked/b"] 126 "" (stop "d/linked/b" (linked "--allow-read" "d/linked/b"))]
     ["another name of the allowed folder" "tool" R ["read" "dl/a.txt"] 126 "" (need "read" "dl/a.txt")]
     ["options after -- are arguments" "tool" [] ["read" "--allow-read" "d/a.txt"] 126 "" (need "read" "--allow-read")]
     ["a name to be typed again" "tool" R ["read" "q'x y"] 126 "" (stop "it asked to read 'q'\\''x y', which is not allowed. To allow it, add --allow-read 'q'\\''x y'")]
@@ -68,6 +68,8 @@
     ["one file" "tool" ["--allow-read" "d/a.txt"] ["read" "d/a.txt"] 0 "hello\n" ""]
     ["a space in the name" "tool" R ["read" "d/sp ace"] 0 "sp" ""]
     ["the person allows a link" "tool" ["--allow-read" "al"] ["read" "al"] 0 "hello\n" ""]
+    ["a folder and a link in it" "tool" ["--allow-read" "d" "--allow-read" "d/leak"] ["read" "d/leak"] 0 "secret" ""]
+    ["the same, the other way round" "tool" ["--allow-read" "d/leak" "--allow-read" "d"] ["read" "d/leak"] 0 "secret" ""]
     ["the person allows a linked folder" "tool" ["--allow-read" "dl"] ["read" "dl/a.txt"] 0 "hello\n" ""]
     ["this folder" "tool" ["--allow-read" "."] ["read" "out.txt"] 0 "secret" ""]
     ["two options" "tool" ["--allow-read" "other" "--allow-read" "d"] ["read" "d/a.txt"] 0 "hello\n" ""]
@@ -94,7 +96,7 @@
     ["value: not there" "tool" R ["try-read" "d/none"] 3 "error d/none does not exist\n" ""]
     ["value: not allowed" "tool" [] ["try-read" "d/none"] 3 "error it asked to read d/none, which is not allowed. To allow it, add --allow-read d/none\n" ""]
     ["value: written" "tool" W ["try-write" "d/n" "x"] 0 "ok 0\n" "" {:after {"d/n" "x"}}]
-    ["value: not written" "tool" W ["try-write" "d/leak" "x"] 3 (str "error d/leak" linked "\n") "" {:after {"out.txt" "secret"}}]]
+    ["value: not written" "tool" W ["try-write" "d/leak" "x"] 3 (str "error d/leak" (linked "--allow-write" "d/leak") "\n") "" {:after {"out.txt" "secret"}}]]
    ;; parts
    [["part" "tool" R ["part" "d/a.txt" "1" "3"] 0 "ell" ""]
     ["part after the end" "tool" R ["part" "d/a.txt" "99" "3"] 0 "" ""]
@@ -196,6 +198,21 @@
         over (fn [name argv] (slow name (fn [[c o e] t] (and (= c 124) (= o "") (= e (stop "it used 1 second of processor time. To allow more, add --time-limit 60")) (< t 30))) argv))
         lack (file "lack.kotoba" "(ns lack (:export [main]))\n(defn main [] :i64 (string-length (typed-cap-call :env/read :string :string \"x\")))\n")
         both (file "clause.kotoba" "(ns clause (:command run))\n(defn main [] :i64 1)\n")
+        ;; a standard input or output that is closed when the program starts must not become the granted file
+        closed (fn [name fd argv ok-fn]
+                 (let [w (.joinpath d (str "closed-" fd "-" (hash argv))) _ (.mkdir w) f (.joinpath w "f") _ (.write_text f "kept")
+                       r (subprocess/run (python/list (map str argv)) ** :cwd (str w) :preexec_fn (fn [] (os/close fd))
+                                         :stdin (when-not (= fd 0) subprocess/DEVNULL) :stdout (when-not (= fd 1) subprocess/PIPE)
+                                         :stderr (when-not (= fd 2) subprocess/PIPE) :timeout 60)]
+                   (result name (and (= "kept" (.read_text f)) (ok-fn r)) [(.-returncode r) (str (.-stdout r)) (str (.-stderr r)) (.read_text f)])))
+        ;; what is allowed for the file names of a tool is nothing for the older capability of one folder, and it has no folder here
+        apart (fn [name options args]
+                (let [w (.joinpath d (str "apart-" (hash name))) _ (.mkdir (.joinpath w "d") ** :parents true)
+                      _ (.write_text (.joinpath w "d/a") "kept") _ (.write_text (.joinpath w "secret") "hidden")
+                      r (run (concat [(.joinpath d "folder")] options ["--"] args) :cwd w)
+                      after [(.read_text (.joinpath w "d/a")) (.read_text (.joinpath w "secret")) (sort (map str (os/listdir (.joinpath w "d"))))]]
+                  (result name (and (= after ["kept" "hidden" ["a"]]) (not (str/includes? (second r) "kept")) (not (str/includes? (second r) "hidden"))) [r after])))
+        _ (run [amu "compile" (src "folder") "--runtime-profile" "amu-command-fs35" "-o" "folder"] :cwd d)
         want (fn [name argv expected] (let [r (run argv :cwd d)] (result name (= r expected) [r expected])))
         starts (fn [name argv code part] (let [r (run argv :cwd d)] (result name (and (= code (first r)) (= "" (second r)) (str/includes? (nth r 2) part)) [r part])))
         number "amu: --time-limit needs a whole number of seconds from 1 to 86400\n"]
@@ -205,6 +222,16 @@
        #(over "a loop without an end" [amu "run" (src "tool") "--time-limit" "1" "--" "forever"])
        #(early "nobody reads the output (run)" [amu "run" (src "tool") "--" "lines"])
        #(early "nobody reads the output (compiled)" [(.joinpath bin "tool") "lines"])
+       #(closed "closed output" 1 [(.joinpath bin "tool") "--allow-write" "f" "--" "errors"] (fn [r] (= 5 (.-returncode r))))
+       #(closed "closed output (run)" 1 [amu "run" (src "tool") "--allow-write" "f" "--" "errors"] (fn [_] true))
+       #(closed "closed error output" 2 [(.joinpath bin "tool") "--allow-write" "f" "--" "read" "nope"] (fn [r] (= 126 (.-returncode r))))
+       #(closed "closed input" 0 [(.joinpath bin "tool") "--allow-read" "f" "--" "all"] (fn [r] (and (= 0 (.-returncode r)) (= #b "" (.-stdout r)))))
+       #(result "the tool with one folder exists" (.exists (.joinpath d "folder")) nil)
+       #(apart "reading allows no writing by folder" ["--allow-read" "d"] ["/aWRITE_SEPEVIL"])
+       #(apart "reading allows no new name by folder" ["--allow-read" "d"] ["/aRENAME_SEP/moved"])
+       #(apart "writing allows no reading by folder" ["--allow-write" "d"] ["/a"])
+       #(apart "a new file does not open its folder" ["--allow-write" "new"] ["/secret" "new"])
+       #(apart "nor for writing" ["--allow-write" "new"] ["/secretWRITE_SEPEVIL" "new"])
        #(want "not a time" [amu "run" (src "tool") "--time-limit" "x"] [2 "" number])
        #(want "no time" [amu "run" (src "tool") "--time-limit" "0"] [2 "" number])
        #(want "too much time" [amu "run" (src "tool") "--time-limit" "86401"] [2 "" number])

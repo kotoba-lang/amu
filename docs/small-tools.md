@@ -54,18 +54,24 @@ A program can read and write no file until the person who runs it names it:
   like one is not taken for a grant.
 
 Refused, also when the program asks for it by another name: a path outside the grant, a path with `..`, and a link that
-leads outside or anywhere else inside the grant. A link that the person names in the option itself is followed. Only regular
-files are read and written, no devices or pipes. A hard link inside a granted directory is a file of that directory.
+leads outside or anywhere else inside the grant. A link that the person names in the option itself is followed; when several
+options match, the one that names the most of the path counts, in any order. Only regular files are read and written, no devices or pipes. A hard link inside a granted directory is a file of that directory.
 
 `spit` writes a new file beside the old one and renames it, so a failure leaves the old text. There are two exceptions:
 `:append`, and a file that was granted by its own name. There the directory is not granted, the text goes into the file
-itself, and a full disk can leave it incomplete.
+itself, and a full disk can leave it incomplete. The new file has the permissions of the old one, but it belongs to the user
+who runs the program, and extended attributes of macOS are not copied. A program that is killed while it writes can leave its
+new file, `.kotoba-NUMBER-NUMBER.tmp`, in the folder.
 
 ### What protects you
 
 The checks above are made by the runtime that Amu puts into every tool. On Linux the kernel also limits which
 system calls the process can make. On macOS there is no such second barrier in this version. The protection covers
 programs that Amu built; it says nothing about an executable of unknown origin, which can do anything your user can.
+
+A program can be compiled with a profile for the older capability `:fs/app-data` as well (`--runtime-profile` with `fs35`).
+It means one folder, which the person hands over in another way: on macOS as descriptor 3 (`./program 3<folder`), on Linux by
+the environment (`KEXE_ALLOW` and `KEXE_CAP_RESOURCES_35`). `--allow-read` and `--allow-write` never open anything for it.
 
 ## When something is refused
 
@@ -94,7 +100,9 @@ capability a compiled program cannot have on this system, and names it.
 
 Memory a program has used is not given back before it ends, so the last two are totals, also when the text is read in
 pieces: an input of 1 GiB does not fit yet. Automatic release of memory (amu#1991) is needed for that. When the table of
-lines is full, the program stops with a technical message instead of a sentence.
+lines is full, the program stops with a technical message instead of a sentence. That table also counts other calls that make
+or take text, so a loop that reads or writes a file some 300,000 to 2 million times ends in the same way. On Linux one
+argument can be about 50,000 bytes long.
 
 Text is UTF-8; other bytes are refused. `wc.kotoba` separates words at ASCII white space only, so it can differ from the
 system's `wc` for a text with, for example, no-break spaces.
