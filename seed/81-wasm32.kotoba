@@ -890,7 +890,7 @@
             (loop [i 1 f 0]
               (if (= i (vector-at a0 MM-SIR-N)) a0
                 (let [op (xg-si a0 i IF-OP) c (xg-si a0 i IF-A) g (if (= op OP-FN) c f)
-                      sb (+ MM-SYM-BASE (* (xg-f a0 c FF-SYM) MM-SYM-W))]
+                      sb (if (= op OP-CALL) (+ MM-SYM-BASE (* (xg-f a0 c FF-SYM) MM-SYM-W)) 0)]
                   (if (and (= op OP-CALL) (not (xs-rt? a0 g)) (xs-rt? a0 c)
                            (not (xs-prefix? S (vector-at a0 (+ sb SF-START)) (vector-at a0 (+ sb SF-END)) "kxrt-w-")))
                     (xg-err a0 7101 op)
