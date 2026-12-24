@@ -809,16 +809,51 @@
                 (pj-padd L P text))
               (let [w (pj-err M E-PROJ-UNPINNED 0)] P))))))
 
+(defn- drv-pj-compile-incr [M :vector-i64 L :vector-i64 P-lock :string path :string mode :i64 out :string objdir :string] :i64
+  (let [LW (pj-new-l)
+        P1 (pj-incr-compile M L LW (pj-padd L P-lock path) (- (pj-n L) 1) objdir)]
+    (cond (> (vector-at M MM-ERR) 0)
+            (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M path "") (drv-pj-fail M L P1))
+          (= mode 0)
+            (let [g (drv-r5b-gate M (pj-p L P1 (pj-mf L 0 pj-mf-path)) (pj-l L pj-k-incr-caps))]
+              (if (< g 0) (drv-ok M) g))
+          :else
+            (let [g (drv-r5b-gate M (pj-p L P1 (pj-mf L 0 pj-mf-path)) (pj-l L pj-k-incr-caps))]
+              (if (>= g 0) g
+                (let [enm (pj-p L P1 (pj-mf L 0 pj-mf-name))
+                      ekso (string-concat objdir (string-concat "/" (string-concat enm ".kso")))
+                      ML (pj-reset M)
+                      LL (pj-incr-reset-l LW)
+                      w (-> LL (pj-ls pj-k-root0 0) (pj-ls pj-k-nroot 1))
+                      PL0 (pj-padd LL (pj-new-p LL) objdir)
+                      PL1 (pj-link-objects ML LL (pj-padd LL PL0 ekso) 1)]
+                  (if (> (vector-at ML MM-ERR) 0)
+                    (drv-pj-fail ML LL PL1)
+                    (let [nb (pj-lwrite ML LL out)]
+                      (cond (= (string-length out) 0) 0
+                            (= (io-exists out) 1)
+                              (let [x (io-out (string-concat "{:ok true, :target :aarch64-macos, :output \""
+                                              (string-concat out (string-concat "\", :bytes "
+                                              (string-concat (mem-u2dec nb)
+                                              (string-concat ", :typechecked "
+                                              (string-concat (mem-u2dec (pj-l L pj-k-incr-tc))
+                                              (string-concat ", :reused "
+                                              (string-concat (mem-u2dec (pj-l L pj-k-incr-reuse)) "}\n")))))))))] 0)
+                            :else (drv-fail0 E-WRITE))))))))))
+
 (defn- drv-pj-compile [M :vector-i64 path :string mode :i64 out :string] :i64
   (let [L (pj-new-l)
         n (io-argc)
+        o (drv-pj-flag 1 n "--object-dir")
         P0 (drv-pj-roots L (pj-new-p L) 1 n)
         w (vector-assoc! L pj-k-unpinned (drv-pj-has 1 n "--unpinned"))
-        P-lock (drv-pj-lock M L P0 path)
-        P1 (if (pj-ok M) (pj-project M L (pj-padd L P-lock path) (- (pj-n L) 1)) P-lock)]
-    (if (> (vector-at M MM-ERR) 0)
-      (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M path "") (drv-pj-fail M L P1))
-      (drv-pj-emit M L P1 mode out))))
+        P-lock (drv-pj-lock M L P0 path)]
+    (if (and (pj-ok M) (>= o 0) (= (pj-l L pj-k-source-lock) 1))
+      (drv-pj-compile-incr M L P-lock path mode out (io-arg o))
+      (let [P1 (if (pj-ok M) (pj-project M L (pj-padd L P-lock path) (- (pj-n L) 1)) P-lock)]
+        (if (> (vector-at M MM-ERR) 0)
+          (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M path "") (drv-pj-fail M L P1))
+          (drv-pj-emit M L P1 mode out))))))
 
 ;; argv index of the value after the flag spelled s, -1 when absent
 (defn- drv-pj-flag [i :i64 n :i64 s :string] :i64
@@ -838,8 +873,10 @@
     (cond (> (vector-at M MM-ERR) 0) (drv-pj-fail M L P1)
           (= (string-length out) 0) (drv-usage)
           :else (let [t (pj-p L P1 (- (pj-n L) 1))
-                      w (io-write-text out t)]
-                  (if (= (io-exists out) 1) (drv-cok out (string-length t)) (drv-fail0 E-WRITE))))))
+                      b (vector-i64-from-bytes (string-to-utf8 t))
+                      nb (vector-count b)
+                      w (io-write-bytes b out 0 nb)]
+                  (if (= (io-exists out) 1) (drv-cok out nb) (drv-fail0 E-WRITE))))))
 
 ;; link <root.kso> --object-dir O --output X
 (defn- drv-pj-link [n :i64] :i64
