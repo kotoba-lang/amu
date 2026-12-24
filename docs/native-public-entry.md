@@ -399,3 +399,15 @@ consent, persistent restart/crash restoration or reference hardware. Keep these
 acceptance criteria open. Broader public CLI/package/resolver parity and general
 FS fault/race parity likewise remain separate work. Platform-linked/C-runtime
 providers remain refused in mandatory native CDCI.
+
+## Compile cache (macOS)
+
+On macOS, `amu check`, `amu compile`, and `amu run` reuse a compile cache at
+`~/Library/Caches/amu` by default (never inside your project folder). The
+compile cache is used only in a folder that belongs to you alone. Pass
+`--no-cache` (after output flags, and before `--` on `run`) to skip it for a
+single command, or delete `~/Library/Caches/amu` to clear it. Each cache domain
+keeps at most 256 `.kpc` entries (256 MiB) and 512 `.kmod` entries (256 MiB)
+separately (up to 512 MiB per domain, and the same again for `--cache-domain ci-v1`).
+Entries expire after 7 days and are evicted oldest-first; cache hits do not
+renew an entry's lifetime.

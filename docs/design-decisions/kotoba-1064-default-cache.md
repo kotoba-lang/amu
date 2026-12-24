@@ -34,5 +34,5 @@ Question: Where should ordinary `amu compile`, `amu run`, and `amu check` store 
   - `reversibility`: `--no-cache` opts out immediately; `--cache-dir` overrides explicitly; reverting is a single PR revert.
   - `canonical-source-alignment`: Allowlisted `AMUH op 61` exposes only `HOME` and `XDG_CACHE_HOME` (never arbitrary env vars, ADR-0093). Strict `0700`, euid-owned, no-symlink checks match `KPC1` and `AMUH op 40`.
   - `impact-containment`: Never creates files inside user project repositories, never follows symlinks, never chmods loose dirs, never fails a build because the cache dir is unavailable or unwritable (prints one stderr line and falls back cleanly), and isolates `ci-v1` from `user-v1`.
-  - `operational-simplicity`: Single bounded cache root per user (`<= 256` `.kpc`, `<= 512` `.kmod`, `<= 256 MiB`, orphan/tmp sweep under exclusive `flock`).
+  - `operational-simplicity`: Single bounded cache root per user (`<= 256` `.kpc` / `256 MiB` and `<= 512` `.kmod` / `256 MiB` counted separately, up to `512 MiB` per domain and the same again for `ci-v1`, 7-day TTL, oldest-first eviction where hits do not renew an entry, orphan/tmp sweep under exclusive `flock`).
   - `cost-performance`: Reuses the verified `AMUH op 59` `pins.kci` stat pin cache and `KSEEDO1` incremental reuse across projects without bloating working trees.
