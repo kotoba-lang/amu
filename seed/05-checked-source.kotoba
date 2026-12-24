@@ -332,12 +332,21 @@
 (defn- dsb-hygiene [M :vector-i64 S :string C :vector-i64] :vector-i64 (vector-assoc! C 2 (dsb-salt M S)))
 ;; Seed computed-def thunks (one site for both KIR paths).
 (defn- dsb-cdef? [M :vector-i64 f :i64] :bool (ck-r6f-cdef-fn? M f))
+;; f is a function of the names library (println, even?, .., 21-check KOTOBA-1076), which the checker appends to a module that
+;; spells one of its names: every one is generic, so its template or a copy made for one use. None is a definition of the file.
+(defn- dsb-names? [M :vector-i64 f :i64] :bool
+  (let [b (nm-nf M (vector-at M MM-ROOT) NF-RES)]
+    (cond (= b 0) false (dsb-copy? M f) (dsb-names? M (lw-f2 M f FN2-ORIGIN))
+          :else (and (lw-tmpl? M f) (>= (dsb-fn-start M f) (dsb-fn-start M b))))))
+;; a copy of a generic function: for a handler (bit 1 of the flags) or for the types of one use (bit 6)
+(defn- dsb-copy? [M :vector-i64 f :i64] :bool (pos? (bit-and (lw-f2 M f FN2-FLAGS) 66)))
+(defn- dsb-fn-start [M :vector-i64 f :i64] :i64 (nm-tf M (nm-nf M (nm-ff M f FF-NODE) NF-TOK) TF-START))
 (defn- dsb-kir [M :vector-i64 S :string C :vector-i64] :string
   (let [records (dsb-record-guard M C) schema (dss-schemas M S C) salt (dsb-hygiene M S C)
         guard (loop [f 1]
           (if (or (= f (vector-at M MM-FN-N)) (not= (vector-at C 0) 0)) 0
             (let [kind (nm-ff M f FF-KIND)
-                  walk (if (or (= kind FK-DEFN) (= kind FK-PRIV))
+                  walk (if (and (or (= kind FK-DEFN) (= kind FK-PRIV)) (not (dsb-names? M f)))
                          (dsb-guard M C (nm-nth M (nm-ff M f FF-NODE) 4) 0 false false) 0)] (recur (inc f)))))
         plan (dsl-plan M S C)
         values (loop [f 1 out "" count 0]
@@ -348,6 +357,7 @@
                 (dsb-cdef? M f)
                   (if (dsb-literal? M (dsb-thunk-value M f)) (recur (inc f) out count)
                     (dsb-bad C 3 f))
+                (and (lw-tmpl? M f) (dsb-names? M f)) (recur (inc f) out count)
                 (or (not (or (= kind FK-DEFN) (= kind FK-PRIV)))
                     (not= (nm-sf M sym SF-FN) f)
                     (lw-tmpl? M f) (lw-spec? M f)) (dsb-bad C 3 f)
