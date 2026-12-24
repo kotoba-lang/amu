@@ -2320,8 +2320,8 @@
         (recur (+ j (kxrt-o-step o)) (if (= (bit-and o 3) 3)
           (let [k (if (kxrt-digits? v (kxrt-cstrlen v)) (if (> (kxrt-cstrlen v) 9) -1 (kxrt-parse v (kxrt-cstrlen v))) -1)] (if (or (< k 1) (> k 86400)) -1 k)) n))))))
 ;; what stands where an option or -- was expected: most likely the first argument of the program
-(defn- kxrt-o-strange [sp :i64 argc :i64] :i64
-  (let [e (kxrt-o-end sp argc (kxrt-m-end sp argc)) a (if (< e argc) (kxrt-h-arg sp e) 0) b (kxrt-map 4096)]
+(defn- kxrt-o-strange [sp :i64 argc :i64 from :i64] :i64
+  (let [e (kxrt-o-end sp argc from) a (if (< e argc) (kxrt-h-arg sp e) 0) b (kxrt-map 4096)]
     (cond (or (= a 0) (kxrt-tok-at a 0x656372756f732d2d 0x2d 9) (kxrt-tok-at a 0x6d69746e75722d2d 0 8) (kxrt-cstr= a 0x2d2d 0 2)) (kxrt-h-usage)
           (= (kxrt-load8 a) 45)
             (let [x (kxrt-h-say b (kxrt-w b 0 0x203a756d61 5) 0) y (kxrt-write-all 2 a (kxrt-cstrlen a))]
@@ -2369,7 +2369,8 @@
   (if (or (< argc 3) (not (kxrt-h-ends? (kxrt-h-arg sp 2) 0x61626f746f6b2e 7))
           (< (kxrt-o-dash sp argc 3) 0))
     (cond (< argc 3) (kxrt-h-usage)
-          (kxrt-h-ends? (kxrt-h-arg sp 2) 0x61626f746f6b2e 7) (kxrt-o-strange sp argc)
+          (kxrt-h-ends? (kxrt-h-arg sp 2) 0x61626f746f6b2e 7) (kxrt-o-strange sp argc (kxrt-m-end sp argc))
+          (and (= (kxrt-load8 (kxrt-h-arg sp 2)) 45) (< (kxrt-o-end sp argc 2) argc) (= (kxrt-load8 (kxrt-h-arg sp (kxrt-o-end sp argc 2))) 45)) (kxrt-o-strange sp argc 2)
           (and (not= (kxrt-load8 (kxrt-h-arg sp 2)) 45) (>= (kxrt-syscall 21 (kxrt-h-arg sp 2) 1 0 0 0 0) 0)) (kxrt-o-compiled (kxrt-h-arg sp 2))
           :else (kxrt-h-usage))
     (if (< (kxrt-o-limit sp 3 (kxrt-o-dash sp argc 3)) 0) (kxrt-o-bad-limit)
