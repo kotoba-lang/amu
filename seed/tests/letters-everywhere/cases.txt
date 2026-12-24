@@ -1,7 +1,7 @@
 ## file-name
-$ check WORD.kotoba
-$ run WORD.kotoba
-$ compile WORD.kotoba -o out
+$0 check WORD.kotoba
+$0 run WORD.kotoba
+$0 compile WORD.kotoba -o out
 === WORD.kotoba
 (ns t (:export [main]))
 (defn main [] :i64 (println "ok") 0)
@@ -17,7 +17,7 @@ $ compile WORD.kotoba -o out
   0)
 
 ## file-name-cljk
-$ check WORD.cljk
+$0 check WORD.cljk
 === WORD.cljk
 (ns t (:export [main]))
 (defn main [] :i64 (println "ok") 0)
@@ -42,9 +42,9 @@ $ compile WORD.kotoba -o out
 (defn main [] :i64 (println "ok") 0)
 
 ## folder
-$ check WORD/a.kotoba
-$ run WORD/a.kotoba
-$ compile WORD/a.kotoba -o WORD/out
+$0 check WORD/a.kotoba
+$0 run WORD/a.kotoba
+$0 compile WORD/a.kotoba -o WORD/out
 === WORD/a.kotoba
 (ns t (:export [main]))
 (defn main [] :i64 (println "ok") 0)
@@ -59,9 +59,9 @@ $ run WORD/a.kotoba
   0)
 
 ## output
-$ compile a.kotoba -o WORD
+$0 compile a.kotoba -o WORD
 $ compile a.kotoba -o none/WORD
-$ compile a.kotoba --output WORD.x
+$0 compile a.kotoba --output WORD.x
 === a.kotoba
 (ns t (:export [main]))
 (defn main [] :i64 (println "ok") 0)
@@ -86,28 +86,28 @@ $ --WORD
 (defn main [] :i64 (println "ok") 0)
 
 ## arguments
-$ run a.kotoba -- WORD --WORD
+$0 run a.kotoba -- WORD --WORD
 === a.kotoba
 (ns t (:export [main]))
 (defn main [] :i64 (println "ok") 0)
 
 ## definition-cids
-$ definition-cids WORD.kotoba
+$0 definition-cids WORD.kotoba
 === WORD.kotoba
 (ns WORD (:export [main]))
 (defn WORD [] :i64 1)
 (defn main [] :i64 (WORD))
 
 ## capabilities
-$ check WORD.kotoba --capabilities
+$0 check WORD.kotoba --capabilities
 === WORD.kotoba
 (ns t (:export [main]))
 (defn main [] :i64 (println "ok") 0)
 
 ## namespace
-$ check a.kotoba
-$ run a.kotoba
-$ compile a.kotoba -o out
+$0 check a.kotoba
+$0 run a.kotoba
+$0 compile a.kotoba -o out
 === a.kotoba
 (ns WORD (:export [main]))
 (defn main [] :i64
@@ -115,9 +115,9 @@ $ compile a.kotoba -o out
   0)
 
 ## names
-$ check a.kotoba
-$ run a.kotoba
-$ compile a.kotoba -o out
+$0 check a.kotoba
+$0 run a.kotoba
+$0 compile a.kotoba -o out
 === a.kotoba
 (ns a.WORD (:export [main WORD]))
 ; WORD
@@ -129,11 +129,11 @@ $ compile a.kotoba -o out
     0))
 
 ## keyword-and-map
-$ run a.kotoba
+$0 run a.kotoba
 === a.kotoba
 (ns t (:export [main]))
 (defn main [] :i64
-  (println (get {"WORD" 7} "WORD") (contains? #{"WORD"} "WORD") (contains? #{:WORD} :WORD) (string-join "+" (string-split "WORD,WORD" ",")) (string-replace-all "aWORDa" "WORD" "-") (string-starts-with? "WORDa" "WORD") (string-trim " WORD ") (string-index-of "WORD" "x"))
+  (println (get {"WORD" 7} "WORD" 0) (contains? #{"WORD"} "WORD") (contains? #{:WORD} :WORD) (string-join "+" (string-split "WORD,WORD" ",")) (string-replace-all "aWORDa" "WORD" "-") (string-starts-with? "WORDa" "WORD") (string-trim " WORD ") (string-index-of "WORD" "x"))
   0)
 
 ## wrong-unknown-name
@@ -254,8 +254,8 @@ $ run a.kotoba
   0)
 
 ## wrong-meta
-$ check a.kotoba
-$ run a.kotoba
+$0 check a.kotoba
+$0 run a.kotoba
 === a.kotoba
 (ns t (:export [main]))
 (defn main [] :i64
@@ -434,8 +434,8 @@ $ run a.kotoba
   0)
 
 ## document
-$ check a.kotoba
-$ run a.kotoba
+$0 check a.kotoba
+$0 run a.kotoba
 === a.kotoba
 (ns t (:export [main]))
 (defn main [] :i64
@@ -499,7 +499,7 @@ $ run a.kotoba
 (defn main [] :i64 0)
 
 ## top-no-main
-$ check a.kotoba
+$0 check a.kotoba
 $ run a.kotoba
 === a.kotoba
 (ns t (:export [WORD]))
@@ -601,8 +601,8 @@ $ run a.kotoba
 (defn main [] :i64 0)
 
 ## top-extern
-$ check a.kotoba
-$ run a.kotoba
+$0 check a.kotoba
+$0 run a.kotoba
 === a.kotoba
 (ns t (:export [main extern-WORD]))
 (defn extern-WORD [] :i64 0)
@@ -618,10 +618,10 @@ $ run a.kotoba
 (defn main [] :i64 (+ (f) q))
 
 ## project
-$ check app.kotoba --source-path src
-$ run app.kotoba --source-path src
-$ run app.kotoba --source-path src
-$ compile app.kotoba --source-path src -o out
+$0 check app.kotoba --source-path src
+$0 run app.kotoba --source-path src
+$0 run app.kotoba --source-path src
+$0 compile app.kotoba --source-path src -o out
 === app.kotoba
 (ns app (:require [WORD.lib :as WORD]) (:export [main]))
 (defn main [] :i64 (println (WORD/f 1)) 0)
@@ -630,8 +630,8 @@ $ compile app.kotoba --source-path src -o out
 (defn f [x :i64] :i64 (+ x 1))
 
 ## project-path
-$ check app.kotoba --source-path WORD
-$ run app.kotoba --source-path WORD
+$0 check app.kotoba --source-path WORD
+$0 run app.kotoba --source-path WORD
 $ run app.kotoba
 === app.kotoba
 (ns app (:require [my.lib :as l]) (:export [main]))
@@ -871,7 +871,7 @@ KSL1
 
 
 ## definition-cids-text
-$ definition-cids WORD.kotoba
+$0 definition-cids WORD.kotoba
 === WORD.kotoba
 (ns t (:export [main]))
 ; WORD
@@ -884,7 +884,7 @@ $ compile a.kotoba --target=WORD
 $ compile --target=WORD a.kotoba -o out
 $ compile a.kotoba -o out --target wasmWORD
 $ compile a.kotoba -o out --WORD=x
-$ compile WORD.kotoba --target wasm32-wasi -o out
+$0 compile WORD.kotoba --target wasm32-wasi -o out
 === a.kotoba
 (ns t (:export [main]))
 (defn main [] :i64 (println "ok") 0)

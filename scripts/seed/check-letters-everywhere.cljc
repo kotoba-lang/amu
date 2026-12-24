@@ -19,14 +19,15 @@
   (str (apply str (repeat k "q")) letter (if (even? k) "q" "")))
 
 (defn cases
-  "Blocks `## NAME`, lines `$ ARGS` (one call of amu each), and `=== PATH` before the text of each file. WORD is the
+  "Blocks `## NAME`, lines `$ ARGS` (one call of amu each; `$0 ARGS` when it must end well), and `=== PATH` before the text of each file. WORD is the
   word, BADBYTE a byte that is no UTF-8."
   []
   (vec (for [block (rest (re/split (re/compile "^## " re/M) (.read_text cases-file ** :encoding "utf-8")))]
          (let [[head & files] (re/split (re/compile "^=== " re/M) block)
                lines (vec (.split head "\n"))]
            {:name (.strip (first lines))
-            :calls (vec (for [l (rest lines) :when (.startswith l "$ ")] (vec (.split (subs l 2) " "))))
+            :calls (vec (for [l (rest lines) :when (.startswith l "$")]
+                          (let [[mark & args] (.split l " ")] {:well (= mark "$0") :args (vec args)})))
             :files (vec (for [f files] (vec (.split f "\n" 1))))}))))
 
 (defn plain
@@ -46,10 +47,10 @@
         (.write_bytes f (.replace (.encode (put text) "utf-8") (.encode "BADBYTE" "ascii") (python/bytes #py [255])))))
     (let [env (doto (python/dict os/environ) (.update (python/dict {"HOME" (str (.joinpath dir "home")) "XDG_CACHE_HOME" (str (.joinpath dir "cache"))})))]
       (.mkdir (.joinpath dir "home") ** :exist_ok true)
-      (str/join (for [args calls]
+      (str/join (for [{:keys [well args]} calls]
                   (let [r (subprocess/run (python/list (cons (str amu) (map put args))) ** :cwd (str dir) :env env :capture_output true :timeout 120)
                         text #(.replace (.decode % "utf-8" "replace") (str dir) "DIR")]
-                    (plain (str "exit " (.-returncode r) "\n" (text (.-stdout r)) (text (.-stderr r))) w letter)))))))
+                    (plain (str (when (and well (not (zero? (.-returncode r)))) "MUST END WELL ") "exit " (.-returncode r) "\n" (text (.-stdout r)) (text (.-stderr r))) w letter)))))))
 
 (defn run-place
   "The differences of one case with the letter behind k letters."
@@ -59,7 +60,7 @@
         want (at "ascii" "z")
         bad (vec (for [[i letter] (map-indexed vector letters)
                        :let [got (at (str "letter" i) letter)]
-                       :when (not= got want)]
+                       :when (or (not= got want) (str/includes? want "MUST END WELL "))]
                    (str (:name case) ", " letter " behind " k " letters\n" got "--- the same with an ASCII letter\n" want)))]
     (shutil/rmtree dir)
     {:want want :bad bad}))

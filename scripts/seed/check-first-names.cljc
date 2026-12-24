@@ -22,11 +22,18 @@
             :kind (.group k 1)
             :want (.strip (subs body (.end k)) "\n")}))))
 
-(defn whole-program [source]
-  (if (.startswith (.lstrip source) "(ns")
+(defn long-text
+  "<<N TEXT>> stands for TEXT written N times, @ in it for the number of the copy: programs too long to write down."
+  [source]
+  (re/sub "<<(\\d+) (.*?)>>"
+          (fn [m] (str/join (map #(.replace (.group m 2) "@" (str %)) (range (int (.group m 1))))))
+          source))
+
+(defn whole-program [text]
+  (let [source (long-text text)] (if (.startswith (.lstrip source) "(ns")
     source
     (str "(ns t (:export [main]))\n"
-         (if (str/includes? source "(defn main") source (str "(defn main [] :i64\n" (.rstrip source) "\n0)\n")))))
+         (if (str/includes? source "(defn main") source (str "(defn main [] :i64\n" (.rstrip source) "\n0)\n"))))))
 
 (defn run-case [amu dir {:keys [name source kind want]}]
   (let [f (.joinpath dir (str (re/sub "\\W" "_" name) ".kotoba"))

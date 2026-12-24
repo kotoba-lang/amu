@@ -2351,11 +2351,12 @@
         ;; KOTOBA-1079: the path as it was typed (relative to the current directory), and --capabilities
         a1 (kxrt-store64 (+ av 8) (kxrt-h-arg sp 2))
         list? (= (kxrt-load64 sp) 4)
+        cids? (kxrt-cstr= (kxrt-h-arg sp 1) 0x6974696e69666564 0x736469632d6e6f 15)   ; definition-cids FILE [--groups]
         k9 (kxrt-store8 (+ (+ s 160) (kxrt-w (+ s 160) (kxrt-w (+ s 160) 0 0x2d7972746e652d2d 8) 0x6e69616d 4)) 0)   ; --entry-main
-        a2 (kxrt-store64 (+ av 16) (+ s 160))
-        a3 (kxrt-store64 (+ av 24) (if list? (kxrt-h-arg sp 3) 0))
+        a2 (kxrt-store64 (+ av 16) (cond (not cids?) (+ s 160) list? (kxrt-h-arg sp 3) :else 0))
+        a3 (kxrt-store64 (+ av 24) (if (and list? (not cids?)) (kxrt-h-arg sp 3) 0))
         a4 (kxrt-store64 (+ av 32) 0)]
-    (kxrt-host-inner sp (if list? 4 3) av new-env)))
+    (kxrt-host-inner sp (- (if list? 4 3) (if cids? 1 0)) av new-env)))
 ;; ---- several files (KOTOBA-1081): --source-path DIR... and --source-lock FILE, as on macOS ----
 ;;   check ENTRY FORM | compile ENTRY [FORM] [--runtime-profile NAME] [-o OUTPUT] | run ENTRY FORM [-- ARG...]
 ;; FORM is one --source-lock or 1 to 16 --source-path. A source-path form first
@@ -2554,7 +2555,7 @@
     (cond (= form 4) (kxrt-syscall 231 (kxrt-h-usage) 0 0 0 0 0)
           (= form 5) (let [b (kxrt-syscall 9 0 4096 3 16418 -1 0) x (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x415045203a756d61 8) 0x6d6f632061204854 8) 0x6b617420646e616d 8) 0x6f6d207461207365 8) 0x2d2d203631207473 8) 0x702d656372756f73 8) 0x646c6f6620687461 8) 0xa737265 4) 0)]
                        (kxrt-syscall 231 (kxrt-h-usage) 0 0 0 0 0))
-          (and (>= argc 3) (or (kxrt-cstr= cmd 0x6e7572 0 3) (and (not has-sc) (or (kxrt-cstr= cmd 0x6b63656863 0 5) (kxrt-cstr= cmd 0x656c69706d6f63 0 7))))
+          (and (>= argc 3) (or (kxrt-cstr= cmd 0x6e7572 0 3) (and (not has-sc) (or (kxrt-cstr= cmd 0x6b63656863 0 5) (kxrt-cstr= cmd 0x656c69706d6f63 0 7) (kxrt-cstr= cmd 0x6974696e69666564 0x736469632d6e6f 15))))
                (kxrt-h-not-file? (kxrt-h-arg sp 2) st))
             (kxrt-syscall 231 (kxrt-h-no-file st (kxrt-h-arg sp 2)) 0 0 0 0 0)
           (> form 0) (kxrt-syscall 231 (kxrt-m-main sp argc envp form false) 0 0 0 0 0)
@@ -2568,6 +2569,10 @@
             (let [page (kxrt-syscall 9 0 65536 3 16418 -1 0)] (kxrt-syscall 231 (kxrt-h-do-run sp argc envp page) 0 0 0 0 0))
           (and (or (= argc 3) (and (= argc 4) (kxrt-cstr= (kxrt-h-arg sp 3) 0x6962617061632d2d 0x73656974696c 14)))
                (kxrt-cstr= cmd 0x6b63656863 0 5) (not has-sc))
+            (let [page (kxrt-syscall 9 0 65536 3 16418 -1 0)] (kxrt-h-do-check sp envp page))
+          ;; KOTOBA-1094: definition-cids reads its file with the same grant as check
+          (and (or (= argc 3) (and (= argc 4) (kxrt-cstr= (kxrt-h-arg sp 3) 0x7370756f72672d2d 0 8)))
+               (kxrt-cstr= cmd 0x6974696e69666564 0x736469632d6e6f 15) (not has-sc))
             (let [page (kxrt-syscall 9 0 65536 3 16418 -1 0)] (kxrt-h-do-check sp envp page))
           (and (or (= argc 3) (= argc 5)) (kxrt-cstr= cmd 0x656c69706d6f63 0 7)
                (not (kxrt-h-has-flag? sp argc))

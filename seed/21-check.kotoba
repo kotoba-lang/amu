@@ -2877,7 +2877,7 @@
         nb (nm-count M v)]
     (cond (nm-ne (nm-kind M v) ND-VEC) (ck-err M E-CHECK-BINDINGS h 0)
           (nm-ne (bit-and nb 1) 0) (ck-err M E-CHECK-BINDINGS h 0)
-          (> nb (* 2 maxpairs)) (ck-err M E-CHECK-BINDINGS h 0)
+          (> nb (* 2 maxpairs)) (ck-err M (if (< maxpairs (ck-max-slots)) E-CHECK-BINDINGS E-CHECK-SLOTS) h (+ (ck-max-slots) 1))
           (= (* (ck-lt-flag maxpairs 1000) (nm-eqi nb 0)) 1) (ck-err M E-CHECK-BINDINGS h 0)
           (nm-ne (nm-count M n) 3) (ck-err M E-CHECK-BODY h 0)
           :else (ck-touch M))))

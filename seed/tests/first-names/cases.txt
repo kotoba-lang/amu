@@ -3,6 +3,7 @@ A case is "## name", a program, and one of
   --- out    the program ends well and prints exactly this (the last line, the value 0 of main, is left out)
   --- err    amu refuses the program; every line below stands in the message
   --- stop   the program is accepted, then stops; every line below stands in the message
+<<N TEXT>> stands for TEXT written N times, @ in it for the number of the copy (0, 1, ...).
 A program without (defn main ...) stands inside main, one without (ns ...) gets (ns t (:export [main])).
 
 ## hello
@@ -647,3 +648,18 @@ did you mean 合計する?
 (println (string-join "|" (string-split "日,本,é" ",")) (count (string-split "日本" "")) (string-replace-all "日本語日本" "本" "é") (string-replace-all "aaa" "aa" "b"))
 --- out
 日|本|é 2 日é語日é ba
+
+## thirty-thousand-clauses
+(println (cond <<30000 (= 1 2) 1 >> :else 3))
+--- out
+3
+
+## thirty-thousand-inside
+(println <<30000 (+ 1 >> 1 <<30000 )>>)
+--- err
+E1104 too many forms inside each other
+
+## let-with-thousands
+(let [<<1100 x@ @ >>] (println x1))
+--- err
+E2120 too many locals in one function (256)
