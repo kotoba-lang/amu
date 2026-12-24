@@ -451,6 +451,52 @@
                           [2]
                           (hc-cat [0] payload))))))))
 
+(def KPC-MAX-MOD-ENTRIES 512)
+(def KPC-MOD-INDEX-NAME "mods.kci")
+
+(defn- kpc-mod-path [dom-dir :string key :string] :string
+  (if (or (= (string-length dom-dir) 0) (not (kpc-digest? key))) ""
+    (mc-join dom-dir (string-concat key ".kmod"))))
+
+;; Atomic write without dir fsync (caller MUST hold flock on dom-dir and fsync dom-dir once after batch).
+(defn- kpc-atomic-write-batch [dom-dir :string dst :string data :vector-i64 rand-hex :string tag :string] :bool
+  (let [tmp (mc-join dom-dir (string-concat "tmp-" (string-concat rand-hex (string-concat "-" tag))))
+        w (hc-write tmp data)]
+    (if (not (hc-ok? w)) false
+      (let [fs1 (hc-path-call 39 tmp)]
+        (if (not (hc-ok? fs1))
+          (let [rm (hc-path-call 4 tmp)] false)
+          (let [rn (hc-call 7 (hc-bytes (string-concat (hc-field tmp) (hc-field dst))))]
+            (if (hc-ok? rn) true (let [rm (hc-path-call 4 tmp)] false))))))))
+
+;; Store whole-program KPC1 entry into an ALREADY-LOCKED verified 0700 dom-dir (no second flock).
+(defn- kpc-store-locked [dom-dir :string key :string domain :string compiler :string packager :string
+                         target :string profile :string dialect :string inline-meta :string
+                         lock-sha :string defcid-tag :string payload :vector-i64 rand-hex :string] :string
+  (cond (not (kpc-digest? key)) "error"
+        (> (vector-count payload) KPC-MAX-ENTRY-BYTES) "oversized"
+        (= (vector-count payload) 0) "error"
+        (= (string-length dom-dir) 0) "insecure"
+        :else
+          (let [now (kpc-now)
+                expires (if (>= now 0) (+ now KPC-DEFAULT-TTL-SECS) KPC-DEFAULT-TTL-SECS)
+                env (kpc-encode key domain compiler packager target profile dialect
+                      inline-meta lock-sha defcid-tag (if (>= now 0) now 0) expires payload)
+                dst (kpc-entry-path dom-dir key)]
+            (if (or (= (vector-count env) 0)
+                    (not (kpc-atomic-write dom-dir dst env rand-hex "entry.tmp")))
+              "error"
+              (let [idx-path (mc-join dom-dir KPC-INDEX-NAME)
+                    ird (hc-read idx-path)
+                    old-idx (if (and (hc-ok? ird) (<= (vector-count ird) KPC-MAX-INDEX-BYTES))
+                              (hc-text (mc-read-data ird)) "")
+                    new-idx (kpc-idx-plan old-idx (if (>= now 0) now 0) key
+                              (vector-count env) expires KPC-MAX-ENTRIES KPC-MAX-TOTAL-BYTES)
+                    removed (kpc-idx-removed-keys old-idx new-idx)
+                    unlinked (kpc-unlink-list dom-dir removed)
+                    idx-ok (kpc-atomic-write dom-dir idx-path (hc-bytes new-idx) rand-hex "idx.tmp")]
+                (if idx-ok "store" "error"))))))
+
 ;; Store returns status string: "store" | "contended" | "insecure" | "oversized" | "error"
 ;; On corrupt-regen, caller may have already received status 2 from kpc-lookup;
 ;; atomic rename cleanly replaces the bad entry once flock is held.
@@ -467,22 +513,5 @@
               (let [lk (kpc-try-lock dom-dir)]
                 (cond (= lk 1) "contended"
                       (not= lk 0) "insecure"
-                      :else
-                        (let [now (kpc-now)
-                              expires (if (>= now 0) (+ now KPC-DEFAULT-TTL-SECS) KPC-DEFAULT-TTL-SECS)
-                              env (kpc-encode key domain compiler packager target profile dialect
-                                    inline-meta lock-sha defcid-tag (if (>= now 0) now 0) expires payload)
-                              dst (kpc-entry-path dom-dir key)]
-                          (if (or (= (vector-count env) 0)
-                                  (not (kpc-atomic-write dom-dir dst env rand-hex "entry.tmp")))
-                            "error"
-                            (let [idx-path (mc-join dom-dir KPC-INDEX-NAME)
-                                  ird (hc-read idx-path)
-                                  old-idx (if (and (hc-ok? ird) (<= (vector-count ird) KPC-MAX-INDEX-BYTES))
-                                            (hc-text (mc-read-data ird)) "")
-                                  new-idx (kpc-idx-plan old-idx (if (>= now 0) now 0) key
-                                            (vector-count env) expires KPC-MAX-ENTRIES KPC-MAX-TOTAL-BYTES)
-                                  removed (kpc-idx-removed-keys old-idx new-idx)
-                                  unlinked (kpc-unlink-list dom-dir removed)
-                                  idx-ok (kpc-atomic-write dom-dir idx-path (hc-bytes new-idx) rand-hex "idx.tmp")]
-                              (if idx-ok "store" "error"))))))))))
+                      :else (kpc-store-locked dom-dir key domain compiler packager target profile dialect
+                              inline-meta lock-sha defcid-tag payload rand-hex)))))))
