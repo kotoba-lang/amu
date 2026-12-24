@@ -3,6 +3,7 @@
 escape  a value made in a function or a loop leaves it in some way: result, carried value, closure, record, option, map ...
         Every value is read again after more memory was used, so memory that is given back too early changes the result.
 hide    a pair handle is turned into a plain number and back in one of 40 ways, then read
+carry   handles in the carried values of a loop, moved, chosen and stored in older vectors
 depth   long call chains, explicit arena-scope and recursion: how many scopes are open at once
 
 MODES[mode](seed) returns (source, features). A mode and a seed always give the same program.
@@ -451,7 +452,71 @@ def gen_depth(seed):
     return '\n'.join(out) + '\n', f
 
 
-MODES = {'escape': gen, 'hide': gen_hide, 'depth': gen_depth}
+# ---- mode carry: handles in the carried values of a loop, in outer locals and in older vectors
+CPRE = """(ns t (:export [main]))
+(defn- mk [a :i64 b :i64] :i64 (pair a b))
+(defn- keep [h :i64] :i64 h)
+(defn- sum [h :i64] :i64 (+ (* 3 (pair-first h)) (pair-second h)))
+(defn- small [x :i64] :i64 (bit-and x 65535))
+(defn- noise [n :i64] :i64 (let [v [n n] p (pair 500 600)] (+ (vector-count v) (pair-first p))))
+"""
+
+
+def gen_carry(seed):
+    r = random.Random(seed); f = set(); k = [0]
+
+    def nm(p): k[0] += 1; return f'{p}{k[0]}'
+
+    def num(I, H, d=2):
+        c = r.random()
+        if H and c < .45: return f'({r.choice(["pair-first", "pair-second", "sum"])} {r.choice(H)})'
+        if d and c < .8: return f'({r.choice(["+", "-", "bit-xor"])} {num(I, H, d-1)} {num(I, H, d-1)})'
+        return r.choice(I) if I and c < .95 else str(r.randint(1, 99))
+
+    def han(I, H, d=2):
+        c = r.random(); new = f'(pair (small {num(I, H, 1)}) (small {num(I, H, 1)}))'
+        if d == 0 or not H: return r.choice(H) if H and c < .5 else new
+        if c < .30: return new
+        if c < .50: f.add('moved'); return r.choice(H)
+        if c < .60: f.add('call'); return f'(keep {han(I, H, d-1)})'
+        if c < .70: f.add('call'); return f'(mk (small {num(I, H, 1)}) {r.randint(1, 99)})'
+        if c < .80: f.add('arm'); return f'(if (= (bit-and {num(I, H, 0)} 1) 0) {han(I, H, d-1)} {han(I, H, d-1)})'
+        if c < .88: f.add('box'); return f'(pair-first (pair {han(I, H, d-1)} 7))'
+        if c < .94: f.add('let'); x = nm('w'); return f'(let [{x} {han(I, H, d-1)} {nm("z")} (noise 1)] {x})'
+        return lp(I, H, d-1, 'h')
+
+    def lp(I, H, d, want):
+        f.add('loop'); i = nm('i'); cs = [(nm('c'), r.choice('hhi')) for _ in range(r.randint(1, 3))]
+        init = ' '.join(f'{n} {han(I, H, 0) if q == "h" else num(I, H, 0)}' for n, q in cs)
+        I2 = I + [i] + [n for n, q in cs if q == 'i']; H2 = H + [n for n, q in cs if q == 'h']
+
+        def rec(I3, H3): return f'(recur (+ {i} 1) ' + ' '.join(han(I3, H3, d) if q == 'h' else f'(small {num(I3, H3)})' for n, q in cs) + ')'
+
+        def step(q, I3, H3):
+            c = r.random()
+            if q and c < .5:
+                a, b = nm('n'), nm('h'); z = r.choice([f'{nm("z")} (pair 700 800)', f'{nm("z")} (noise 2)', f'{nm("z")} (string-length (string-concat "ab" "cd"))'])
+                bs = [z, f'{a} {num(I3, H3)}'] + ([f'{b} {han(I3, H3, 1)}'] if r.random() < .5 else []); H4 = H3 + ([b] if len(bs) == 3 else []); r.shuffle(bs[:2])
+                return f'(let [{" ".join(bs)}] {step(q-1, I3 + [a], H4)})'
+            if q and c < .75: f.add('several recur'); return f'(if (= (bit-and {num(I3, H3, 0)} 1) 0) {step(q-1, I3, H3)} {step(q-1, I3, H3)})'
+            if q and c < .85 and V[0]: f.add('store'); return f'(do (vector-assoc! {V[0]} {r.randint(0, 1)} {han(I3, H3, 1)}) {step(q-1, I3, H3)})'
+            return rec(I3, H3)
+        end = han(I2, H2, 1) if want == 'h' else num(I2, H2)
+        return f'(loop [{i} 0 {init}] (if (>= {i} {r.randint(1, 6)}) {end} {step(3, I2, H2)}))'
+    V = [None]; out = [CPRE]; fs = []
+    for j in range(r.randint(1, 3)):
+        V[0] = 'v' if r.random() < .3 else None; want = r.choice('hii'); body = lp(['n'], ['p'], 2, want)
+        if r.random() < .3: body = f'(let [{nm("z")} (noise 5) q {body}] q)'
+        out.append(f'(defn- g{j} [n :i64 p :i64 v :vector-i64] :i64 {body})'); fs.append((f'g{j}', want))
+    b = ['p (pair 3 4) v [p p]']; acc = '1'
+    for n, w in fs * 2:
+        x = nm('y'); b.append(f'{x} ({n} {r.randint(0, 9)} p v) {nm("z")} (noise 6)'); acc = f'(small (+ (* 7 {acc}) {"(sum " + x + ")" if w == "h" else x}))'
+    acc = f'(+ (* 7 {acc}) (+ (sum (vector-at v 0)) (sum (vector-at v 1))))'
+    out.append(f'(defn main [] :i64 (let [{" ".join(b)}] {acc}))')
+    return '\n'.join(out) + '\n', f
+
+
+MODES = {'escape': gen, 'hide': gen_hide, 'depth': gen_depth, 'carry': gen_carry}
 
 if __name__ == '__main__':
     import sys

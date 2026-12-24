@@ -18,17 +18,18 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `trap` | `quot` by zero, `quot` overflow, indexes out of range |
 | `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
 
-Three more modes, in `gen_release.py`, look for memory that is given back too early (amu#1991). They use many more
+Four more modes, in `gen_release.py`, look for memory that is given back too early (amu#1991). They use many more
 constructs and have no evaluator, so they compare two compilers. Use a compiler without the change as `--against`:
 
 ```sh
-python3 fuzz/differential/run.py --compiler NEW_AMU --against OLD_AMU --target x86_64-linux --mode escape,hide,depth --count 500
+python3 fuzz/differential/run.py --compiler NEW_AMU --against OLD_AMU --target x86_64-linux --mode escape,hide,carry,depth --count 500
 ```
 
 | Mode | What it stresses |
 |---|---|
 | `escape` | a value made in a function or a loop leaves it: results, carried values, closures, records, options, maps, vectors |
 | `hide` | a pair handle turned into a plain number and back in 40 ways |
+| `carry` | handles in the carried values of a loop: moved, chosen in an arm, stored in an older vector |
 | `depth` | long call chains under explicit `arena-scope`, function values, recursion |
 
 A fault that both compilers have is not found this way. `OLD_AMU` needs the fix for amu#2002, or its own

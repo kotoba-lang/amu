@@ -8,7 +8,7 @@ Exit 0 only when every program compiled and agreed. A program that is refused, d
 fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
 DIR/*.kotoba, whose first line is `;; expect: N`.
 
-  run.py ... --against OTHER_AMU --mode escape,hide,depth
+  run.py ... --against OTHER_AMU --mode escape,hide,carry,depth
 The modes of gen_release.py have no evaluator. The wanted result is what the program gives when OTHER_AMU compiled it. On
 x86-64 each program runs a second time with KEXE_ARENA_POISON=1. A program that both compilers refuse counts as "skipped".
 """
@@ -65,7 +65,7 @@ def one(o,D,mode,seed,end):
             if os.path.exists(f"{D}/{f}{x}"): os.unlink(f"{D}/{f}{x}")
 def main():
     o=A.parse_args()
-    if not o.against and set(o.mode.split(","))&set(gen_release.MODES): sys.exit("--mode escape, hide and depth need --against")
+    if not o.against and set(o.mode.split(","))&set(gen_release.MODES): sys.exit("--mode escape, hide, carry and depth need --against")
     end=time.time()+o.seconds; T=time.time(); C=collections.Counter()
     with tempfile.TemporaryDirectory(prefix="amu-diff-") as D, cf.ThreadPoolExecutor(o.jobs) as ex:
         D=os.path.realpath(D); work=[(m,s) for m in o.mode.split(",") for s in range(o.seed,o.seed+o.count)]
