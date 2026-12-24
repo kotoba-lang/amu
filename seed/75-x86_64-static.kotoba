@@ -519,7 +519,7 @@
           :else
             (let [original (drv-read src) guest (string-concat original (ck-r6b-lib original))
                   rt (string-concat (xs-rt-core-profile profile) (xs-rt-start))
-                  s (string-concat guest rt)
+                  s (string-concat guest (nm-lib-wrap rt))
                   m (xs-build-payload (xg-front s) s (string-length guest) 2 V
                                       (vector-at H MM-R1) (vector-at H MM-R2) (vector-at H MM-R0))]
               (if (not= (vector-at m MM-ERR) 0) (xg-report m src out) (xs-write-profile m out profile))))))
@@ -643,7 +643,7 @@
                                           (cond (= mode 4) (xs-rt-launch) (= mode 5) (xs-rt-b2)
                                                 (= mode 6) (string-concat (xs-rt-host-ver-fn AMU-VERSION (xs-sha12 original)) (xs-rt-host-start))
                                                 :else (xs-rt-start))))
-                      s (string-concat guest rt)
+                      s (string-concat guest (nm-lib-wrap rt))
                       m (xs-build (xg-front s) s (string-length guest) build)]
                   (cond (not= (vector-at m MM-ERR) 0) (xg-report m src out)
                         (not= (xs-write-receipt m receipt) 0) 1

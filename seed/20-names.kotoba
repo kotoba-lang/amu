@@ -876,6 +876,8 @@
     (cond
       (> (nm-sf M s SF-FN) 0) (nm-err-node M E-NAMES-DUP nm 0)
       (nm-r0-head (nm-sf M s SF-HEAD)) (nm-err-node M E-NAMES-DUP nm 0)
+      ;; KOTOBA-1080: true, false and nil are literals; a definition of one was accepted and then never read
+      (or (= (nm-sf M s SF-HEAD) HD-TRUE) (= (nm-sf M s SF-HEAD) HD-FALSE) (nm-r6b-nil? M nm)) (nm-err-node M E-NAMES-DUP nm 0)
       (>= f MM-FN-CAP) (nm-err M E-HEAP-REGION 0 6)
       ;; R4: a multi-arity defn (defn NAME ([p ..] body ..) ([q ..] ..)): one FN record per clause, consecutive
       (and (nm-ne fk FK-DEF) (= (nm-kind M (nm-nth M n 2)) ND-LIST)) (nm-clauses (nm-set-sf M s SF-FN f) n fk (nm-nth M n 2))
@@ -927,7 +929,9 @@
     (nm-failed M) (nm-touch M)
     :else
     (let [nx (nm-next M n)
-          M1 (nm-top M n)]
+          root (vector-at M MM-ROOT)
+          M0 (if (= n (nm-nf M root NF-RES)) (nm-set-nf M root NF-RES (vector-at M MM-FN-N)) M)   ; KOTOBA-1080: nm-lib-scope
+          M1 (nm-top M0 n)]
       (nm-tops M1 nx))))
 
 ;; mark the exported functions: c = the next symbol of the export vector
@@ -1462,9 +1466,69 @@
             (nm-touch M2)))))
 ;; ==== END JUN-950 ====
 
+;; ==== KOTOBA-1080 (KOTOBA-977): the library and runtime text a driver appends keeps its own names ====
+;; The appended text and the program share one symbol table, and a definition shadows a library head of its name. So a
+;; program's own inc, not= or first used to replace the one the appended text calls: another answer, or a refusal on
+;; Linux alone. nm-lib-wrap puts the text between two top-level keywords; every name in there that the program defines
+;; becomes an alias (same span, hash and head code, no hash-table entry) that the program's definition does not reach.
+;; Root's NF-RES is the first FN of the appended text, 0 when there is none (ck-r6b-fn starts its search there).
+(def nm-h-lib -8301837020026622835)   ; FNV-1a 64 of ":__r6-lib"
+(def nm-h-lib-end -2557131756200781141)   ; of ":__r6-end"
+(defn- nm-lib-wrap [text :string] :string
+  (if (= (string-length text) 0) "" (string-concat "\n:__r6-lib\n" (string-concat text "\n:__r6-end\n"))))
+(defn- nm-lib-kw? [M :vector-i64 n :i64 h :i64] :bool
+  (and (= (nm-kind M n) ND-KW) (= (nm-sf M (nm-sym-of M n) SF-HASH) h)))
+;; set SF-BIND of every name a top-level form outside the marked text defines
+(defn- nm-lib-names [M :vector-i64 v :i64] :vector-i64
+  (loop [cur M n (nm-first M (vector-at M MM-ROOT)) in false]
+    (cond (= n 0) cur
+          (nm-lib-kw? cur n nm-h-lib) (recur cur (nm-next cur n) true)
+          (nm-lib-kw? cur n nm-h-lib-end) (recur cur (nm-next cur n) false)
+          (and (not in) (= (nm-kind cur n) ND-LIST) (= (nm-kind cur (nm-nth cur n 1)) ND-SYM) (nm-ne (nm-form-head cur n) HD-NS))
+            (recur (nm-set-sf cur (nm-sym-of cur (nm-nth cur n 1)) SF-BIND v) (nm-next cur n) in)
+          :else (recur cur (nm-next cur n) in))))
+;; the alias of a marked symbol s (SF-BIND 1: none yet, else the alias)
+(defn- nm-lib-alias [M :vector-i64 n :i64 s :i64] :vector-i64
+  (let [b (nm-sf M s SF-BIND) a (vector-at M MM-SYM-N)]
+    (cond (= b 0) M
+          (> b 1) (nm-set-nf M n NF-SYM b)
+          (>= a MM-SYM-CAP) (nm-err M E-HEAP-REGION 0 5)
+          :else (-> M (nm-set-sf a SF-START (nm-sf M s SF-START)) (nm-set-sf a SF-END (nm-sf M s SF-END))
+                    (nm-set-sf a SF-HASH (nm-sf M s SF-HASH)) (nm-set-sf a SF-HEAD (nm-sf M s SF-HEAD))
+                    (nm-put MM-SYM-N (+ a 1)) (nm-set-sf s SF-BIND a) (nm-set-nf n NF-SYM a)))))
+(defn- nm-lib-node [M :vector-i64 n :i64] :vector-i64
+  (let [k (nm-kind M n)]
+    (cond (= k ND-SYM) (nm-lib-alias M n (nm-nf M n NF-SYM))
+          (or (= k ND-LIST) (= k ND-VEC) (= k ND-MAP) (= k ND-SET))
+            (loop [c (nm-first M n) cur M]
+              (if (= c 0) cur (let [nx (nm-next cur c)] (recur nx (nm-lib-node cur c)))))
+          :else M)))
+;; rename inside the marked text and unlink the two keywords
+(defn- nm-lib-forms [M :vector-i64] :vector-i64
+  (let [root (vector-at M MM-ROOT)]
+    (loop [cur M n (nm-first M root) prev 0 in false]
+      (cond (or (= n 0) (nm-failed cur)) cur
+            (or (nm-lib-kw? cur n nm-h-lib) (nm-lib-kw? cur n nm-h-lib-end))
+              (let [nx (nm-next cur n)
+                    c1 (if (= prev 0) (nm-set-nf cur root NF-FIRST nx) (nm-set-nf cur prev NF-NEXT nx))
+                    c2 (nm-set-nf c1 root NF-AUX (- (nm-nf c1 root NF-AUX) 1))
+                    begin (nm-lib-kw? c2 n nm-h-lib)
+                    c3 (if (and begin (= (nm-nf c2 root NF-RES) 0)) (nm-set-nf c2 root NF-RES nx) c2)]
+                (recur c3 nx prev begin))
+            in (let [nx (nm-next cur n)] (recur (nm-lib-node cur n) nx n in))
+            :else (recur cur (nm-next cur n) n in)))))
+(defn- nm-lib-any? [M :vector-i64] :bool
+  (loop [n (nm-first M (vector-at M MM-ROOT))]
+    (cond (= n 0) false (nm-lib-kw? M n nm-h-lib) true :else (recur (nm-next M n)))))
+(defn- nm-lib-scope [M :vector-i64] :vector-i64
+  (if (or (nm-failed M) (not (nm-lib-any? M))) (nm-touch M)
+    (let [marked (nm-lib-names M 1) syms (vector-at marked MM-SYM-N) done (nm-lib-forms marked)]
+      ;; clear the marks: every symbol that existed before the aliases
+      (loop [s 1 cur done] (if (>= s syms) cur (recur (+ s 1) (if (= (nm-sf cur s SF-BIND) 0) cur (nm-set-sf cur s SF-BIND 0))))))))
+
 ;; the whole pass
 (defn- nm-run [M :vector-i64 S :string] :vector-i64
-  (nm-run-defs (nm-dp-norm (nm-pure-norm (nm-r6b-norm (nm-intern-nodes M S 1))))))   ; R6B: + nm-r6b-norm; JUN-950: + nm-pure-norm; JUN-730: + nm-dp-norm
+  (nm-run-defs (nm-dp-norm (nm-pure-norm (nm-r6b-norm (nm-lib-scope (nm-intern-nodes M S 1)))))))   ; R6B: + nm-r6b-norm; JUN-950: + nm-pure-norm; JUN-730: + nm-dp-norm
 
 (defn- nm-run-defs [M :vector-i64] :vector-i64
   (let [ns (nm-first M (vector-at M MM-ROOT))]

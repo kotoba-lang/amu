@@ -157,6 +157,6 @@
             (drv-fail0 E-USAGE)
           (= (io-exists src) 0) (drv-fail0 E-READ)
           :else (let [original (drv-read src) guest (string-concat original (ck-r6b-lib original))
-                      s (string-concat guest (string-concat (xs-rt-core) (xs-rt-pstart)))
+                      s (string-concat guest (nm-lib-wrap (string-concat (xs-rt-core) (xs-rt-pstart))))
                       m (xp-build (xg-front s) s (string-length guest))]
                   (if (not= (vector-at m MM-ERR) 0) (xg-report m src out) (xp-write m out))))))

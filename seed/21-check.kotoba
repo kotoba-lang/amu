@@ -6317,7 +6317,7 @@
   (let [n (string-length S)
         r (loop [i 0 used 0 defd 0 pd false st 0]
             (if (>= i n)
-              (bit-and used (bit-not (bit-and defd (bit-not (bit-or ck-r6b-g-kw ck-r6b-g-doc)))))
+              used   ; KOTOBA-1080: also a group the program defines itself; the other groups and the checker still call the library's
               (let [c (string-code-point-at S i)]
                 (cond (= c 59) (recur (lx-eol S i) used defd false st)
                       (= c 34) (recur (ck-r6b-strend S i) used defd false st)
@@ -6396,7 +6396,7 @@
   (let [m (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw))]
     (if (zero? m)
       ""
-      (-> "\n"
+      (nm-lib-wrap (-> "\n"
           (string-concat (ck-r6b-pick m ck-r6b-g-kw (ck-r6b-t-kw)))
           (string-concat (ck-r6b-pick m ck-r6b-g-kw (string-concat "(defn- __r6-kwtab [] :string \"" (string-concat (if (zero? (string-length T)) (ck-r6b-kwtab S) T) "\")\n"))))
           (string-concat (ck-r6b-pick m ck-r6b-g-doc (ck-r6b-t-doc)))
@@ -6419,13 +6419,13 @@
           (string-concat (ck-r6b-pick m ck-r6f-g-f32 (ck-r6f-t-f32)))   ; R6F
           (string-concat (ck-r6f-t-str m))   ; R6F
           (string-concat (ck-r6m-t-lib m))   ; R6M
-          (string-concat (if (and (pos? (bit-and m ck-r6b-g-doc)) (>= (string-index-of S "(reduce ") 0)) (ck-r6f-t-ditems) ""))))))   ; R6F
+          (string-concat (if (and (pos? (bit-and m ck-r6b-g-doc)) (>= (string-index-of S "(reduce ") 0)) (ck-r6f-t-ditems) "")))))))   ; R6F
 
 (defn- ck-r6b-lib [S :string] :string (ck-r6b-lib-t S ""))
 
 ;; the FN index of the library defn whose spelling hashes to h (the first clause), 0 when absent
 (defn- ck-r6b-fn [M :vector-i64 h :i64] :i64
-  (loop [f 1]
+  (loop [f (if (= (nm-nf M (vector-at M MM-ROOT) NF-RES) 0) 1 (nm-nf M (vector-at M MM-ROOT) NF-RES))]   ; KOTOBA-1080: not a program's own function of that name
     (cond (>= f (vector-at M MM-FN-N)) 0
           (and (= (nm-sf M (nm-ff M f FF-SYM) SF-HASH) h) (or (= (nm-ff M f FF-KIND) FK-DEFN) (= (nm-ff M f FF-KIND) FK-PRIV))) f
           :else (recur (inc f)))))
@@ -6572,8 +6572,11 @@
 ;; ---- desugaring ----
 ;; the symbol of library defn `name` (its spelling in the appended library text), 0 when the library is absent
 (defn- ck-r6b-sym [M :vector-i64 S :string name :string] :i64
-  (let [p (string-index-of S (string-concat "(defn- " (string-concat name " ")))]
-    (if (< p 0) 0 (nm-lookup M S (+ p 7) (+ (+ p 7) (string-length name))))))
+  ;; KOTOBA-1080: the library's own symbol, also when the program defines a function of that name
+  (let [f (ck-r6b-fn M (nm-hash name 0 (string-length name)))] (if (zero? f) 0 (nm-ff M f FF-SYM))))
+;; KOTOBA-1080: symbol s is a function or constant the program defines (not one of the appended library)
+(defn- ck-own? [M :vector-i64 s :i64] :bool
+  (let [f (nm-sf M s SF-FN) lib (nm-nf M (vector-at M MM-ROOT) NF-RES)] (and (pos? f) (or (zero? lib) (< f lib)))))
 
 ;; the head code of list x, 0 when it is no head
 (defn- ck-r6b-hd [M :vector-i64 x :i64] :i64
@@ -6588,7 +6591,7 @@
   (let [h (nm-first M n)
         s (nm-sym-of M h)
         hh (if (and (= (nm-kind M n) ND-LIST) (= (nm-kind M h) ND-SYM)) (nm-sf M s SF-HASH) 0)]
-    (cond (zero? hh) 0
+    (cond (or (zero? hh) (ck-own? M s)) 0
           (and (> (nm-count M n) 3) (zero? (nm-sf M s SF-FN)) (ck-r6b-cmphd? (nm-sf M s SF-HEAD)) (ck-r6b-mids? M n)) 11
           (= hh ck-r6b-h-vector-i64) (if (ck-r6b-free? M s) 1 0)
           (< (nm-count M n) 2) 0
@@ -7873,7 +7876,7 @@
 (defn- ck-r6f-exi3? [M :vector-i64 n :i64] :bool
   (let [h (nm-first M n)]
     (and (= (nm-kind M n) ND-LIST) (= (nm-kind M h) ND-SYM) (= (nm-count M n) 4)
-         (= (nm-sf M (nm-sym-of M h) SF-HASH) ck-r6b-h-ex-info))))
+         (= (nm-sf M (nm-sym-of M h) SF-HASH) ck-r6b-h-ex-info) (not (ck-own? M (nm-sym-of M h))))))
 (defn- ck-r6f-exi3 [M :vector-i64 S :string n :i64] :vector-i64
   (let [M1 (if (= (nm-kind M (nm-nth M n 2)) ND-MAP) (ck-r6b-exinfo M S n) M)
         msg (nm-nth M1 n 1)
@@ -7918,10 +7921,10 @@
 (defn- ck-r6f-dctor? [M :vector-i64 n :i64] :bool
   (let [h (nm-first M n)
         hh (if (and (= (nm-kind M n) ND-LIST) (= (nm-kind M h) ND-SYM)) (nm-sf M (nm-sym-of M h) SF-HASH) 0)]
-    (or (= hh ck-r6b-h-document-map) (= hh ck-r6b-h-document-vector) (= hh ck-r6b-h-document-list) (= hh ck-r6b-h-document-set))))
+    (and (pos? hh) (not (ck-own? M (nm-sym-of M h))) (or (= hh ck-r6b-h-document-map) (= hh ck-r6b-h-document-vector) (= hh ck-r6b-h-document-list) (= hh ck-r6b-h-document-set)))))
 (defn- ck-r6f-dinl-at [M :vector-i64 n :i64] :i64
   (cond (ck-r6f-dctor? M n) (nm-next M (nm-first M n))
-        (and (= (nm-kind M n) ND-LIST) (= (nm-kind M (nm-first M n)) ND-SYM) (= (nm-sf M (nm-sym-of M (nm-first M n)) SF-HASH) ck-r6b-h-ex-info)
+        (and (= (nm-kind M n) ND-LIST) (= (nm-kind M (nm-first M n)) ND-SYM) (= (nm-sf M (nm-sym-of M (nm-first M n)) SF-HASH) ck-r6b-h-ex-info) (not (ck-own? M (nm-sym-of M (nm-first M n))))
              (>= (nm-count M n) 3) (= (nm-kind M (nm-nth M n 2)) ND-MAP))
         (nm-first M (nm-nth M n 2))
         :else 0))
@@ -8004,7 +8007,7 @@
         s (nm-sym-of M h)
         hh (if (= (nm-kind M h) ND-SYM) (nm-sf M s SF-HASH) 0)]
     (and (= (nm-count M n) 2) (or (= hh 3988478846623731818) (= hh 645364649377164233))
-         (< (nm-local-slot M s) 0) (pos? (nm-sf M s SF-FN)))))
+         (< (nm-local-slot M s) 0) (pos? (nm-sf M s SF-FN)) (not (ck-own? M s)))))
 (defn- ck-r6f-optp [M :vector-i64 n :i64 fx :i64 ctx :i64] :vector-i64
   (let [h (nm-first M n)
         x (nm-next M h)

@@ -436,7 +436,7 @@
         ;; not the standard start
         rt (string-concat (xa-rt-core-profile profile)
                           (cond (= mode 4) (xa-rt-launch) (= mode 5) (xa-rt-b2) :else (xa-rt-start)))
-        s (string-concat guest rt) m (xa-build (xg-front s) s (string-length guest) mode V cs cl off)]
+        s (string-concat guest (nm-lib-wrap rt)) m (xa-build (xg-front s) s (string-length guest) mode V cs cl off)]
     (if (not= (vector-at m MM-ERR) 0) (xg-report m src out) (xa-write m out profile))))
 (defn- xa-packed [src :string out :string kseed :string profile :i64] :i64
   (let [V (io-read-bytes kseed) H (out-load-hdr (mem-new) V (out-v-len V) "main") e (vector-at H MM-ERR)]

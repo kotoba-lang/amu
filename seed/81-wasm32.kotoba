@@ -928,7 +928,7 @@
                   (if (and locked (not (drv-single-lock? original src)))
                     (drv-fail0 E-PROJ-UNPINNED)
                     (let [guest (string-concat original (ck-r6b-lib original))
-                          s (string-concat guest (xw-rt-src wasi))]
+                          s (string-concat guest (nm-lib-wrap (xw-rt-src wasi)))]
                       (xw-report (xw-build (xg-front s) s (string-length guest) wasi) src out)))))))
 
 ;; ---- Standalone --target wasm32 (0 imports, multi-export, Node WebAssembly.instantiate) ----
