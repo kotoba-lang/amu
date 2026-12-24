@@ -56,7 +56,7 @@
               (string=? flag "--policy")
               (and (string=? command "compile") (or (string=? flag "--target") (string=? flag "--output")
                    (and (= (full-target? "wasm32") 1) (string=? flag "--fuel"))
-                   (and module (string=? flag "--object-dir")))))
+                   (and (or module (= (drv-pj-has 1 (io-argc) "--source-lock") 1)) (string=? flag "--object-dir")))))
           (string=? command "extract-native") (or (string=? flag "--symbol") (string=? flag "--output"))
           (string=? command "bench-build") (string=? flag "--runtime-profile")
           (string=? command "compile-kir") (or (string=? flag "--output") (and module (string=? flag "--ns")))
