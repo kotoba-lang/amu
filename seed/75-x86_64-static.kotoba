@@ -397,7 +397,7 @@
   (if (= k 256) M (xs-clear (mem-set M k 0) (inc k))))
 ;; an image that reads --allow-read and --allow-write itself says so in the flags word of its header, which x86-64 leaves
 ;; unused (amu run looks there; seed/76 kxrt-h-exec-guest-at)
-(defn- tl-mark [M :vector-i64 kind :i64] :vector-i64 (if (>= kind 4) (xs-out-patch M 48 1 4) M))
+(defn- tl-mark [M :vector-i64 kind :i64] :vector-i64 (if (= (bit-and kind 4) 0) M (xs-out-patch M 48 1 4)))
 ;; mode (context word 408): 0 = --format static, 1 = --format kx64-runner,
 ;; 4 = --format launcher (the runtime ends with xs-rt-launch instead of the
 ;; standard start; seed/76); 2 = --format packed (an embedded KSEED main).
@@ -661,7 +661,8 @@
           packed (xs-packed src out (io-arg 9) profile)
           :else (let [written (drv-read src) open (xs-caps-open written)
                       original (xs-caps-text written open) guest (string-concat original (ck-r6b-lib original))
-                      kind (if (= mode 7) (bit-or (xs-public-kind (io-arg 7)) (tl-kind original guest)) 0)
+                      public (if (= mode 7) (xs-public-kind (io-arg 7)) 0)
+                      kind (if (= mode 7) (bit-or public (tl-kind original guest public)) 0)
                       rt (if (= mode 7) (xs-rt-public-rt profile kind)
                            (string-concat (xs-rt-core-profile profile)
                                           (cond (= mode 4) (xs-rt-launch) (= mode 5) (xs-rt-b2)
@@ -671,8 +672,10 @@
                       m0 (xs-caps-front s written (string-length guest) open)
                       st (if (and (= build 0) (= (vector-at m0 MM-ERR) 0)) (xs-main-state m0 s 1) 1)
                       m1 (if (= build 0) (xs-main-only m0 s 1) m0)
+                      lacks (if (and (= mode 7) (= (bit-and public 16) 0) (= (vector-at m0 MM-ERR) 0)) (tl-lacks (vector-at m0 MM-CAPS)) "")
                       m (xs-build m1 s (string-length guest) build)]
-                  (cond (not= st 1)
+                  (cond (> (string-length lacks) 0) (tl-lack-error lacks)
+                        (not= st 1)
                           (let [w (io-err (if (= st 0)
                                             "amu: E7102 there is no function main: write (defn main [] ...)\n"
                                             "amu: E7102 main takes no parameters and gives an :i64: write (defn main [] :i64 ...)\n"))] 1)

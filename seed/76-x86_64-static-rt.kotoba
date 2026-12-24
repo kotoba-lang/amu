@@ -2016,8 +2016,9 @@
 ;; plus 4: the program uses the runtime of small tools (KOTOBA-1073), plus 6: it is a command, (:command main)
 (defn- xs-public-kind [format :string] :i64
   (cond (string=? format "public") 0 (string=? format "public-fs35") 1
-        (string=? format "public-command") 2 (string=? format "public-command-fs35") 3 :else -1))
-;; KOTOBA-1079: a public program that is stopped for a capability says so in one sentence, with the name, before the KEXE_CAP line.
+        (string=? format "public-command") 2 (string=? format "public-command-fs35") 3
+        (string=? format "public-run") 16 :else -1))   ; the program `amu run` is about to start (tl-lacks)
+;; KOTOBA-1079: a public program that is stopped for a capability says so in one sentence, with the name.
 (defn- xs-rt-say-src [] :string
 "(defn- kxrt-cap-name [b :i64 j :i64 id :i64] :i64
   (cond (= id 3) (kxrt-w b (kxrt-w b j 0x68732f687361683a 8) 0x36353261 4)
@@ -2051,15 +2052,21 @@
   (let [C0 (xs-rt-core-profile profile)
         T (xs-rt-start)
         A1 "(= s 0) (let [a (kxrt-allow-bit 35) b (kxrt-allow-bit 37) c (kxrt-allow-bit 38)] (kxrt-allow-bit 39))"
-        tool (>= kind 4)
+        tool (not= (bit-and kind 4) 0) say (not= (bit-and kind 8) 0)
         R0 (if (= (bit-and kind 1) 1) A1 "(= s 0) (let [a (kxrt-allow-bit 37) b (kxrt-allow-bit 38)] (kxrt-allow-bit 39))")
         R1 (if tool (string-concat "(= s 0) (let [d (kxrt-allow-bit 41) e (kxrt-allow-bit 48) f (kxrt-allow-bit 49)] (cond " (string-concat R0 " :else 0))")) R0)
         A2 "(or (= mode 0) (= mode 2) (not= (kxrt-env 0x4d4f435f4558454b 0x3d444e414d 0 13) 0))"
         R2 (if (= (bit-and kind 2) 2) A2 "(not= (kxrt-env 0x4d4f435f4558454b 0x3d444e414d 0 13) 0)")
-        A3 "(defn- kxrt-not-granted [id :i64] :i64\n  (let [b (kxrt-gl 200) z (kxrt-flush) "
-        i3 (string-index-of C0 A3)
-        C (if (< i3 0) "" (string-concat (string-substring C0 0 i3) (string-concat (xs-rt-say-src)
-            (string-concat A3 (string-concat "u (kxrt-say-not-granted b id) " (string-substring C0 (+ i3 (string-length A3)) (string-length C0)))))))
+        ;; KOTOBA-1073: a program that asks for what a public program does not get says so in one sentence and ends with 126
+        i3 (string-index-of C0 "(defn- kxrt-not-granted [id :i64] :i64") i4 (string-index-of C0 "(defn- kxrt-typed-cap-call [id :i64")
+        S1 "(if (kxrt-admitted? id) (+ v 1) (kxrt-not-granted id))" i5 (string-index-of C0 S1)
+        ;; any other program keeps the runtime it had before KOTOBA-1079, byte for byte
+        C (cond (or (< i3 0) (or (< i4 i3) (< i5 0))) ""
+                (not say) (string-concat (string-substring C0 0 i5) (string-concat "(if (kxrt-admitted? id) (+ v 1) (kxrt-fail))"
+                                                                                  (string-substring C0 (+ i5 (string-length S1)) (string-length C0))))
+                :else (string-concat (string-substring C0 0 i3) (string-concat (xs-rt-say-src) (string-concat
+                  "(defn- kxrt-not-granted [id :i64] :i64 (let [b (kxrt-gl 200) z (kxrt-flush) u (kxrt-say-not-granted b id)] (kxrt-exit 126)))\n"
+                  (string-substring C0 i4 (string-length C0))))))
         i1 (string-index-of C A1) k1 (string-length A1)
         i2 (string-index-of T A2) k2 (string-length A2)]
     (if (or (< i1 0) (< i2 0)) ""
@@ -2184,6 +2191,7 @@
         k4 (kxrt-store8 (+ (+ s 64) (kxrt-w (+ s 64) 0 0x74757074756f2d2d 8)) 0)
         k5 (kxrt-store8 (+ (+ s 80) (kxrt-w (+ s 80) 0 0x74616d726f662d2d 8)) 0)
         k6 (kxrt-store8 (+ (+ s 96) (kxrt-w (+ s 96) 0 0x63696c627570 6)) 0)
+        k8 (kxrt-store8 (+ (+ s 112) (kxrt-w (+ s 112) (kxrt-w (+ s 112) 0 0x722d63696c627570 8) 0x6e75 2)) 0)
         k7 (kxrt-store8 (+ (+ s 128) (kxrt-w (+ s 128) (kxrt-w (+ s 128) (kxrt-w (+ s 128) (kxrt-w (+ s 128) 0 0x4154535f4558454b 8) 0x53455459425f4b43 8) 0x383833383d 5) 0x383036 3)) 0)]
     s))
 (defn- kxrt-h-env-scope [page :i64 d1 :i64 d1l :i64 d2 :i64 d2l :i64] :i64
@@ -2194,7 +2202,7 @@
       (let [z (kxrt-store8 (+ sc n1) 0)] sc)
       (let [co (kxrt-store8 (+ sc n1) 58) c2 (kxrt-copy (+ sc (inc n1)) d2 d2l)
             z (kxrt-store8 (+ sc (+ (inc n1) d2l)) 0)] sc))))
-(defn- kxrt-h-compile-run [sp :i64 envp :i64 page :i64 abs-src :i64 abs-out :i64 d1 :i64 d1l :i64 d2 :i64 d2l :i64 mute? :bool] :i64
+(defn- kxrt-h-compile-run [sp :i64 envp :i64 page :i64 abs-src :i64 abs-out :i64 d1 :i64 d1l :i64 d2 :i64 d2l :i64 mute? :bool run? :bool] :i64
   (let [s (kxrt-h-build-strings page)
         has-st (not= (kxrt-h-env-find envp 0x4154535f4558454b 0x53455459425f4b43 0x3d 17) 0)
         has-sc (not= (kxrt-h-env-find envp 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22) 0)
@@ -2210,7 +2218,7 @@
         a5 (kxrt-store64 (+ av 40) (+ s 64))
         a6 (kxrt-store64 (+ av 48) abs-out)
         a7 (kxrt-store64 (+ av 56) (+ s 80))
-        a8 (kxrt-store64 (+ av 64) (+ s 96))
+        a8 (kxrt-store64 (+ av 64) (if run? (+ s 112) (+ s 96)))
         a9 (kxrt-store64 (+ av 72) 0)
         pid (kxrt-syscall 56 17 0 0 0 0 0)]
     (cond (< pid 0) 70
@@ -2302,7 +2310,7 @@
           c4 (kxrt-store8 (+ tmp c3) 45)
           c5 (+ (inc c3) (kxrt-dec (+ tmp (inc c3)) ns))
           cz (kxrt-store8 (+ tmp c5) 0)
-          rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) tmp d1 d1l td-buf tdl true)]
+          rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) tmp d1 d1l td-buf tdl true true)]
       (if (not= rc 0) (let [u (kxrt-syscall 87 tmp 0 0 0 0 0)] rc)
         (let [ch (kxrt-syscall 90 tmp 493 0 0 0 0)
               fd (kxrt-syscall 257 -100 tmp 524288 0 0 0)
@@ -2326,7 +2334,7 @@
         d2 (+ page 16384) d2l (kxrt-h-dir d2 abs-out ol)]
     (if (kxrt-h-exists? abs-out (+ page 52000))
       (kxrt-h-eoutput (+ page 49000))
-      (let [rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) abs-out d1 d1l d2 d2l true)]
+      (let [rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) abs-out d1 d1l d2 d2l true false)]
         (if (not= rc 0) rc
           (if (< (kxrt-syscall 90 abs-out 493 0 0 0 0) 0) 70
             (let [b (+ page 49000)
@@ -2427,6 +2435,7 @@
         z8 (kxrt-store8 (+ (+ s 256) (kxrt-w (+ s 256) (kxrt-w (+ s 256) 0 0x6c2d656372756f73 8) 0x6b636f 3)) 0)
         z9 (kxrt-store8 (+ (+ s 288) (kxrt-w (+ s 288) 0 0x6b63656863 5)) 0)
         z10 (kxrt-store8 (+ (+ s 320) (kxrt-w (+ s 320) (kxrt-w (+ s 320) (kxrt-w (+ s 320) 0 0x4154535f4558454b 8) 0x53455459425f4b43 8) 0x383036383833383d 8)) 0)
+        y3 (kxrt-store8 (+ (+ s 480) (kxrt-w (+ s 480) (kxrt-w (+ s 480) 0 0x722d63696c627570 8) 0x6e75 2)) 0)
         y0 (kxrt-store8 (+ (+ s 384) (kxrt-w (+ s 384) (kxrt-w (+ s 384) 0 0x662d63696c627570 8) 0x353373 3)) 0)
         y1 (kxrt-store8 (+ (+ s 416) (kxrt-w (+ s 416) (kxrt-w (+ s 416) 0 0x632d63696c627570 8) 0x646e616d6d6f 6)) 0)
         y2 (kxrt-store8 (+ (+ s 448) (kxrt-w (+ s 448) (kxrt-w (+ s 448) (kxrt-w (+ s 448) 0 0x632d63696c627570 8) 0x662d646e616d6d6f 8) 0x353373 3)) 0)]
@@ -2515,7 +2524,7 @@
                 (let [l (if locked 0 (kxrt-m-in lock dir dn 0x6c2f)) o (if (= form 3) (kxrt-m-in out dir dn 0x702f) 0)
                       rl (if locked 0 (kxrt-m-lock sp e page cl big av s env))
                       rc (cond (not= rl 0) rl (= form 1) (kxrt-m-check sp page lock av s env)
-                               :else (kxrt-m-compile sp page (if one 0 lock) out av s env (if (< pr 2) (+ s 160) (+ s (* 32 (+ 10 pr))))))
+                               :else (kxrt-m-compile sp page (if one 0 lock) out av s env (if (= form 3) (+ s 480) (if (< pr 2) (+ s 160) (+ s (* 32 (+ 10 pr)))))))
                       u1 (if locked 0 (kxrt-syscall 87 lock 0 0 0 0 0))
                       r (cond (not= rc 0) (let [u (if (= form 3) (kxrt-syscall 87 out 0 0 0 0 0) 0)] rc)
                               (= form 2) (kxrt-m-done page name) :else 0)
@@ -3577,6 +3586,7 @@
             (+ 126 (kxrt-t-path a n) ` is reached through a link, and links are not followed. Allow the file it points to instead`)
           (= e -21) (+ 1 (kxrt-t-path a n) ` is a directory, not a file`)
           (= e -28) (+ 1 (kxrt-t-path a n) ` cannot be written: the disk is full`)
+          (= e -6) (+ 1 (kxrt-t-path a n) ` is not a regular file`)   ; a FIFO nobody reads, a socket
           :else
           (let [y (+ (kxrt-t-path a n) (if (= want 1) ` cannot be read: ` ` cannot be written: `))]
             (if (or (= e -1) (= e -13) (= e -30)) (+ 1 `the system refused it`)
@@ -3899,10 +3909,23 @@
 ;; what a source needs: 4 the runtime of small tools, 6 also that it is a command, 0 neither. The words are looked for
 ;; first, so every other program is read once, as before.
 (defn- tl-caps? [mask :i64] :bool (ck-io-caps? mask))
-(defn- tl-kind [original :string guest :string] :i64
-  (if (not (ck-io-word? original)) 0
+;; mask: the capabilities of a program; profile: xs-public-kind. 8: it asks for one that a public program does not get
+(defn- tl-asks [mask :i64 profile :i64] :i64
+  (let [given (bit-or (bit-or (ck-wire-bit 37) (bit-or (ck-wire-bit 38) (ck-wire-bit 39)))
+                      (bit-or (bit-or (ck-wire-bit 41) (bit-or (ck-wire-bit 48) (ck-wire-bit 49)))
+                              (if (= (bit-and profile 1) 1) (ck-wire-bit 35) 0)))]
+    (bit-or (if (tl-caps? mask) 4 0) (if (= (bit-and mask (bit-not given)) 0) 0 8))))
+;; `amu compile`: the names of the capabilities the Linux runtime does not have at all, "" when there are none (ADR 0408 D5)
+(defn- tl-lacks [mask :i64] :string
+  (loop [i 0 out ""]
+    (if (= i 3) out
+      (let [w (case i 0 11 1 33 34)]
+        (recur (inc i) (if (= (bit-and mask (ck-wire-bit w)) 0) out
+                         (string-concat out (string-concat (if (= (string-length out) 0) "" " or ") (drv-r5b-wname w)))))))))
+(defn- tl-lack-error [names :string] :i64
+  (let [w (io-err (string-concat "amu: this program asks for " (string-concat names ", which a compiled program cannot have on Linux\n")))] 1))
+(defn- tl-kind [original :string guest :string profile :i64] :i64
+  (if (not (or (ck-io-word? original) (or (>= (string-index-of original "cap-call") 0) (>= (string-index-of original "perform") 0)))) 0
     (let [m (xg-front guest)]
-      (cond (not= (vector-at m MM-ERR) 0) 0
-            (> (nm-command-clause m) 0) 6
-            (tl-caps? (vector-at m MM-CAPS)) 4
-            :else 0))))
+      (if (not= (vector-at m MM-ERR) 0) 0
+        (bit-or (if (> (nm-command-clause m) 0) 6 0) (tl-asks (vector-at m MM-CAPS) profile))))))

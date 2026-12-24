@@ -138,8 +138,10 @@
 ;; admitted here, declared or not, as in a single file; the runtime still grants
 ;; only what a public program gets.
 (defn- xpj-public [L :vector-i64 out :string kind0 :i64 entry-source :string] :i64
-  (let [kind (bit-or kind0 (cond (pj-command? entry-source) 6 (tl-caps? (pj-l L pj-k-incr-caps)) 4 :else 0))
+  (let [kind (bit-or kind0 (bit-or (if (pj-command? entry-source) 6 0) (tl-asks (pj-l L pj-k-incr-caps) kind0)))
+        lacks (if (= (bit-and kind0 16) 0) (tl-lacks (pj-l L pj-k-incr-caps)) "")
         size (pj-l L pj-k-img) entry (pj-l L KP-ENTRY)]
+    (if (> (string-length lacks) 0) (tl-lack-error lacks)
     (if (or (< entry 128) (>= entry size) (> size pj-img-cap)) (drv-fail0 E-PROJ-IMAGE)
       (let [jump (pj-ibset L 0 233) target (pj-put32 L 1 (- entry 5))
             code (loop [i 0 v (vector-alloc size)]
@@ -148,7 +150,7 @@
             source (string-concat guest (xs-rt-public-rt 0 kind))
             image (xs-build-payload (xg-front source) source (string-length guest) 2 code 0 size 0)]
         (if (not= (vector-at image MM-ERR) 0) (xg-report image out out)
-          (xs-write-named (tl-mark image kind) out 0 ":public"))))))
+          (xs-write-named (tl-mark image kind) out 0 ":public")))))))
 ;; The words of the macOS command for an entry without a usable main; "" = main is not the problem.
 (defn- xpj-main-error [M :vector-i64 S :string] :string
   (let [f (pj-fn-named M S "main")]
@@ -172,7 +174,7 @@
         :else (xpj-caps-index (+ index 2) count found)))
 (defn- xpj-caps-bounded? [s :string i :i64] :bool
   (let [end (xpl-seg-end s i) wire (xpl-cap-at s i end)]
-    (and (>= wire 0) (< wire 48)
+    (and (>= wire 0) (< wire 50)
          (if (= end (string-length s)) true (xpj-caps-bounded? s (inc end))))))
 (defn- xpj-caps-mask [s :string i :i64 mask :i64] :i64
   (let [end (xpl-seg-end s i) wire (xpl-cap-at s i end)
