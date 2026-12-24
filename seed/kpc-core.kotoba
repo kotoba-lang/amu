@@ -1,0 +1,503 @@
+;; KOTOBA-1083 Commit 1: Host-independent KPC1 persistent cache core.
+;; Shared verbatim by macOS (seed/macos-cli-cache.kotoba) and Linux x86-64.
+;; Zero host syscalls, zero AMUH ops, zero platform-specific SHA-256 primitives.
+;; Callers supply SHA-256 digests, clock timestamps, UTF-8 validation, and safe file I/O.
+;; Permissions, capabilities, approvals, receipts and fuel are NEVER cached or reused.
+;; SIR byte equality is NEVER treated as DefCID or producer proof.
+
+(def KPC-MAGIC "KPC1\n")
+(def KPC-KEY-SCHEMA "kotoba.persistent-cache/key-v1")
+(def KPC-DOMAIN-USER "user-v1")
+(def KPC-DOMAIN-CI "ci-v1")
+(def KPC-RUNTIME-VER "amu-cli-host-v1")
+(def KPC-CONTRACT-TAG "no-caps-no-fuel-v1")
+(def KPC-DIALECT-KOTOBA "kotoba-canonical-v1")
+(def KPC-DIALECT-CLJK "cljk-sugar-v1")
+(def KPC-INLINE-META-DEFAULT "opt2_d4:depth=4,tries=256,kept=128,words=1536,cost=16384")
+(def KPC-MAX-ENTRIES 256)
+(def KPC-MAX-MOD-ENTRIES 512)
+(def KPC-MAX-TOTAL-BYTES 268435456)
+(def KPC-MAX-ENTRY-BYTES 8000000)
+(def KPC-DEFAULT-TTL-SECS 604800)
+(def KPC-MAX-CLOCK-SKEW 300)
+(def KPC-MAX-INDEX-BYTES 65536)
+(def KPC-INDEX-NAME "index.kci")
+(def KPC-MOD-INDEX-NAME "mods.kci")
+(def KPC-PIN-NAME "pins.kci")
+(def KPC-PIN-MAGIC "KP1\n")
+(def KPC-MAX-PIN-BYTES 8192)
+
+;; ---- Pure string / byte / decimal / hex helpers ----
+(defn- kpc-bytes [s :string] :vector-i64 (vector-i64-from-bytes (string-to-utf8 s)))
+(defn- kpc-text [v :vector-i64] :string (string-from-utf8 (bytes-from-vector-i64 v)))
+(defn- kpc-slice [v :vector-i64 start :i64 len :i64] :vector-i64
+  (loop [i 0 out (vector-alloc len)]
+    (if (= i len) out
+      (recur (+ i 1) (vector-assoc! out i (vector-at v (+ start i)))))))
+
+(defn- kpc-hex-digit [n :i64] :string
+  (if (< n 10)
+    (string-substring "0123456789" n (+ n 1))
+    (string-substring "abcdef" (- n 10) (- n 9))))
+
+(defn- kpc-dec [n :i64] :string
+  (if (= n 0) "0"
+    (loop [x n out ""]
+      (if (= x 0) out
+        (let [d (rem x 10)]
+          (recur (quot x 10) (string-concat (kpc-hex-digit d) out)))))))
+
+(defn- kpc-hex4 [n :i64] :string
+  (string-concat (kpc-hex-digit (bit-and (u64-shift-right n 12) 15))
+  (string-concat (kpc-hex-digit (bit-and (u64-shift-right n 8) 15))
+  (string-concat (kpc-hex-digit (bit-and (u64-shift-right n 4) 15))
+                 (kpc-hex-digit (bit-and n 15))))))
+
+(defn- kpc-hex-nib [c :i64] :i64
+  (cond (and (>= c 48) (<= c 57)) (- c 48)
+        (and (>= c 97) (<= c 102)) (- c 87)
+        :else 0))
+
+(defn- kpc-hex32-raw [s :string] :vector-i64
+  (loop [i 0 out (vector-alloc 32)]
+    (if (= i 32) out
+      (let [hi (kpc-hex-nib (string-code-point-at s (* i 2)))
+            lo (kpc-hex-nib (string-code-point-at s (+ (* i 2) 1)))]
+        (recur (+ i 1) (vector-assoc! out i (+ (* hi 16) lo)))))))
+
+(defn- kpc-u64-le [n :i64] :vector-i64
+  (loop [i 0 x n out (vector-alloc 8)]
+    (if (= i 8) out
+      (recur (+ i 1) (u64-shift-right x 8) (vector-assoc! out i (bit-and x 255))))))
+
+(defn- kpc-read-u64-le [v :vector-i64 off :i64] :i64
+  (loop [i 7 acc 0]
+    (if (< i 0) acc
+      (recur (- i 1) (+ (* acc 256) (vector-at v (+ off i)))))))
+
+(defn- kpc-bytes-hex [v :vector-i64 start :i64 len :i64] :string
+  (loop [i 0 acc ""]
+    (if (= i len) acc
+      (let [x (vector-at v (+ start i))]
+        (recur (+ i 1) (string-concat acc (string-concat (kpc-hex-digit (quot x 16))
+                                                         (kpc-hex-digit (rem x 16)))))))))
+
+(defn- kpc-lower-hex? [s :string n :i64] :bool
+  (and (= (string-length s) n)
+    (loop [i 0]
+      (if (= i n) true
+        (let [c (string-code-point-at s i)]
+          (and (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102)))
+               (recur (+ i 1))))))))
+
+(defn- kpc-digest? [s :string] :bool (kpc-lower-hex? s 64))
+
+(defn- kpc-domain-ok? [d :string] :bool
+  (or (string=? d KPC-DOMAIN-USER) (string=? d KPC-DOMAIN-CI)))
+
+(defn- kpc-normalize-domain [raw :string] :string
+  (cond (string=? raw "") KPC-DOMAIN-USER
+        (string=? raw "user") KPC-DOMAIN-USER
+        (string=? raw KPC-DOMAIN-USER) KPC-DOMAIN-USER
+        (string=? raw "ci") KPC-DOMAIN-CI
+        (string=? raw KPC-DOMAIN-CI) KPC-DOMAIN-CI
+        :else ""))
+
+(defn- kpc-safe-token? [s :string] :bool
+  (let [v (kpc-bytes s) n (vector-count v)]
+    (and (> n 0) (<= n 256)
+      (loop [i 0]
+        (if (= i n) true
+          (let [c (vector-at v i)]
+            (and (>= c 33) (<= c 126) (not= c 47) (recur (+ i 1)))))))))
+
+(defn- kpc-parse-u64 [s :string] :i64
+  (let [n (string-length s)]
+    (if (or (= n 0) (> n 18)) -1
+      (loop [i 0 acc 0]
+        (if (= i n) acc
+          (let [c (string-code-point-at s i)]
+            (if (or (< c 48) (> c 57)) -1
+              (recur (+ i 1) (+ (* acc 10) (- c 48))))))))))
+
+(defn- kpc-line-end [v :vector-i64 start :i64] :i64
+  (let [n (vector-count v)]
+    (loop [i start]
+      (if (or (>= i n) (= (vector-at v i) 10)) i (recur (+ i 1))))))
+
+(defn- kpc-kv-line [k :string val :string] :string
+  (string-concat k (string-concat " " (string-concat val "\n"))))
+
+(defn- kpc-lp [label :string val :string] :string
+  (string-concat label (string-concat ":" (string-concat (kpc-dec (string-length val))
+    (string-concat ":" (string-concat val "\n"))))))
+
+;; Live T2 expansion metadata read straight from seed/41-a64gen.kotoba budget constants
+;; so any future budget change always invalidates stale cache entries.
+(defn- kpc-inline-meta-current [] :string
+  (string-concat "opt2_d4:depth="
+  (string-concat (kpc-dec t2-xdepth-max)
+  (string-concat ",tries="
+  (string-concat (kpc-dec t2-xtry-max)
+  (string-concat ",kept="
+  (string-concat (kpc-dec t2-xkept-max)
+  (string-concat ",words="
+  (string-concat (kpc-dec t2-xwords-max)
+  (string-concat ",cost=" (kpc-dec t2-xcost-max)))))))))))
+
+;; ---- Key derivation (domain-separated, length-prefixed canonical body) ----
+;; DefCID rule: defcid-tag MUST be "defcid-v2:<64hex>" only when freshly verified
+;; by `definition-cids`, otherwise explicitly "unverified-defcid:source-lock-only".
+(defn- kpc-defcid-tag-ok? [tag :string] :bool
+  (cond (string=? tag "unverified-defcid:source-lock-only") true
+        (and (= (string-length tag) 74)
+             (string=? (string-substring tag 0 10) "defcid-v2:")
+             (kpc-digest? (string-substring tag 10 74))) true
+        :else false))
+
+(defn- kpc-key-body [domain :string compiler :string packager :string target :string
+                     profile :string dialect :string flags-sha :string inline-sha :string
+                     runtime-ver :string lock-sha :string defcid-tag :string entry-unit :string] :string
+  (if (or (not (kpc-domain-ok? domain))
+          (not (kpc-digest? compiler))
+          (not (or (string=? packager "none") (kpc-digest? packager)))
+          (not (kpc-digest? flags-sha))
+          (not (kpc-digest? inline-sha))
+          (not (kpc-digest? lock-sha))
+          (not (kpc-defcid-tag-ok? defcid-tag))
+          (= (string-length target) 0)
+          (= (string-length profile) 0)
+          (= (string-length dialect) 0)
+          (= (string-length runtime-ver) 0)
+          (= (string-length entry-unit) 0)
+          (not (kpc-safe-token? target))
+          (not (kpc-safe-token? profile))
+          (not (kpc-safe-token? dialect))
+          (not (kpc-safe-token? runtime-ver))
+          (not (kpc-safe-token? entry-unit)))
+    ""
+    (string-concat (kpc-lp "schema" KPC-KEY-SCHEMA)
+    (string-concat (kpc-lp "domain" domain)
+    (string-concat (kpc-lp "compiler" compiler)
+    (string-concat (kpc-lp "packager" packager)
+    (string-concat (kpc-lp "target" target)
+    (string-concat (kpc-lp "profile" profile)
+    (string-concat (kpc-lp "dialect" dialect)
+    (string-concat (kpc-lp "flags" flags-sha)
+    (string-concat (kpc-lp "inline" inline-sha)
+    (string-concat (kpc-lp "runtime" runtime-ver)
+    (string-concat (kpc-lp "lock" lock-sha)
+    (string-concat (kpc-lp "defcid" defcid-tag)
+    (string-concat (kpc-lp "entry" entry-unit)
+                   (kpc-lp "contract" KPC-CONTRACT-TAG))))))))))))))))
+
+;; ---- KPC1 self-describing single-file envelope ----
+(defn- kpc-header-body [key :string domain :string compiler :string packager :string
+                        target :string profile :string dialect :string inline-sha :string
+                        lock-sha :string defcid-tag :string created :i64 expires :i64
+                        payload-len :i64 payload-sha :string] :string
+  (string-concat KPC-MAGIC
+  (string-concat (kpc-kv-line "key" key)
+  (string-concat (kpc-kv-line "domain" domain)
+  (string-concat (kpc-kv-line "compiler" compiler)
+  (string-concat (kpc-kv-line "packager" packager)
+  (string-concat (kpc-kv-line "target" target)
+  (string-concat (kpc-kv-line "profile" profile)
+  (string-concat (kpc-kv-line "dialect" dialect)
+  (string-concat (kpc-kv-line "inline" inline-sha)
+  (string-concat (kpc-kv-line "lock" lock-sha)
+  (string-concat (kpc-kv-line "defcid" defcid-tag)
+  (string-concat (kpc-kv-line "created" (kpc-dec created))
+  (string-concat (kpc-kv-line "expires" (kpc-dec expires))
+  (string-concat (kpc-kv-line "payload-bytes" (kpc-dec payload-len))
+                 (kpc-kv-line "payload-sha256" payload-sha))))))))))))))))
+
+(defn- kpc-header-wrap [hbody :string hsha :string] :string
+  (string-concat hbody (string-concat (kpc-kv-line "header-sha256" hsha) "---\n")))
+
+;; Find "\n---\n" boundary inside first 4096 bytes. Returns index of first payload byte, or -1.
+(defn- kpc-payload-offset [raw :vector-i64] :i64
+  (let [n (vector-count raw)
+        lim (if (< n 4096) n 4096)]
+    (loop [i 0]
+      (cond (> (+ i 5) lim) -1
+            (and (= (vector-at raw i) 10) (= (vector-at raw (+ i 1)) 45)
+                 (= (vector-at raw (+ i 2)) 45) (= (vector-at raw (+ i 3)) 45)
+                 (= (vector-at raw (+ i 4)) 10)) (+ i 5)
+            :else (recur (+ i 1))))))
+
+;; Extract line value matching exact prefix "<k> " within hdr-text. Returns "" if absent.
+(defn- kpc-header-val [hdr-text :string prefix :string] :string
+  (let [plen (string-length prefix)
+        hlen (string-length hdr-text)]
+    (loop [at 0]
+      (if (>= at hlen) ""
+        (let [nl (loop [j at] (if (or (>= j hlen) (= (string-code-point-at hdr-text j) 10)) j (recur (+ j 1))))]
+          (if (and (>= (- nl at) plen) (string=? (string-substring hdr-text at (+ at plen)) prefix))
+            (string-substring hdr-text (+ at plen) nl)
+            (recur (+ nl 1))))))))
+
+;; Verify all fields of a parsed KPC1 header body against expected metadata and hashes.
+;; Returns "<poff-4hex><decl-sha-64hex>" (len 68) on exact pass, or "" on any mismatch.
+(defn- kpc-verify-header-fields [hbody :string hsha-line :string hsha-computed :string
+                                 poff :i64 total-len :i64 key :string domain :string
+                                 compiler :string packager :string target :string
+                                 profile :string dialect :string expected-isha :string
+                                 lock-sha :string defcid-tag :string now :i64] :string
+  (let [plen (- total-len poff)
+        decl-len (kpc-parse-u64 (kpc-header-val hbody "payload-bytes "))
+        decl-sha (kpc-header-val hbody "payload-sha256 ")
+        created (kpc-parse-u64 (kpc-header-val hbody "created "))
+        expires (kpc-parse-u64 (kpc-header-val hbody "expires "))]
+    (if (or (not (kpc-digest? hsha-line))
+            (not (kpc-digest? decl-sha))
+            (not (string=? hsha-computed hsha-line))
+            (not (string=? (kpc-header-val hbody "key ") key))
+            (not (string=? (kpc-header-val hbody "domain ") domain))
+            (not (string=? (kpc-header-val hbody "compiler ") compiler))
+            (not (string=? (kpc-header-val hbody "packager ") packager))
+            (not (string=? (kpc-header-val hbody "target ") target))
+            (not (string=? (kpc-header-val hbody "profile ") profile))
+            (not (string=? (kpc-header-val hbody "dialect ") dialect))
+            (not (string=? (kpc-header-val hbody "inline ") expected-isha))
+            (not (string=? (kpc-header-val hbody "lock ") lock-sha))
+            (not (string=? (kpc-header-val hbody "defcid ") defcid-tag))
+            (not= decl-len plen)
+            (<= plen 0) (> plen KPC-MAX-ENTRY-BYTES)
+            (< created 0) (<= expires created)
+            (and (> now 0) (or (<= expires now) (> created (+ now KPC-MAX-CLOCK-SKEW)))))
+      ""
+      (string-concat (kpc-hex4 poff) decl-sha))))
+
+;; ---- Bounded index.kci: "<key> <bytes> <atime> <expires>\n" ----
+(defn- kpc-idx-field [line :string idx :i64] :string
+  (let [n (string-length line)]
+    (loop [at 0 k 0]
+      (if (>= at n) ""
+        (let [sp (loop [j at] (if (or (>= j n) (= (string-code-point-at line j) 32)) j (recur (+ j 1))))]
+          (if (= k idx) (string-substring line at sp) (recur (+ sp 1) (+ k 1))))))))
+
+(defn- kpc-idx-valid-line? [line :string] :bool
+  (let [k (kpc-idx-field line 0)
+        b (kpc-parse-u64 (kpc-idx-field line 1))
+        a (kpc-parse-u64 (kpc-idx-field line 2))
+        e (kpc-parse-u64 (kpc-idx-field line 3))]
+    (and (kpc-digest? k) (> b 0) (<= b (+ KPC-MAX-ENTRY-BYTES 4096))
+         (>= a 0) (> e a))))
+
+;; Drop expired rows and any row for `replace-key`. Returns filtered index text.
+(defn- kpc-idx-prune [text :string now :i64 replace-key :string] :string
+  (let [n (string-length text)]
+    (loop [at 0 out ""]
+      (if (>= at n) out
+        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))
+              line (string-substring text at nl)
+              k (kpc-idx-field line 0)
+              e (kpc-parse-u64 (kpc-idx-field line 3))]
+          (if (or (not (kpc-idx-valid-line? line))
+                  (string=? k replace-key)
+                  (and (> now 0) (<= e now)))
+            (recur (+ nl 1) out)
+            (recur (+ nl 1) (string-concat out (string-concat line "\n")))))))))
+
+;; Collect expired keys (newline-separated) so caller can unlink their .kpc files.
+(defn- kpc-idx-expired-keys [text :string now :i64] :string
+  (if (<= now 0) ""
+    (let [n (string-length text)]
+      (loop [at 0 out ""]
+        (if (>= at n) out
+          (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))
+                line (string-substring text at nl)
+                k (kpc-idx-field line 0)
+                e (kpc-parse-u64 (kpc-idx-field line 3))]
+            (if (and (kpc-idx-valid-line? line) (<= e now))
+              (recur (+ nl 1) (string-concat out (string-concat k "\n")))
+              (recur (+ nl 1) out))))))))
+
+(defn- kpc-idx-count [text :string] :i64
+  (let [n (string-length text)]
+    (loop [at 0 c 0]
+      (if (>= at n) c
+        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))]
+          (recur (+ nl 1) (if (> nl at) (+ c 1) c)))))))
+
+(defn- kpc-idx-total [text :string] :i64
+  (let [n (string-length text)]
+    (loop [at 0 sum 0]
+      (if (>= at n) sum
+        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))
+              line (string-substring text at nl)
+              b (kpc-parse-u64 (kpc-idx-field line 1))]
+          (recur (+ nl 1) (if (> b 0) (+ sum b) sum)))))))
+
+;; Find deterministic oldest-first victim key: smallest stored timestamp, lexicographic key tiebreak.
+(defn- kpc-idx-victim [text :string] :string
+  (let [n (string-length text)]
+    (loop [at 0 best-k "" best-a 9223372036854775807]
+      (if (>= at n) best-k
+        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))
+              line (string-substring text at nl)
+              k (kpc-idx-field line 0)
+              a (kpc-parse-u64 (kpc-idx-field line 2))]
+          (if (and (kpc-idx-valid-line? line)
+                   (or (= (string-length best-k) 0)
+                       (< a best-a)
+                       (and (= a best-a) (< (string-compare k best-k) 0))))
+            (recur (+ nl 1) k a)
+            (recur (+ nl 1) best-k best-a)))))))
+
+;; Pure helper: prune expired rows, evict oldest rows until within (max-entries, max-bytes),
+;; then append the new row. Returns updated index text; evicted keys are returned separately.
+(defn- kpc-idx-plan [text :string now :i64 new-key :string new-bytes :i64 new-expires :i64
+                      max-entries :i64 max-bytes :i64] :string
+  (let [base (kpc-idx-prune text now new-key)
+        pruned (loop [cur base]
+                 (if (and (< (kpc-idx-count cur) max-entries)
+                          (<= (+ (kpc-idx-total cur) new-bytes) max-bytes))
+                   cur
+                   (let [victim (kpc-idx-victim cur)]
+                     (if (= (string-length victim) 0) ""
+                       (recur (kpc-idx-prune cur 0 victim))))))]
+    (string-concat pruned
+      (string-concat new-key (string-concat " "
+      (string-concat (kpc-dec new-bytes) (string-concat " "
+      (string-concat (kpc-dec now) (string-concat " "
+      (string-concat (kpc-dec new-expires) "\n"))))))))))
+
+;; O(M) batch index planner: parses old-idx once into a compact integer table (no string
+;; copying inside eviction), drops expired/invalid/replaced rows, evicts oldest rows until
+;; (alive + new-count <= max-entries) and (alive-bytes + new-bytes <= max-bytes), then
+;; emits the final index text in one chunked pass.
+(defn- kpc-idx-batch-plan [old-text :string new-rows :string max-entries :i64 max-bytes :i64 now :i64] :string
+  (let [nnew (string-length new-rows)
+        ns (loop [at 0 cnt 0 tot 0]
+             (if (>= at nnew) [cnt tot]
+               (let [nl (loop [j at] (if (or (>= j nnew) (= (string-code-point-at new-rows j) 10)) j (recur (+ j 1))))
+                     line (string-substring new-rows at nl)
+                     b (kpc-parse-u64 (kpc-idx-field line 1))]
+                 (if (kpc-idx-valid-line? line)
+                   (recur (+ nl 1) (+ cnt 1) (+ tot b))
+                   (recur (+ nl 1) cnt tot)))))
+        new-cnt (vector-at ns 0)
+        new-tot (vector-at ns 1)]
+    (if (= new-cnt 0) old-text
+      (let [nold (string-length old-text)
+            cap (if (< max-entries 1) 1 (* max-entries 2))
+            tab (vector-alloc (* cap 5))  ; [start, end, bytes, atime, alive]
+            parsed (loop [at 0 rc 0 sum 0]
+                     (if (or (>= at nold) (>= rc cap)) [rc sum]
+                       (let [nl (loop [j at] (if (or (>= j nold) (= (string-code-point-at old-text j) 10)) j (recur (+ j 1))))
+                             line (string-substring old-text at nl)
+                             k (kpc-idx-field line 0)
+                             b (kpc-parse-u64 (kpc-idx-field line 1))
+                             a (kpc-parse-u64 (kpc-idx-field line 2))
+                             e (kpc-parse-u64 (kpc-idx-field line 3))
+                             keep? (and (kpc-idx-valid-line? line)
+                                        (or (<= now 0) (> e now))
+                                        (< (string-index-of new-rows k) 0))]
+                         (if (not keep?)
+                           (recur (+ nl 1) rc sum)
+                           (let [off (* rc 5)
+                                 w (-> tab (vector-assoc! off at)
+                                           (vector-assoc! (+ off 1) nl)
+                                           (vector-assoc! (+ off 2) b)
+                                           (vector-assoc! (+ off 3) a)
+                                           (vector-assoc! (+ off 4) 1))]
+                             (recur (+ nl 1) (+ rc 1) (+ sum b)))))))
+            rc (vector-at parsed 0)
+            ev (loop [alive (vector-at parsed 0) sum (vector-at parsed 1)]
+                 (if (and (<= (+ alive new-cnt) max-entries)
+                          (<= (+ sum new-tot) max-bytes))
+                   alive
+                   (let [best (loop [i 0 bi -1 ba 9223372036854775807 bk ""]
+                                (if (>= i rc) bi
+                                  (let [off (* i 5)]
+                                    (if (= (vector-at tab (+ off 4)) 0)
+                                      (recur (+ i 1) bi ba bk)
+                                      (let [a (vector-at tab (+ off 3))
+                                            st (vector-at tab off)
+                                            en (vector-at tab (+ off 1))
+                                            k (string-substring old-text st (if (< (+ st 64) en) (+ st 64) en))]
+                                        (if (or (< bi 0)
+                                                (< a ba)
+                                                (and (= a ba) (< (string-compare k bk) 0)))
+                                          (recur (+ i 1) i a k)
+                                          (recur (+ i 1) bi ba bk)))))))]
+                     (if (< best 0) 0
+                       (let [boff (* best 5)
+                             vb (vector-at tab (+ boff 2))
+                             w (vector-assoc! tab (+ boff 4) 0)]
+                         (recur (- alive 1) (- sum vb)))))))
+            out (loop [i 0 big "" small ""]
+                  (if (>= i rc) (string-concat big (string-concat small new-rows))
+                    (let [off (* i 5)]
+                      (if (= (vector-at tab (+ off 4)) 0)
+                        (recur (+ i 1) big small)
+                        (let [line (string-concat (string-substring old-text (vector-at tab off) (vector-at tab (+ off 1))) "\n")
+                              s2 (string-concat small line)]
+                          (if (> (string-length s2) 2048)
+                            (recur (+ i 1) (string-concat big s2) "")
+                            (recur (+ i 1) big s2)))))))]
+        out))))
+
+;; Collect keys present in old-text that were removed in new-text (expired or evicted).
+(defn- kpc-idx-removed-keys [old-text :string new-text :string] :string
+  (let [n (string-length old-text)]
+    (loop [at 0 out ""]
+      (if (>= at n) out
+        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at old-text j) 10)) j (recur (+ j 1))))
+              line (string-substring old-text at nl)
+              k (kpc-idx-field line 0)]
+          (if (and (kpc-idx-valid-line? line) (< (string-index-of new-text k) 0))
+            (recur (+ nl 1) (string-concat out (string-concat k "\n")))
+            (recur (+ nl 1) out)))))))
+
+;; ---- Pure pins.kci line helpers ----
+;; Look up a cached 64-hex digest for an exact (stat-hex, path) pair in pins.kci lines.
+(defn- kpc-pin-find-digest [lines :string stat-hex :string path :string] :string
+  (if (or (not (kpc-lower-hex? stat-hex 128)) (= (string-length path) 0))
+    ""
+    (let [suffix (string-concat " " (string-concat stat-hex (string-concat " " path)))
+          slen (string-length suffix)
+          n (string-length lines)]
+      (loop [at 0]
+        (if (>= at n) ""
+          (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))
+                ll (- nl at)]
+            (if (and (= ll (+ 68 slen))
+                     (string=? (string-substring lines at (+ at 4)) "pin ")
+                     (string=? (string-substring lines (+ at 68) nl) suffix)
+                     (kpc-digest? (string-substring lines (+ at 4) (+ at 68))))
+              (string-substring lines (+ at 4) (+ at 68))
+              (recur (+ nl 1)))))))))
+
+;; Check whether pins lines contain an exact verified row for (digest, stat-hex, path).
+(defn- kpc-pin-has? [lines :string digest :string stat-hex :string path :string] :bool
+  (if (or (not (kpc-digest? digest)) (not (kpc-lower-hex? stat-hex 128)) (= (string-length path) 0))
+    false
+    (let [wanted (string-concat "pin " (string-concat digest (string-concat " "
+                   (string-concat stat-hex (string-concat " " path)))))
+          n (string-length lines)]
+      (loop [at 0]
+        (if (>= at n) false
+          (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))]
+            (if (string=? (string-substring lines at nl) wanted) true (recur (+ nl 1)))))))))
+
+;; Replace any existing row for (digest, path) and append the newly verified row.
+(defn- kpc-pin-upsert [lines :string digest :string stat-hex :string path :string] :string
+  (if (or (not (kpc-digest? digest)) (not (kpc-lower-hex? stat-hex 128)) (= (string-length path) 0))
+    lines
+    (let [n (string-length lines)
+          kept (loop [at 0 acc ""]
+                 (if (>= at n) acc
+                   (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))
+                         line (string-substring lines at nl)
+                         same? (and (> (- nl at) 198)
+                                    (string=? (string-substring line 0 4) "pin ")
+                                    (string=? (string-substring line 4 68) digest)
+                                    (string=? (string-substring line 198 (- nl at)) path))]
+                     (recur (+ nl 1) (if same? acc (string-concat acc (string-concat line "\n")))))))
+          row (string-concat "pin " (string-concat digest (string-concat " "
+                (string-concat stat-hex (string-concat " " (string-concat path "\n"))))))
+          next (string-concat kept row)]
+      (if (> (string-length next) (- KPC-MAX-PIN-BYTES 256)) row next))))
