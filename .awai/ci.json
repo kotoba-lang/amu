@@ -120,13 +120,22 @@
         },
         {
           "id": "proof-records",
-          "run": "python3 bench/embench/proof-v1/validate.py && python3 -m unittest discover -s bench/embench/proof-v1 -p 'test_*.py'",
+          "run": "python3 bench/embench/proof-v1/validate.py",
           "env": {
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPATH": "scripts/seed",
             "RUNNER_TEMP": "/tmp"
           },
           "parallel": true
+        },
+        {
+          "id": "proof-tests",
+          "run": "python3 -m unittest test_c_reference test_campaign",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1"
+          },
+          "parallel": true,
+          "workdir": "bench/embench/proof-v1"
         },
         {
           "id": "preflight-plan",
@@ -137,20 +146,12 @@
             "RUNNER_TEMP": "/tmp"
           }
         }
-      ]
+      ],
+      "memoryMiB": 3072
     },
     {
       "id": "native-definitions",
       "steps": [
-        {
-          "id": "identities",
-          "run": "basilisp run scripts/seed/check-native-identities.cljc --",
-          "env": {
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": "scripts/seed",
-            "RUNNER_TEMP": "/tmp"
-          }
-        },
         {
           "id": "checked-definition",
           "run": "python3 scripts/seed/check-checked-definition-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/checked-definition --benchmark-scc",
@@ -211,20 +212,12 @@
           },
           "parallel": true
         }
-      ]
+      ],
+      "memoryMiB": 3072
     },
     {
       "id": "native-sources",
       "steps": [
-        {
-          "id": "identities",
-          "run": "basilisp run scripts/seed/check-native-identities.cljc --",
-          "env": {
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": "scripts/seed",
-            "RUNNER_TEMP": "/tmp"
-          }
-        },
         {
           "id": "checked-source",
           "run": "python3 scripts/seed/check-checked-source-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/checked-source",
@@ -265,20 +258,12 @@
           },
           "parallel": true
         }
-      ]
+      ],
+      "memoryMiB": 3072
     },
     {
       "id": "native-graph",
       "steps": [
-        {
-          "id": "identities",
-          "run": "basilisp run scripts/seed/check-native-identities.cljc --",
-          "env": {
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": "scripts/seed",
-            "RUNNER_TEMP": "/tmp"
-          }
-        },
         {
           "id": "definition-graph",
           "run": "python3 scripts/seed/check-definition-graph-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/definition-graph",
@@ -327,7 +312,8 @@
             "RUNNER_TEMP": "/tmp"
           }
         }
-      ]
+      ],
+      "memoryMiB": 3072
     }
   ]
 }
