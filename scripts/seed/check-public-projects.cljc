@@ -1,0 +1,124 @@
+;; The public `amu` command on programs made of several files: check, compile and run with --source-path and
+;; --source-lock (KOTOBA-1081). One case table for macOS arm64 and Linux x86_64. Where the two systems still
+;; answer differently, the case names both answers, so a change on either side fails here.
+;; Hosted tooling: it writes the fixtures and compares what the native command answers; Amu does every check.
+;; Run: basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc -- --amu FILE --output NEW_DIR
+(ns check-public-projects
+  (:require [basilisp.string :as str]
+            [gate-util :as u])
+  (:import os pathlib platform shutil subprocess sys time))
+
+(def lib "(ns my.util (:export [f]))\n(defn f [n :i64] :i64 (+ n 1))\n")
+(defn app [ns-name extra body]
+  (str "(ns " ns-name " (:require [my.util :as u]) (:export [main])" extra ")\n(defn main [] :i64\n  " body ")\n"))
+(def args-body "(+ (u/f 0) (string-length (typed-cap-call :cli/args :string :string \"\")))")
+(def fs-body "(+ (u/f 0) (string-length (typed-cap-call :fs/app-data :string :string \"x\")))")
+(def sources
+  {"lib/my/util.kotoba" lib
+   "two/my/util.kotoba" lib
+   "sum.kotoba" (app "sum" "" "(u/f 41)")
+   "args.kotoba" (app "args" "" args-body)
+   "declared.kotoba" (app "declared" " (:capabilities #{:cli/args})" args-body)
+   "fs.kotoba" (app "fs" "" fs-body)
+   "bad.kotoba" (app "bad" "" "(u/nope 1)")
+   "missing.kotoba" (str/replace (app "missing" "" "(u/f 1)") "my.util" "my.gone")
+   "one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 7)\n"})
+
+(def entry "src/x86_project/entry.kotoba")
+(def P ["--source-path" "lib"])
+(def L ["--source-lock" "k.ksl"])
+;; macOS names its private copy, not the file of the user.
+(def named-error {"macos" "/project/000.kotoba:3:4: E6004 " "linux" "/bad.kotoba:3:4: E6004 "})
+;; [name arguments exit stdout stderr]; stdout is exact, stderr is a part of the text (nil: empty).
+;; A map gives the answer per system.
+(def cases
+  [["check" ["check" entry "--source-path" "src"] 0 "ok\n" nil]
+   ;; three files that also use SHA-256 and BLAKE3 from the entry and from two libraries
+   ["run" ["run" entry "--source-path" "src"] 0 "42\n" nil]
+   ["two-roots" ["run" "sum.kotoba" "--source-path" "src" "--source-path" "lib"] 0 "42\n" nil]
+   ["compile" ["compile" entry "--source-path" "src"] 0 :any nil]
+   ["compile-output" (concat ["compile" "sum.kotoba"] P ["-o" "sum-out"]) 0 :any nil]
+   ["existing-output" (concat ["compile" "sum.kotoba"] P ["-o" "sum-out"]) 1 "" "EOUTPUT"]
+   ["arguments" (concat ["run" "args.kotoba"] P ["--" "ab" "cde"]) 0 :any nil]
+   ["declared" (concat ["run" "declared.kotoba"] P ["--" "ab" "cde"]) 0 :any nil]
+   ;; a program gets no files, declared or not
+   ["no-files" (concat ["run" "fs.kotoba"] P) {"macos" 133 "linux" 120} "" {"macos" nil "linux" "KEXE_CAP {:wire 35 :refused :not-granted}"}]
+   ["type-error" (concat ["check" "bad.kotoba"] P) 1 "" named-error]
+   ["run-type-error" (concat ["run" "bad.kotoba"] P) 1 "" named-error]
+   ["missing-module" (concat ["run" "missing.kotoba"] P) 1 "" "E6002 required module my.gone is missing"]
+   ["module-twice" ["check" "sum.kotoba" "--source-path" "lib" "--source-path" "two"] 1 "" "EPATH module my.util is found under more than one --source-path"]
+   ["no-such-root" ["check" "sum.kotoba" "--source-path" "none"] 1 "" "E6002 required module my.util is missing"]
+   ["no-such-entry" (concat ["check" "none.kotoba"] P) 1 "" {"macos" "EINPUT" "linux" "E3 cannot read input file"}]
+   ["lock-check" (concat ["check" "sum.kotoba"] L) 0 "ok\n" nil]
+   ["lock-run" (concat ["run" "sum.kotoba"] L) 0 "42\n" nil]
+   ["lock-run-arguments" (concat ["run" "sum.kotoba"] L ["--" "zz"]) 0 "42\n" nil]
+   ["lock-compile" (concat ["compile" "sum.kotoba"] L ["-o" "sum-locked"]) 0 :any nil]
+   ["lock-changed-file" ["run" "sum.kotoba" "--source-lock" "changed.ksl"] 1 "" {"macos" "EINPUT" "linux" "E6015"}]
+   ["lock-missing" ["run" "sum.kotoba" "--source-lock" "none.ksl"] 1 "" {"macos" "EINPUT" "linux" "E6015"}]
+   ["linked-root" ["check" "sum.kotoba" "--source-path" "lib-link"] 0 "ok\n" nil]
+   ["linked-entry" (concat ["check" "sum-link.kotoba"] P) 1 "" {"macos" "EINPUT" "linux" "E3 cannot read input file"}]
+   ["linked-module" ["check" "sum.kotoba" "--source-path" "file-link"] 1 "" "E6002 required module my.util is missing"]
+   ["dot-paths" ["check" "./sum.kotoba" "--source-path" "./lib/"] {"macos" 1 "linux" 0} {"macos" "" "linux" "ok\n"} {"macos" "ELOCK" "linux" nil}]
+   ["one-file" ["run" "one.kotoba"] 0 "7\n" nil]
+   ["one-file-arguments" ["run" "one.kotoba" "--" "x"] 0 "7\n" nil]
+   ["no-root-value" ["run" "one.kotoba" "--source-path"] 2 "" "usage: amu check"]])
+
+(defn on [system v] (if (map? v) (get v system) v))
+
+(defn write-fixtures [d]
+  (doseq [[name text] sources]
+    (let [p (pathlib/Path d name)] (.mkdir (.-parent p) ** :parents true :exist_ok true) (.write_text p text)))
+  (.mkdir (pathlib/Path d "src/x86_project") ** :parents true)
+  (doseq [p (python/list (.glob (pathlib/Path u/root "seed/tests/x86-project") "*.kotoba"))]
+    (shutil/copy2 p (pathlib/Path d "src/x86_project" (.-name p))))
+  (.mkdir (pathlib/Path d "tmp"))
+  (.mkdir (pathlib/Path d "file-link/my") ** :parents true)
+  (os/symlink "lib" (pathlib/Path d "lib-link"))
+  (os/symlink "sum.kotoba" (pathlib/Path d "sum-link.kotoba"))
+  (os/symlink (pathlib/Path d "lib/my/util.kotoba") (pathlib/Path d "file-link/my/util.kotoba"))
+  (let [files [["my.util" (pathlib/Path d "lib/my/util.kotoba")] ["sum" (pathlib/Path d "sum.kotoba")]]
+        lock (fn [digest] (str "KSL2\nentry " (second (second files)) "\n"
+                               (apply str (for [[n p] files] (str "module " n " " p "\n")))
+                               (apply str (for [[_ p] files] (str "file " (digest p) " " p "\n")))))]
+    (.write_text (pathlib/Path d "k.ksl") (lock (fn [p] (u/sha256-hex (.read_bytes p)))))
+    (.write_text (pathlib/Path d "changed.ksl") (lock (fn [_] (apply str (repeat 64 "0")))))))
+
+(defn run-in [d argv env]
+  (subprocess/run (python/list (map str argv)) ** :cwd d :env env :capture_output true :text true :timeout 120))
+
+(defn check-case [amu d system env [name args exit out err]]
+  (let [r (run-in d (concat [amu] args) env)
+        out (on system out) err (on system err)
+        problems (concat (when (not= (.-returncode r) (on system exit)) [(str "exit " (.-returncode r) ", expected " (on system exit))])
+                         (when (and (not= out :any) (not= (.-stdout r) out)) [(str "stdout " (pr-str (.-stdout r)))])
+                         (cond (nil? err) (when (not= (.-stderr r) "") [(str "stderr " (pr-str (.-stderr r)))])
+                               (not (str/includes? (.-stderr r) err)) [(str "stderr " (pr-str (.-stderr r)) ", expected " err)]))]
+    (println (if (seq problems) "FAIL" "ok  ") name (str/join "; " problems))
+    {"name" name "problems" (vec problems) "exit" (.-returncode r) "stdout" (.-stdout r)}))
+
+(defn -main [& args]
+  (let [amu (.resolve (pathlib/Path (or (u/opt args "--amu") (sys/exit "--amu is required"))))
+        d (.resolve (pathlib/Path (or (u/opt args "--output") (sys/exit "--output is required"))))
+        system (get {["Darwin" "arm64"] "macos" ["Linux" "x86_64"] "linux"} [(platform/system) (platform/machine)])
+        _ (when-not system (sys/exit "macOS arm64 or Linux x86_64 is required"))
+        _ (.mkdir d ** :parents true :mode 0700 :exist_ok false)
+        _ (write-fixtures d)
+        env (u/pydict "PATH" "/nonexistent" "HOME" (str d) "TMPDIR" (str (pathlib/Path d "tmp")))
+        results (mapv (partial check-case amu d system env) cases)
+        ;; a compiled program is a normal file that needs no compiler, lock or setting
+        programs (vec (for [[p want] [["entry" "42\n"] ["sum-out" "42\n"] ["sum-locked" "42\n"]]]
+                        (let [r (run-in d [(pathlib/Path d p)] (u/pydict))
+                              ok (and (= (.-returncode r) 0) (= (.-stdout r) want))]
+                          (println (if ok "ok  " "FAIL") "program" p)
+                          {"name" (str "program " p) "problems" (if ok [] [(str (.-returncode r) " " (.-stdout r) (.-stderr r))])})))
+        left (python/sorted (map str (os/listdir (pathlib/Path d "tmp"))))
+        failed (filterv #(seq (get % "problems")) (concat results programs))]
+    (.write_text (pathlib/Path d "public-projects.json")
+                 (u/json-dump (u/to-py {"schema" "amu.public-projects.v1" "system" system "amu" (str (u/sha256-hex (.read_bytes amu)))
+                                        "results" (concat results programs)})))
+    (when (or (seq failed) (seq left))
+      (sys/exit (str "FAIL " (count failed) " of " (+ (count results) (count programs)) " cases; left in the temporary folder: " (vec left))))
+    (println "PASS_PUBLIC_PROJECTS" system (+ (count results) (count programs)) "cases")))
+
+(when (some #(or (= % "check-public-projects.cljc") (str/ends-with? % "/check-public-projects.cljc")) sys/argv)
+  (apply -main *command-line-args*))

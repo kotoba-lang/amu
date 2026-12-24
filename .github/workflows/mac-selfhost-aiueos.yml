@@ -103,6 +103,7 @@ on:
       - 'bin/x86_64-linux/**'
       - 'native-product.json'
       - 'scripts/seed/check-host-default-target.cljc'
+      - 'scripts/seed/check-public-projects.cljc'
       - 'examples/foundation-starter/MACOS-ARM64.md'
       - 'scripts/seed/check-macos-core-adoption.cljc'
       - 'scripts/seed/collect-macos-crash-summary.cljc'
@@ -699,6 +700,11 @@ jobs:
         run: >-
           basilisp run -p scripts/seed scripts/seed/check-host-default-target.cljc -- --isa x86_64 --reproduce
           --output "$RUNNER_TEMP/host-default-x86"
+      - name: The Linux command checks, compiles and runs programs made of several files (KOTOBA-1081)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc --
+          --amu bin/x86_64-linux/amu --output "$RUNNER_TEMP/public-projects-x86"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && steps.gate.outputs.skip != 'true'
         with:
