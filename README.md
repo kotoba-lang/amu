@@ -128,6 +128,33 @@ chart.kotoba:14:18: E2176 :net/dial is used here, but report.kotoba does not all
 
 Code that is never called counts too. [How the list is made, and what it does not cover](docs/capability-list.md).
 
+### Write a command (from the next preview)
+
+```clojure
+(ns size (:command main))
+
+(defn main [] :i64
+  (let [args *command-line-args*
+        text (if (empty? args) (slurp *in*) (slurp (first args)))]
+    (if (= text "")
+      (do (eprintln "nothing to read") 1)
+      (do (println (string-length text) "bytes") 0))))
+```
+
+`(:command main)` makes the value of `main` the exit code. Standard input is always there. A file is not: the person who
+runs the program allows it, by `amu run` and for the compiled program alike.
+
+```console
+$ echo hello | amu run size.kotoba
+6 bytes
+$ amu run size.kotoba -- notes.txt
+program stopped: it asked to read notes.txt, which is not allowed. To allow it, start it with --allow-read notes.txt -- before its arguments
+$ amu run size.kotoba --allow-read notes.txt -- notes.txt
+8 bytes
+```
+
+[All names, limits and refusals](docs/small-tools.md), and [`wc` in 18 lines](seed/tests/small-tools/wc.kotoba).
+
 ## Performance (published benchmarks, including slower cases)
 
 Measured on an Apple M4 unless the row names another machine, and on earlier snapshots

@@ -421,6 +421,10 @@
           (pj-is M S k ":export") (if (= (pj-next M (pj-next M k)) 0) (pj-declare M L P S (pj-next M k)) (let [w (pj-err M E-PROJ-NSFORM c)] P))
           (pj-is M S k ":schemas") (pj-own-schemas M L P S (pj-next M k))   ; R6A
           (pj-is M S k ":capabilities") (let [w (if (pj-caps-form? M (pj-next M k)) (pj-r5b-decl M L S (pj-next M k)) (pj-err M E-PROJ-NSFORM c))] P)   ; R5B
+          (pj-is M S k ":command")   ; KOTOBA-1073: (:command main); read from the entry by pj-command?
+            (let [m (pj-next M k)]
+              (if (and (not= m 0) (= (pj-kind M m) ND-SYM) (pj-is M S m "main") (= (pj-next M m) 0)) P
+                (let [w (if (and (not= m 0) (= (pj-kind M m) ND-SYM)) (pj-err M E-NAMES-COMMAND m) (pj-err M E-PROJ-NSFORM c))] P)))
           (pj-is M S k ":refer-clojure") P
           (pj-is M S k ":params") (pj-tpl-params M L P S (pj-next M k) k)   ; R6D: a template whose parameters all have defaults
           (pj-is M S k ":use") (let [w (pj-err M E-PROJ-USE k)] P)
@@ -1283,8 +1287,19 @@
         (cond (= c 0) 0
               (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":export")) (recur (pj-next M c))
               ;; R4B (agent R4B, coordinated in CONTRACT-REQUESTS): 20-names reads one (:schemas {..}) clause too
-              (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":schemas")) (recur (pj-next M c))
+              (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW)
+                   (or (pj-is M S (pj-first M c) ":schemas") (pj-is M S (pj-first M c) ":command"))) (recur (pj-next M c))
               :else 1)))))
+;; KOTOBA-1073: source text S is a command: its ns form has the clause (:command main)
+(defn- pj-command? [S :string] :bool
+  (if (< (string-index-of S ":command") 0) false
+    (let [M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S) M (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)
+          ns (if (= (vector-at M MM-ERR) 0) (pj-first M (vector-at M MM-ROOT)) 0)]
+      (if (or (= ns 0) (not (pj-head? M S ns "ns"))) false
+        (loop [c (pj-next M (pj-next M (pj-first M ns)))]
+          (cond (= c 0) false
+                (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":command")) true
+                :else (recur (pj-next M c))))))))
 
 ;; ==== separate mode (design 3.3, option C): module objects and `seed link` ================================================
 ;;   seed compile <file> --emit-module [--entry] --object-dir O --output <x.kso>
@@ -1669,7 +1684,7 @@
         (string=? s ":io/write-error") 39 (string=? s ":io/read") 41 (string=? s ":gpu/compute") 42
         (string=? s ":process/spawn") 20 (string=? s ":entropy/draw") 23 (string=? s ":sys/cwd") 40
         (string=? s ":net/listen") 43 (string=? s ":net/accept") 44 (string=? s ":net/dial") 45
-        (string=? s ":net/read") 46 (string=? s ":net/write") 47 :else -1))
+        (string=? s ":net/read") 46 (string=? s ":net/write") 47 (string=? s ":fs/read") 48 (string=? s ":fs/write") 49 :else -1))
 ;; the other names of the capability catalogue (lang/capability-catalog.edn, kotoba-lang/kotoba-lang). This compiler has no
 ;; call for them, so no program can use one; a clause may still list one. Every remaining name is refused (E2185).
 (defn- pj-r5b-catalogue? [s :string] :bool

@@ -1007,6 +1007,8 @@
     (cond (or (not (xpj-options? 4)) (= (string-length out) 0) (not (string=? (io-arg (drv-pj-flag 1 n "--format")) "public"))) (drv-usage)
           (= (io-exists src) 0) (drv-fail0 E-READ)
           (= (io-exists out) 1) (drv-fail0 E-WRITE)
+          (pj-command? (drv-read src))   ; KOTOBA-1073: it would print the exit code and always exit with 0
+            (let [w (io-err "amu: ETARGET a program with (:command main) cannot be compiled to Wasm yet, because its exit code would be lost\n")] 1)
           (= (string-length (xw-rt-public)) 0) (xw-public-fail (xg-err (mem-new) 7106 0) src)
           (or (= (drv-pj-has 1 n "--source-lock") 1) (= (drv-pj-has 1 n "--source-path") 1)) (xw-public-project src out)
           :else (xw-public-single src out))))

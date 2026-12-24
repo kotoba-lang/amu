@@ -55,15 +55,38 @@
   (case n 0 "0" 1 "1" 2 "2" 3 "3" 4 "4" 5 "5" 6 "6" 7 "7" 8 "8" "9"))
 (defn- hc-dec [n :i64] :string
   (if (< n 10) (hc-digit n) (string-concat (hc-dec (quot n 10)) (hc-digit (rem n 10)))))
+;; KOTOBA-1073: the options of `amu run FILE` that say what the program may use stand anywhere before --. They are read by
+;; mo-* (seed/macos-cli.kotoba); hc-arg and hc-argc show the other arguments as if these were not written.
 (defn- hc-raw-arg [i :i64] :string
   (typed-cap-call :cli/args :string :string (hc-dec i)))
 (defn- hc-raw-argc [] :i64
   (let [s (hc-bytes (typed-cap-call :cli/args :string :string ""))]
     (loop [i 0 n 0]
       (if (= i (vector-count s)) n (recur (+ i 1) (+ (* n 10) (- (vector-at s i) 48)))))))
+;; 1 --allow-read, 2 --allow-write, 3 --time-limit, 5 6 7 the same with = and the value, 0 another argument
+(defn- hc-option-is [s :string name :string k :i64] :i64
+  (let [n (string-length name)]
+    (cond (string=? s name) k
+;; no cut before the name has matched: it could fall inside a letter of another argument
+          (and (> (string-length s) n) (= (string-index-of s name) 0) (= (string-code-point-at s n) 61)) (+ k 4)
+          :else 0)))
+(defn- hc-option [s :string] :i64
+  (+ (hc-option-is s "--allow-read" 1) (+ (hc-option-is s "--allow-write" 2) (hc-option-is s "--time-limit" 3))))
+(defn- hc-step [k :i64] :i64 (if (> k 4) 1 2))
+;; the place of argument `want` among all arguments; -1 - (the arguments that options take) when want is -1
+(defn- hc-place [want :i64] :i64
+  (let [n (hc-raw-argc) run? (and (> n 2) (string=? (hc-raw-arg 0) "run"))]
+    (loop [r 1 v 1]
+      (let [s (if (and run? (< r n)) (hc-raw-arg r) "--")]
+        (cond (= want 0) 0
+              (string=? s "--") (if (< want 0) (- -1 (- r v)) (+ r (- want v)))
+              (and (> (hc-option s) 0) (<= (+ r (hc-step (hc-option s))) n)) (recur (+ r (hc-step (hc-option s))) v)
+              (= v want) r
+              :else (recur (+ r 1) (+ v 1)))))))
 ;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target or --target=T, or 0
+;; no cut at a place that could be inside a letter
 (defn- hc-target-form? [a :string] :bool
-  (and (> (string-length a) 8) (string=? (string-substring a 0 9) "--target=")))
+  (= (string-index-of a "--target=") 0))
 (defn- hc-target-find [] :i64
   (let [n (hc-raw-argc)]
     (loop [i 1] (cond (>= i n) 0 (string=? (hc-raw-arg i) "--") 0
@@ -84,7 +107,7 @@
 ;; The forms of check, compile and run know one order: the file, --source-path or --source-lock or --receipt, --runtime-profile,
 ;; the output, --capabilities, the cache options. A person may write the options in any place before --: the words are read in
 ;; that order here. class * 8 + words of an option; 1 for another word (the file); 0 for an option that is not known.
-(defn- hc-option [a :string] :i64
+(defn- hc-class [a :string] :i64
   (cond (or (= (string-length a) 0) (not= (string-code-point-at a 0) 45)) 1
         (or (string=? a "--source-path") (string=? a "--source-lock") (string=? a "--receipt")) 10
         (string=? a "--runtime-profile") 18
@@ -94,29 +117,34 @@
         (or (string=? a "--no-cache") (string=? a "--cache-stats")) 41
         (or (string=? a "--cache-dir") (string=? a "--cache-domain")) 42
         :else 0))
-;; at and w: the public --target, which is left out
-(defn- hc-word [i :i64 at :i64 w :i64] :string (hc-raw-arg (if (and (> w 0) (>= i at)) (+ i w) i)))
-;; the number of words to put in order, or 0 when they are in order or are no such command
+;; the number of arguments, and argument i of them, without the options of run (hc-place) and without the public --target of
+;; compile (at: its place, w: its words)
+(defn- hc-argc [] :i64
+  (let [w (hc-target-width)] (- (hc-raw-argc) (if (= w 0) (- -1 (hc-place -1)) w))))
+(defn- hc-word [i :i64 at :i64 w :i64] :string (hc-raw-arg (cond (= w 0) (hc-place i) (>= i at) (+ i w) :else i)))
+;; the number of words to put in order, or 0 when they are in order or are no such command. r: the place among all arguments
 (defn- hc-unordered [at :i64 w :i64] :i64
-  (let [c (hc-raw-arg 0) n (- (hc-raw-argc) w)]
-    (if (not (or (string=? c "run") (string=? c "compile") (string=? c "check"))) 0
-      (loop [i 1 last 0 files 0 ordered true]
-        (let [a (if (< i n) (hc-word i at w) "--")]
-          (if (string=? a "--") (if (or ordered (not= files 1)) 0 i)
-            (let [o (hc-option a) k (quot o 8)]
-              (if (or (= o 0) (> (+ i (rem o 8)) n)) 0
-                (recur (+ i (rem o 8)) k (if (= k 0) (+ files 1) files) (and ordered (>= k last)))))))))))
+  (let [c (hc-raw-arg 0) n (hc-raw-argc) run? (string=? c "run")]
+    (if (not (or run? (string=? c "compile") (string=? c "check"))) 0
+      (loop [r 1 i 1 last 0 files 0 ordered true]
+        (let [a (if (< r n) (hc-raw-arg r) "--") p (if run? (hc-option a) 0)]
+          (cond (string=? a "--") (if (or ordered (not= files 1)) 0 i)
+                (and (> w 0) (= r at)) (recur (+ r w) i last files ordered)
+                (and (> p 0) (<= (+ r (hc-step p)) n)) (recur (+ r (hc-step p)) i last files ordered)
+                :else
+                  (let [o (hc-class a) k (quot o 8) m (rem o 8)]
+                    (if (or (= o 0) (> (+ r m) n)) 0
+                      (recur (+ r m) (+ i m) k (if (= k 0) (+ files 1) files) (and ordered (>= k last)))))))))))
 (defn- hc-arg [i :i64] :string
   (let [w (if (< i 1) 0 (hc-target-width)) at (if (= w 0) 0 (hc-target-at)) e (if (< i 1) 0 (hc-unordered at w))]
     (if (>= i e) (hc-word i at w)
       (loop [k 0 j 1 p 1]
         (cond (> k 5) (hc-word i at w)
               (>= j e) (recur (+ k 1) 1 p)
-              :else (let [o (hc-option (hc-word j at w)) m (rem o 8)]
+              :else (let [o (hc-class (hc-word j at w)) m (rem o 8)]
                       (cond (not= (quot o 8) k) (recur k (+ j m) p)
                             (< i (+ p m)) (hc-word (+ j (- i p)) at w)
                             :else (recur k (+ j m) (+ p m)))))))))
-(defn- hc-argc [] :i64 (- (hc-raw-argc) (hc-target-width)))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]
     (if (or (>= i (vector-count v)) (= (vector-at v i) 0)) i (recur (+ i 1)))))
