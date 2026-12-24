@@ -138,10 +138,11 @@
    ["deep" {"exit" 120 "status" nil "remainingFuel" nil}]
    ["document" {"exit" 0 "status" "ok" "result" 2}]
    ["entry" {"exit" 0 "status" "ok" "result" (python/len (.encode entry-text "utf-8"))}]
-   ["entry-denied" {"exit" 120 "status" "trap"}]])
+   ["entry-denied" {"exit" 126 "status" "trap"}]])
 (def probe-runs
   "Python-ordered extra inputs per probe."
-  {"entry" [["entry" (u/pydict "allow" (python/list [35 37 38 39]) "args" (python/list ["/data/../data/in.txt"])
+  {"deep" [["deep" (u/pydict "allow" (python/list [37]))]]
+   "entry" [["entry" (u/pydict "allow" (python/list [35 37 38 39]) "args" (python/list ["/data/../data/in.txt"])
                                "files" (u/pydict "/data/in.txt" entry-text))]
             ["entry-denied" (u/pydict "args" (python/list ["/data/in.txt"]) "files" (u/pydict "/data/in.txt" entry-text))]]})
 

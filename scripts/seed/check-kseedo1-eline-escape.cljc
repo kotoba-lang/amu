@@ -120,7 +120,7 @@
     {:wd wd :lsha lsha :fresh fresh-r :cold cold-r}))
 
 (defn- tamper-and-verify! [compiler target entry wd lsha name patch-fn]
-  (let [kso (.joinpath wd "obj" "m.a.kso")
+  (let [kso (.joinpath wd "obj" (str (sha256-bytes (.encode "m.a" "utf-8")) ".kso"))   ; an object file is named by the hash of its module
         orig (.read_bytes kso)
         patched (patch-fn (.decode orig "utf-8"))]
     (.write_bytes kso (.encode patched "utf-8"))

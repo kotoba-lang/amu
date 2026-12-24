@@ -1,0 +1,22 @@
+name: host-call-numbers
+# Two branches can take the same number for a host call of amu on macOS, and git joins them without a conflict. So this runs
+# on every pull request, to any branch and for any file. It reads source text only.
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: host-call-numbers-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  numbers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every host call number and label is defined once, and every call has a definition
+        run: python3 scripts/seed/check-host-call-numbers.py --self-test

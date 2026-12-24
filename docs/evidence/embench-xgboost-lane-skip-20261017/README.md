@@ -55,7 +55,7 @@ change. No C arm was measured, and no Embench score is claimed.
 The normalized values are summarized in
 [`candidate-results.json`](candidate-results.json); the official exactness
 receipt is [`exactness-report.json`](exactness-report.json), and all 20 raw
-timing samples are in [`lane-skip-abba-report.json`](lane-skip-abba-report.json).
+timing samples are in [`lane-skip-abba-report.json`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/embench-xgboost-lane-skip-20261017/lane-skip-abba-report.json).
 
 ## Decision and reproduction
 

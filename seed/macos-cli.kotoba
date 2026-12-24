@@ -585,7 +585,7 @@
 ;; the options --allow-read and --allow-write of `amu run`, as the runtime of the program reads them
 (defn- mo-allowed [] :string
   (let [n (hc-raw-argc)]
-    (loop [r 2 out ""]
+    (loop [r 1 out ""]
       (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)]
         (cond (string=? s "--") out
               (or (= k 0) (> (+ r (hc-step k)) n)) (recur (+ r 1) out)
@@ -603,7 +603,7 @@
               :else (recur (+ i 1) (+ (* 10 out) (- (vector-at v i) 48))))))))
 (defn- mo-limit [] :i64
   (let [n (hc-raw-argc)]
-    (loop [r 2 out 5]
+    (loop [r 1 out 5]
       (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)]
         (cond (string=? s "--") out
               (or (= k 0) (> (+ r (hc-step k)) n)) (recur (+ r 1) out)
@@ -846,10 +846,13 @@
           (string=? (hc-arg i) flag) true
           (or (string=? (hc-arg i) "--no-cache") (string=? (hc-arg i) "--cache-stats")) (recur (+ i 1))
           :else (recur (+ i 2)))))
+;; the file that compile writes for the user: the mode every other tool gives a new file (0777 or 0666 without the bits of umask)
+(defn- mc-write-output [output :string data :vector-i64 program? :bool] :bool
+  (and (hc-ok? (hc-write output data)) (hc-ok? (hc-path-call (if program? 70 71) output))))
 (defn- mc-cache-write-exec [output :string data :vector-i64] :bool
   (and (hc-ok? (hc-write output data)) (hc-ok? (hc-path-call 6 output))))
 (defn- mc-cache-entry-unit [text :string] :string
-  (let [ns (mc-sp-ns-name text)]
+  (let [ns (pj-ns-name text)]
     (kpc-sha256-text (if (> (string-length ns) 0) ns "anonymous"))))
 (defn- mc-flag? [flags :i64 bit :i64] :bool (not= (bit-and flags bit) 0))
 ;; The full compiler sees private copies (/source.kotoba, /project/NNN.kotoba). `names` tells it which file the user knows for
@@ -944,10 +947,10 @@
                               "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
                               (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only" output)
                             -1)]
-              (cond (= emit-st 0)
+              (cond (and (= emit-st 0) (hc-ok? (hc-path-call 70 output)))   ; the usual mode of a new program
                       (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
                         (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
-                    (= emit-st 4)
+                    (or (= emit-st 0) (= emit-st 4))
                       (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)
                     :else
                 (let [look (cond (and use-cache? (not compile?))
@@ -991,7 +994,7 @@
                 image (mc-join dir "program.macho")]
             (if (not= status 0) status
               (let [r (hc-read image)]
-                (if (and (hc-ok? r) (mc-cache-write-exec output (mc-read-data r)))
+                (if (and (hc-ok? r) (mc-write-output output (mc-read-data r) true))
                   (let [st (cond cache-bypass? "bypass"
                                  (not use-cache?) "disabled"
                                  (= lstat 3) "insecure"
@@ -1257,7 +1260,7 @@
                       (if (not ok?)
                         (mc-error "EHOST cannot materialize cached project image" 70)
                         (mo-ended (mo-run dir "" img guest-start (mo-image-kind payload)))))
-                    (if (mc-cache-write-exec output payload)
+                    (if (mc-write-output output payload true)
                       (hc-out (mc-cache-compiled-line output cache-stats? "hit" key))
                       (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))
             (let [shown (mc-shown-write dir text)
@@ -1310,7 +1313,7 @@
                                     run-img (if (> (string-length cached-exec) 0) cached-exec image)
                                     result (mo-run dir "" run-img guest-start kind)]
                                 (mo-ended result))
-                              (if (mc-cache-write-exec output (mc-read-data packaged))
+                              (if (mc-write-output output (mc-read-data packaged) true)
                                 (let [st (cond cache-bypass? "bypass"
                                                (not use-cache?) "disabled"
                                                (= lstat 3) "insecure"
@@ -1416,7 +1419,7 @@
               (if (= lstat 0)
                 ;; ZERO temp dir, ZERO staging writes, ZERO source.bundle, ZERO mc-clean on cache hit!
                 (let [payload (hc-slice look 1 (- (vector-count look) 1))]
-                  (if (mc-cache-write-exec output payload)
+                  (if (mc-write-output output payload true)
                     (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
                       (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
                     (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))
@@ -1478,7 +1481,7 @@
                                                  (or (not= signed 0) (not (hc-ok? packaged)))
                                                    (let [l (mc-log-error (mc-join dir "sign.log"))]
                                                      (mc-error "EHOST native project signing failed" 70))
-                                                 (mc-cache-write-exec output (mc-read-data packaged))
+                                                 (mc-write-output output (mc-read-data packaged) true)
                                                    (let [st (cond cache-bypass? "bypass"
                                                                   (not use-cache?) "disabled"
                                                                   (= lstat 3) "insecure"
@@ -1652,75 +1655,6 @@
 (defn- mc-sp-lock [entry :string mods :string files :string] :string
   (string-concat "KSL2\nentry " (string-concat entry (string-concat "\n"
     (string-concat (mc-sp-rows mods false) (mc-sp-rows files true))))))
-;; the namespace named by the first (ns NAME form; "" when it is not a plain symbol
-(defn- mc-sp-find-ns [text :string] :i64
-  (let [n (string-length text)]
-    (loop [i 0]
-      (if (>= i n) -1
-        (let [c (string-code-point-at text i)]
-          (cond (= c 59) (recur (mc-sp-skip-comment text i))
-                (= c 34) (recur (loop [j (+ i 1)]
-                                  (if (>= j n) n
-                                    (let [d (string-code-point-at text j)]
-                                      (cond (= d 92) (if (>= (+ j 1) n) n
-                                                       (recur (+ j 1 (ksl-width (string-code-point-at text (+ j 1))))))
-                                            (= d 34) (+ j 1)
-                                            :else (recur (+ j (ksl-width d))))))))
-                (= c 40) (if (<= (+ i 4) n)
-                           (if (= (string-code-point-at text (+ i 1)) 110)
-                             (if (= (string-code-point-at text (+ i 2)) 115)
-                               (let [ws (string-code-point-at text (+ i 3))]
-                                 (if (or (= ws 32) (= ws 9) (= ws 10) (= ws 13)) i (recur (+ i 1))))
-                               (recur (+ i 1)))
-                             (recur (+ i 1)))
-                           (recur (+ i 1)))
-                :else (recur (+ i (ksl-width c)))))))))
-(defn- mc-sp-ns-name [text :string] :string
-  (let [at (mc-sp-find-ns text)]
-    (if (< at 0) ""
-      (let [start (loop [i (+ at 4)]
-                    (if (< i (string-length text))
-                      (let [ws (string-code-point-at text i)]
-                        (if (or (= ws 32) (= ws 9) (= ws 10) (= ws 13)) (recur (+ i 1)) i))
-                      i))
-            end (loop [i start]
-                  (if (>= i (string-length text)) i
-                    (let [c (string-code-point-at text i)]
-                      (if (or (<= c 32) (= c 40) (= c 41)) i (recur (+ i (ksl-width c)))))))]
-        (if (or (= end start) (= (string-code-point-at text start) 94)) ""
-          (string-substring text start end))))))
-(defn- mc-sp-skip-comment [text :string i :i64] :i64
-  (loop [j i]
-    (cond (>= j (string-length text)) j
-          (or (= (string-code-point-at text j) 10) (= (string-code-point-at text j) 13)) j
-          :else (recur (+ j (ksl-width (string-code-point-at text j)))))))
-(defn- mc-sp-name-end [text :string i :i64] :i64
-  (loop [j i]
-    (if (>= j (string-length text)) j
-      (let [c (string-code-point-at text j)]
-        (if (or (<= c 32) (= c 91) (= c 93) (= c 40) (= c 41) (= c 59)) j (recur (+ j (ksl-width c))))))))
-;; Module names of the first (:require [NAME ...] ...) clause, one per line. A hint
-;; only: a name missed or invented here is caught by the root's own check.
-(defn- mc-sp-requires [text :string] :string
-  (let [at (string-index-of text "(ns ")
-        sub (if (< at 0) "" (string-substring text at (string-length text)))
-        rp (if (< at 0) -1 (string-index-of sub "(:require"))]
-    (if (< rp 0) ""
-      (loop [i (+ rp 9) depth 1 out ""]
-        (if (or (>= i (string-length sub)) (<= depth 0)) out
-          (let [c (string-code-point-at sub i)]
-            (cond (= c 59) (recur (mc-sp-skip-comment sub i) depth out)
-                  (or (= c 40) (= c 91))
-                    (if (and (= c 91) (= depth 1))
-                      (let [start (loop [j (+ i 1)]
-                                    (if (and (< j (string-length sub)) (<= (string-code-point-at sub j) 32)) (recur (+ j 1)) j))
-                            end (mc-sp-name-end sub start)]
-                        (recur (+ i 1) (+ depth 1)
-                          (if (and (> end start) (not= (string-code-point-at sub start) 58))
-                            (string-concat out (string-concat (string-substring sub start end) "\n")) out)))
-                      (recur (+ i 1) (+ depth 1) out))
-                  (or (= c 41) (= c 93)) (recur (+ i 1) (- depth 1) out)
-                  :else (recur (+ i (ksl-width c)) depth out))))))))
 ;; the one file of module name over the declared roots: "" none, "\n" ambiguous, "\n" and a path: a path of state 2.
 ;; The search goes on to the next root only when the file does not exist.
 ;; Uses lightweight O_NOFOLLOW fstat64 (AMUH op 8) so files are read only once in mc-sp-walk.
@@ -1775,15 +1709,15 @@
                   (let [line (string-concat name (string-concat " " (string-concat (kpc-sha256-bytes bytes) (string-concat " " found))))]
                     (mc-sp-walk roots entry
                       (mc-sp-insert mods line name false) (mc-sp-insert files line found true)
-                      (string-concat others (mc-sp-requires (hc-text bytes))) (+ count 1) next-total))))))))
+                      (string-concat others (pj-ns-requires (hc-text bytes))) (+ count 1) next-total))))))))
 ;; the derived lock for ENTRY over ROOTS, or "" after an error was printed
 (defn- mc-sp-derive [abs-entry :string bytes :vector-i64 roots :string] :string
-  (let [name (mc-sp-ns-name (hc-text bytes))
+  (let [name (pj-ns-name (hc-text bytes))
         line (string-concat name (string-concat " " (string-concat (kpc-sha256-bytes bytes) (string-concat " " abs-entry))))]
     (if (= (string-length name) 0)
       (mc-sp-fail "ELOCK cannot read the entry namespace (expected a plain (ns NAME form)")
       (mc-sp-walk roots abs-entry (string-concat line "\n") (string-concat line "\n")
-        (mc-sp-requires (hc-text bytes)) 0 (vector-count bytes)))))
+        (pj-ns-requires (hc-text bytes)) 0 (vector-count bytes)))))
 ;; mode 1 check, 2 compile (JUN-838): the derived KSL2 lock goes through the same
 ;; locked-project check/compile as --source-lock, so the root re-verifies every
 ;; digest and the namespace map.
@@ -1907,17 +1841,17 @@
 ;; `amu run FILE words.txt`: what stands where an option or -- was expected, most likely the first argument of the program
 (defn- mo-wrong [] :i64
   (let [n (hc-raw-argc)]
-    (loop [r 2 line "amu run" file true]
+    (loop [r 1 line "amu run" file true]
       (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)
             pair (or (string=? s "--source-path") (string=? s "--source-lock") (string=? s "--receipt") (string=? s "--cache-dir")
-                     (string=? s "--cache-domain") (and (> k 0) (< k 4)))
-            so (if file (str "amu run " (hc-raw-arg 1)) line)]
+                     (string=? s "--cache-domain") (and (> k 0) (< k 4)))]
         (cond (or (string=? s "--") (string=? s "--runtime-profile") (and pair (>= (+ r 1) n))) (mc-usage)
-              pair (recur (+ r 2) (str so " " s " " (hc-raw-arg (+ r 1))) false)
-              (or (> k 4) (string=? s "--no-cache") (string=? s "--cache-stats")) (recur (+ r 1) (str so " " s) false)
+              pair (recur (+ r 2) (str line " " s " " (hc-raw-arg (+ r 1))) file)
+              (or (> k 4) (string=? s "--no-cache") (string=? s "--cache-stats")) (recur (+ r 1) (str line " " s) file)
               (= (string-index-of s "-") 0)
                 (mc-error (str s " is not an option of amu run, which has --allow-read, --allow-write and --time-limit. Write -- before the arguments of the program") 2)
-              :else (mc-error (str "write -- before the arguments of the program: " so " -- " s) 2))))))
+              file (recur (+ r 1) (str line " " s) false)
+              :else (mc-error (str "write -- before the arguments of the program: " line " -- " s) 2))))))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -2042,7 +1976,7 @@
                                            :else 0)]
                             (if (= lstat 0)
                               (let [bdata (hc-slice look 1 (- (vector-count look) 1))]
-                                (if (hc-ok? (hc-write abs-out bdata))
+                                (if (mc-write-output abs-out bdata false)
                                   (let [pf (mc-pin-flush-if abs-cache dom pins-out (hc-info-random info))]
                                     (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
                                   (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))
@@ -2066,7 +2000,7 @@
                                                    (if (not (hc-ok? w))
                                                      (mc-error "EOUTPUT missing compiled artifact" 1)
                                                      (let [odata (mc-read-data w)]
-                                                       (if (hc-ok? (hc-write abs-out odata))
+                                                       (if (mc-write-output abs-out odata false)
                                                          (let [cst (cond cache-bypass? "bypass"
                                                                          (not use-cache?) "disabled"
                                                                          (= lstat 3) "insecure"
@@ -2136,8 +2070,7 @@
                   image (if (= rc 0) (hc-read (mc-join dir "program.out")) [1 22 0])]
               (cond (not= rc 0) (let [w (mc-log-error (mc-join dir "compile.log"))] rc)
                     (not (hc-ok? image)) (mc-error "EHOST the compiled program is missing" 70)
-                    (if (string=? target "wasm32-wasi") (hc-ok? (hc-write output (mc-read-data image)))
-                      (mc-cache-write-exec output (mc-read-data image)))
+                    (mc-write-output output (mc-read-data image) (not (string=? target "wasm32-wasi")))
                       (hc-out (mc-cache-compiled-line name false "disabled" ""))
                     :else (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))
 (defn- mc-cross-work [target :string source-path :string lock-path :string roots :string profile :string name :string info :vector-i64] :i64
@@ -2334,8 +2267,7 @@
           (if (or (not= (mc-exit packed) 0) (not= (mc-sign dir image false) 0))
             (mc-error "EHOST native packaging or signing failed" 70)
             (let [r (hc-read image)]
-              (if (and (hc-ok? r) (hc-ok? (hc-write output (mc-read-data r)))
-                       (hc-ok? (hc-path-call 6 output))) 0
+              (if (and (hc-ok? r) (mc-write-output output (mc-read-data r) true)) 0
                 (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
 (defn- md-build [arena :vector-i64 path :string source :vector-i64 dir :string packager :string output :string K :vector-i64 keep :bool] :vector-i64
   (let [written (hc-text source)

@@ -1,22 +1,15 @@
 namespace SirFuelVcache
 
 /-!
-# KOTOBA-964 / KOTOBA-1045 · Formal verification of Wave 7 SIR fuel, `vcache`, & stack layout
+# Fuel checks, the vector cache and the stack position of the cache
 
-Pure Lean 4 Core formalization (complete constructive proofs, 0 custom axioms) covering five Wave 7
-optimizations in `seed/70-x86_64-linux.kotoba` and `seed/71-x86_64-runtime.kotoba`:
+Hand-written models of parts of `seed/70-x86_64-linux.kotoba` and `seed/71-x86_64-runtime.kotoba`. They are not generated
+from the compiler source, and no check compares them with it.
 
-1. **Coalesced fuel checks (`S[185]`)**: batching `n` sequential `OP-FUEL` checks into
-   `sub $n, fuel; jge ok; ud2`.
-2. **Leaf `%r11` register fuel (`S[184]`)**: loading `ctx[fuel]` into `%r11` at entry,
-   decrementing `%r11` inside a leaf body, and storing `%r11` back on exit.
-3. **`xr-scratch` / `c0` / `vc-save?` stack-frame disjointness**: proving `c0 = -8*(4+ns+dpEff)`
-   never overlaps `xg-temp(t)` (`0 ≤ t ≤ dp`) nor `xr-scratch` (`-8*(2+ns+dp)`, `-8*(3+ns+dp)`).
-4. **Hoisted & entry single-def (`Vmod == 2`) `vcache` (`S[186..191]`)**: handle validation
-   and bounds-check equivalence between uncached descriptor lookup and cached `(len, ptr)`.
-5. **Call-disjoint caller-saved allocation (`exit-nl?` & `pre-nl?`)**: non-interference of
-   caller-saved GPR reuse when all non-leaf ops precede `firstLbl` (`Fref s > lastNl`) or
-   only lie on pure exit paths.
+1. One fuel check of `n` equals `n` checks of 1.
+2. In a function without calls, counting fuel in `r11` equals counting it in memory.
+3. `c0 = -8*(4+ns+dpEff)` lies below every temp and below both `xr-scratch` words.
+4. A vector read through a cached length and address equals the uncached read, while the vector does not change.
 -/
 
 -- ============================================================================
@@ -211,7 +204,7 @@ theorem neg_nonleaf_r11_call_clobbers :
   decide
 
 -- ============================================================================
--- Section 3: `xr-scratch` / `c0` / `vc-save?` Stack-Frame Disjointness
+-- Section 3: `xr-scratch` / `c0` Stack-Frame Disjointness
 -- ============================================================================
 
 /-- `[rbp - 8 * (1 + s)]` local offset in `seed/70-x86_64-linux.kotoba`. -/
@@ -227,18 +220,6 @@ def xrScratch1 (ns dp : Nat) : Int := -8 * (3 + (ns : Int) + (dp : Int))
 /-- `vcache` base slot `c0` in `xg-fn-opt` after Wave 7 fix (`+ 4`). -/
 def vcBaseC0 (ns dpEff : Nat) : Int := -8 * (4 + (ns : Int) + (dpEff : Int))
 
-def vcLen0 (ns dpEff : Nat) : Int := vcBaseC0 ns dpEff - 8
-def vcBaseC1 (ns dpEff : Nat) : Int := vcBaseC0 ns dpEff - 16
-def vcLen1 (ns dpEff : Nat) : Int := vcBaseC0 ns dpEff - 24
-def vcSaveSlot (ns dpEff j : Nat) : Int := vcBaseC0 ns dpEff - (32 + 8 * (j : Int))
-
-/-- Stack frame byte size allocated by `xg-fn-opt` for `c0`-bearing frames. -/
-def xgFrameBytes (leaf : Bool) (hasFloat : Bool) (ns dpEff nvc : Nat) (vcSave : Bool) : Int :=
-  let baseCall : Int := if leaf then 0 else 112
-  let flBytes : Int := if hasFloat then 16 else 0
-  let slots : Int := 4 + (ns : Int) + (dpEff : Int) + (if vcSave then 9 else 2 * (nvc : Int))
-  ((15 + baseCall + flBytes + 8 * slots) / 16) * 16
-
 theorem c0_below_all_temps (ns dp dpEff t : Nat)
     (ht : t ≤ dp) (hdp : dp ≤ dpEff) :
     vcBaseC0 ns dpEff < xgTemp ns t := by
@@ -251,19 +232,6 @@ theorem c0_disjoint_from_xrScratch (ns dp dpEff : Nat) (hdp : dp ≤ dpEff) :
   unfold vcBaseC0 xrScratch1 xrScratch0
   omega
 
-theorem vcSaveSlot_strictly_below_xrScratch (ns dp dpEff j : Nat) (hdp : dp ≤ dpEff) :
-    vcSaveSlot ns dpEff j < vcBaseC1 ns dpEff ∧
-    vcBaseC1 ns dpEff < vcBaseC0 ns dpEff ∧
-    vcBaseC0 ns dpEff < xrScratch1 ns dp := by
-  unfold vcSaveSlot vcBaseC1 vcBaseC0 xrScratch1
-  omega
-
-theorem c0_frame_covers_vcSave (leaf hasFloat : Bool) (ns dpEff nvc j : Nat)
-    (hj : j < 5) :
-    -(xgFrameBytes leaf hasFloat ns dpEff nvc true) ≤ vcSaveSlot ns dpEff j := by
-  unfold xgFrameBytes vcSaveSlot vcBaseC0
-  cases leaf <;> cases hasFloat <;> simp <;> omega
-
 /-- Negative witness: prior `+ 2` formula collided directly with `temp(dp)` and `xrScratch0`. -/
 theorem neg_old_c0_collides_with_temp_dp (ns dp : Nat) :
     -8 * (2 + (ns : Int) + (dp : Int)) = xgTemp ns dp ∧
@@ -272,7 +240,7 @@ theorem neg_old_c0_collides_with_temp_dp (ns dp : Nat) :
   omega
 
 -- ============================================================================
--- Section 4: Hoisted & Entry Single-Def (`Vmod == 2`) `vcache` Equivalence
+-- Section 4: Cached Vector Lookup Equals the Uncached One
 -- ============================================================================
 
 structure VecDesc where
@@ -349,27 +317,6 @@ theorem vcache_lazy_singleDef_equiv (H H' : VecHeap) (hmax : Nat) (handle idx : 
   · simp only [hidx, ↓reduceIte]
 
 -- ============================================================================
--- Section 5: Call-Disjoint Caller-Saved Regalloc (`exit-nl?` & `pre-nl?`)
--- ============================================================================
-
-abbrev SlotMap := Nat → Int
-
-def preNlSafe (firstLbl lastNl : Nat) (fref : Nat → Nat) (isCallerSaved : Nat → Bool) : Prop :=
-  lastNl < firstLbl ∧ ∀ s, isCallerSaved s = true → lastNl < fref s
-
-theorem pre_nl_safe {firstLbl lastNl : Nat} {fref : Nat → Nat} {cs : Nat → Bool}
-    (hsafe : preNlSafe firstLbl lastNl fref cs)
-    (callSite s : Nat) (hcall : callSite ≤ lastNl) (hcs : cs s = true) :
-    callSite < fref s := by
-  have hs := hsafe.2 s hcs
-  omega
-
-theorem exit_nl_safe (liveReadAfterExit : Nat → Bool)
-    (hnoReads : ∀ s, liveReadAfterExit s = false) (s : Nat) :
-    liveReadAfterExit s = false :=
-  hnoReads s
-
--- ============================================================================
 -- Zero Custom Axioms Verification
 -- ============================================================================
 
@@ -396,9 +343,5 @@ theorem exit_nl_safe (liveReadAfterExit : Nat → Bool)
 /-- info: 'SirFuelVcache.vcache_lazy_singleDef_equiv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms vcache_lazy_singleDef_equiv
-
-/-- info: 'SirFuelVcache.pre_nl_safe' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms pre_nl_safe
 
 end SirFuelVcache

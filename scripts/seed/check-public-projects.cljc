@@ -39,6 +39,19 @@
    "stop-zero.kotoba" (str/replace (app "stop-zero" "" "(u/half (- (u/at 0) 1))") "my.util" "my.stops")
    "stop-ask.kotoba" (str/replace (app "stop-ask" "" "(u/ask 7)") "my.util" "my.stops")
    "say.kotoba" (str/replace (app "say" "" "(u/say 7)") "my.util" "my.stops")
+   ;; ways to write the ns form
+   "ns-comment.kotoba" (str ";; (ns old (:require [my.gone :as g]) (:export [main]))\n" (app "ns-comment" "" "(u/f 41)"))
+   "ns-docstring.kotoba" "(ns ns-docstring\n  \"Uses (:require [my.gone :as g]) and (ns x.\"\n  (:require [my.util :as u])\n  (:export [main]))\n(defn main [] :i64 (u/f 41))\n"
+   "ns-two.kotoba" "(ns ns-two\n  (:require [my.stops :as s])\n  (:export [main])\n  (:require [my.util :as u]))\n(defn main [] :i64 (+ (s/at 0) (u/f 40)))\n"
+   "ns-break.kotoba" (str/replace (app "ns-break" "" "(u/f 41)") "(ns " "(ns\n  ")
+   "ns-tab.kotoba" (str/replace (app "ns-tab" "" "(u/f 41)") "(ns " "(ns\t")
+   "ns-spaces.kotoba" "\n( ns ; the name\n ns-spaces, ( :require\n [ my.util\n :as u ] ) ( :export [main] ) )\n(defn main [] :i64 (u/f 41))\n"
+   "ns-conditional.kotoba" "(ns ns-conditional (:require #?(:clj [my.gone :as u] :kotoba [my.util :as u])) (:export [main]))\n(defn main [] :i64 (u/f 41))\n"
+   "ns-metadata.kotoba" "(ns ^{:doc \"an example\"} ns-metadata (:require [my.util :as u]) (:export [main]))\n(defn main [] :i64 (u/f 41))\n"
+   "ns-none.kotoba" ";; (ns none (:export [main]))\n(defn main [] :i64 42)\n"
+   "no-main.kotoba" (str/replace (app "no-main" "" "(u/f 1)") "defn main" "defn other")
+   "no-main-one.kotoba" "(ns no-main-one (:export [main]))\n(defn other [] :i64 7)\n"
+   "no-other.kotoba" (str/replace (app "no-other" "" "(u/f 1)") "[main]" "[main gone]")
    ;; a name of the language (KOTOBA-1076) that a library defines, or that is the short name of a library
    "lib/my/own.kotoba" "(ns my.own (:export [min println even? inc first]))\n(defn min [a :i64 b :i64] :i64 (+ (* 10 a) b))\n(defn println [a :i64] :i64 (* 3 a))\n(defn even? [a :i64] :i64 (+ a 5))\n(defn inc [a :i64] :i64 (* a 100))\n(defn first [a :i64] :i64 (- a 1))\n"
    "own-refer.kotoba" "(ns own-refer (:require [my.own :refer [min println even? inc first]]) (:export [main]))\n(defn main [] :i64\n  (+ (min 1 2) (+ (println 5) (+ (even? 6) (+ (inc 7) (first 9))))))\n"
@@ -151,6 +164,39 @@
     {"macos" nil "linux" "amu: ETARGET this runtime profile needs macOS"}]
    ["profile-unknown" ["compile" "one.kotoba" "--runtime-profile" "amu-other" "-o" "p-other"] 2 "" "usage: amu check"]
    ["profile-no-value" ["compile" "one.kotoba" "--runtime-profile"] 2 "" "usage: amu check"]
+   ;; the ns form is found by reading, not by looking for its text
+   ["ns-after-comment" (concat ["run" "ns-comment.kotoba"] P) 0 "42\n" nil]
+   ["ns-docstring" (concat ["run" "ns-docstring.kotoba"] P) 0 "42\n" nil]
+   ["ns-two-requires" (concat ["run" "ns-two.kotoba"] P) 0 "42\n" nil]
+   ["ns-line-break" (concat ["run" "ns-break.kotoba"] P) 0 "42\n" nil]
+   ["ns-tab" (concat ["run" "ns-tab.kotoba"] P) 0 "42\n" nil]
+   ["ns-spaces" (concat ["run" "ns-spaces.kotoba"] P) 0 "42\n" nil]
+   ["ns-conditional" (concat ["run" "ns-conditional.kotoba"] P) 0 "42\n" nil]
+   ["ns-metadata" (concat ["run" "ns-metadata.kotoba"] P) 0 "42\n" nil]
+   ["ns-none" (concat ["run" "ns-none.kotoba"] P) 1 "" "ELOCK cannot read the entry namespace"]
+   ["no-main" (concat ["run" "no-main.kotoba"] P) 1 "" "no-main.kotoba:1:50: E2005 export of undefined function 'main': the program has no main; add for example (defn main [] :i64 42)\n"]
+   ["no-main-check" (concat ["check" "no-main.kotoba"] P) 1 "" "add for example (defn main [] :i64 42)\n"]
+   ["no-main-compile" (concat ["compile" "no-main.kotoba"] P ["-o" "no-main"]) 1 "" "add for example (defn main [] :i64 42)\n"]
+   ["no-main-wasm" (concat ["compile" "no-main.kotoba"] P ["-o" "no-main" "--target" "wasm32-wasi"]) 1 "" "no-main.kotoba:1:50: E2005 export of undefined function 'main': the program has no main; add"]
+   ["no-main-one-file" ["run" "no-main-one.kotoba"] 1 "" "add for example (defn main [] :i64 42)\n"]
+   ["no-other-export" (concat ["check" "no-other.kotoba"] P) 1 "" "no-other.kotoba:1:56: E2005 export of undefined function 'gone'\n"]
+   ;; options in any place before --
+   ["options-first" ["run" "--source-path" "lib" "sum.kotoba"] 0 "42\n" nil]
+   ["options-first-arguments" ["run" "--no-cache" "--source-path" "lib" "sum.kotoba" "--" "--no-cache" "-o"] 0 "42\n" nil]
+   ["options-lock-first" ["check" "--source-lock" "k.ksl" "sum.kotoba"] 0 "ok\n" nil]
+   ["options-output-first" ["compile" "-o" "any-1" "sum.kotoba" "--source-path" "lib"] 0 :any nil]
+   ["options-output-between" ["compile" "sum.kotoba" "-o" "any-2" "--no-cache" "--runtime-profile" "amu-command" "--source-path" "lib"] 0 :any nil]
+   ["options-target-between" ["compile" "sum.kotoba" "--no-cache" "--target" "wasm32-wasi" "-o" "any-3" "--source-path" "lib"] 0 "compiled any-3\n" nil]
+   ["options-list" (concat ["check" "--capabilities" "say.kotoba"] P) 0 ":clock/now lib/my/stops.kotoba:4:30\n:io/write lib/my/stops.kotoba:5:26\n" nil]
+   ["options-list-no-cache" (concat ["check" "say.kotoba" "--capabilities" "--no-cache"] P) 0 ":clock/now lib/my/stops.kotoba:4:30\n:io/write lib/my/stops.kotoba:5:26\n" nil]
+   ["options-list-one-file" ["check" "one.kotoba" "--no-cache" "--capabilities"] 0 "" nil]
+   ["options-list-cache-stats" ["check" "one.kotoba" "--capabilities" "--cache-stats" "--no-cache"] 0 :any nil]
+   ["options-one-file" ["run" "--no-cache" "one.kotoba"] 0 "7\n" nil]
+   ["options-two-files" ["run" "one.kotoba" "sum.kotoba"] 2 "" "amu: write -- before the arguments of the program: amu run one.kotoba -- sum.kotoba"]
+   ["options-unknown" ["run" "--no-such" "one.kotoba"] 2 "" "amu: --no-such is not an option of amu run"]
+   ["options-unknown-after" ["run" "one.kotoba" "--no-such"] 2 "" "amu: --no-such is not an option of amu run"]
+   ["options-no-value" ["compile" "one.kotoba" "-o"] 2 "" "usage: amu check"]
+   ["options-twice" ["compile" "-o" "any-4" "one.kotoba" "-o" "any-5"] 2 "" "usage: amu check"]
    ["profile-run" ["run" "one.kotoba" "--runtime-profile" "amu-command"] 2 "" "usage: amu check"]
    ["no-root-value" ["run" "one.kotoba" "--source-path"] 2 "" "usage: amu check"]])
 
@@ -160,7 +206,7 @@
 ;; the host. A program without a folder stops (without a sentence yet, ADR 0430).
 (def programs
   [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["many-out" 0 "240\n"] ["full-out" 0 "42\n"] ["sum-locked" 0 "42\n"]
-   ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""]
+   ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""] ["any-1" 0 "42\n"] ["any-2" 42 ""]
    ["p-fs" 0 "6\n" "" true] ["p-command-fs" 6 "" "" true]
    ["p-fs" {"macos" -5 "linux" 120} "" {"macos" "" "linux" "KEXE_TRAP {:kind :signal :signal :SIGILL}\n"}]])
 
@@ -208,6 +254,14 @@
     (println (if ok "ok  " "FAIL") "program" p (str/join problems))
     {"name" (str "program " p (when folder? " with a folder")) "problems" problems}))
 
+;; the files that compile wrote have the mode of a new file of the user: other users can read them, and start the programs
+(defn check-modes [d]
+  (let [mode (fn [f] (python/oct (bit-and 4095 (.-st_mode (os/stat (pathlib/Path d f))))))
+        got (mapv mode ["sum-out" "sum-locked" "p-one" "any-3"])
+        problems (when (not= got ["0o755" "0o755" "0o755" "0o644"]) [(str got)])]
+    (println (if problems "FAIL" "ok  ") "modes" (str/join problems))
+    {"name" "modes" "problems" (vec problems)}))
+
 (defn check-case [amu d system env [name args exit out err tmp]]
   (let [r (run-in d (concat [amu] args) (if tmp (python/dict env ** :TMPDIR (str (pathlib/Path d tmp))) env))
         out (on system out) err (on system err)
@@ -236,17 +290,46 @@
     (println (if (seq problems) "FAIL" "ok  ") "interrupt" phase (str/join "; " problems))
     {"name" (str "interrupt " phase) "problems" (vec problems)}))
 
+;; amu is killed (SIGKILL reaches amu alone) while the program runs: the program ends too, because nobody keeps its time limit.
+(defn check-killed [amu d env]
+  (let [tmp (pathlib/Path d "tmp")
+        p (subprocess/Popen (python/list (map str (concat [amu "run" "spin.kotoba"] P))) ** :cwd d :env env :start_new_session true
+                            :stdout subprocess/DEVNULL :stderr subprocess/DEVNULL)
+        used? (fn [] (pos? (count (os/listdir tmp))))
+        wait (fn [n0 done?] (loop [n 0] (cond (done?) true (> n n0) false :else (do (time/sleep 0.001) (recur (inc n))))))
+        reached (and (wait 20000 used?) (wait 20000 (fn [] (not (used?)))))
+        _ (time/sleep 0.02)
+        running (nil? (.poll p))
+        _ (when running (os/kill (.-pid p) signal/SIGKILL))
+        _ (.wait p ** :timeout 60)
+        gone (wait 2000 (fn [] (try (do (os/killpg (.-pid p) 0) false) (catch python/ProcessLookupError _ true))))
+        _ (when-not gone (os/killpg (.-pid p) signal/SIGKILL))
+        problems (concat (when-not (and reached running) ["the program was not running"]) (when-not gone ["the program still runs"]))]
+    (println (if (seq problems) "FAIL" "ok  ") "killed" (str/join "; " problems))
+    {"name" "killed" "problems" (vec problems)}))
+
+;; A file that cannot be written whole (here: larger than the limit for files, 32 KiB, as on a full disk): one sentence, no file.
+(defn check-cut-off [amu d env]
+  (let [run (fn [cmd] (subprocess/run (python/list (concat ["/bin/sh" "-c" "trap '' XFSZ; ulimit -f 64; exec \"$@\"" "sh" (str amu)] cmd)) ** :cwd d :env env :capture_output true :timeout 60))
+        rows (for [cmd [["compile" "one.kotoba" "-o" "cut"] (concat ["compile" "sum.kotoba"] P ["-o" "cut"]) ["run" "one.kotoba"]]]
+               (let [r (run cmd)] [(.-returncode r) (.decode (.-stdout r)) (.decode (.-stderr r)) (.exists (pathlib/Path d "cut"))]))
+        want [1 "" "amu: EOUTPUT cannot write the whole file; the disk may be full\n" false]
+        problems (vec (for [r rows :when (not= r want)] (pr-str r)))]
+    (println (if (seq problems) "FAIL" "ok  ") "cut-off" (str/join "; " problems))
+    {"name" "cut-off" "problems" problems}))
+
 (defn -main [& args]
   (let [amu (.resolve (pathlib/Path (or (u/opt args "--amu") (sys/exit "--amu is required"))))
         d (.resolve (pathlib/Path (or (u/opt args "--output") (sys/exit "--output is required"))))
         system (get {["Darwin" "arm64"] "macos" ["Linux" "x86_64"] "linux"} [(platform/system) (platform/machine)])
         _ (when-not system (sys/exit "macOS arm64 or Linux x86_64 is required"))
         _ (.mkdir d ** :parents true :mode 0700 :exist_ok false)
+        _ (os/umask 18)
         _ (write-fixtures d system)
         env (u/pydict "PATH" "/nonexistent" "HOME" (str d) "TMPDIR" (str (pathlib/Path d "tmp")))
         results (mapv (partial check-case amu d system env) cases)
-        interrupts (if (= system "linux") (mapv (partial check-interrupt amu d env) ["compile" "run"]) [])
-        programs (into interrupts (mapv (partial run-program d system) programs))
+        interrupts (if (= system "linux") (conj (mapv (partial check-interrupt amu d env) ["compile" "run"]) (check-killed amu d env) (check-cut-off amu d env)) [])
+        programs (into (conj interrupts (check-modes d)) (mapv (partial run-program d system) programs))
         left (python/sorted (map str (os/listdir (pathlib/Path d "tmp"))))
         failed (filterv #(seq (get % "problems")) (concat results programs))]
     (.write_text (pathlib/Path d "public-projects.json")

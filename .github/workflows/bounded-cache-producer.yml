@@ -2,8 +2,6 @@ name: experimental-bounded-cache-producer
 # This publishes a bounded KIR test producer, not an adopted compiler or a
 # cache admission verdict. Main/full and every native gate remain fresh.
 on:
-  merge_group:
-    types: [checks_requested]
   pull_request:
     paths:
       - "seed/**"
@@ -25,6 +23,7 @@ on:
       - "scripts/seed/test_bounded_producer_attestation.cljc"
       - ".github/workflows/bounded-cache-producer.yml"
       - ".github/workflows/bounded-cache-consumer.yml"
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
 permissions:

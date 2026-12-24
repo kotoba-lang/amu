@@ -1,5 +1,9 @@
 # KOTOBA-1045 (amu-s1) · Lean 4 proof of the Amu AArch64 64-bit immediate materializer
 
+- **Proves:** On ARM64, the one to four instructions that load a 64-bit constant leave exactly that constant in the register.
+- **Compiler code:** [`gn-hw` to `gn-mov-imm`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L187-L207).
+- **CI checks that they match:** No. Whether the model matches the code is checked by reading only.
+
 ## Scope
 
 [`SirA64MovImm.lean`](SirA64MovImm.lean) models `gn-mov-imm` and its helpers `gn-hw`, `gn-cnt`,
