@@ -23246,12 +23246,14 @@
 ;; words that only a divisor of -1 reaches (with deferral it publishes the counter as the stub does)
 (defn- t2-quot [M :vector-i64 d :i64 x :i64 y :i64] :vector-i64
   (let [M0 (t2-trapl M 1) l (t2-last M0) defer (= (t2-g M t2-s-defer) 1)
-        c (+ (t2-g M t2-s-curu) (t2-g M t2-s-pend)) c1 (if (and defer (> c 0)) 1 0) skip (+ 2 c1 (if defer 1 0))]
-    (-> M0 (cond-> (and defer (>= c 4096)) (t2-fail 27))
-        (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1)) (gn-emit (enc-bcond (enc-cond-ne) (+ 2 skip)))
-        (gn-emit (enc-cmp-i x 1)) (gn-emit (enc-bcond (enc-cond-vc) skip))
-        (cond-> (= c1 1) (gn-emit (enc-add-i 8 8 c)) defer (gn-emit (enc-str 8 7 CTX-FUEL)))
-        (gn-emit (gn-brkn 5)) (gn-emit (enc-sdiv d x y)))))
+        c (+ (t2-g M t2-s-curu) (t2-g M t2-s-pend)) n (t2-g M0 t2-s-ndst)
+        li (t2-l-dstub M0 n) ld (inc li) a (+ t2-a-dstub (* 3 n))
+        enc (- -1 (+ x (* 32 (if defer (inc c) 0))))]
+    (cond (and defer (>= c 4096)) (t2-fail M0 27)
+          (>= n 60) (t2-fail M0 26)
+          :else (-> M0 (t2-s a li) (t2-s (+ a 1) ld) (t2-s (+ a 2) enc) (t2-s t2-s-ndst (inc n))
+                    (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1))
+                    (t2-bcond (enc-cond-eq) li) (t2-deflab ld) (gn-emit (enc-sdiv d x y))))))
 ;; ---- loop versioning ------------------------------------------------------------------------------------------------------
 ;; An innermost natural loop (header h, call-free body) whose header ends in a test of an induction phi p (stepped by +1 or
 ;; -1 on every back edge) against a loop-invariant limit L gets a fast copy. Entering edges go to a precheck that computes
@@ -25236,10 +25238,15 @@
           (t2-deflab ld)))))
 (defn- t2-e-dstubs [M :vector-i64 k :i64] :vector-i64
   (if (>= k (t2-g M t2-s-ndst)) M
-    (let [a (+ t2-a-dstub (* 3 k))]
-      (t2-e-dstubs (if (< (t2-g M a) 0) M
-                     (-> M (t2-deflab (t2-g M a)) (gn-emit (enc-movz (t2-g M (+ a 2)) 0 0))
-                         (t2-jmp FX-B26 (t2-g M (+ a 1)) (enc-b 0))))
+    (let [a (+ t2-a-dstub (* 3 k)) v (t2-g M (+ a 2))]
+      (t2-e-dstubs (cond (< (t2-g M a) 0) M
+                         (< v 0) (let [q (- -1 v) x (bit-and q 31) cd (i64-shift-right q 5) defer (> cd 0) c (dec cd)]
+                                   (-> M (t2-deflab (t2-g M a)) (gn-emit (enc-cmp-i x 1))
+                                       (t2-bcond (enc-cond-vc) (t2-g M (+ a 1)))
+                                       (cond-> (and defer (> c 0)) (gn-emit (enc-add-i 8 8 c)) defer (gn-emit (enc-str 8 7 CTX-FUEL)))
+                                       (gn-emit (gn-brkn 5))))
+                         :else (-> M (t2-deflab (t2-g M a)) (gn-emit (enc-movz v 0 0))
+                                   (t2-jmp FX-B26 (t2-g M (+ a 1)) (enc-b 0))))
                    (inc k)))))
 ;; entry descriptor of slot s from vector parameter k. With at most 3 parameters (x3..x5 are not parameters) a
 ;; private-entry caller of the existing chain protocol may hand over a validated descriptor: key x5 = handle (nonzero),
