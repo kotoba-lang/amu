@@ -672,6 +672,10 @@
 
 ;; Reviewed AArch64 words derived once from the adjacent assembly record.
 ;; The build path consumes this Kotoba literal; it does not invoke an assembler.
+;; KOTOBA-1096: words 126 to 166 compare two strings (slot 240). compare-look-words gives the address (x0) and the length (x2)
+;; of the string in x1: a marked pair has passed the UTF-8 check, so one look at its record is enough; the bounds of its
+;; span are still checked. Any other handle goes to the routine at word 90 as before, which stops or marks the pair.
+;; Then 8 bytes at a time while they are equal (the first difference is found with rev), then the rest by bytes.
 (defn- pure-helper-words [] :vector-i64
   (-> (vector-alloc 211)
       (append-runtime-words 0 [
@@ -697,15 +701,15 @@
        0xd1000689 0x8b091108 0xa9405915 0xb7f80cb6 0xb40000d6 0xaa1303e0
        0xaa1403e1 0xd2800002 0xf9404a70 0xd63f0200 0xaa1303e0 0xaa1503e1
        0xaa1603e2 0x97fffb7a 0xaa1603e1 0xa9407bfd 0xa94153f3 0xa9425bf5
-       0x910103ff 0xd65f03c0 0xd10103ff 0xa9007bfd])
+       0x910103ff 0xd65f03c0 0xa9bd7bfd 0xa90153f3])
       (append-runtime-words 128 [
-       0xa90153f3 0xa9025bf5 0xa90363f7 0xaa0003f3 0xaa0203f4 0x97ffffd5
-       0xaa0003f5 0xaa0103f6 0xaa1303e0 0xaa1403e1 0x97ffffd0 0xaa0003f7
-       0xaa0103f8 0xeb1802df 0x9a9832c8 0xd2800009 0xeb08013f 0x54000102
-       0x38696aaa 0x38696aeb 0x6b0b015f 0x54000123 0x54000148 0x91000529
-       0x17fffff8 0xeb1802df 0x54000083 0x540000a8 0xd2800000 0x14000004
-       0x92800000 0x14000002 0xd2800020 0xa9407bfd 0xa94153f3 0xa9425bf5
-       0xa94363f7 0x910103ff 0xd65f03c0 0xd10103ff 0xa9007bfd 0xa90153f3
+       0xa9025bf5 0xaa0003f3 0xaa0203f4 0x94000154 0xaa0003f5 0xaa0203f6
+       0xaa1403e1 0x94000150 0xeb0202df 0x9a8232c8 0xf1002108 0x54000123
+       0xf84086a9 0xf840840a 0xeb0a013f 0x54ffff60 0xdac00d29 0xdac00d4a
+       0xeb0a013f 0x1400000a 0x92400908 0xb40000e8 0x384016a9 0x3840140a
+       0xd1000508 0x6b0a013f 0x54ffff60 0x14000002 0xeb0202df 0x9a9f97e0
+       0xda9f2000 0xa9425bf5 0xa94153f3 0xa8c37bfd 0xd65f03c0 0xd503201f
+       0xd503201f 0xd503201f 0xd503201f 0xd10103ff 0xa9007bfd 0xa90153f3
        0xa9025bf5 0xa90363f7 0xaa0003f3 0xaa0203f4 0x97ffffac 0xaa0003f5
        0xaa0103f6 0xaa1303e0 0xaa1403e1 0x97ffffa7 0xaa0003f7 0xaa0103f8
        0xb4000398 0xeb16031f 0x54000268 0xcb1802c8 0xd2800009 0xeb08013f
@@ -715,6 +719,11 @@
        0x17fffff8 0xaa0903e0 0x14000004 0x91000529 0x17fffff1 0x92800000
        0xa9407bfd 0xa94153f3 0xa9425bf5 0xa94363f7 0x910103ff 0xd65f03c0
        0xd4200000])))
+
+(def COMPARE-LOOK-START 8140)   ; 13 words, the free span between BYTES-CONCAT-START and RAW-START
+(defn- compare-look-words [] :vector-i64
+  [0xaa1303e0 0xf9409008 0xf9400108 0xd100042a 0xeb08015f 0x54ffcfc2 0xf9409809
+   0x386a6929 0x3607cf69 0xf9409409 0x8b0a1129 0xa9400921 0x17fffa0e])
 
 ;; One-time assembly derivation of the D/A scoped FS2 callback. The object
 ;; and assembler are not inputs to the native Kotoba packager. Other forms
@@ -1237,6 +1246,7 @@
                   (b-direct (+ SUBSTRING-START 260) CODEPOINT-FAST-START)))
       (words-at (+ at VECTOR-RUNTIME-START) (vector-helper-words))
       (words-at (+ at PURE-RUNTIME-START) (pure-helper-words))
+      (words-at (+ at COMPARE-LOOK-START) (compare-look-words))
       (words-at (+ at CODEPOINT-FAST-START)
                 (codepoint-fast-words CODEPOINT-FAST-START))
       (words-at (+ at BYTES-SLICE-START) (bytes-slice-helper-words))
