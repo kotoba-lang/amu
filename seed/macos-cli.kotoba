@@ -623,15 +623,30 @@
              (mc-argv "--identifier") (mc-argv "org.kotoba.amu.program.v1") (mc-argv "--timestamp=none")
              (mc-argv "--digest-algorithm=sha256") (if resident (mc-argv "--pagesize=4096") "")
              (mc-argv "--") (mc-argv image)))))))
+;; The full compiler sees private copies (/source.kotoba, /project/NNN.kotoba). `names` tells it which file the user knows for
+;; each copy (seed/90-drv --shown-paths), relative to the current directory when it is below it.
+(defn- mc-shown-path [cwd :string path :string] :string
+  (let [n (+ (string-length cwd) 1)]
+    (if (and (> (string-length path) n) (ksl-prefix? path 0 (string-length path) (string-concat cwd "/"))) (string-substring path n (string-length path)) path)))
+(defn- mc-shown-rows [cwd :string text :string] :string
+  (if (= (string-length text) 0) (str "/source.kotoba " (hc-arg 1) "\n")
+    (loop [i 0 out ""]
+      (if (= i (ksl-file-count text)) out
+        (recur (+ i 1) (str out (mc-project-path i) " " (mc-shown-path cwd (mc-lock-file-path-at text i)) "\n"))))))
+(defn- mc-shown-write [dir :string text :string] :i64
+  (let [info (hc-call 0 []) cwd (if (hc-ok? info) (hc-info-cwd info) "")
+        w (hc-write (mc-join dir "source.names") (hc-bytes (mc-shown-rows cwd text)))] 0))
+(defn- mc-shown-argv [] :string (string-concat (mc-argv "--shown-paths") (mc-argv "source.names")))
 (defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string pinned :bool] :i64
   (let [compiler-mode (if pinned 99 1) packager-mode (if pinned 100 1)
-        compiled (hc-spawn compiler-mode dir (mc-join dir "compile.log") compiler 11
+        shown (if pinned 0 (mc-shown-write dir ""))
+        compiled (hc-spawn compiler-mode dir (mc-join dir "compile.log") compiler (if pinned 11 13)
           (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
           (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--target")
           (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
           (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--source-lock")
           (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-          (mc-argv lock-hash))))))))))))]
+          (string-concat (mc-argv lock-hash) (if pinned "" (mc-shown-argv))))))))))))))]
     (if (not= (mc-exit compiled) 0) (mc-exit compiled)
       (let [extracted (hc-spawn compiler-mode dir (mc-join dir "extract.log") compiler 7
         (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "extract-native")
@@ -753,20 +768,6 @@
   (let [ns (mc-sp-ns-name text)]
     (kpc-sha256-text (if (> (string-length ns) 0) ns "anonymous"))))
 (defn- mc-flag? [flags :i64 bit :i64] :bool (not= (bit-and flags bit) 0))
-;; The full compiler sees private copies (/source.kotoba, /project/NNN.kotoba). `names` tells it which file the user knows for
-;; each copy (seed/90-drv --shown-paths), relative to the current directory when it is below it.
-(defn- mc-shown-path [cwd :string path :string] :string
-  (let [n (+ (string-length cwd) 1)]
-    (if (and (> (string-length path) n) (ksl-prefix? path 0 (string-length path) (string-concat cwd "/"))) (string-substring path n (string-length path)) path)))
-(defn- mc-shown-rows [cwd :string text :string] :string
-  (if (= (string-length text) 0) (str "/source.kotoba " (hc-arg 1) "\n")
-    (loop [i 0 out ""]
-      (if (= i (ksl-file-count text)) out
-        (recur (+ i 1) (str out (mc-project-path i) " " (mc-shown-path cwd (mc-lock-file-path-at text i)) "\n"))))))
-(defn- mc-shown-write [dir :string text :string] :i64
-  (let [info (hc-call 0 []) cwd (if (hc-ok? info) (hc-info-cwd info) "")
-        w (hc-write (mc-join dir "source.names") (hc-bytes (mc-shown-rows cwd text)))] 0))
-(defn- mc-shown-argv [] :string (string-concat (mc-argv "--shown-paths") (mc-argv "source.names")))
 ;; `check` by the full compiler on the staged entry; its output is check.log
 (defn- mc-root-check [dir :string compiler :string entry :string lock-sha :string list? :bool] :i64
   (mc-exit (hc-spawn 1 dir (mc-join dir "check.log") compiler (if list? 11 10)
@@ -2337,7 +2338,7 @@
             (mc-error "ETARGET only compile takes --target; leave it out with check and run" 1)
       (and (> (string-length word) 0) (= (string-length target) 0) (or (not (mc-target-name? word)) (hc-target-form? (hc-raw-arg (hc-target-at)))))
             (mc-error (str "ETARGET cannot compile for " word
-              (if (and (> (string-length word) 3) (string=? (string-substring word 0 4) "wasm")) "; did you mean wasm32-wasi?"
+              (if (ksl-prefix? word 0 (string-length word) "wasm") "; did you mean wasm32-wasi?"
                 "; amu on macOS compiles for aarch64-macos, x86_64-linux and wasm32-wasi")) 1)
       (and (> (hc-target-at) 0) (= (string-length word) 0)) (mc-usage)
       (and (> (string-length target) 0) (> (mc-more-targets) 0)) (mc-usage)

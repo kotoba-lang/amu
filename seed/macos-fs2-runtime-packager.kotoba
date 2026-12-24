@@ -1175,6 +1175,8 @@
       ;; LC_MAIN enters the wrapper, which calls the extracted function.
       (u32-at (+ at 352) 2147483688) (u32-at (+ at 356) 24)
       (u64-at (+ at 360) 1024)
+      ;; stacksize 64 MiB, as on Linux: for programs, and (KOTOBA-416) for amu itself, whose walks go one frame deep per form
+      (u64-at (+ at 368) 67108864)
       ;; LC_BUILD_VERSION: macOS 13.0.0.
       (u32-at (+ at 376) 50) (u32-at (+ at 380) 24)
       (u32-at (+ at 384) 1)
@@ -3391,8 +3393,6 @@
   (-> v
     (words-at (+ at start) (mh-stop-words start))
     (u32-at (+ at 1204) (bl-direct 1204 start))
-    ;; LC_MAIN stacksize: 64 MiB, as on Linux
-    (u64-at (+ at 368) 67108864)
     (mh-stop-at at [(+ HELPER-START 20) 4 (+ RUNTIME-START 720) 4 (+ VECTOR-RUNTIME-START 180) 4 (+ VECTOR-RUNTIME-START 372) 4
                     (+ VECTOR-RUNTIME-START 544) 1 (+ VECTOR-RUNTIME-START 676) 1 (+ VECTOR-RUNTIME-START 928) 4
                     (+ VECTOR-RUNTIME-START 1248) 4 (+ SUBSTRING-START 252) 1 (+ CODEPOINT-START 560) 1

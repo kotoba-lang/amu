@@ -1209,14 +1209,6 @@
     (drv-fail M path)))
 
 (defn- drv-read [path :string] :string (io-fs2-text 65 path ""))
-;; KOTOBA-1094: true, with the error printed, when --output names a file in a folder that is not there
-(defn- drv-no-folder? [] :bool
-  (let [n (io-argc)
-        out (loop [i 1] (cond (>= (+ i 1) n) "" (string=? (io-arg i) "--output") (io-arg (+ i 1)) :else (recur (+ i 1))))
-        at (loop [i 0 at 0] (if (>= i (string-length out)) at
-                              (let [c (string-code-point-at out i)] (recur (+ i (mem-cpw c)) (if (= c 47) i at)))))]
-    (if (or (= at 0) (not (string=? (io-fs2-text 68 (string-substring out 0 at) "") "0"))) false
-      (let [w (io-err (string-concat "seed: E4 " (string-concat (drv-et0 4) (string-concat ": there is no folder " (string-concat (drv-shown (string-substring out 0 at)) "\n")))))] true))))
 ;; KOTOBA-1094: true, with the error printed, when the file is there and is not UTF-8 text
 (defn- drv-not-text? [path :string] :bool
   (let [p (if (= (io-exists path) 1) (io-not-text path) 0)]

@@ -61,9 +61,15 @@
   (let [s (hc-bytes (typed-cap-call :cli/args :string :string ""))]
     (loop [i 0 n 0]
       (if (= i (vector-count s)) n (recur (+ i 1) (+ (* n 10) (- (vector-at s i) 48)))))))
+;; KOTOBA-1094: s begins with the ASCII text w. Letter by letter: a cut at a counted byte can fall inside a letter
+(defn- hc-starts? [s :string w :string] :bool
+  (and (>= (string-length s) (string-length w))
+       (loop [i 0] (cond (= i (string-length w)) true
+                         (not= (string-code-point-at s i) (string-code-point-at w i)) false
+                         :else (recur (+ i 1))))))
 ;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target or --target=T, or 0
 (defn- hc-target-form? [a :string] :bool
-  (and (> (string-length a) 8) (string=? (string-substring a 0 9) "--target=")))
+  (hc-starts? a "--target="))
 (defn- hc-target-find [] :i64
   (let [n (hc-raw-argc)]
     (loop [i 1] (cond (>= i n) 0 (string=? (hc-raw-arg i) "--") 0

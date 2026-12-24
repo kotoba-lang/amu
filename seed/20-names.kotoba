@@ -737,7 +737,7 @@
 (defn- nm-cp-word? [S :string p :i64 b :i64 w :string] :bool
   (let [e (+ p (string-length w))]
     (cond (> e b) false
-          (not (string=? (string-substring S p e) w)) false
+          (not (mem-at? S p b w)) false
           (= e b) true
           :else (nm-cp-delim? (string-code-point-at S e)))))
 ;; past whitespace from p (bounded by b)

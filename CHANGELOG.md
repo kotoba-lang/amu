@@ -17,6 +17,11 @@ under "Earlier changes (pre-release)" and "History".
 - **Larger projects on macOS (`KOTOBA-1081`).** amu on macOS accepts projects of 256 files and library files of 1 MiB, as amu on Linux does. All files of one program together may have 4 MiB; above that amu says so (`ELIMIT`).
 - **An output that cannot be written, on Linux.** `amu compile p.kotoba -o no/such/folder/x` now answers with one sentence (`EOUTPUT`), as on macOS. Before, a raw internal line was printed.
 - **`--target wasm32` on macOS** is refused and `wasm32-wasi` proposed. It wrote an internal format before; build scripts that need that format write `internal-wasm32`.
+- **Text in every language is fast (`KOTOBA-1094`, `KOTOBA-181`).** amu on macOS reads a letter that is not ASCII in constant time: a source with 32 KB of Japanese compiles in 0.04 s (before: 4 s). `string-split` and `string-replace-all` read a text once on both systems and no longer run out of memory on large texts.
+- **Your own functions as values (`KOTOBA-1094`).** `(let [f square] (f 3))` and `(twice square 3)` work with the name of a `defn`, typed or not. A parameter that takes a function has the type `[:fn [[:i64] :i64]]`.
+- **More for sets and small maps (`KOTOBA-1094`).** `#{1 2}` and `#{"a" "b"}` work in every place a set of keywords did. `count`, `contains?` with a written key, `keys` and `vals` (when all values have one type) work on `{:a 1 :b 2}`.
+- **Wrong input gets a sentence with its place (`KOTOBA-1094`).** This holds for a file that is not UTF-8 (`E1007`), a text without its closing quote (`E1001`), `"\é"` and `1é`, more than 3,000 forms inside each other (`E1104`) and a program that is too large (`E101` names the limit). On macOS an exported function with more than 5 parameters is refused with its name (`E4106`). "Did you mean" also knows names that are not ASCII.
+- **Letters that are not ASCII never stop amu (`KOTOBA-1094`).** File names, folders, options, namespaces, functions, texts, comments and wrong code are tested with a letter of 2, 3 and 4 bytes at every place from 0 to 40.
 
 ## [v0.1.0-preview.3] — Unreleased
 

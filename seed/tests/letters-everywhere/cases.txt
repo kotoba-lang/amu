@@ -877,3 +877,39 @@ $ definition-cids WORD.kotoba
 ; WORD
 (defn f [x :i64] :i64 (+ x 1))
 (defn main [] :i64 (f 1))
+
+## target
+$ compile a.kotoba -o out --target=WORD
+$ compile a.kotoba --target=WORD
+$ compile --target=WORD a.kotoba -o out
+$ compile a.kotoba -o out --target wasmWORD
+$ compile a.kotoba -o out --WORD=x
+$ compile WORD.kotoba --target wasm32-wasi -o out
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== WORD.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## not-utf-8
+$ check a.kotoba
+$ run a.kotoba
+$ compile a.kotoba -o out
+$ definition-cids a.kotoba
+$ check a.kotoba --capabilities
+=== a.kotoba
+(ns t (:export [main]))
+; WORD BADBYTE
+(defn main [] :i64 1)
+
+## not-utf-8-module
+$ check app.kotoba --source-path src
+$ run app.kotoba --source-path src
+=== app.kotoba
+(ns app (:require [WORD.lib :as l]) (:export [main]))
+(defn main [] :i64 (l/f 1))
+=== src/WORD/lib.kotoba
+(ns WORD.lib (:export [f]))
+; BADBYTE
+(defn f [x :i64] :i64 x)

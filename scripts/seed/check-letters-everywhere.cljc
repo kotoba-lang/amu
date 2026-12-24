@@ -19,7 +19,8 @@
   (str (apply str (repeat k "q")) letter (if (even? k) "q" "")))
 
 (defn cases
-  "Blocks `## NAME`, lines `$ ARGS` (one call of amu each), and `=== PATH` before the text of each file. WORD is the word."
+  "Blocks `## NAME`, lines `$ ARGS` (one call of amu each), and `=== PATH` before the text of each file. WORD is the
+  word, BADBYTE a byte that is no UTF-8."
   []
   (vec (for [block (rest (re/split (re/compile "^## " re/M) (.read_text cases-file ** :encoding "utf-8")))]
          (let [[head & files] (re/split (re/compile "^=== " re/M) block)
@@ -42,7 +43,7 @@
     (doseq [[path text] files]
       (let [f (.joinpath dir (put path))]
         (.mkdir (.-parent f) ** :parents true :exist_ok true)
-        (.write_text f (put text) ** :encoding "utf-8")))
+        (.write_bytes f (.replace (.encode (put text) "utf-8") (.encode "BADBYTE" "ascii") (python/bytes #py [255])))))
     (let [env (doto (python/dict os/environ) (.update (python/dict {"HOME" (str (.joinpath dir "home")) "XDG_CACHE_HOME" (str (.joinpath dir "cache"))})))]
       (.mkdir (.joinpath dir "home") ** :exist_ok true)
       (str/join (for [args calls]

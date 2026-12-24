@@ -1407,6 +1407,9 @@ jobs:
       - name: Names people write first, on the public Linux command (KOTOBA-1076)
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-first-names.cljc -- --amu bin/x86_64-linux/amu
+      - name: A letter of 2, 3 and 4 bytes at every place of file names, options, names, texts and wrong code (KOTOBA-1094)
+        if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
+        run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-letters-everywhere.cljc -- --amu bin/x86_64-linux/amu --jobs 4
       - name: A program's own name wins over the names people write first (KOTOBA-1080)
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-name-shadowing.cljc -- --amu bin/x86_64-linux/amu
