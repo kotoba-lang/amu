@@ -1,0 +1,32 @@
+name: Release version consistency
+
+on:
+  merge_group:
+    types: [checks_requested]
+  pull_request:
+    paths:
+      - 'VERSION'
+      - 'seed/75-x86_64-static.kotoba'
+      - 'seed/bootstrap/aarch64-macos/cli.json'
+      - 'scripts/seed/check-version.cljc'
+      - '.github/workflows/release-version.yml'
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Basilisp (pinned) for the .cljc scripts
+        run: |
+          python3 -m venv "$RUNNER_TEMP/basilisp-venv"
+          "$RUNNER_TEMP/basilisp-venv/bin/pip" install --quiet basilisp==0.5.1
+          echo "$RUNNER_TEMP/basilisp-venv/bin" >> "$GITHUB_PATH"
+      - name: Verify single-source version and optional release tag
+        run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-version.cljc

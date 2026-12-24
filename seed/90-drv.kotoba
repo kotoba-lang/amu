@@ -360,29 +360,100 @@
         (= t 900005) "[:map :any :any]"
         :else "?"))
 
+(defn- drv-slice-src [source :string a :i64 b :i64] :string
+  (if (> b a)
+    (if (or (< a 0) (> b (string-length source)))
+      "<generated-source>" (string-substring source a b)) ""))
+
 (defn- drv-slice [path :string a :i64 b :i64] :string
   (if (> b a)
     ;; Canonical helper expansion can put a diagnostic span beyond the file.
     ;; Keep the compiler error instead of replacing it with an invalid RANGE.
-    (let [source (io-read-file [0] path)]
-      (if (or (< a 0) (> b (string-length source)))
-        "<generated-source>" (string-substring source a b))) ""))
+    (drv-slice-src (io-read-file [0] path) a b) ""))
 
 ;; the text of placeholder kind k
+(defn- drv-ph-src [k :i64 source :string a :i64 b :i64 n :i64] :string
+  (cond (= k 1) (drv-slice-src source a b)
+        (= k 2) (mem-u2dec n)
+        (= k 3) (drv-tyname n)
+        :else ""))
+
 (defn- drv-ph [k :i64 path :string a :i64 b :i64 n :i64] :string
   (cond (= k 1) (drv-slice path a b)
         (= k 2) (mem-u2dec n)
         (= k 3) (drv-tyname n)
         :else ""))
 
+(defn- drv-source-path? [path :string] :bool
+  (let [n (string-length path)]
+    (or (and (>= n 7) (string=? (string-substring path (- n 7) n) ".kotoba"))
+        (and (>= n 5) (string=? (string-substring path (- n 5) n) ".cljk")))))
+
 (defn- drv-at [pos :i64] :string
   (if (< pos 0) "" (string-concat " (byte " (string-concat (mem-u2dec pos) ")"))))
+
+;; Format path:line:col: E<code> <msg><sfx>\n<line>\n<indent>^\n (KOTOBA-1070).
+;; Line and column are 1-based Unicode code point counts; tabs preserve alignment.
+;; Falls back to "seed: E<code> <msg> (byte <pos>)<sfx>\n" when source is unavailable or out of range.
+(defn- drv-loc-indent [src :string start :i64 stop :i64] :string
+  (loop [i start acc ""]
+    (if (>= i stop) acc
+      (let [cp (string-code-point-at src i) w (mem-cpw cp)]
+        (recur (+ i w) (string-concat acc (if (= cp 9) "\t" " ")))))))
+
+(defn- drv-loc-line-end [src :string start :i64 n :i64] :i64
+  (loop [i start]
+    (if (>= i n) n
+      (let [cp (string-code-point-at src i)]
+        (if (or (= cp 10) (= cp 13)) i (recur (+ i (mem-cpw cp))))))))
+
+(defn- drv-loc-format [path :string c :i64 msg :string pos :i64 sfx :string src :string] :string
+  (let [n (string-length src)]
+    (if (or (< pos 0) (= n 0) (> pos n) (not (drv-source-path? path)))
+      (string-concat "seed: E" (string-concat (mem-u2dec c) (string-concat " " (string-concat msg (string-concat (drv-at pos) (string-concat sfx "\n"))))))
+      (let [scan (loop [i 0 ln 1 col 1 lstart 0]
+                   (if (>= i pos)
+                     [ln col lstart i]
+                     (let [cp (string-code-point-at src i) w (mem-cpw cp)]
+                       (cond (= cp 10) (recur (+ i 1) (+ ln 1) 1 (+ i 1))
+                             (= cp 13) (if (and (< (+ i 1) n) (= (string-code-point-at src (+ i 1)) 10))
+                                         (recur (+ i 1) ln col lstart)
+                                         (recur (+ i 1) (+ ln 1) 1 (+ i 1)))
+                             :else (recur (+ i w) ln (+ col 1) lstart)))))
+            ln (vector-at scan 0) col (vector-at scan 1) lstart (vector-at scan 2) lpos (vector-at scan 3)
+            lend (drv-loc-line-end src lstart n)
+            line-text (string-substring src lstart lend)
+            indent (drv-loc-indent src lstart lpos)
+            head (string-concat path (string-concat ":" (string-concat (mem-u2dec ln) (string-concat ":" (string-concat (mem-u2dec col) ": E")))))]
+        (string-concat head
+          (string-concat (mem-u2dec c)
+            (string-concat " "
+              (string-concat msg
+                (string-concat sfx
+                  (string-concat "\n"
+                    (string-concat line-text
+                      (string-concat "\n"
+                        (string-concat indent "^\n")))))))))))))
 
 (defn- drv-say [c :i64 msg :string pos :i64] :i64 (drv-say-in c msg pos ""))
 ;; R6K (FOLD, MAINS's request): sfx follows the byte position (" in <module path>" for an error in a dependency module)
 (defn- drv-say-in [c :i64 msg :string pos :i64 sfx :string] :i64
   (let [w (io-err (string-concat "seed: E" (string-concat (mem-u2dec c) (string-concat " " (string-concat msg (string-concat (drv-at pos) (string-concat sfx "\n")))))))]
     1))
+
+;; format error M against an already-loaded source string (used by CLI host)
+(defn- drv-err-text-src [M :vector-i64 path :string src :string sfx :string] :string
+  (let [c (vector-at M MM-ERR)
+        pos (vector-at M MM-ERR-POS)
+        a (vector-at M MM-ERR-A)
+        b (vector-at M MM-ERR-B)
+        n (vector-at M MM-ERR-N)
+        p0 (drv-ph-src (drv-ek0 c) src a b n)
+        p1 (drv-ph-src (drv-ek1 c) src a b n)
+        msg (if (pos? (string-length (drv-r5b-text c)))
+              (drv-r5b-text c)
+              (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (drv-et2 c))))))]
+    (drv-loc-format path c msg pos sfx src)))
 
 ;; report the error recorded in M; the source path is where {name} spans are sliced from. Status 1.
 (defn- drv-fail [M :vector-i64 path :string] :i64 (drv-fail-in M path ""))
@@ -392,11 +463,14 @@
         a (vector-at M MM-ERR-A)
         b (vector-at M MM-ERR-B)
         n (vector-at M MM-ERR-N)
+        src (if (and (>= pos 0) (drv-source-path? path)) (io-read-file [0] path) "")
         p0 (drv-ph (drv-ek0 c) path a b n)
-        p1 (drv-ph (drv-ek1 c) path a b n)]
-    (if (pos? (string-length (drv-r5b-text c)))
-      (drv-say-in c (drv-r5b-fill M path (drv-r5b-text c) "") pos sfx)   ; R5B: a template text
-    (drv-say-in c (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (drv-et2 c))))) pos sfx))))
+        p1 (drv-ph (drv-ek1 c) path a b n)
+        msg (if (pos? (string-length (drv-r5b-text c)))
+              (drv-r5b-fill M path (drv-r5b-text c) "")
+              (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (drv-et2 c))))))
+        w (io-err (drv-loc-format path c msg pos sfx src))]
+    1))
 
 ;; an error found by the driver itself (no M yet)
 (defn- drv-fail0 [c :i64] :i64 (drv-say c (drv-et0 c) -1))

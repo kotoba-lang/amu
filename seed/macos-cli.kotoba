@@ -305,6 +305,160 @@
              (= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0)
              (or (>= (+ f 1) (vector-at M MM-FN-N))
                  (not= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))) M [])))))
+(defn- mc-profile-caps-mask [profile :string] :i64
+  ;; Wires granted by each macOS CLI runtime profile.
+  ;; amu-program / amu-command: 37 (:io/write), 38 (:cli/args), 39 (:io/write-error)
+  (let [base (bit-or (i64-shift-left 1 37) (bit-or (i64-shift-left 1 38) (i64-shift-left 1 39)))]
+    (cond (or (string=? profile "amu-program-fs35") (string=? profile "amu-command-fs35"))
+            (bit-or base (i64-shift-left 1 35))
+          (string=? profile "amu-program-metal")
+            (bit-or base (i64-shift-left 1 42))
+          (string=? profile "amu-program-llm-v1")
+            (bit-or base (i64-shift-left 1 11))
+          (string=? profile "amu-program-resident-v1")
+            (bit-or base (bit-or (i64-shift-left 1 35) (bit-or (i64-shift-left 1 41) (i64-shift-left 1 42))))
+          :else base)))
+(defn- mc-wire-granted? [mask :i64 w :i64] :bool
+  (and (>= w 0) (< w 63) (not= (bit-and mask (i64-shift-left 1 w)) 0)))
+;; Check (:capabilities [...]) / (:capabilities #{...}) clause against profile.
+;; Returns "" when ok, or an error message naming the ungranted capability.
+(defn- mc-caps-error [M :vector-i64 S :string profile :string] :string
+  (let [ns (pj-first M (vector-at M MM-ROOT)) mask (mc-profile-caps-mask profile)]
+    (if (not (pj-head? M S ns "ns")) ""
+      (loop [c (pj-next M (pj-next M (pj-first M ns)))]
+        (cond (= c 0) ""
+              (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":capabilities"))
+                (let [v (pj-next M (pj-first M c))]
+                  (if (not (or (= (pj-kind M v) ND-SET) (= (pj-kind M v) ND-VEC)))
+                    "ECAP :capabilities must be a vector or set of capability keywords"
+                    (let [bad (loop [e (pj-first M v)]
+                                (cond (= e 0) ""
+                                      (not= (pj-kind M e) ND-KW) "ECAP :capabilities entries must be keywords"
+                                      :else (let [nm (pj-text M S e) w (pj-r5b-wire nm)]
+                                              (if (mc-wire-granted? mask w)
+                                                (recur (pj-next M e))
+                                                (string-concat "ECAP capability "
+                                                  (string-concat nm
+                                                    (string-concat " is not granted by profile " profile)))))))]
+                      (if (> (string-length bad) 0) bad (recur (pj-next M c))))))
+              :else (recur (pj-next M c)))))))
+(defn- mc-needs-project? [M :vector-i64 S :string] :bool
+  (let [ns (pj-first M (vector-at M MM-ROOT))]
+    (cond (not (pj-head? M S ns "ns")) false
+          (pj-qualified? M S) true
+          :else
+          (loop [c (pj-next M (pj-next M (pj-first M ns)))]
+            (cond (= c 0) false
+                  (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW)
+                       (or (pj-is M S (pj-first M c) ":export")
+                           (pj-is M S (pj-first M c) ":schemas")
+                           (pj-is M S (pj-first M c) ":capabilities")))
+                    (recur (pj-next M c))
+                  :else true)))))
+(defn- mc-main-shape-error [M :vector-i64 S :string] :string
+  (let [f (pj-fn-named M S "main")]
+    (cond (= f 0) "EABI no 'main' function found (add (defn main [] :i64 42))"
+          (not= (pj-ff M f FF-KIND) FK-DEFN) "EABI 'main' must be defined with defn"
+          (not= (pj-ff M f FF-EXPORT) 1) "EABI 'main' is not exported (add (:export [main]) to ns)"
+          (not= (pj-ff M f FF-NPARAMS) 0)
+            (string-concat "EABI 'main' must take 0 arguments (found "
+              (string-concat (hc-dec (pj-ff M f FF-NPARAMS)) ")"))
+          (not= (pj-ff M f FF-RTYPE) TY-I64)
+            (string-concat "EABI 'main' must return :i64 (found "
+              (string-concat (drv-tyname (pj-ff M f FF-RTYPE)) ")"))
+          (not= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0) "EABI 'main' must not abort"
+          (and (< (+ f 1) (vector-at M MM-FN-N)) (= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))
+            "EABI multiple 'main' definitions found"
+          :else "")))
+;; Validate single-file source for compile/run; prints exact lex/read/name/type error
+;; (with file:line:col + caret) instead of masking it as EABI. Returns 0 if ok, 1 on refusal.
+(defn- mc-wire-name [w :i64] :string
+  (cond (= w 3) ":hash/sha256" (= w 7) ":clock/now" (= w 11) ":llm/chat" (= w 20) ":process/spawn"
+        (= w 23) ":entropy/draw" (= w 33) ":env/read" (= w 34) ":fs/browse" (= w 35) ":fs/app-data"
+        (= w 37) ":io/write" (= w 38) ":cli/args" (= w 39) ":io/write-error" (= w 40) ":sys/cwd"
+        (= w 41) ":io/read" (= w 42) ":gpu/compute" (= w 43) ":net/listen" (= w 44) ":net/accept"
+        (= w 45) ":net/dial" (= w 46) ":net/read" (= w 47) ":net/write"
+        :else (string-concat "wire-" (hc-dec w))))
+(defn- mc-ungranted-cap-name [original :string profile :string] :string
+  (let [S (string-concat original (ck-r6b-lib original))
+        M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
+        M1 (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
+    (if (or (> (vector-at M1 MM-ERR) 0) (mc-needs-project? M1 S)) ""
+      (let [M (mc-checked (nm-run M1 S) S (ck-hint-new))
+            used (if (= (vector-at M MM-ERR) 0) (vector-at M MM-CAPS) 0)
+            allowed (mc-profile-caps-mask profile)
+            extra (bit-and used (bit-not allowed))]
+        (if (= extra 0) ""
+          (loop [w 0]
+            (cond (>= w 48) ""
+                  (not= (bit-and extra (ck-wire-bit w)) 0) (mc-wire-name w)
+                  :else (recur (+ w 1)))))))))
+;; Return true if the ns header has a (:capabilities ...) clause.
+(defn- mc-has-caps? [M :vector-i64 S :string] :bool
+  (let [ns (pj-first M (vector-at M MM-ROOT))]
+    (if (not (pj-head? M S ns "ns")) false
+      (loop [c (pj-next M (pj-next M (pj-first M ns)))]
+        (cond (= c 0) false
+              (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":capabilities")) true
+              :else (recur (pj-next M c)))))))
+;; Find matching closing paren byte offset for list starting at s (handles strings & ; comments).
+(defn- mc-match-close [S :string s :i64 olen :i64] :i64
+  (loop [i s depth 0 in-str? false in-cmt? false]
+    (if (>= i olen) -1
+      (let [cp (string-code-point-at S i) w (mem-cpw cp)]
+        (cond in-cmt? (recur (+ i w) depth false (not= cp 10))
+              in-str? (cond (= cp 92) (recur (+ i 2) depth true false)
+                            (= cp 34) (recur (+ i 1) depth false false)
+                            :else (recur (+ i w) depth true false))
+              (= cp 59) (recur (+ i 1) depth false true)
+              (= cp 34) (recur (+ i 1) depth true false)
+              (or (= cp 40) (= cp 91) (= cp 123)) (recur (+ i 1) (+ depth 1) false false)
+              (or (= cp 41) (= cp 93) (= cp 125))
+                (if (= depth 1) (+ i 1) (recur (+ i 1) (- depth 1) false false))
+              :else (recur (+ i w) depth false false))))))
+(defn- mc-blank-span [S :string s :i64 e :i64] :string
+  (let [pad (loop [i s acc ""] (if (>= i e) acc (recur (+ i 1) (string-concat acc (if (= (string-code-point-at S i) 10) "\n" " ")))))]
+    (string-concat (string-substring S 0 s) (string-concat pad (string-substring S e (string-length S))))))
+(defn- mc-blank-caps [M :vector-i64 S :string original :string] :string
+  (let [ns (pj-first M (vector-at M MM-ROOT)) olen (string-length original)]
+    (if (not (pj-head? M S ns "ns")) original
+      (loop [c (pj-next M (pj-next M (pj-first M ns))) out original]
+        (cond (= c 0) out
+              (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":capabilities"))
+                (let [s (pj-a M c) e (mc-match-close out s olen)]
+                  (recur (pj-next M c) (if (and (>= s 0) (<= e olen) (< s e)) (mc-blank-span out s e) out)))
+              :else (recur (pj-next M c) out))))))
+(defn- mc-check-main [path :string original :string profile :string] :i64
+  (let [S (string-concat original (ck-r6b-lib original))
+        M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
+        M1 (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
+    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-src M1 path S ""))] 1)
+          (mc-needs-project? M1 S) (mc-error "EABI single-file compile/run does not support :require (use --source-path or --source-lock)" 1)
+          :else
+            (let [cap-err (mc-caps-error M1 S profile)]
+              (if (> (string-length cap-err) 0) (mc-error cap-err 1)
+                (let [orig2 (if (mc-has-caps? M1 S) (mc-blank-caps M1 S original) original)
+                      S2 (if (mc-has-caps? M1 S) (string-concat orig2 (ck-r6b-lib orig2)) S)
+                      M1b (if (mc-has-caps? M1 S) (let [L0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S2)) S2)]
+                                                    (if (= (vector-at L0 MM-ERR) 0) (rd-run L0 S2) L0)) M1)
+                      M (mc-checked (nm-run M1b S2) S2 (ck-hint-new))]
+                  (if (> (vector-at M MM-ERR) 0)
+                    (let [w (hc-err (drv-err-text-src M path S2 ""))] 1)
+                    (let [shape (mc-main-shape-error M S2)]
+                      (if (> (string-length shape) 0) (mc-error shape 1) 0)))))))))
+;; Fast in-process check for single-file .kotoba (preserves user display path in diagnostics).
+;; Returns 0 ok, 1 error, -1 to delegate to amu-full-root.macho (.cljk, :require, :capabilities, etc.).
+(defn- mc-check-single [path :string original :string] :i64
+  (let [S (string-concat original (ck-r6b-lib original))
+        M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
+        M1 (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
+    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-src M1 path S ""))] 1)
+          (= (pj-needed M1 S) 1) -1
+          :else
+            (let [M (mc-checked (nm-run M1 S) S (ck-hint-new))]
+              (if (> (vector-at M MM-ERR) 0)
+                (let [w (hc-err (drv-err-text-src M path S ""))] 1)
+                0)))))
 (defn- mc-main-checked? [original :string wire? :bool] :bool
   (> (vector-count (mc-front (mem-new) (string-concat original (ck-r6b-lib original)) wire?)) 0))
 (defn- mc-main-abi? [original :string] :bool (mc-main-checked? original false))
@@ -314,6 +468,13 @@
   (let [lock (hc-bytes (mc-lock (kpc-sha256-bytes source)))
         wrote (hc-write (mc-join dir "source.kotoba") source)]
     (if (and (hc-ok? wrote) (hc-ok? (hc-write (mc-join dir "source.ksl") lock))) lock [])))
+(defn- mc-stage-cap-clean [dir :string original :string] :vector-i64
+  (let [S (string-concat original (ck-r6b-lib original))
+        M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
+        M1 (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
+    (if (and (= (vector-at M1 MM-ERR) 0) (not (mc-needs-project? M1 S)) (mc-has-caps? M1 S))
+      (mc-stage-single dir (hc-bytes (mc-blank-caps M1 S original)))
+      [])))
 (defn- mc-packager-profile [profile :string] :string
   (cond (string=? profile "amu-command") "fs2-cli-stdio-general-command"
         (string=? profile "amu-command-fs35") "fs2-cli-stdio-general"
@@ -444,13 +605,20 @@
   (let [lock (mc-stage-single dir source)]
     (cond (= (vector-count lock) 0) (mc-error "EHOST cannot stage private source snapshot" 70)
       (string=? command "check")
-        (let [r (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
-          (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
-          (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--source-lock")
-          (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-          (mc-argv (kpc-sha256-bytes lock)))))))))]
-          (if (= (mc-exit r) 0) (hc-out "ok\n") (mc-exit r)))
-      (not (mc-main-abi? (hc-text source))) (mc-error "EABI expected one exported main [] :i64 in a single canonical Kotoba source" 1)
+        (let [fast (if (mc-ends? (hc-arg 1) ".kotoba") (mc-check-single (hc-arg 1) (hc-text source)) -1)]
+          (cond (= fast 0) (hc-out "ok\n")
+                (= fast 1) 1
+                :else
+                  (let [r (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
+                    (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
+                    (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--source-lock")
+                    (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
+                    (mc-argv (kpc-sha256-bytes lock)))))))))]
+                    (if (= (mc-exit r) 0) (hc-out "ok\n") (mc-exit r)))))
+      (not= (mc-check-main (hc-arg 1) (hc-text source) profile) 0) 1
+      :else (let [cap-lock (mc-stage-cap-clean dir (hc-text source))
+                  lock (if (> (vector-count cap-lock) 0) cap-lock lock)]
+      (cond
       (string=? command "compile")
         (let [use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))
               src-sha (if use-cache? (kpc-sha256-bytes source) "")
@@ -509,8 +677,13 @@
                       shown (if receipt (hc-out (hc-text out)) 0)
                       written (if receipt (mc-receipt output source (mc-read-data r) status out) 0)]
                   (cond (= status 124) (mc-error "ETIME native program exceeded 5 seconds" 124)
+                        (> status 128)
+                          (let [ungranted (if (or (= status 133) (= status 132)) (mc-ungranted-cap-name (hc-text source) profile) "")]
+                            (if (> (string-length ungranted) 0)
+                              (mc-error (string-concat "stopped: this program asked for " (string-concat ungranted ", which is not granted")) status)
+                              (mc-error (string-concat "program stopped (signal " (string-concat (hc-dec (- status 128)) ")")) status)))
                         (not= written 0) written
-                        :else status)))))))))
+                        :else status)))))))))))
 (defn- mc-project-check [dir :string compiler :string text :string] :i64
   (let [count (ksl-file-count text)
         rewritten (mc-project-lock text)
@@ -1510,8 +1683,10 @@
                 (if (hc-ok? info) (ml-work source (hc-arg 3) info)
                   (ml-refuse "EHOST cannot resolve native host context" 70)))
               (ml-refuse "usage: amu run-llm PROGRAM --grant FILE" 2))
+      (and (= n 1) (string=? command "--version"))
+            (hc-out (string-concat "amu " (string-concat MC-VERSION (string-concat " aarch64-macos " (string-concat MC-SOURCE-SHA12 "\n")))))
       (or (= n 0) (string=? command "--help") (string=? command "help"))
-            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk\n  amu check ENTRY.kotoba --source-lock FILE.ksl\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n")
+            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk\n  amu check ENTRY.kotoba --source-lock FILE.ksl\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n  amu --version\n")
       (and (> (mc-sp-mode command n) 0) (mc-path? source) (mc-ends? source ".kotoba"))
         (let [info (hc-call 0 [])
               mode (mc-sp-mode command n)
