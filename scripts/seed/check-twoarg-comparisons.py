@@ -11,6 +11,7 @@ ap=argparse.ArgumentParser();ap.add_argument('--selfbuild-output',type=Path,requ
 art=W/'artifacts';art.mkdir();raw=W/'raw';raw.mkdir()
 loader=out/'R-aarch64.elf'
 producers={'OFF':ROOT/'docs/evidence/pf-twoarg-v7-20261013/previous-certified-calls-bootstrap.bin','ON':out/'G3.bin'}
+sys.path.insert(0,str(ROOT/'scripts'));import evidence;evidence.ensure(producers['OFF'])
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 receipt=json.loads((ROOT/'seed/adoption-20261022.json').read_text()) # the receipt's loader-source pin is historical: that source was removed
 assert loader.is_file() # the C-free runner, pinned below for immutability

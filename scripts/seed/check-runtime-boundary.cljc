@@ -1,5 +1,7 @@
 ;; JUN-325: guests cannot call or acquire static runtime functions. JUN-336: the runtime cannot call a guest
-;; definition that shadows an R1 head. Only native Amu compilers compile sources; this stages bytes, launches
+;; definition that shadows an R1 head. A guest may define such a name since KOTOBA-1080: the runtime text is marked and
+;; keeps its own definitions, and xs-check still refuses (E7101) an image whose runtime calls a guest function. So each
+;; shadow here answers differently from the library's function, compiles in every format and is run on the host. Only native Amu compilers compile sources; this stages bytes, launches
 ;; processes and compares receipts. Never execute a previously admitted exploit. The caller supplies a fresh
 ;; disposable output directory. Ported from check-runtime-boundary.py (Basilisp, JUN-974).
 ;; Run (Linux): basilisp run -p scripts/seed scripts/seed/check-runtime-boundary.cljc -- --compiler F --output DIR
@@ -19,7 +21,9 @@
 (defn guest [body] (str "(ns g (:export [main]))\n(defn main [] :i64 " body ")\n"))
 
 (def probes [["syscall", "(kxrt-syscall 172 0 0 0 0 0 0)"], ["load64", "(kxrt-load64 4194304)"], ["store64", "(kxrt-store64 4194304 0)"], ["load8", "(kxrt-load8 4194304)"], ["store8", "(kxrt-store8 4194304 0)"], ["ctx", "(kxrt-ctx)"], ["call-main", "(kxrt-call-main 0)"], ["trap", "(kxrt-trap 0)"], ["call-at", "(kxrt-call-at 0 0 0)"], ["exit", "(kxrt-exit 9)"], ["gl", "(kxrt-gl 72)"], ["gs", "(kxrt-gs 72 0)"], ["allow-bit", "(kxrt-allow-bit 20)"], ["map", "(kxrt-map 4096)"], ["slot-56", "(kxrt-slot-56 0 0 0)"], ["fn-ref-invoke", "(invoke (fn-ref kxrt-exit) 42)"], ["fn-ref-alias", "(let [f (fn-ref kxrt-exit)] (invoke f 42))"], ["bare-alias", "(let [f kxrt-exit] (invoke f 42))"], ["fn-ref-only", "(let [f (fn-ref kxrt-exit)] 42)"], ["fn-ref-ctx", "(invoke (fn-ref kxrt-ctx))"], ["fn-ref-slot", "(invoke (fn-ref kxrt-slot-56) 0 0 0)"], ["qualified-call", "(clojure.core/kxrt-exit 42)"], ["qualified-fn-ref", "(invoke (fn-ref clojure.core/kxrt-exit) 42)"], ["nested-call", "(let [f (fn [x] (kxrt-exit x))] (invoke f 42))"], ["allow-mask", "(let [c (kxrt-ctx) a (kxrt-store64 (+ c 16) -1)] (string-length (typed-cap-call :hash/sha256 :string :string \"x\")))"]])
-(def shadows [["shadow-inc", "(defn inc [x :i64] :i64 (+ x 1))\n(defn main [] :i64 (inc 41))\n"], ["shadow-dec", "(defn dec [x :i64] :i64 (- x 1))\n(defn main [] :i64 (dec 43))\n"], ["shadow-not-eq", "(defn not= [a :i64 b :i64] :bool (if (= a b) false true))\n(defn main [] :i64 (if (not= 1 2) 42 0))\n"]])
+(def shadows [["shadow-inc" "(defn inc [x :i64] :i64 (+ x 10))\n(defn main [] :i64 (inc 32))\n"]
+              ["shadow-dec" "(defn dec [x :i64] :i64 (- x 10))\n(defn main [] :i64 (dec 52))\n"]
+              ["shadow-not-eq" "(defn not= [a :i64 b :i64] :bool (= a b))\n(defn main [] :i64 (if (not= 1 1) 42 0))\n"]])
 (def src-shadow-unused "(ns g (:export [main]))\n(defn assoc [x :i64] :i64 (+ x 1))\n(defn main [] :i64 (assoc 41))\n")
 (def src-plain "(ns plain (:export [main]))\n(defn- add [x :i64] :i64 (+ x 1))\n(defn main [] :i64 (let [f (fn-ref add) k 1 g (fn [x] (+ x k))] (+ (invoke f 20) (invoke g 20))))\n")
 (def formats [["aarch64-linux", "static"], ["aarch64-linux", "runner"], ["aarch64-linux", "launcher"], ["x86_64-linux", "static"], ["x86_64-linux", "kx64-runner"], ["x86_64-linux", "launcher"]])
@@ -69,8 +73,13 @@
           (.append refused (pyenv "name" name "target" target "format" fmt "diagnostic" diagnostic))))
       (doseq [[name body] shadows]
         (let [[r dst] (compile- "new" name (str "(ns g (:export [main]))\n" body) target fmt)]
-          (chk (and (not= (.-returncode r) 0) (u/has-bytes? (b "E7101") (.-stderr r)) (not (.exists dst))) (last-call))
-          (.append refused (pyenv "name" name "target" target "format" fmt "diagnostic" "E7101"))))
+          (chk (and (= (.-returncode r) 0) (zero? (python/len (.-stderr r))) (.exists dst)) (last-call))
+          (when (and (= target host-target) (= fmt "static"))
+            (.chmod dst 0755)
+            (let [r (subprocess/run (python/list [(str dst)]) ** :cwd art :env (pyenv "PATH" "/nonexistent" "KEXE_STRUCTURED_REPORT" "1" "KEXE_ALLOW" "-" "KEXE_FUEL" "1000000")
+                                    :capture_output true :timeout 120)]
+              (chk (and (= (.-returncode r) 0) (u/has-bytes? (b ":status :ok :result 42 ") (.-stdout r))) [name (.-returncode r) (.-stdout r) (.-stderr r)])))
+          (.append positives (pyenv "name" name "target" target "format" fmt "image" (pin dst)))))
       (let [[r dst] (compile- "new" "shadow-unused" src-shadow-unused target fmt)]
         (chk (and (= (.-returncode r) 0) (zero? (python/len (.-stderr r))) (.exists dst)) (last-call)))
       (let [[r dst] (compile- "new" "plain" src-plain target fmt)

@@ -2,11 +2,9 @@ name: native-definition-build
 # Independent bounded object/relink qualification. The adopted compiler,
 # original identity oracles and uncached main/full gates remain required.
 on:
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
   pull_request:
-    paths:
+    paths: &paths
       - "seed/**"
       - "bin/amu-linux-x86_64"
       - "native-product.json"
@@ -15,17 +13,17 @@ on:
       - "scripts/seed/verified_attestation.cljc"
       - "scripts/seed/test_verified_attestation.cljc"
       - ".github/workflows/native-definition-build.yml"
+      - "scripts/seed/check-native-cdci.cljc"
+      - "scripts/seed/check-native-identities.cljc"
+      - "scripts/seed/gate_util.cljc"
+      - "scripts/seed/macos_cli_build.cljc"
+      - "scripts/seed/macos_native_lib.cljc"
+      - "scripts/seed/native_build_queue.cljc"
+      - "scripts/seed/native_profile.cljc"
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
-    paths:
-      - "seed/**"
-      - "bin/amu-linux-x86_64"
-      - "native-product.json"
-      - "scripts/seed/check-definition-build-native.cljc"
-      - "scripts/seed/sealed_image.cljc"
-      - "scripts/seed/verified_attestation.cljc"
-      - "scripts/seed/test_verified_attestation.cljc"
-      - ".github/workflows/native-definition-build.yml"
+    paths: *paths
 permissions:
   contents: read
 concurrency:

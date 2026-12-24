@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -122,6 +121,9 @@ def wire_vectors(image, packager, output, note):
             'unsigned_macho_sha256': unsigned, 'macho_sha256': sha(macho)}
 
 
+NOT_ALLOWED = b'which is not allowed'
+
+
 def ungranted(image, packager, output, note):
     source = output / 'ungranted.kotoba'
     fixture = SOURCE_REF.read_text().replace('(:export [generate])', '(:export [main])')
@@ -137,13 +139,13 @@ def ungranted(image, packager, output, note):
                '--output', 'ungranted.kseed')
     raw, macho, unsigned = package(image, packager, output, 'ungranted', source.name, 'ungranted.kseed')
     result = execute(macho, output, 5)
-    # KOTOBA-1079: a capability that was not granted stops the program with its own signal
-    if result.returncode != -signal.SIGILL or result.stdout or not raw.read_bytes().endswith(note):
-        raise RuntimeError(f'ordinary wire-11 guest did not refuse: exit {result.returncode}')
+    # KOTOBA-1080: a capability that was not granted ends the program with 126 and a sentence that names it
+    if result.returncode != 126 or result.stdout or NOT_ALLOWED not in result.stderr or not raw.read_bytes().endswith(note):
+        raise RuntimeError(f'ordinary wire-11 guest did not refuse: exit {result.returncode}, stderr {result.stderr[-300:]!r}')
     packaged = macho.read_bytes()
     if packaged[8192:8192 + raw.stat().st_size] != raw.read_bytes():
         raise RuntimeError('Darwin packaging lost the wire-11 requirement')
-    return {'signal': 'SIGTRAP', 'source_sha256': sha(source),
+    return {'exit': result.returncode, 'source_sha256': sha(source),
             'container_sha256': sha(output / 'ungranted.kseed'), 'raw_sha256': sha(raw),
             'unsigned_macho_sha256': unsigned, 'macho_sha256': sha(macho), 'provider_installed': False}
 

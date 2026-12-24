@@ -855,11 +855,6 @@ theorem neg_call_missing_ctx_reload_breaks_r9 :
   refine ⟨⟨fun a _ => a, fun _ => 123⟩, ⟨fun _ => 7, fun _ => 0, fun _ => 0, 0, fun _ => 0⟩, ?_⟩
   decide
 
-/-- Negative witness 3: mapping distinct slots `0` and `1` to the same register breaks semantics. -/
-theorem neg_slot_reg_aliasing_unsound :
-    ∃ s0 s1 : Int, s0 ≠ s1 ∧ s0 + s0 ≠ s0 + s1 := by
-  refine ⟨10, 20, by decide, by decide⟩
-
 -- Kernel-checked concrete execution examples.
 
 private def sampleInit : MachineState :=
