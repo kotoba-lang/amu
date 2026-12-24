@@ -2254,22 +2254,21 @@
                              (string-concat ", :code-bytes " (string-concat (mem-u2dec (xg-pos M))
                                (string-concat ", :bytes " (string-concat (mem-u2dec n) "}\n")))))))]
                   (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
-(defn- xg-front-h [S :string H :vector-i64] :vector-i64
-  (let [m0 (mem-set (mem-new) MM-SRC-LEN (string-length S)) m1 (lx-run m0 S)
+;; KOTOBA-1076: a round of parameter inference (ck-hint-again?) reads the module again into the same table (mem-reset, as
+;; check and the macOS route do). A new table for every round ran out of memory at 7 parameters without a type.
+(defn- xg-front-c [M :vector-i64 S :string H :vector-i64] :vector-i64
+  (let [m1 (lx-run (mem-set M MM-SRC-LEN (string-length S)) S)
         m2 (if (= (vector-at m1 MM-ERR) 0) (rd-run m1 S) m1)
-        m3 (if (= (vector-at m2 MM-ERR) 0) (nm-run m2 S) m2)
-        m4 (if (= (vector-at m3 MM-ERR) 0) (ck-run-h m3 S H) m3)]
-    (if (ck-hint-again? H m4) (xg-front-h S H)
-      (if (= (vector-at m4 MM-ERR) 0) (lw-run m4) m4))))
-(defn- xg-front [S :string] :vector-i64 (xg-front-h S (ck-hint-new)))
-(defn- xg-front-raw-h [S :string H :vector-i64] :vector-i64
-  (let [m0 (mem-set (mem-new) MM-SRC-LEN (string-length S)) m1 (lx-run m0 S)
-        m2 (if (= (vector-at m1 MM-ERR) 0) (rd-run m1 S) m1)
-        m3 (if (= (vector-at m2 MM-ERR) 0) (nm-run m2 S) m2)
-        m4 (if (= (vector-at m3 MM-ERR) 0) (ck-run-h m3 S H) m3)]
-    (if (ck-hint-again? H m4) (xg-front-raw-h S H)
-      (if (= (vector-at m4 MM-ERR) 0) (lw-run-raw m4) m4))))
-(defn- xg-front-raw [S :string] :vector-i64 (xg-front-raw-h S (ck-hint-new)))
+        m3 (if (= (vector-at m2 MM-ERR) 0) (nm-run m2 S) m2)]
+    (if (= (vector-at m3 MM-ERR) 0) (ck-run-h m3 S H) m3)))
+(defn- xg-front-s [S :string] :vector-i64
+  (let [H (ck-hint-new)]
+    (loop [m (xg-front-c (mem-new) S H)]
+      (if (ck-hint-again? H m) (recur (xg-front-c (mem-reset m) S H)) m))))
+(defn- xg-front [S :string] :vector-i64
+  (let [m (xg-front-s S)] (if (= (vector-at m MM-ERR) 0) (lw-run m) m)))
+(defn- xg-front-raw [S :string] :vector-i64
+  (let [m (xg-front-s S)] (if (= (vector-at m MM-ERR) 0) (lw-run-raw m) m)))
 (defn- xg-source [S :string path :string out :string fuel :i64] :i64
   (let [text (string-concat S (ck-r6b-lib S)) front (xg-front text)]
     (if (= (vector-at front MM-ERR) 0) (xg-report (xg-build front text fuel) path out) (drv-fail front path))))

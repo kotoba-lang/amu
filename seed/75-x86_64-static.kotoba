@@ -628,6 +628,23 @@
       (string-concat body
         (string-concat " " (string-concat (mem-u2dec n)
           (loop [i 0 cls ""] (if (>= i n) (string-concat cls ")\n") (recur (+ i 1) (string-concat cls ")"))))))))))
+;; KOTOBA-1076: an executable for this host starts at main and nothing else can call into it, so its other exports are
+;; plain functions. A file without an export list exports every defn; its helpers may take parameters (E7102 before).
+(defn- xs-main-only [M :vector-i64 S :string f :i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (>= f (vector-at M MM-FN-N))) M
+    (let [sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))]
+      (if (and (= (xg-f M f FF-EXPORT) 1)
+               (not (string=? (string-substring S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END))) "main")))
+        (xs-main-only (mem-set M (+ MM-FN-BASE (* f MM-FN-W) FF-EXPORT) 0) S (inc f))
+        (xs-main-only M S (inc f))))))
+;; 0 = no function main, 1 = (defn main [] :i64 ..), 2 = a main with parameters or another result
+(defn- xs-main-state [M :vector-i64 S :string f :i64] :i64
+  (if (>= f (vector-at M MM-FN-N)) 0
+    (let [sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W)) kind (xg-f M f FF-KIND)]
+      (if (and (or (= kind FK-DEFN) (= kind FK-PRIV))
+               (string=? (string-substring S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END))) "main"))
+        (if (and (= (xg-f M f FF-NPARAMS) 0) (= (xg-f M f FF-RTYPE) TY-I64)) 1 2)
+        (xs-main-state M S (inc f))))))
 ;; KOTOBA-1079: xs-caps-open, xs-caps-text and xs-caps-front read the (:capabilities ..) clause of a program of one file.
 ;; They need the project module, so they are in seed/78-full-entry. seed/73-x86-linux-entry has none and refuses the clause.
 (defn- xs-command [mode :i64] :i64
@@ -651,9 +668,15 @@
                                                 (= mode 6) (string-concat (xs-rt-host-ver-fn AMU-VERSION (xs-sha12 written)) (xs-rt-host-start))
                                                 :else (xs-rt-start))))
                       s (string-concat guest rt)
-                      front (xs-caps-front s written (string-length guest) open)
-                      m (xs-build front s (string-length guest) build)]
-                  (cond (not= (vector-at m MM-ERR) 0) (xg-report m src out)
+                      m0 (xs-caps-front s written (string-length guest) open)
+                      st (if (and (= build 0) (= (vector-at m0 MM-ERR) 0)) (xs-main-state m0 s 1) 1)
+                      m1 (if (= build 0) (xs-main-only m0 s 1) m0)
+                      m (xs-build m1 s (string-length guest) build)]
+                  (cond (not= st 1)
+                          (let [w (io-err (if (= st 0)
+                                            "amu: E7102 there is no function main: write (defn main [] ...)\n"
+                                            "amu: E7102 main takes no parameters and gives an :i64: write (defn main [] :i64 ...)\n"))] 1)
+                        (not= (vector-at m MM-ERR) 0) (xg-report m src out)
                         (not= (xs-write-receipt m receipt) 0) 1
                         (= mode 6) (xs-write-named m out profile ":host-entry")
                         (= mode 7) (xs-write-named (tl-mark m kind) out profile ":public")
