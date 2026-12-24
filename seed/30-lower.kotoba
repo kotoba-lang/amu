@@ -2319,7 +2319,7 @@
 (def lw-ow-wa 25) (def lw-ow-nw 26)                      ; the first word of what becomes of the instructions' values (lw-ow-out), 0 = no other module; the next spare node
 (def lw-ow-ld 27)                                        ; the third answer of lw-ow-use: the instruction that gave the temp its last value
 (def lw-ow-fz 28)                                        ; the first word of the words of lw-ow-cand? and lw-ow-keep for the instructions, 0 = no vector-assoc
-(def lw-ow-own 29)                                       ; 1 = a vector-assoc! of class 0 needs the step
+(def lw-ow-own 29)                                       ; 0 = no vector-assoc! needs a step, because nothing here can set the mark, 2 = one of several modules, else 1
 (def lw-ow-d 30) (def lw-ow-dcap 4096)                 ; the node of each temp's value
 (def lw-ow-tc (+ 30 4096))                               ; for each temp 1 + its value when that is a constant below 15, else 0
 (def lw-ow-df (+ 30 8192))                              ; the instruction that gave each temp its value
@@ -2750,16 +2750,15 @@
 (defn- lw-ow-open? [M :vector-i64 f :i64 proj :bool] :bool
   (or (not= (lw-ff M f FF-EXPORT) 0)
       (and proj (or (= (lw-ff M f FF-KIND) FK-DEFN) (lw-ow-stub? M f)))))
-(defn- lw-ow-dem [A :vector-i64 D :vector-i64 fz :i64 n :i64] :vector-i64 (loop [A A i 0] (if (or (= fz 0) (>= i n)) A (recur (lw-ow-p A (+ fz i) (vector-at D i)) (inc i)))))
 ;; the nodes of function f: its result, then its slots, then its second answer. A function without code of its own (an unused one,
 ;; a template) has no slots, but its parameters are counted (lw-ow-seen)
 (defn- lw-ow-width [M :vector-i64 f :i64] :i64 (+ 2 (lw-max (lw-ff M f FF-NSLOTS) (+ (lw-ff M f FF-NPARAMS) (if (lw-spec? M f) 1 0)))))
-(defn- lw-ow-classes [M :vector-i64 D :vector-i64] :vector-i64   ; D: for each instruction -1 = a vector-assoc that stays a copy; one item: no vector-assoc
+(defn- lw-ow-classes [M :vector-i64 auto :bool] :vector-i64   ; auto: with words for the vector-assoc
   (let [proj (lw-ow-proj? M) n (vector-at M MM-SIR-N) nf (vector-at M MM-FN-N) la (+ n nf) sl (+ la (* 4 (vector-at M MM-LABEL-N)))
         used (loop [f 1 x sl] (if (>= f nf) x (recur (inc f) (+ x (lw-ow-width M f))))) size (if proj (+ used lw-ow-spare) used)
         all (+ lw-ow-n (* 4 size) (* 8 n) 16 (* lw-ow-bw (if (< n 8192) n 8192)))
-        auto (> (vector-count D) 1) ways (or proj auto) ex (if ways (+ all (* 4 n)) all) fz (if auto ex 0)
-        A0 (-> (vector-alloc (if (= fz 0) ex (+ ex n))) (lw-ow-p lw-ow-fz fz) (lw-ow-p lw-ow-own (if (or proj (lw-ow-shares? M 1)) 1 0)) (lw-ow-p lw-ow-sz size) (lw-ow-p lw-ow-nw used) (lw-ow-p lw-ow-wa (if ways all 0)) (lw-ow-dem D fz n) (lw-ow-p lw-ow-kf (+ lw-ow-n size)) (lw-ow-p lw-ow-lv (+ lw-ow-n (* 2 size)))
+        ways (or proj auto) ex (if ways (+ all (* 4 n)) all) fz (if auto ex 0)
+        A0 (-> (vector-alloc (if (= fz 0) ex (+ ex n))) (lw-ow-p lw-ow-fz fz) (lw-ow-p lw-ow-own (cond proj 2 (lw-ow-shares? M 1) 1 :else 0)) (lw-ow-p lw-ow-sz size) (lw-ow-p lw-ow-nw used) (lw-ow-p lw-ow-wa (if ways all 0)) (lw-ow-p lw-ow-kf (+ lw-ow-n size)) (lw-ow-p lw-ow-lv (+ lw-ow-n (* 2 size)))
                (lw-ow-p lw-ow-ed (+ lw-ow-n (* 2 size) n)) (lw-ow-p lw-ow-en (+ lw-ow-n (* 2 size) n)) (lw-ow-p lw-ow-m (+ lw-ow-n (* 2 size) (* 3 n)))
                (lw-ow-p lw-ow-ct (+ lw-ow-n (* 3 size) (* 7 n) 16)) (lw-ow-p lw-ow-fi (+ lw-ow-n (* 4 size) (* 7 n) 16)) (lw-ow-p lw-ow-bl (+ lw-ow-n (* 4 size) (* 8 n) 16))
                (lw-ow-p lw-ow-be (+ lw-ow-n (* 4 size) (* 8 n) 16)) (lw-ow-p lw-ow-bx all) (lw-ow-p lw-ow-la la) (lw-ow-p lw-ow-fn (+ lw-ow-n n)))
@@ -2771,12 +2770,12 @@
                                                                (lw-ow-stub? M f) (lw-ow-note A (+ n f) (if (= (lw-ow-rkind M f) 0) 160 416))
                                                                :else (let [B (lw-ow-open M A f)] (if (= (lw-ow-rkind M f) 1) (lw-ow-leaves M B (vector-at B (+ (vector-at B lw-ow-fn) f)) (lw-ff M f FF-RTYPE) 40969 -1) B)))
                                                          (inc f))))]
-    (loop [A A4 i 1] (if (>= i n) (if (= (vector-at A lw-ow-odd) 1) A (lw-ow-single M A)) (recur (lw-ow-step M A i) (inc i))))))
+    (loop [A A4 i 1] (if (>= i n) A (recur (lw-ow-step M A i) (inc i))))))
 ;; does the vector-assoc! at i change a vector of class 0, or one that may come from another module?
 ;; Not in the library of large maps (seed/21 ck-mt-lib): it writes only to vectors it has just made with vector-alloc
 (defn- lw-ow-lazy? [A :vector-i64 i :i64] :bool (and (> (vector-at A lw-ow-fz) 0) (= (bit-and (lw-ow-bits A i) 20480) 20480)))   ; a vector-assoc that may meet the mark
 (defn- lw-ow-set? [M :vector-i64 A :vector-i64 i :i64 f :i64] :bool
-  (and (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) RT-VECTOR-ASSOC-IN-PLACE) (or (= (vector-at A lw-ow-own) 1) (lw-ow-lazy? A i)) (not (lw-mt? M f)) (or (lw-ow-lazy? A i) (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A i) 0) (= (bit-and (lw-ow-bits A i) 64) 64))))
+  (and (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) RT-VECTOR-ASSOC-IN-PLACE) (or (> (vector-at A lw-ow-own) 0) (lw-ow-lazy? A i)) (not (lw-mt? M f)) (or (lw-ow-lazy? A i) (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A i) 0) (= (bit-and (lw-ow-bits A i) 64) 64))))
 ;; where the step for the vector-assoc! at i belongs: before the returned instruction. The place is right after the vector is
 ;; in its temp t, when only plain reads and arithmetic for the index and the value follow (none of them can share the vector).
 ;; 0 = not needed, -1 = directly before i, with the index and the value kept in two slots meanwhile
@@ -2905,18 +2904,22 @@
   (let [Q (lw-ow-p (lw-ow-p Q0 0 0) 1 0) op (lw-sir M p IF-OP) d (if (and (> p 3) (= (lw-sir M (dec p) IF-OP) OP-LSET) (= (lw-sir M (- p 2) IF-OP) OP-RES2)) (- p 3) (dec p))]
     (if (or (= (vector-at A lw-ow-wa) 0) (< d 1) (= op OP-RES2) (= op OP-FN)) Q
       (let [Q1 (if (= (lw-sir M d IF-OP) OP-FN) (lw-ow-starts M A Q (lw-sir M d IF-A)) (lw-ow-notes M A (if (lw-ow-else? M A d) (lw-ow-back M A Q d f) Q) d f))]
-        (cond (and (= op OP-RET) (lw-ow-proj? M)) (lw-ow-gives M A Q1 p f)
+        (cond (and (= op OP-RET) (= (vector-at A lw-ow-own) 2)) (lw-ow-gives M A Q1 p f)
               :else Q1)))))
 (defn- lw-ow-slots? [Q :vector-i64 k :i64] :bool (cond (= k (vector-at Q 0)) false (= (vector-at Q (+ 2 (* 4 k))) OP-LSET) true :else (lw-ow-slots? Q (inc k))))
 (defn- lw-ow-deep [M :vector-i64 f :i64 t :i64] :vector-i64   ; f uses temp t
   (if (< t (lw-ff M f FF-DEPTH)) M (lw-put (lw-set-ff M f FF-DEPTH (inc t)) MM-MAX-DEPTH (lw-max t (vector-at M MM-MAX-DEPTH)))))
+(defn- lw-ow-none? [A :vector-i64 p :i64] :bool   ; can no such step stand before p? Only words of the instruction p - 1 or p - 3 ask for one
+  (let [w (vector-at A lw-ow-wa) z (vector-at A lw-ow-fz)]
+    (or (= w 0) (and (not= (vector-at A lw-ow-own) 2) (= (vector-at A (+ w p -1)) 0) (<= (vector-at A (+ z p -1)) 0)
+                     (or (< p 4) (and (= (vector-at A (+ w p -3)) 0) (<= (vector-at A (+ z p -3)) 0)))))))
 ;; M[MM-R0] := how many instructions are added
 (defn- lw-ow-count [M0 :vector-i64 A :vector-i64 Q0 :vector-i64] :vector-i64
   (loop [M (-> M0 (lw-put 95 0) (lw-put MM-R0 0)) i 1 s 0]
     (cond (>= i (vector-at M MM-SIR-N)) M
           (= (lw-sir M i IF-OP) OP-FN) (recur M (inc i) i)
           :else
-            (let [Q (if (= (vector-at A lw-ow-wa) 0) Q0 (lw-ow-before M A Q0 i (lw-sir M s IF-A))) k (vector-at Q 0)
+            (let [no (lw-ow-none? A i) Q (if no Q0 (lw-ow-before M A Q0 i (lw-sir M s IF-A))) k (if no 0 (vector-at Q 0))
                   M1 (if (= k 0) M (let [f (lw-sir M s IF-A) W (if (lw-ow-slots? Q 0) (lw-ow-widen M A s) M)] (lw-put (lw-ow-deep W f (vector-at Q 1)) MM-R0 (+ k (vector-at W MM-R0)))))
                   w (if (lw-ow-set? M A i (lw-sir M s IF-A)) (lw-ow-at M i) 0)]
               (recur (cond (= w 0) M1
@@ -2933,7 +2936,7 @@
     (if (or (< i 1) (= i j)) M
       (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B) f (if (= op OP-END) a f0)
             w (if (lw-ow-set? M A i f) (lw-ow-at M i) 0) at1 (if (> w 0) w at) t1 (if (> w 0) (+ b (if (lw-ow-lazy? A i) 65536 0)) t) z (if (= w -1) (if (lw-ow-lazy? A i) 3 1) (if (>= t1 65536) 3 1))
-            Q (if (= (vector-at A lw-ow-wa) 0) Q0 (lw-ow-before M A Q0 i f)) k (vector-at Q 0)
+            no (lw-ow-none? A i) Q (if no Q0 (lw-ow-before M A Q0 i f)) k (if no 0 (vector-at Q 0))
             M1 (cond-> (lw-ow-w M j op a b (lw-sir M i IF-C)) (= op OP-FN) (lw-set-ff a FF-SIR j))
             M2 (cond (= w -1)
                        (let [s (dec (lw-ff M1 f FF-NSLOTS))]
@@ -2946,22 +2949,26 @@
                (dec i) (- e k) (if (or (= w -1) (= at1 i)) 0 at1) (if (or (= w -1) (= at1 i)) 0 t1) f)))))
 (defn- lw-ow-copies? [M :vector-i64 i :i64] :bool
   (cond (>= i (vector-at M MM-SIR-N)) false (and (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) RT-VECTOR-ASSOC)) true :else (lw-ow-copies? M (inc i))))
-;; D[0] := how many vector-assoc of the round A stay candidates, D[1] := how many it has found that must stay copies (-1 in D)
-(defn- lw-ow-round [M :vector-i64 A :vector-i64 D0 :vector-i64] :vector-i64
-  (let [n (vector-at M MM-SIR-N) odd (= (vector-at A lw-ow-odd) 1)]
-    (loop [D D0 i 1 f 0 live 0 out 0]
-      (cond (>= i n) (lw-ow-p (lw-ow-p D 0 live) 1 out)
-            (= (lw-sir M i IF-OP) OP-FN) (recur D (inc i) (lw-sir M i IF-A) live out)
-            (not (lw-ow-cand? M A i)) (recur D (inc i) f live out)
-            (or odd (lw-mt? M f) (= (lw-ow-root A i) 0) (= (bit-and (lw-ow-bits A i) 64) 64) (= (vector-at A (+ (vector-at A lw-ow-fz) i)) -2)) (recur (lw-ow-p D i -1) (inc i) f live (inc out))
-            :else (recur D (inc i) f (inc live) out)))))
+;; B[0] := how many vector-assoc of the round A stay candidates; the others get the word -1 in B, B[1] := how many new ones
+(defn- lw-ow-round [M :vector-i64 A :vector-i64 B0 :vector-i64] :vector-i64
+  (let [n (vector-at M MM-SIR-N) odd (= (vector-at A lw-ow-odd) 1) z (vector-at A lw-ow-fz)]
+    (loop [B B0 i 1 f 0 live 0 out 0]
+      (cond (>= i n) (lw-ow-p (lw-ow-p B 0 live) 1 out)
+            (= (lw-sir M i IF-OP) OP-FN) (recur B (inc i) (lw-sir M i IF-A) live out)
+            (not (lw-ow-cand? M A i)) (recur B (inc i) f live out)
+            (or odd (lw-mt? M f) (= (lw-ow-root A i) 0) (= (bit-and (lw-ow-bits A i) 64) 64) (= (vector-at A (+ z i)) -2)) (recur (lw-ow-p B (+ z i) -1) (inc i) f live (inc out))
+            :else (recur B (inc i) f (inc live) out)))))
+(defn- lw-ow-copy [A0 :vector-i64 B :vector-i64] :vector-i64 (let [n (vector-count B)] (loop [A A0 i 0] (if (= i n) A (recur (lw-ow-p A i (vector-at B i)) (inc i))))))
 (defn- lw-ow-find [M :vector-i64] :vector-i64   ; the classes, with the vector-assoc that need no copy
-  (if (not (lw-ow-copies? M 1)) (lw-ow-classes M [0])
-    (loop [D (vector-alloc (+ 2 (vector-at M MM-SIR-N))) k 0]
-      (let [A (lw-ow-classes M D) E (lw-ow-round M A D)]
-        (cond (or (= (vector-at E 0) 0) (= k 8)) (lw-ow-classes M [0])
-              (= (vector-at E 1) 0) A
-              :else (recur (lw-ow-p (lw-ow-p E 0 0) 1 0) (inc k)))))))
+  (let [auto (lw-ow-copies? M 1) B0 (lw-ow-classes M auto)]
+    (cond (= (vector-at B0 lw-ow-odd) 1) (lw-ow-p B0 lw-ow-fz 0)
+          (not auto) (lw-ow-single M B0)
+          :else
+            (loop [B B0 A (vector-alloc (vector-count B0)) k 0]   ; B keeps the classes as they are before lw-ow-single
+              (let [A1 (lw-ow-single M (lw-ow-copy A B)) b0 (vector-at B 0) b1 (vector-at B 1) E (lw-ow-round M A1 B) live (vector-at E 0) out (vector-at E 1) B1 (lw-ow-p (lw-ow-p E 0 b0) 1 b1)]
+                (cond (and (> live 0) (= out 0)) A1
+                      (or (= live 0) (= k 8)) (lw-ow-single M (lw-ow-p (if (= (vector-at B1 lw-ow-own) 2) B1 (lw-ow-p B1 lw-ow-wa 0)) lw-ow-fz 0))
+                      :else (recur B1 A1 (inc k))))))))
 (defn- lw-ow-places [M0 :vector-i64 A :vector-i64] :vector-i64   ; vector-assoc! for each of them
   (loop [M M0 i 1]
     (cond (or (= (vector-at A lw-ow-fz) 0) (>= i (vector-at M MM-SIR-N))) M
