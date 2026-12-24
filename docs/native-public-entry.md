@@ -429,6 +429,14 @@ What an fs35 program can do in its folder and in the folders below it:
 It cannot leave the folder: a request outside of it, also through `..` or a
 link, is refused. Give it a folder that holds only files it may change.
 
+A path may be written with `.` and `..`, in the file name, in `--source-path`,
+in `--source-lock` and in `-o`: `amu run app.kotoba --source-path ../lib`. amu
+looks up the real folder, with every link followed, before it builds the lock.
+A `--source-path` that does not exist or is no folder is refused by its name
+(`EPATH`), a program file that cannot be read with the reason (`EINPUT`), and an
+output that cannot be created too (`EOUTPUT`). What `--allow-read` and
+`--allow-write` grant is not changed by this.
+
 A module is searched in every `--source-path` folder. A link to a folder is
 followed; a link in the place of a module file is refused. amu goes on to the
 next folder only when the file does not exist. When it finds something else

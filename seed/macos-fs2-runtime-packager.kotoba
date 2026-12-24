@@ -2707,7 +2707,7 @@
     (mh-cmpi 8 9) (mh-b 0x54000001 91) (mh-b 0x14000000 60)
     ;; The table of host calls. A new call takes the number below, and the comment then says the next one. Labels are shared by
     ;; the whole host: scripts/seed/check-host-call-numbers.py prints free ones and refuses a number or a label used twice.
-    ;; The next free host call number is 72.
+    ;; The next free host call number is 73.
     (mh-label 7) (mh-cmpi 8 9) (mh-b 0x54000000 91)
     (mh-cmpi 8 0) (mh-b 0x54000000 10)
     (mh-cmpi 8 1) (mh-b 0x54000000 30)
@@ -2724,6 +2724,7 @@
     (mh-cmpi 8 13) (mh-b 0x54000000 144)
     (mh-cmpi 8 14) (mh-b 0x54000000 145)
     (mh-cmpi 8 63) (mh-b 0x54000000 204)
+    (mh-cmpi 8 72) (mh-b 0x54000000 212)
     (mh-cmpi 8 32) (mh-b 0x54000000 234)
     (mh-cmpi 8 33) (mh-b 0x54000000 238)
     (mh-cmpi 8 34) (mh-b 0x54000000 242)
@@ -3204,6 +3205,12 @@
     (mh-ldr 8 19 HOST-CPU-SECONDS) (mh-ldr 9 23 680) (mh-imm 10 0) (mh-cmp 9 8) (mh-b 0x54000002 205)
     (mh-str 9 19 HOST-CPU-SECONDS) (mh-imm 10 1)
     (mh-label 205) (mh-sb 10 22 1) (mh-imm 25 2) (mh-b 0x14000000 95)
+    ;; KOTOBA-1073: the real path of a folder (op 72), every link and ".." followed: open (O_SEARCH, O_CLOEXEC), then F_GETPATH.
+    (mh-label 212) (mh-b 0x94000000 20) (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
+    (mh-mov 0 26) (mh-imm 1 0x41100000) (mh-imm 2 0) (mh-sys 5) (mh-b 0x54000002 92) (mh-mov 24 0)
+    (mh-imm 1 50) (mh-add 2 22 1) (mh-sys 92) (mh-b 0x54000002 93) (mh-mov 0 24) (mh-sys 6)
+    (mh-imm 25 0) (mh-label 213) (mh-add 25 25 1) (mh-cmpi 25 1025) (mh-b 0x54000002 90)
+    (mh-ar 8 22 25 0) (mh-lb 9 8 0) (mh-b (bit-or 0xb5000000 9) 213) (mh-b 0x14000000 95)
     ;; Self FD metadata supports native child-isolation audits (no contents).
     (mh-label 57) (mh-cmpi 20 9) (mh-b 0x54000001 90)
     (mh-lb 0 21 7) (mh-lb 8 21 8) (mh-ar 0 0 8 8)
