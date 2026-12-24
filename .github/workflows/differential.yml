@@ -1,6 +1,8 @@
 name: differential
 # amu#2002: the pinned Linux compilers must agree with an independent evaluator on random programs and on every case that
 # was once compiled wrongly. selfhost-native proves that the pinned images come from this source.
+# macos-code is the ARM64 code that the compiler writes for macOS (seed/41), run on Linux under qemu. Its compiler is built
+# from the source of the change, so a change is tested before its pins are made.
 # A change runs fixed seeds. Every night runs new seeds on main, and only a failure there opens or updates an issue.
 on:
   workflow_dispatch:
@@ -30,6 +32,7 @@ jobs:
         include:
           - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
           - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
+          - {target: macos-code, runner: ubuntu-24.04, compiler: ./amu-from-source}
     name: fixed-seeds (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -37,19 +40,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Build the compiler from this source, and install qemu
+        if: matrix.target == 'macos-code'
+        run: |
+          python3 fuzz/differential/build.py bin/amu-linux-x86_64 ./amu-from-source
+          command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
       - name: Known cases and 500 fixed-seed programs in each of the five modes
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
           --mode general,vector,trap,diamond,fold --seed 0 --count 500 --jobs 4 --fuel
           --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
-      # KOTOBA-1078: the constant-folding rules of seed/41 are only in this output. No macOS runner is needed for it.
-      - name: The same for the ARM64 code this compiler writes for macOS, under qemu
-        if: matrix.target == 'x86_64-linux'
-        run: |
-          command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
-          python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target macos-code \
-            --mode general,vector,trap,diamond,fold --seed 0 --count 200 --jobs 4 --fuel \
-            --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - name: 150 fixed-seed programs with maps and sets of every size (KOTOBA-1086)
         if: matrix.target == 'x86_64-linux'
         run: >-
@@ -76,6 +76,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Build the compiler from this source, and install qemu
+        if: matrix.target == 'macos-code'
+        run: |
+          python3 fuzz/differential/build.py bin/amu-linux-x86_64 ./amu-from-source
+          command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
       # The run number makes the seeds new every time; the same run repeated by hand uses the same seeds.
       - name: 8,000 programs with new seeds in each of the five modes
         run: >-

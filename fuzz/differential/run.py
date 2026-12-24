@@ -6,7 +6,7 @@
 Exit 0 only when every program compiled and agreed. A program that is refused, does not agree or is not reached within
 --seconds is a failure: a short run must not look like a full one. --fuel (Linux) reruns each program with exactly the
 fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
-DIR/*.kotoba, whose first line is `;; expect: N`. aarch64-linux programs run under qemu-aarch64-static on another machine.
+DIR/*.kotoba, whose first line is `;; expect: N`. aarch64-linux needs an ARM64 machine.
 macos-code takes the ARM64 code that a Linux compiler writes for macOS and runs it on Linux, without the macOS runtime.
 A case that needs more of that runtime than a64box.py has (such as maps) is listed as not-run-here.
 aarch64-linux and macOS do not share an emitter: only macos and macos-code run the code of seed/41-a64gen.kotoba.
@@ -30,20 +30,19 @@ def build(o,D,src,out):
     return r
 def execute(o,D,exe,fuel=None):
     if o.target=="macos": r=call(["./"+exe],D); return r[0],(r[1].strip() if r[0]==0 else None),None,r[1]
-    foreign=o.target!="x86_64-linux" and platform.machine()!="aarch64"
     if o.target=="macos-code":
         full=fuel or 1<<40
         with open(f"{D}/{exe}","rb") as f: code,entry=a64box.unpack(f.read())
         with open(f"{D}/{exe}.elf","wb") as f: f.write(a64box.elf(code,entry,full))
         os.chmod(f"{D}/{exe}.elf",0o755)
-        try: r=subprocess.run((["qemu-aarch64-static"] if foreign else [])+["./"+exe+".elf"],cwd=D,capture_output=True,timeout=30)
+        try: r=subprocess.run(([] if platform.machine()=="aarch64" else ["qemu-aarch64-static"])+["./"+exe+".elf"],cwd=D,capture_output=True,timeout=30)
         except subprocess.TimeoutExpired: return "timeout",None,None,""
         finally: os.unlink(f"{D}/{exe}.elf")
         if r.returncode in (-signal.SIGTRAP,-signal.SIGILL): return "stop",None,None,"stop"
         if r.returncode==99: return "no-helper",None,None,"needs a part of the macOS runtime that a64box.py does not have"
         if r.returncode or len(r.stdout)!=16: return "crash",None,None,f"ended with {r.returncode}"
         value,left=struct.unpack("<qq",r.stdout); return 0,str(value),full-left,""
-    r=call((["qemu-aarch64-static"] if foreign else [])+["./"+exe],D,{"KEXE_STRUCTURED_REPORT":"1",**({"KEXE_FUEL":str(fuel)} if fuel else {})})
+    r=call(["./"+exe],D,{"KEXE_STRUCTURED_REPORT":"1",**({"KEXE_FUEL":str(fuel)} if fuel else {})})
     m=re.search(r":status :ok :result (-?\d+)",r[1]); f=re.search(r":initial (\d+) :remaining (\d+)",r[1])
     return r[0],(m[1] if m else None),(int(f[1])-int(f[2]) if f else None),r[1]
 def one(o,D,mode,seed,end):

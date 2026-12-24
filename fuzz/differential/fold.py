@@ -1,4 +1,4 @@
-"""Programs for the constant-folding rules (proofs/constant-folding): the same operation once with constants, once with
+"""Programs for constant folding: the same operation once with constants, once with
 values the compiler cannot know. Results are worked out here in Python, like in gen.py.
 
 prog(seed) returns (source, result). `python3 fold.py DIR` writes the fixed cases fold-*.kotoba.
