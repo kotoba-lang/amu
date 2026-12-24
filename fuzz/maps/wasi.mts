@@ -1,4 +1,4 @@
-// a small wasi_snapshot_preview1 host for test programs that only write (node:wasi of Node 22 crashes at random on gad)
+// a small wasi_snapshot_preview1 host for test programs that only write (node:wasi of Node 22 crashes at random on our Linux machine)
 import { readFileSync, writeSync } from "node:fs";
 let mem: any; const v = () => new DataView(mem.buffer);
 class Exit { c: number; constructor(c: number) { this.c = c; } }
