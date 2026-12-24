@@ -564,16 +564,17 @@
 ;; Run the project's normal namespace/reference pipeline before Wasm lowering.
 ;; S includes the generated project trailer and L's trail offset is set by the
 ;; caller. Retry type refinements before any shared Wasm archive is modified.
-(defn- xw-project-front-h [M :vector-i64 L :vector-i64 P :string S :string module :i64 H :vector-i64] :vector-i64
+;; main?: this module is the program itself, so its main is checked as in a program of one file
+(defn- xw-project-front-h [M :vector-i64 L :vector-i64 P :string S :string module :i64 main? :bool H :vector-i64] :vector-i64
   (let [read (pj-read M S)
         refs (if (pj-ok read) (pj-refcheck (pj-qscan (pj-norm read L S) L P S module) L P module) read)
         tree (if (pj-ok refs) (pj-splice refs L) refs)
         names (if (pj-ok tree) (nm-run tree S) tree)
         stub0 (if (pj-ok names) (pj-ls L pj-k-stub0 (- (vector-at names MM-FN-N) (pj-l L pj-k-nstub))) L)
         typed (if (pj-ok names) (ck-run-h names S H) names)
-        checked (if (and (pj-ok typed) (= module 0) (not (ck-hint-again? H typed))) (drv-main-gate typed S true) typed)]
+        checked (if (and (pj-ok typed) main? (not (ck-hint-again? H typed))) (drv-main-gate typed S true) typed)]
     (if (and (pj-ok checked) (ck-hint-again? H checked))
-      (xw-project-front-h (pj-reset checked) L P S module H)
+      (xw-project-front-h (pj-reset checked) L P S module main? H)
       (let [placed (if (pj-ok checked) checked (pj-err-back checked L module (pj-l L pj-k-trail)))
             lowered (if (pj-ok placed) (lw-run placed) placed)
             policy (if (pj-ok lowered) (pj-r5b-after lowered L P S module) lowered)]
@@ -582,7 +583,7 @@
               (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1))
           policy)))))
 (defn- xw-project-front [M :vector-i64 L :vector-i64 P :string S :string module :i64] :vector-i64
-  (xw-project-front-h M L P S module (ck-hint-new)))
+  (xw-project-front-h M L P S module false (ck-hint-new)))
 
 ;; KOTOBA-1089: what a Wasm program may have: :io/write, :cli/args, :io/write-error, as a public native program.
 ;; Anything else is refused here, when compiling (MM-ERR-N = the wire + 128, seed/90-drv drv-caps-msg).
@@ -600,7 +601,7 @@
         S1 (if (pj-ok M) (string-concat S0 (ck-r6b-lib-t S0 (pj-kw-table M L P module S0))) S0)
         S (string-concat S1 trailer)
         setup (-> L (pj-ls pj-k-trail (string-length S1)) (pj-ls pj-k-base 0))
-        front (if (pj-ok M) (xw-caps-only (xw-project-front M L P S module) (string-length S1)) M)
+        front (if (pj-ok M) (xw-caps-only (xw-project-front-h M L P S module (= module 0) (ck-hint-new)) (string-length S1)) M)
         ready (if (pj-ok front) (xw-project-runtime-bind (-> front (mem-set 197 (string-length S)) (mem-set 204 1)) R) front)
         first (pj-l L pj-k-stub0) count (pj-l L pj-k-nstub)]
     (if (not (pj-ok ready)) P
