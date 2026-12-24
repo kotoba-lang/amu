@@ -374,7 +374,7 @@
           (string-concat schema (string-concat " :functions ["
           (string-concat values (string-concat helpers "]}\n"))))))))))
 (defn- dsb-source-format [source :string emit-kir :bool resource :i64 format :i64] :i64
-  (let [S (string-concat source (ck-r6b-lib source)) front (dsb-front-h S (ck-hint-new))
+  (let [S (string-concat source (ck-r6b-lib-ids source)) front (dsb-front-h S (ck-hint-new))
         M (if (= (vector-at front MM-ERR) 0) (dsb-effects front) front)
         C (dsb-with-lambdas M (dsl-new-resource M resource))]
     (cond (not (dip-valid? resource)) (let [out (io-err "DSB:PROFILE\n")] 1)
