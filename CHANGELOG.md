@@ -21,6 +21,12 @@ file's own addition was written with a changelog in mind.
 
 ## [Unreleased]
 
+### Fixed: wrong results on Linux x86-64 for `recur` in both arms of an `if` (amu#2002)
+
+A `loop` with an `if` whose two arms are both `recur` could give a wrong result with exit code 0. The merge of the two
+arms into conditional moves overwrote a variable that was still needed, or gave two loop variables the same value.
+Present since #1953, including `v0.1.0-preview.1`. The compiler now merges the arms only when neither can happen.
+
 ### Each public entry names its own host target (2026-10-31, KOTOBA-174, ADR 0396)
 
 An omitted `--target` on a public entry is that entry's fixed host.

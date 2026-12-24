@@ -1,0 +1,12 @@
+;; expect: 8
+;; amu#2002 case 1 with a value of an enclosing let
+(ns t (:export [main]))
+(defn- f [n :i64 p :i64] :i64
+  (let [q (+ p 1)]
+    (loop [i 0 c 0]
+      (if (>= i 3)
+        q
+        (if (<= n i)
+          (recur (+ i 1) c)
+          (recur (+ i 1) q))))))
+(defn main [] :i64 (f 0 7))

@@ -1,0 +1,10 @@
+;; expect: 1539
+;; a let inside each arm: the first arm reads the let value where the second reads b (amu#2002)
+(ns t (:export [main]))
+(defn- f [n :i64] :i64
+  (loop [i 0 a 1 b 0]
+    (if (>= i n) (+ (* a 100) b)
+      (if (< (bit-and i 1) 1)
+        (let [t (* a 3)] (recur (+ i 1) (+ a 2) t))
+        (let [t (* a 3)] (recur (+ i 1) (+ a 2) b))))))
+(defn main [] :i64 (f 7))
