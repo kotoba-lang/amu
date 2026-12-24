@@ -2163,8 +2163,10 @@
 (defn- lw-ow-rt [A :vector-i64 i :i64 rt :i64 t :i64 n :i64] :vector-i64
   (cond (= rt RT-VECTOR-ASSOC-IN-PLACE) (lw-ow-p (lw-ow-join (lw-ow-lost A (+ t 2) 1) i (lw-ow-t A t)) lw-ow-top t)
         (= rt RT-VECTOR-ASSOC) (lw-ow-def (lw-ow-lost A (+ t 2) 1) t i)
+        (or (= rt 224) (= rt 232)) A   ; the ends of an arena-scope have no answer: its value stays the value
         (= rt RT-VECTOR-AT) (lw-ow-def A t 0)
         (or (= rt RT-VECTOR-COUNT) (= rt RT-VECTOR-ALLOC) (= rt RT-VECTOR-NEW-EMPTY)) (lw-ow-def A t i)
+        (or (= rt RT-BYTES-FROM-VECTOR) (= rt RT-STRING-FROM-UTF8)) (lw-ow-def A t 0)   ; both read the vector and copy it
         :else (lw-ow-def (lw-ow-lost A t n) t 0)))
 (defn- lw-ow-step [M :vector-i64 A :vector-i64 i :i64] :vector-i64
   (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B) c (lw-sir M i IF-C)]
@@ -2180,7 +2182,7 @@
       OP-CALLI (lw-ow-def (lw-ow-lost A b c) b 0)
       OP-CAP (lw-ow-def (lw-ow-lost A c 1) c 0)
       OP-FADDR (lw-ow-def (lw-ow-seen M A b) a 0)
-      OP-RES2 (lw-ow-def A a 0)
+      OP-RES2 (lw-ow-p (lw-ow-def A a 0) lw-ow-top (dec a))   ; the next LSET takes it: the call's first answer stays the value
       OP-RET (lw-ow-p (lw-ow-join A (lw-ow-t A a) (vector-at A lw-ow-sl)) lw-ow-end 1)
       OP-RET2 (lw-ow-p (lw-ow-lost (lw-ow-join A (lw-ow-t A a) (vector-at A lw-ow-sl)) (inc a) 1) lw-ow-end 1)
       OP-BR (lw-ow-p (lw-ow-jump A a (vector-at A lw-ow-top)) lw-ow-end 1)
