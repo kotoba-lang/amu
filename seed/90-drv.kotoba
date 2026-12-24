@@ -30,6 +30,7 @@
         (string=? s "--source-lock-sha256") 1
         (string=? s "--policy") 1
         (string=? s "--object-dir") 1
+        (string=? s "--shown-paths") 1   ; KOTOBA-1079
         (string=? s "--ns") 1   ; EMIT: compile-kir --emit-module --ns NAME
         :else (drv-flagv1 s)))
 (defn- drv-hexw [s :string] :i64 (drv-is s 3 3695806134807131338))
@@ -392,6 +393,18 @@
 (defn- drv-at [pos :i64] :string
   (if (< pos 0) "" (string-concat " (byte " (string-concat (mem-u2dec pos) ")"))))
 
+;; KOTOBA-1079: --shown-paths FILE, lines `PATH SHOWN`: a caller that compiles copies of the user's files (the macOS host) names the
+;; file the user knows for each copy. It changes texts only; a path without a line is printed as it is.
+(defn- drv-shown [path :string] :string
+  (let [at (loop [i 1] (cond (or (>= (+ i 1) (io-argc)) (not (or (string=? (io-arg 0) "check") (string=? (io-arg 0) "compile")))) -1
+                             (string=? (io-arg i) "--shown-paths") (+ i 1) :else (recur (+ i 1))))]
+    (if (or (< at 0) (= (io-exists (io-arg at)) 0)) path
+      (let [T (io-read-file [0] (io-arg at)) key (string-concat path " ") n (string-length key)]
+        (loop [i 0]
+          (if (>= i (string-length T)) path
+            (let [e (drv-loc-line-end T i (string-length T))]
+              (if (and (> (- e i) n) (string=? (string-substring T i (+ i n)) key)) (string-substring T (+ i n) e) (recur (+ e 1))))))))))
+
 ;; Format path:line:col: E<code> <msg><sfx>\n<line>\n<indent>^\n (KOTOBA-1070).
 ;; Line and column are 1-based Unicode code point counts; tabs preserve alignment.
 ;; Falls back to "seed: E<code> <msg> (byte <pos>)<sfx>\n" when source is unavailable or out of range.
@@ -424,7 +437,7 @@
             lend (drv-loc-line-end src lstart n)
             line-text (string-substring src lstart lend)
             indent (drv-loc-indent src lstart lpos)
-            head (string-concat path (string-concat ":" (string-concat (mem-u2dec ln) (string-concat ":" (string-concat (mem-u2dec col) ": E")))))]
+            head (string-concat (drv-shown path) (string-concat ":" (string-concat (mem-u2dec ln) (string-concat ":" (string-concat (mem-u2dec col) ": E")))))]
         (string-concat head
           (string-concat (mem-u2dec c)
             (string-concat " "
@@ -484,7 +497,7 @@
 ;; one line for wire w of the places in L (60-proj pj-caps-note), "" when the program does not ask for it. P = "" for a program of one file, path
 (defn- drv-caps-line [L :vector-i64 P :string path :string w :i64 list? :bool] :string
   (let [at (+ pj-w-base (* w pj-w-w)) k (vector-at L at) m (- (if (< k 0) (- 0 k) k) 1)
-        file (if (= (string-length P) 0) path (pj-p L P (pj-mf L m pj-mf-path)))
+        file (if (= k 0) "" (drv-shown (if (= (string-length P) 0) path (pj-p L P (pj-mf L m pj-mf-path)))))
         ln (mem-u2dec (vector-at L (+ at 1)))]
     (cond (= k 0) ""
           list? (str (drv-r5b-wname w) " " file ":" ln ":" (mem-u2dec (vector-at L (+ at 2))) "\n")
@@ -799,8 +812,8 @@
         w (if (> b flen) (-> M (vector-assoc! MM-ERR-A 0) (vector-assoc! MM-ERR-B 0)) M)
         w2 (if (> (vector-at M MM-ERR-POS) flen) (vector-assoc! M MM-ERR-POS -1) M)]
     (if (or (= (vector-at M MM-ERR) E-CAP-UNDECLARED) (= (vector-at M MM-ERR) E-CAP-UNKNOWN))
-      (drv-caps-fail M path (pj-p L P (pj-mf L 0 pj-mf-path)))
-    (drv-fail-in M path (if (> (vector-at L pj-k-errmod) 0) (string-concat " in " path) "")))))
+      (drv-caps-fail M path (drv-shown (pj-p L P (pj-mf L 0 pj-mf-path))))
+    (drv-fail-in M path (if (> (vector-at L pj-k-errmod) 0) (string-concat " in " (drv-shown path)) "")))))
 
 (defn- drv-pj-emit [M :vector-i64 L :vector-i64 P :string mode :i64 out :string] :i64
   (let [S (string-concat (pj-src M L P 0) (pj-trailer L P 0))
