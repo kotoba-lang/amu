@@ -64,7 +64,8 @@
 (defn- hc-option-is [s :string name :string k :i64] :i64
   (let [n (string-length name)]
     (cond (string=? s name) k
-          (and (> (string-length s) n) (string=? (string-substring s 0 n) name) (string=? (string-substring s n (+ n 1)) "=")) (+ k 4)
+;; no cut before the name has matched: it could fall inside a letter of another argument
+          (and (> (string-length s) n) (= (string-index-of s name) 0) (= (string-code-point-at s n) 61)) (+ k 4)
           :else 0)))
 (defn- hc-option [s :string] :i64
   (+ (hc-option-is s "--allow-read" 1) (+ (hc-option-is s "--allow-write" 2) (hc-option-is s "--time-limit" 3))))
