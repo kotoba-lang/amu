@@ -376,7 +376,8 @@
                               (= (xg-f M (dec f) FF-KIND) FK-LAMBDA) (<= n 5))
                          (xg-types M f 0 n))) (not (xg-type M (xg-f M f FF-RTYPE)))
                 (<= (xg-f M f FF-SIR) 0) (> (xg-frame M f) 4096)) (xg-refuse-fn M S f a b)
-            (= (xg-f M f FF-EXPORT) 1)
+            ;; KOTOBA-1080: in a program (profile 1) an export other than main is a function like any other
+            (and (= (xg-f M f FF-EXPORT) 1) (or (not= (xg-get M 4) 1) (string=? (string-substring S a b) "main")))
               (if (and (= n 0) (= (xg-f M f FF-RTYPE) TY-I64) (= (xg-get M 1) 0)
                        (string=? (string-substring S a b) "main"))
                 (xg-check-fns (xg-set M 1 f) S (inc f)) (xg-err M 7102 f))

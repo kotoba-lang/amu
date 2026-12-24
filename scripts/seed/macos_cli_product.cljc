@@ -252,6 +252,30 @@
             (run-ok "source-path-run-args" ["run" sp-app "--source-path" src-root "--source-path" other-root "--" "x"] (b "42\n"))
             (run "source-path-run-missing-module" ["run" sp-app "--source-path" src-root]
                  :expected 1 :diagnostic (b "E6002 required module lib.leaf is missing from the explicit source paths"))
+            ;; KOTOBA-1080 (amu#1894): the entry of a project obeys the rule of a single file, with the same sentence, in
+            ;; check, compile and run; a library without main still checks.
+            (doseq [[i [body sentence]] (map-indexed vector
+                      [["(defn main [] :string (string-from-i64 (m/two 40)))" "amu: EABI 'main' must return :i64 (found :string)\n"]
+                       ["(defn main [] (string-from-i64 (m/two 40)))" "amu: EABI 'main' must return :i64 (found :string)\n"]
+                       ["(defn main [] :bool (= 42 (m/two 40)))" "amu: EABI 'main' must return :i64 (found :bool)\n"]
+                       ["(defn main [x :i64] :i64 (m/two x))" "amu: EABI 'main' must take 0 arguments (found 1)\n"]])]
+              (let [entry (.joinpath sp "src" (str "wrong" i ".kotoba"))
+                    single (source (str "wrong-main" i) (.replace body "m/two" "inc"))
+                    roots ["--source-path" src-root "--source-path" other-root]
+                    program (.joinpath out (str "wrong-main-program" i))]
+                (.write_text entry (str "(ns wrong" i " (:require [lib.mid :as m]) (:export [main]))\n" body "\n"))
+                (doseq [[route args] [["project-check" (into ["check" entry] roots)] ["project-run" (into ["run" entry] roots)]
+                                      ["project-compile" (into ["compile" entry "-o" (.-name program)] roots)]
+                                      ["project-compile-no-cache" (into ["compile" entry "--no-cache" "-o" (.-name program)] roots)]
+                                      ["check" ["check" (.-name single)]] ["run" ["run" (.-name single)]]
+                                      ["compile" ["compile" (.-name single) "-o" (.-name program)]]]]
+                  (run (str "wrong-main" i "-" route) args :expected 1 :diagnostic (b sentence)))
+                (u/chk (not (.exists program)))))
+            (let [library (.joinpath sp "src/library.kotoba")]
+              (.write_text library "(ns library (:require [lib.mid :as m]) (:export [three]))\n(defn three [x :i64] :i64 (m/two (+ x 1)))\n")
+              (run-ok "library-project-check" ["check" library "--source-path" src-root "--source-path" other-root] (b "ok\n"))
+              (run "library-project-compile" ["compile" library "--source-path" src-root "--source-path" other-root "-o" "library-program"]
+                   :expected 1 :diagnostic (b "amu: EABI no 'main' function found")))
             (run "source-path-run-ambiguous-module" ["run" sp-app "--source-path" src-root "--source-path" other-root "--source-path" dup-root]
                  :expected 1 :diagnostic (b "EPATH module lib.leaf is found under more than one"))
             (run "source-path-run-with-lock" ["run" sp-app "--source-path" src-root "--source-lock" (.joinpath sp "x.ksl")] :expected 2 :diagnostic (b "usage"))

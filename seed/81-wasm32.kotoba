@@ -848,7 +848,7 @@
 (defn- xw-build [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
   (let [a0 (-> M (xs-clear 197) (mem-set 197 rt) (mem-set 204 (if wasi 1 0)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 (if wasi 5 0))
               (xg-set 3 0) (xg-set 4 1)
-              (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
+              (drv-main-gate S true) (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
         ;; a wasm32-wasi guest may call the runtime's kxrt-w- functions only (E7101, as seed/98's xb-check-api)
         a (if (or (not wasi) (not= (vector-at a0 MM-ERR) 0)) a0
             (loop [i 1 f 0]

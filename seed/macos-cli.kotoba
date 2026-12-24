@@ -480,21 +480,6 @@
                            (pj-is M S (pj-first M c) ":capabilities")))
                     (recur (pj-next M c))
                   :else true)))))
-(defn- mc-main-shape-error [M :vector-i64 S :string] :string
-  (let [f (pj-fn-named M S "main")]
-    (cond (= f 0) "EABI no 'main' function found (add (defn main [] :i64 42))"
-          (not= (pj-ff M f FF-KIND) FK-DEFN) "EABI 'main' must be defined with defn"
-          (not= (pj-ff M f FF-EXPORT) 1) "EABI 'main' is not exported (add (:export [main]) to ns)"
-          (not= (pj-ff M f FF-NPARAMS) 0)
-            (string-concat "EABI 'main' must take 0 arguments (found "
-              (string-concat (hc-dec (pj-ff M f FF-NPARAMS)) ")"))
-          (not= (pj-ff M f FF-RTYPE) TY-I64)
-            (string-concat "EABI 'main' must return :i64 (found "
-              (string-concat (drv-tyname (pj-ff M f FF-RTYPE)) ")"))
-          (not= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0) "EABI 'main' must not abort"
-          (and (< (+ f 1) (vector-at M MM-FN-N)) (= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))
-            "EABI multiple 'main' definitions found"
-          :else "")))
 ;; Validate single-file source for compile/run; prints exact lex/read/name/type error
 ;; (with file:line:col + caret) instead of masking it as EABI. Returns 0 if ok, 1 on refusal.
 (defn- mc-wire-name [w :i64] :string
@@ -569,7 +554,7 @@
                       M (mc-checked (nm-run M1b S2) S2 (ck-hint-new))]
                   (if (> (vector-at M MM-ERR) 0)
                     (let [w (hc-err (drv-err-text-src M path S2 ""))] 1)
-                    (let [shape (mc-main-shape-error M S2)]
+                    (let [shape (drv-main-shape M S2 true)]
                       (if (> (string-length shape) 0) (mc-error shape 1) 0)))))))))
 ;; Fast in-process check for single-file .kotoba (preserves user display path in diagnostics).
 ;; Returns 0 ok, 1 error, -1 to delegate to amu-full-root.macho (.cljk, :require, :capabilities, etc.).
@@ -583,7 +568,8 @@
             (let [M (mc-checked (nm-run M1 S) S (ck-hint-new))]
               (if (> (vector-at M MM-ERR) 0)
                 (let [w (hc-err (drv-err-text-src M path S ""))] 1)
-                0)))))
+                (let [shape (drv-main-shape M S false)]
+                  (if (> (string-length shape) 0) (mc-error shape 1) 0)))))))
 (defn- mc-main-checked? [original :string wire? :bool] :bool
   (> (vector-count (mc-front (mem-new) (string-concat original (ck-r6b-lib original)) wire?)) 0))
 (defn- mc-main-abi? [original :string] :bool (mc-main-checked? original false))
@@ -734,11 +720,11 @@
           (cond (= fast 0) (hc-out "ok\n")
                 (= fast 1) 1
                 :else
-                  (let [r (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
+                  (let [r (hc-spawn 1 dir (mc-join dir "check.log") compiler 8
                     (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
                     (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--source-lock")
                     (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-                    (mc-argv (kpc-sha256-bytes lock)))))))))]
+                    (string-concat (mc-argv (kpc-sha256-bytes lock)) (mc-argv "--entry-main")))))))))]
                     (if (= (mc-exit r) 0) (hc-out "ok\n") (mc-exit r)))))
       (not= (mc-check-main (hc-arg 1) (hc-text source) profile) 0) 1
       :else (let [cap-lock (mc-stage-cap-clean dir (hc-text source))
@@ -823,11 +809,11 @@
           (not (ksl-valid? rewritten)) (mc-error "ELOCK cannot construct a bounded project lock" 1)
           (not (hc-ok? saved)) (mc-error "EHOST cannot stage the verified project lock" 70)
           :else
-            (let [reply (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
+            (let [reply (hc-spawn 1 dir (mc-join dir "check.log") compiler 8
               (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
               (string-concat (mc-argv (ksl-entry rewritten)) (string-concat (mc-argv "--source-lock")
               (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-              (mc-argv (sh-text rewritten)))))))))]
+              (string-concat (mc-argv (sh-text rewritten)) (mc-argv "--entry-main")))))))))]
               (if (= (mc-exit reply) 0) (hc-out "ok\n")
                 (let [logged (mc-log-error (mc-join dir "check.log"))] (mc-exit reply)))))))
 (def MC-PROJECT-BUNDLE-MAGIC "AMU-PROJECT-SOURCE-V1\n")
@@ -928,13 +914,13 @@
                   (if (mc-cache-write-exec output payload)
                     (hc-out (mc-cache-compiled-line output cache-stats? "hit" key))
                     (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))
-            (let [compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 11
+            (let [compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 12
                     (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
                     (string-concat (mc-argv (ksl-entry rewritten)) (string-concat (mc-argv "--target")
                     (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
                     (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--source-lock")
                     (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-                    (mc-argv (sh-text rewritten)))))))))))))
+                    (string-concat (mc-argv (sh-text rewritten)) (mc-argv "--entry-main")))))))))))))
                   compiled-status (mc-exit compiled)]
               (if (not= compiled-status 0)
                 (let [logged (mc-log-error (mc-join dir "compile.log"))] compiled-status)
@@ -1041,9 +1027,9 @@
                                              (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
                                              (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--source-lock")
                                              (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-                                             (string-concat (mc-argv rw-sha)
-                                               (if use-obj? (string-concat (mc-argv "--object-dir") (mc-argv "/obj")) ""))))))))))))
-                                       compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if use-obj? 13 11) cargv)
+                                             (string-concat (mc-argv rw-sha) (string-concat (mc-argv "--entry-main")
+                                               (if use-obj? (string-concat (mc-argv "--object-dir") (mc-argv "/obj")) "")))))))))))))
+                                       compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if use-obj? 14 12) cargv)
                                        cst (mc-exit compiled)]
                                    (if (not= cst 0)
                                      (let [l (mc-log-error (mc-join dir "compile.log"))] cst)

@@ -458,6 +458,8 @@
 ;; report the error recorded in M; the source path is where {name} spans are sliced from. Status 1.
 (defn- drv-fail [M :vector-i64 path :string] :i64 (drv-fail-in M path ""))
 (defn- drv-fail-in [M :vector-i64 path :string sfx :string] :i64
+  (if (= (vector-at M MM-ERR) E-MAIN-SHAPE) 1 (drv-fail-say M path sfx)))   ; KOTOBA-1080: its text is out already
+(defn- drv-fail-say [M :vector-i64 path :string sfx :string] :i64
   (let [c (vector-at M MM-ERR)
         pos (vector-at M MM-ERR-POS)
         a (vector-at M MM-ERR-A)
@@ -701,13 +703,13 @@
       (cond (ck-hint-again? H M1)
             (drv-c3h (drv-reread M1 S) S path mode out H original-size bridge?)
             (or (not= (vector-at M1 MM-ERR) 0) (= mode 0))
-            (drv-c4 M1 S path mode out)
+            (drv-c4 (drv-main-argv M1 S) S path mode out)
             bridge? (drv-c4 (drv-llm-lowering M1 S original-size) S path mode out)
             (drv-llm-wire? M1)
             (let [base (string-concat (string-substring S 0 original-size) (drv-llm-wire-source))
                   patched (string-concat base (ck-r6b-lib base))]
               (drv-c3h (drv-reread M1 patched) patched path mode out H original-size true))
-            :else (drv-c4 M1 S path mode out)))
+            :else (drv-c4 (drv-main-argv M1 S) S path mode out)))
     (drv-fail M path)))
 (defn- drv-reread [M :vector-i64 S :string] :vector-i64
   (let [M1 (pj-read M S)] (if (= (vector-at M1 MM-ERR) 0) (nm-run M1 S) M1)))
@@ -1373,3 +1375,35 @@
       ;; qualified parser exists; deny fields and comments never grant access.
       (drv-say E-POLICY-FILE "structured capability policy checking is not qualified in this seed snapshot" -1))))
 ;; ==== END R5B ==========================================================================================================
+;; ==== BEGIN KOTOBA-1080 the entry of a program ============================================================================
+;; One rule and one text for every route that builds or runs a program, single file or project, on every system: `main` is an
+;; exported (defn main [] :i64 ..). "" = good. program? false (check): only an exported function named main is looked at, a
+;; library without one is good.
+(defn- drv-main-shape [M :vector-i64 S :string program? :bool] :string
+  (let [f (pj-fn-named M S "main")]
+    (cond (and (not program?) (or (= f 0) (not= (pj-ff M f FF-KIND) FK-DEFN) (not= (pj-ff M f FF-EXPORT) 1))) ""
+          (= f 0) "EABI no 'main' function found (add (defn main [] :i64 42))"
+          (not= (pj-ff M f FF-KIND) FK-DEFN) "EABI 'main' must be defined with defn"
+          (not= (pj-ff M f FF-EXPORT) 1) "EABI 'main' is not exported (add (:export [main]) to ns)"
+          (not= (pj-ff M f FF-NPARAMS) 0)
+            (string-concat "EABI 'main' must take 0 arguments (found "
+              (string-concat (mem-u2dec (pj-ff M f FF-NPARAMS)) ")"))
+          (not= (pj-ff M f FF-RTYPE) TY-I64)
+            (string-concat "EABI 'main' must return :i64 (found "
+              (string-concat (drv-tyname (pj-ff M f FF-RTYPE)) ")"))
+          (not= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0) "EABI 'main' must not abort"
+          (and (< (+ f 1) (vector-at M MM-FN-N)) (= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))
+            "EABI multiple 'main' definitions found"
+          :else "")))
+;; refuse a wrong main: the text is printed here, E-MAIN-SHAPE stops the later steps and drv-fail-in prints nothing more
+(def E-MAIN-SHAPE 6090)
+(defn- drv-main-gate [M :vector-i64 S :string program? :bool] :vector-i64
+  (if (not= (vector-at M MM-ERR) 0) M
+    (let [text (drv-main-shape M S program?)]
+      (if (= (string-length text) 0) M
+        (let [w (io-err (string-concat "amu: " (string-concat text "\n")))] (pj-err M E-MAIN-SHAPE 0))))))
+;; the same, asked for by --entry-main on `check` and `compile` (the command lines of amu and kotoba add it; without it the
+;; low-level compiler also accepts libraries whose main has another shape)
+(defn- drv-main-argv [M :vector-i64 S :string] :vector-i64
+  (if (= (drv-pj-has 1 (io-argc) "--entry-main") 1) (drv-main-gate M S (string=? (io-arg 0) "compile")) M))
+;; ==== END KOTOBA-1080 =====================================================================================================

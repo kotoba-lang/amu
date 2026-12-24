@@ -2277,8 +2277,10 @@
         av (+ page 54000)
         a0 (kxrt-store64 av (kxrt-h-arg sp 1))
         a1 (kxrt-store64 (+ av 8) abs-src)
-        a2 (kxrt-store64 (+ av 16) 0)]
-    (kxrt-host-inner sp 2 av new-env)))
+        k9 (kxrt-store8 (+ (+ s 160) (kxrt-w (+ s 160) (kxrt-w (+ s 160) 0 0x2d7972746e652d2d 8) 0x6e69616d 4)) 0)   ; --entry-main
+        a2 (kxrt-store64 (+ av 16) (+ s 160))
+        a3 (kxrt-store64 (+ av 24) 0)]
+    (kxrt-host-inner sp 3 av new-env)))
 (defn- kxrt-start [sp :i64] :i64
   (let [argc (kxrt-load64 sp) envp (+ sp (* 8 (+ argc 2)))
         has-sc (not= (kxrt-h-env-find envp 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22) 0)

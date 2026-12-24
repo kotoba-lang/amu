@@ -80,7 +80,8 @@
         spliced (if (pj-ok qualified) (pj-splice qualified L) qualified)
         named (if (pj-ok spliced) (nm-run spliced source) spliced)
         stubs (if (pj-ok named) (pj-ls L pj-k-stub0 (- (vector-at named MM-FN-N) (pj-l L pj-k-nstub))) L)
-        checked (if (pj-ok named) (ck-run-h named source H) named)]
+        typed (if (pj-ok named) (ck-run-h named source H) named)
+        checked (if (and (pj-ok typed) (= module 0) (not (ck-hint-again? H typed))) (drv-main-gate typed source true) typed)]
     (cond (and (pj-ok checked) (ck-hint-again? H checked)) (xpj-module checked L P module H allowed)
           (not (pj-ok checked)) (let [back (pj-err-back checked L module (string-length guest))] P)
           :else

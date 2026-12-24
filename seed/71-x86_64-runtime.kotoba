@@ -65,7 +65,7 @@
     224 true 232 true 240 true 352 true 360 true 368 true 376 true
     448 true 456 true 464 true 472 true false))
 (defn- xr-build [M :vector-i64 S :string] :vector-i64
-  (let [a (-> M (ac-clear) (xg-set 0 0) (xg-set 1 0) (xg-set 4 1) (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1))]
+  (let [a (-> M (ac-clear) (xg-set 0 0) (xg-set 1 0) (xg-set 4 1) (drv-main-gate S true) (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1))]
     (cond (not= (vector-at a MM-ERR) 0) a
           (= (xg-get a 1) 0) (xg-err a 7102 0)
           :else (-> a (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
