@@ -84,7 +84,6 @@
               (chk (and (g queued "capacityRefused") (g queued "invalidUnicodeRefused")) "queued refusals")
               (chk (u/deq (kinds queued) (lst "output" "read" "read" "read" "output" "output")) "queued kinds")
               (chk (= (apply str (for [item (g queued "queueOutput") :when (= (g item "fd") 1)] (g item "text"))) (g queued "stdout")) "queue stdout"))
-            (chk (and (= (g (r "queue-abort") "exit") 120) (contains-str? (g (r "queue-abort") "report") ":status :trap")) "queue-abort")
             (chk (and (= (g (r "queue-read-all") "exit") 0) (contains-str? (g (r "queue-read-all") "report") ":status :ok :result 42")) "queue-read-all")
             (chk (u/deq (reads (r "queue-read-all")) (lst "")) "queue-read-all reads")
             (let [ack (r "ack-output")]
@@ -100,8 +99,14 @@
             (let [no-jspi (r "ack-no-jspi")]
               (chk (and (= (g no-jspi "exit") 120) (contains-str? (g no-jspi "wasmTrap") "requires localStdio and JSPI") (zero? (python/len (g no-jspi "events")))) no-jspi))
             (chk (not (some (fn [[name row]] (and (not= name "broker-isolation") (some #(= (g % "kind") "broker") (g row "events")))) (.items rows))) "no broker events outside isolation")
-            (doseq [name ["denied" "not-local" "no-jspi" "oversized" "lone-surrogate" "read-refused"]]
-              (chk (and (= (g (r name) "exit") 120) (contains-str? (or (g (r name) "report") "") ":status :trap")) (r name)))
+            ;; not allowed: 126. Allowed, but the page gave no text: 120, and the sentence says that.
+            (doseq [[names code text] [[["denied" "not-local" "no-jspi"] 126 "it asked for :io/read, which is not allowed"]
+                                       [["queue-abort" "oversized" "lone-surrogate" "read-refused"] 120 "the page gave no text for :io/read"]]
+                    name names]
+              (chk (and (= (g (r name) "exit") code) (contains-str? (or (g (r name) "report") "") ":status :trap")
+                        (contains-str? (or (g (r name) "stderr") "") (str "program stopped: " text "\n"))) (r name)))
+            (doseq [name ["queue-abort" "oversized" "lone-surrogate" "read-refused"]]
+              (chk (not (contains-str? (g (r name) "stderr") "not allowed")) (r name)))
             (chk (not (some #(= (g % "kind") "read") (mapcat #(g (r %) "events") ["denied" "not-local" "no-jspi"]))) "no reads when denied")
             (chk (and (= (g (r "conflict") "exit") 120) (contains-str? (g (r "conflict") "wasmTrap") "both local stdin and broker-bound")) "conflict")
             (chk (every? #(= (read-count (r %)) 1) ["oversized" "lone-surrogate" "read-refused"]) "single reads")

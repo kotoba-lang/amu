@@ -5,7 +5,7 @@ The performance goal remains **paused**. This branch preserves source, native ar
 - Branch: `codex/amu-local-paused-save-20261014`
 - Base main: `cc3848aab48362136338f24690e3c727652301c0`, which includes PR #1313.
 - [Start here](START-HERE.md), [local parallel handoff](LOCAL-PARALLEL-HANDOFF-20261014.md), [primary goal handoff](GOAL-HANDOFF.md), [adopted history](ADOPTED-HISTORY.md).
-- [Snapshot inventory](snapshot-manifest.json), [save summary](SAVE-SUMMARY.json).
+- [Snapshot inventory](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/paused-local-20261014/snapshot-manifest.json), [save summary](SAVE-SUMMARY.json).
 
 ## State preserved
 

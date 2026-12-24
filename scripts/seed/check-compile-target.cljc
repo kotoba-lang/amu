@@ -134,6 +134,28 @@
       (doseq [[engine command] engines]
         (let [[code out _] (run (concat command [(.joinpath d "p.wasm")]) d (python/dict os/environ))]
           (want (str "stops " engine) [code out] [120 "before\n"]))))
+    ;; amu#2026: a too deep recursion ends the program in the engine; what it printed before is there. The recursion can go
+    ;; through functions that are defined later, and through a function value that another module calls
+    (doseq [[name files] [["deep" {"p.kotoba" (one "(defn- f [n :i64] :i64 (+ 1 (f (+ n 1))))\n(defn main [] :i64 (let [w (say \"before\")] (f 0)))")}]
+                          ["deep-later" {"p.kotoba" (one "(defn main [] :i64 (let [w (say \"before\")] (f 0)))\n(defn- f [n :i64] :i64 (+ 1 (g n)))\n(defn- g [n :i64] :i64 (+ 1 (f n)))")}]
+                          ["deep-value" {"p.kotoba" (str "(ns p (:require [lib :as l]) (:export [main]))\n" say "(defn- f [n :i64] :i64 (+ 1 (l/call (fn [x] (f x)) (+ n 1))))\n"
+                                                         "(defn main [] :i64 (let [w (say \"before\")] (f 0)))\n")
+                                         "lib.kotoba" "(ns lib (:export [call]))\n(defn call [f [:fn [[:i64] :i64]] x :i64] :i64 (+ 1 (f x)))\n"}]]]
+      (let [d (folder name files)]
+        (want name (update (amu-in d "compile" "p.kotoba" "--source-path" "." "--target" wasm) 1 (fn [s] (.replace s (str d "/") ""))) [0 "compiled p.wasm\n" ""])
+        (doseq [[engine command] engines]
+          (let [[code out err] (run (concat command [(.joinpath d "p.wasm")]) d (python/dict os/environ))]
+            (u/chk (and (not= 0 code) (= out "before\n") (or (not (.startswith engine "node")) (= [120 "program stopped: recursion too deep\n"] [code err])))
+                   (str name " " engine " " (pr-str code out err)))))))
+    ;; amu#2025: an environment and arguments of more than a megabyte, for the program and for the compiler (Linux)
+    (when (not mac?)
+      (let [d (.joinpath output "arguments") many (python/dict (map (fn [i] [(str "V" i) (apply str (repeat 90 "x"))]) (range 8000)))
+            args (concat ["a" "b"] (repeat 5 (apply str (repeat 100000 "y"))) (repeat 5000 "z")) answer [0 "5007\nb\n-7\n" "to stderr\n"]]
+        (want "large environment" (run (cons (.joinpath d "p") args) d many) answer)
+        (want "large environment, small stack" (run (cons (.joinpath d "p") args) d (python/dict (assoc (into {} (.items many)) "KEXE_STACK_BYTES" "65536"))) answer)
+        (want "amu run, large environment" (run (concat [amu "run" "p.kotoba" "--"] args) d many) answer)
+        (want "amu compile, large environment" (run [amu "compile" "p.kotoba" "-o" "large"] d many) [0 "compiled large\n" ""])
+        (u/chk (= (bytes-of d "large") (bytes-of d "p")) "a large environment changes the program")))
     ;; what a Wasm program cannot have is refused when compiling, wherever it is; a native program is compiled as before
     (let [fs (folder "fs" {"p.kotoba" (str "(ns p (:export [main]))\n" fs-line "\n")})
           lib (folder "fs-library" {"p.kotoba" "(ns p (:require [lib :as l]) (:export [main]))\n(defn main [] :i64 (l/go))\n" "lib.kotoba" (str "(ns lib (:export [go]))\n" net-line "\n")})

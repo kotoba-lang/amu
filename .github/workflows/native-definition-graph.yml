@@ -2,11 +2,9 @@ name: native-definition-graph
 # Shared sparse traversal is exercised by the identity/object gates as well.
 # This whole-source call graph is not the checked-KIR/DefCID/cache bridge.
 on:
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
   pull_request:
-    paths:
+    paths: &paths
       - "seed/**"
       - "bin/amu-linux-x86_64"
       - "native-product.json"
@@ -14,16 +12,17 @@ on:
       - "scripts/seed/check-token-headroom-native.cljc"
       - "scripts/seed/check-full-build-capacity-native.cljc"
       - ".github/workflows/native-definition-graph.yml"
+      - "scripts/seed/check-native-cdci.cljc"
+      - "scripts/seed/check-native-identities.cljc"
+      - "scripts/seed/gate_util.cljc"
+      - "scripts/seed/macos_cli_build.cljc"
+      - "scripts/seed/macos_native_lib.cljc"
+      - "scripts/seed/native_build_queue.cljc"
+      - "scripts/seed/native_profile.cljc"
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
-    paths:
-      - "seed/**"
-      - "bin/amu-linux-x86_64"
-      - "native-product.json"
-      - "scripts/seed/check-definition-graph-native.py"
-      - "scripts/seed/check-token-headroom-native.cljc"
-      - "scripts/seed/check-full-build-capacity-native.cljc"
-      - ".github/workflows/native-definition-graph.yml"
+    paths: *paths
 permissions:
   contents: read
 concurrency:

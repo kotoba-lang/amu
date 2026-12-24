@@ -50,6 +50,8 @@ about 200,000.
     number of the capability, so it can be mixed up with no other stop. `amu run` no longer guesses it from the signal, as it did
     on macOS. The report of `KEXE_STRUCTURED_REPORT` says `:exit 126` too. **This changes** the exit code from 120 (Linux) and
     from 132 or 133 (macOS). A browser page that does not grant a capability, or whose broker says no, gives the same.
+    A page that grants `:io/read` and then gives no text (it aborts the read, or the answer is too long or not valid text) has
+    refused nothing: `program stopped: the page gave no text for :io/read`, exit status 120 (number 14).
 
 ## Limits that remain
 
