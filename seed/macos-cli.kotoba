@@ -561,10 +561,36 @@
       (string-concat " cache=" (string-concat status
         (string-concat " key=" (string-concat (if (>= (string-length key) 12) (string-substring key 0 12) key) "\n"))))))
     (string-concat "compiled " (string-concat output "\n"))))
+(defn- mc-strip-slash [s :string] :string
+  (let [n (string-length s)]
+    (if (and (> n 1) (= (string-code-point-at s (- n 1)) 47))
+      (string-substring s 0 (- n 1))
+      s)))
+;; Allowlisted read-only HOME lookup via AMUH op 61 (ADR-0093: never reads arbitrary env vars).
+;; macOS default cache root is strictly $HOME/Library/Caches/amu (never inside the project dir).
+(defn- mc-default-cache-dir [] :string
+  (let [r (hc-call 61 [0])]
+    (if (and (hc-ok? r) (> (vector-count r) 1))
+      (let [b (mc-read-data r)]
+        (if (and (ksl-utf8? b) (= (vector-at b 0) 47))
+          (let [home (mc-strip-slash (hc-text b))]
+            (if (mc-path? home)
+              (mc-join (mc-join home "Library") "Caches/amu")
+              ""))
+          ""))
+      "")))
+(defn- mc-resolve-cache-dir [explicit :string bypass? :bool] :string
+  (cond bypass? ""
+        (> (string-length explicit) 0) explicit
+        :else (let [d (mc-default-cache-dir)]
+                (if (> (string-length d) 0)
+                  d
+                  (let [w (hc-err "amu: ECACHE default cache disabled (HOME not set or invalid); building without cache\n")] "")))))
 (defn- mc-cache-tail-start [command :string n :i64] :i64
-  (if (not (string=? command "compile")) n
+  (if (not (or (string=? command "compile") (string=? command "check") (string=? command "run"))) n
     (loop [i 2]
       (cond (>= i n) n
+            (string=? (hc-arg i) "--") n
             (or (string=? (hc-arg i) "--cache-dir")
                 (string=? (hc-arg i) "--cache-domain")
                 (string=? (hc-arg i) "--no-cache")
@@ -612,12 +638,47 @@
   (let [lock (mc-stage-single dir source)]
     (cond (= (vector-count lock) 0) (mc-error "EHOST cannot stage private source snapshot" 70)
       (string=? command "check")
-        (let [r (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
-          (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
-          (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--source-lock")
-          (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-          (mc-argv (kpc-sha256-bytes lock)))))))))]
-          (if (= (mc-exit r) 0) (hc-out "ok\n") (mc-exit r)))
+        (let [use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))
+              src-sha (if use-cache? (kpc-sha256-bytes source) "")
+              lock-sha (if use-cache? (kpc-sha256-text (string-concat "check-v1:" src-sha)) "")
+              unit (if use-cache? (mc-cache-entry-unit (hc-text source)) "")
+              key (if use-cache?
+                    (kpc-key cache-domain MC-COMPILER-SHA256 "none"
+                      "aarch64-macos-check-v1" "check-v1" KPC-DIALECT-KOTOBA "single-check"
+                      (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only" unit)
+                    "")
+              look (if use-cache?
+                     (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 "none"
+                       "aarch64-macos-check-v1" "check-v1" KPC-DIALECT-KOTOBA
+                       (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only")
+                     [4])
+              lstat (vector-at look 0)
+              warn (cond (= lstat 3) (hc-err "amu: ECACHE insecure cache directory refused (bypassing cache)\n")
+                         (= lstat 2) (hc-err "amu: ECACHE invalid or expired cache entry (rebuilding fresh)\n")
+                         :else 0)]
+          (if (= lstat 0)
+            (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
+              (hc-out "ok\n"))
+            (let [r (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
+                      (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
+                      (string-concat (mc-argv "/source.kotoba") (string-concat (mc-argv "--source-lock")
+                      (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
+                      (mc-argv (kpc-sha256-bytes lock)))))))))]
+              (if (not= (mc-exit r) 0) (mc-exit r)
+                (let [st (if (and use-cache? (not= lstat 3) (kpc-ensure-dir cache-dir))
+                           (let [dom-dir (kpc-domain-dir cache-dir cache-domain)]
+                             (if (kpc-ensure-dir dom-dir)
+                               (let [lk (kpc-try-lock dom-dir)]
+                                 (if (= lk 0)
+                                   (let [ps (if (> (string-length pins-out) 0) (kpc-pin-save-locked dom-dir cache-domain pins-out rand-hex) false)
+                                         sr (kpc-store-locked dom-dir key cache-domain MC-COMPILER-SHA256 "none"
+                                              "aarch64-macos-check-v1" "check-v1" KPC-DIALECT-KOTOBA
+                                              (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
+                                              [111 107 10] rand-hex)] 0)
+                                   0))
+                               0))
+                           (if (and use-cache? (not= lstat 3)) (hc-err "amu: ECACHE default cache directory unavailable; building without cache\n") 0))]
+                  (hc-out "ok\n"))))))
       (not (mc-main-abi? (hc-text source))) (mc-error "EABI expected one exported main [] :i64 in a single canonical Kotoba source" 1)
       (string=? command "compile")
         (let [use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))
@@ -653,7 +714,8 @@
                     (let [st (cond cache-bypass? "bypass"
                                    (not use-cache?) "disabled"
                                    (= lstat 3) "insecure"
-                                   (not (kpc-ensure-dir cache-dir)) "insecure"
+                                   (not (kpc-ensure-dir cache-dir))
+                                     (let [w (hc-err "amu: ECACHE default cache directory unavailable; building without cache\n")] "insecure")
                                    :else
                                      (let [dom-dir (kpc-domain-dir cache-dir cache-domain)]
                                        (if (not (kpc-ensure-dir dom-dir)) "insecure"
@@ -670,25 +732,65 @@
                                                        (if (string=? sr "store") "miss-store" sr))))))))]
                       (hc-out (mc-cache-compiled-line output cache-stats? st key)))
                     (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))))))
-      :else (let [status (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false)
-                  image (mc-join dir "program.macho")]
+      :else (let [use-cache? (and (not artifact) (> (string-length cache-dir) 0) (not cache-bypass?))
+                  src-sha (if use-cache? (kpc-sha256-bytes source) "")
+                  lock-sha (if use-cache? (kpc-sha256-text (string-concat "single-v1:" src-sha)) "")
+                  unit (if use-cache? (mc-cache-entry-unit (hc-text source)) "")
+                  flags (if use-cache? (string-concat "single|profile=" profile) "")
+                  key (if use-cache?
+                        (kpc-key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
+                          "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA flags
+                          (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only" unit)
+                        "")
+                  look (if use-cache?
+                         (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
+                           "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
+                           (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only")
+                         [4])
+                  lstat (vector-at look 0)
+                  warn (cond (= lstat 3) (hc-err "amu: ECACHE insecure cache directory refused (bypassing cache)\n")
+                             (= lstat 2) (hc-err "amu: ECACHE invalid or expired cache entry (rebuilding fresh)\n")
+                             :else 0)
+                  image (mc-join dir "program.macho")
+                  hit? (= lstat 0)
+                  status (if hit?
+                           (if (mc-cache-write-exec image (hc-slice look 1 (- (vector-count look) 1))) 0 70)
+                           (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false))]
         (cond (not= status 0) status
           :else
-            (let [r (hc-read image)]
+            (let [r (if hit? look (hc-read image))
+                  img-data (if hit? (hc-slice look 1 (- (vector-count look) 1)) (if (hc-ok? r) (mc-read-data r) []))
+                  st-save (cond (and hit? (> (string-length pins-out) 0))
+                                  (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)
+                                (and (not hit?) use-cache? (not= lstat 3) (> (vector-count img-data) 0))
+                                  (if (kpc-ensure-dir cache-dir)
+                                    (let [dom-dir (kpc-domain-dir cache-dir cache-domain)]
+                                      (if (kpc-ensure-dir dom-dir)
+                                        (let [lk (kpc-try-lock dom-dir)]
+                                          (if (= lk 0)
+                                            (let [ps (if (> (string-length pins-out) 0) (kpc-pin-save-locked dom-dir cache-domain pins-out rand-hex) false)
+                                                  sr (kpc-store-locked dom-dir key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
+                                                       "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
+                                                       (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
+                                                       img-data rand-hex)] 0)
+                                            0))
+                                        0))
+                                    (hc-err "amu: ECACHE default cache directory unavailable; building without cache\n"))
+                                :else 0)]
               (if (and artifact (or (not (hc-ok? r))
-                    (not (string=? (kpc-sha256-bytes input) (kpc-sha256-bytes (mc-read-data r))))))
+                    (not (string=? (kpc-sha256-bytes input) (kpc-sha256-bytes img-data)))))
                 (mc-error "EARTIFACT supplied program differs from its freshly compiled source" 1)
                 (let [receipt (not (string=? output ""))
                       captured (mc-join dir "run.out")
                       result (hc-spawn 0 dir (if receipt captured "") image (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
-                      status (mc-exit result)
+                      exit-st (mc-exit result)
                       out (if receipt (let [o (hc-read captured)] (if (hc-ok? o) (mc-read-data o) [])) [])
                       shown (if receipt (hc-out (hc-text out)) 0)
-                      written (if receipt (mc-receipt output source (mc-read-data r) status out) 0)]
-                  (cond (= status 124) (mc-error "ETIME native program exceeded 5 seconds" 124)
+                      written (if receipt (mc-receipt output source img-data exit-st out) 0)]
+                  (cond (= exit-st 124) (mc-error "ETIME native program exceeded 5 seconds" 124)
                         (not= written 0) written
-                        :else status)))))))))
-(defn- mc-project-check [dir :string compiler :string text :string] :i64
+                        :else exit-st)))))))))
+(defn- mc-project-check [dir :string compiler :string text :string cache-dir :string cache-domain :string cache-bypass? :bool rand-hex :string pins-out :string] :i64
   (let [count (ksl-file-count text)
         rewritten (mc-project-lock text)
         made (hc-path-call 3 (mc-join dir "project"))
@@ -702,13 +804,47 @@
           (not (ksl-valid? rewritten)) (mc-error "ELOCK cannot construct a bounded project lock" 1)
           (not (hc-ok? saved)) (mc-error "EHOST cannot stage the verified project lock" 70)
           :else
-            (let [reply (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
-              (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
-              (string-concat (mc-argv (ksl-entry rewritten)) (string-concat (mc-argv "--source-lock")
-              (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-              (mc-argv (sh-text rewritten)))))))))]
-              (if (= (mc-exit reply) 0) (hc-out "ok\n")
-                (let [logged (mc-log-error (mc-join dir "check.log"))] (mc-exit reply)))))))
+            (let [use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))
+                  lock-sha (if use-cache? (kpc-sha256-text rewritten) "")
+                  key (if use-cache?
+                        (kpc-key cache-domain MC-COMPILER-SHA256 "none"
+                          "aarch64-macos-check-v1" "check-v1" KPC-DIALECT-KOTOBA "project-check"
+                          (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
+                          (kpc-sha256-text (ksl-entry rewritten)))
+                        "")
+                  look (if use-cache?
+                         (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 "none"
+                           "aarch64-macos-check-v1" "check-v1" KPC-DIALECT-KOTOBA
+                           (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only")
+                         [4])
+                  lstat (vector-at look 0)
+                  warn (cond (= lstat 3) (hc-err "amu: ECACHE insecure cache directory refused (bypassing cache)\n")
+                             (= lstat 2) (hc-err "amu: ECACHE invalid or expired cache entry (rebuilding fresh)\n")
+                             :else 0)]
+              (if (= lstat 0)
+                (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
+                  (hc-out "ok\n"))
+                (let [reply (hc-spawn 1 dir (mc-join dir "check.log") compiler 7
+                  (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "check")
+                  (string-concat (mc-argv (ksl-entry rewritten)) (string-concat (mc-argv "--source-lock")
+                  (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
+                  (mc-argv (kpc-sha256-text rewritten)))))))))]
+                  (if (not= (mc-exit reply) 0)
+                    (let [logged (mc-log-error (mc-join dir "check.log"))] (mc-exit reply))
+                    (let [st (if (and use-cache? (not= lstat 3) (kpc-ensure-dir cache-dir))
+                               (let [dom-dir (kpc-domain-dir cache-dir cache-domain)]
+                                 (if (kpc-ensure-dir dom-dir)
+                                   (let [lk (kpc-try-lock dom-dir)]
+                                     (if (= lk 0)
+                                       (let [ps (if (> (string-length pins-out) 0) (kpc-pin-save-locked dom-dir cache-domain pins-out rand-hex) false)
+                                             sr (kpc-store-locked dom-dir key cache-domain MC-COMPILER-SHA256 "none"
+                                                  "aarch64-macos-check-v1" "check-v1" KPC-DIALECT-KOTOBA
+                                                  (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
+                                                  [111 107 10] rand-hex)] 0)
+                                       0))
+                                   0))
+                               (if (and use-cache? (not= lstat 3)) (hc-err "amu: ECACHE default cache directory unavailable; building without cache\n") 0))]
+                      (hc-out "ok\n")))))))))
 (def MC-PROJECT-BUNDLE-MAGIC "AMU-PROJECT-SOURCE-V1\n")
 (defn- mc-project-bundle? [bundle :vector-i64] :bool
   (and (>= (vector-count bundle) (string-length MC-PROJECT-BUNDLE-MAGIC))
@@ -784,8 +920,8 @@
           (= (string-length bundle) 0) (mc-error "EINPUT locked project source is not bounded UTF-8 Kotoba" 1)
           (not (hc-ok? bundle-saved)) (mc-error "EHOST cannot stage the verified project source bundle" 70)
           :else
-            (let [use-cache? (and (not run?) (> (string-length cache-dir) 0) (not cache-bypass?))
-                  lock-sha (if use-cache? (sh-text rewritten) "")
+            (let [use-cache? (and (not staged?) (> (string-length cache-dir) 0) (not cache-bypass?))
+                  lock-sha (if use-cache? (kpc-sha256-text rewritten) "")
                   unit (if use-cache? (mc-cache-entry-unit (hc-text (mc-read-data staged-entry))) "")
                   flags (if use-cache? (string-concat "project|profile=" profile) "")
                   key (if use-cache?
@@ -804,9 +940,16 @@
                              :else 0)]
               (if (= lstat 0)
                 (let [payload (hc-slice look 1 (- (vector-count look) 1))]
-                  (if (mc-cache-write-exec output payload)
-                    (hc-out (mc-cache-compiled-line output cache-stats? "hit" key))
-                    (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))
+                  (if run?
+                    (let [img (mc-join dir "program.macho")]
+                      (if (not (mc-cache-write-exec img payload))
+                        (mc-error "EHOST cannot materialize cached project image" 70)
+                        (let [result (hc-spawn 0 dir "" img (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
+                              status (mc-exit result)]
+                          (if (= status 124) (mc-error "ETIME native project exceeded 5 seconds" 124) status))))
+                    (if (mc-cache-write-exec output payload)
+                      (hc-out (mc-cache-compiled-line output cache-stats? "hit" key))
+                      (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))
             (let [compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 11
                     (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
                     (string-concat (mc-argv (ksl-entry rewritten)) (string-concat (mc-argv "--target")
@@ -845,7 +988,13 @@
                                      (not (string=? (sh-bytes expected-image) (sh-bytes (mc-read-data packaged)))))
                               (mc-error "EARTIFACT supplied project differs from its freshly compiled locked sources" 1)
                               (if run?
-                              (let [result (hc-spawn 0 dir "" image
+                              (let [st (if (and use-cache? (not= lstat 3))
+                                         (kpc-store cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
+                                           "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
+                                           (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
+                                           (mc-read-data packaged) rand-hex)
+                                         "")
+                                    result (hc-spawn 0 dir "" image
                                              (+ 1 (- (hc-argc) guest-start))
                                              (mc-guest-args guest-start))
                                     status (mc-exit result)]
@@ -981,7 +1130,8 @@
                                                                   (not use-cache?) "disabled"
                                                                   (= lstat 3) "insecure"
                                                                   (= (string-length key) 0) "error"
-                                                                  (not (kpc-ensure-dir cache-dir)) "insecure"
+                                                                  (not (kpc-ensure-dir cache-dir))
+                                     (let [w (hc-err "amu: ECACHE default cache directory unavailable; building without cache\n")] "insecure")
                                                                   :else
                                                                     (let [dom-dir (kpc-domain-dir cache-dir cache-domain)]
                                                                       (if (not (kpc-ensure-dir dom-dir)) "insecure"
@@ -1016,8 +1166,9 @@
         abs-entry (mc-absolute (hc-info-cwd info) entry)
         abs-lock (mc-absolute (hc-info-cwd info) lock-path)
         lock-reply (hc-read abs-lock)
-        use-pin? (and (string=? mode "compile") (> (string-length cache-dir) 0) (not cache-bypass?))
-        pins-in (if (and use-pin? (hc-ok? lock-reply)) (kpc-pin-load cache-dir cache-domain) "")
+        eff-cache (mc-resolve-cache-dir cache-dir cache-bypass?)
+        use-pin? (and (> (string-length eff-cache) 0) (not cache-bypass?))
+        pins-in (if (and use-pin? (hc-ok? lock-reply)) (kpc-pin-load eff-cache cache-domain) "")
         cv (if (hc-ok? lock-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) "")
         pv (cond (string=? mode "check") "H"
                  (not (mc-pin-ok? cv)) ""
@@ -1050,13 +1201,13 @@
                                 (mc-error "ELOCK entry does not match the locked project" 1)
                               (string=? mode "compile")
                                 (mc-project-compile-fast compiler packager text parsed profile output dir
-                                  cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info) false "" pins-out)
+                                  eff-cache cache-domain cache-bypass? cache-stats? (hc-info-random info) false "" pins-out)
                               (not (hc-ok? (hc-path-call 3 dir)))
                                 (mc-error "EHOST cannot create private work directory" 70)
                               :else (let [status (if (string=? mode "check")
-                                                  (mc-project-check dir compiler text)
+                                                  (mc-project-check dir compiler text eff-cache cache-domain cache-bypass? (hc-info-random info) pins-out)
                                                   (mc-project-compile dir compiler packager text profile output guest-start
-                                                    (string=? mode "run") false [] cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info)))
+                                                    (string=? mode "run") false [] eff-cache cache-domain cache-bypass? cache-stats? (hc-info-random info)))
                                           clean (mc-clean-n dir (mc-ksl2-count parsed))] status))))))))
 (defn- mc-project-run-artifact [dir :string compiler :string packager :string bundle :vector-i64 artifact :vector-i64 profile :string guest-start :i64] :i64
   (let [magic-size (string-length MC-PROJECT-BUNDLE-MAGIC)
@@ -1247,8 +1398,9 @@
         bytes (if (hc-ok? read) (mc-read-data read) [])
         entry-ok? (and (hc-ok? read) (> (vector-count bytes) 0) (<= (vector-count bytes) 1048576)
                        (ksl-utf8? bytes) (mc-ends? abs-entry ".kotoba"))
-        use-pin? (and (= mode 2) (> (string-length cache-dir) 0) (not cache-bypass?))
-        pins-in (if (and use-pin? entry-ok?) (kpc-pin-load cache-dir cache-domain) "")
+        eff-cache (mc-resolve-cache-dir cache-dir cache-bypass?)
+        use-pin? (and (> (string-length eff-cache) 0) (not cache-bypass?))
+        pins-in (if (and use-pin? entry-ok?) (kpc-pin-load eff-cache cache-domain) "")
         cv (if entry-ok? (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) "")
         pv (cond (= mode 1) "H"
                  (not (mc-pin-ok? cv)) ""
@@ -1273,13 +1425,13 @@
                       (mc-error "ELOCK project files must use canonical .kotoba paths" 1)
                     (= mode 2)
                       (mc-project-compile-fast compiler packager text parsed profile abs-output dir
-                        cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info)
+                        eff-cache cache-domain cache-bypass? cache-stats? (hc-info-random info)
                         true (mc-cache-entry-unit (hc-text bytes)) pins-out)
                     (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
                     :else (let [status (if (= mode 1)
-                                         (mc-project-check dir compiler text)
+                                         (mc-project-check dir compiler text eff-cache cache-domain cache-bypass? (hc-info-random info) pins-out)
                                          (mc-project-compile dir compiler packager text profile abs-output guest-start
-                                           (= mode 3) false [] cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info)))
+                                           (= mode 3) false [] eff-cache cache-domain cache-bypass? cache-stats? (hc-info-random info)))
                                 clean (mc-clean-n dir (mc-ksl2-count parsed))] status))))))
 (defn- mc-sp-root [cwd :string path :string] :string
   (let [abs (if (string=? path ".") cwd (mc-absolute cwd path))
@@ -1293,8 +1445,9 @@
         packager (mc-join root "kotoba-packager-root.macho")
         input-reply (hc-read (mc-absolute (hc-info-cwd info) source-path))
         artifact (and (string=? command "run") (not (mc-ends? source-path ".kotoba")))
-        use-pin? (and (string=? command "compile") (> (string-length cache-dir) 0) (not cache-bypass?))
-        pins-in (if (and use-pin? (hc-ok? input-reply)) (kpc-pin-load cache-dir cache-domain) "")
+        eff-cache (if (not artifact) (mc-resolve-cache-dir cache-dir cache-bypass?) "")
+        use-pin? (and (> (string-length eff-cache) 0) (not cache-bypass?))
+        pins-in (if (and use-pin? (hc-ok? input-reply)) (kpc-pin-load eff-cache cache-domain) "")
         cv (if (hc-ok? input-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) "")
         pv (if (not (mc-pin-ok? cv)) "" (mc-pin-verify packager MC-PACKAGER-SHA256 pins-in use-pin?))
         pins-dirty? (and use-pin? (or (mc-pin-dirty? cv) (mc-pin-dirty? pv)))
@@ -1315,7 +1468,7 @@
                               (mc-project-run-artifact dir compiler packager source input "amu-program" guest-start)
                               (mc-operation command source input artifact dir compiler packager
                                 profile (if (string=? output "") "" (mc-absolute (hc-info-cwd info) output)) guest-start
-                                cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info) pins-out))
+                                eff-cache cache-domain cache-bypass? cache-stats? (hc-info-random info) pins-out))
                       clean (mc-clean-n dir (if project-artifact? 256 0))] status))))))
 ;; commands the C-loader removal (amu#1460) took away: refused by name, not as a typo (JUN-282)
 (defn- mc-removed? [command :string] :bool
@@ -1401,8 +1554,9 @@
   (let [root (mc-parent (hc-info-exe info)) compiler (mc-join root "amu-full-root.macho")
         input-reply (hc-read (mc-absolute (hc-info-cwd info) source-path))
         abs-out (mc-absolute (hc-info-cwd info) output)
-        use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))
-        abs-cache (if (> (string-length cache-dir) 0) (mc-absolute (hc-info-cwd info) cache-dir) "")
+        eff-cache (mc-resolve-cache-dir cache-dir cache-bypass?)
+        use-cache? (and (> (string-length eff-cache) 0) (not cache-bypass?))
+        abs-cache (if (> (string-length eff-cache) 0) (mc-absolute (hc-info-cwd info) eff-cache) "")
         dom (kpc-normalize-domain cache-domain)
         pins-in (if (and use-cache? (hc-ok? input-reply)) (kpc-pin-load abs-cache dom) "")
         cv (if (hc-ok? input-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-cache?) "")
@@ -1461,7 +1615,8 @@
                                                          (let [cst (cond cache-bypass? "bypass"
                                                                          (not use-cache?) "disabled"
                                                                          (= lstat 3) "insecure"
-                                                                         (not (kpc-ensure-dir abs-cache)) "insecure"
+                                                                         (not (kpc-ensure-dir abs-cache))
+                                                                          (let [w (hc-err "amu: ECACHE default cache directory unavailable; building without cache\n")] "insecure")
                                                                          :else
                                                                            (let [dom-dir (kpc-domain-dir abs-cache dom)]
                                                                              (if (not (kpc-ensure-dir dom-dir)) "insecure"
@@ -1795,10 +1950,10 @@
             (mc-source-path-work mode source (mc-sp-roots (hc-info-cwd info) 2 e "") prof
               (if (>= out-at 0) (hc-arg (+ out-at 1)) (mc-default-output source))
               run-start info
-              (if (= mode 2) (mc-cache-tail-dir ctail raw-n (hc-info-cwd info)) "")
-              (if (= mode 2) (mc-cache-tail-domain ctail raw-n) KPC-DOMAIN-USER)
-              (if (= mode 2) (mc-cache-tail-has? ctail raw-n "--no-cache") true)
-              (if (= mode 2) (mc-cache-tail-has? ctail raw-n "--cache-stats") false))
+              (mc-cache-tail-dir ctail raw-n (hc-info-cwd info))
+              (mc-cache-tail-domain ctail raw-n)
+              (mc-cache-tail-has? ctail raw-n "--no-cache")
+              (mc-cache-tail-has? ctail raw-n "--cache-stats"))
             (mc-error "EHOST cannot resolve native host context" 70)))
       (and (or project-check? project-compile? project-run?) (mc-path? source) (mc-path? (hc-arg 3))
            (or (not project-compile?) (mc-path? output)))
@@ -1808,10 +1963,10 @@
               (if project-compile? (mc-absolute (hc-info-cwd info) output) "")
               (cond project-check? "check" project-compile? "compile" :else "run")
               profile (if project-run? project-run-start 0) info
-              (if project-compile? (mc-cache-tail-dir ctail raw-n (hc-info-cwd info)) "")
-              (if project-compile? (mc-cache-tail-domain ctail raw-n) KPC-DOMAIN-USER)
-              (if project-compile? (mc-cache-tail-has? ctail raw-n "--no-cache") true)
-              (if project-compile? (mc-cache-tail-has? ctail raw-n "--cache-stats") false))
+              (mc-cache-tail-dir ctail raw-n (hc-info-cwd info))
+              (mc-cache-tail-domain ctail raw-n)
+              (mc-cache-tail-has? ctail raw-n "--no-cache")
+              (mc-cache-tail-has? ctail raw-n "--cache-stats"))
             (mc-error "EHOST cannot resolve native host context" 70)))
       (not (mc-path? source)) (mc-usage)
       (and (string=? command "definition-cids")
@@ -1839,10 +1994,10 @@
         (let [info (hc-call 0 [])]
           (if (hc-ok? info)
             (mc-work command source output profile guest-start info
-              (if (string=? command "compile") (mc-cache-tail-dir ctail raw-n (hc-info-cwd info)) "")
-              (if (string=? command "compile") (mc-cache-tail-domain ctail raw-n) KPC-DOMAIN-USER)
-              (if (string=? command "compile") (mc-cache-tail-has? ctail raw-n "--no-cache") true)
-              (if (string=? command "compile") (mc-cache-tail-has? ctail raw-n "--cache-stats") false))
+              (mc-cache-tail-dir ctail raw-n (hc-info-cwd info))
+              (mc-cache-tail-domain ctail raw-n)
+              (mc-cache-tail-has? ctail raw-n "--no-cache")
+              (mc-cache-tail-has? ctail raw-n "--cache-stats"))
             (mc-error "EHOST cannot resolve native host context" 70)))
       (mc-removed? command)
         (mc-error (string-concat "EREMOVED " (string-concat command " was removed with the C loader (docs/c-loader-removal.md)")) 2)
