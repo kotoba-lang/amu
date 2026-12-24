@@ -225,6 +225,24 @@
               p (kpc-mod-path dom-dir k)
               rm (if (> (string-length p) 0) (hc-path-call 4 p) [1 22 0])]
           (recur (+ nl 1) (+ count (if (hc-ok? rm) 1 0))))))))
+;; Sweep any orphaned *.kmod not in cur-idx and any stale tmp-* file under exclusive flock.
+;; Returns number of files unlinked.
+(defn- mc-mod-sweep-orphans-locked [dom-dir :string cur-idx :string] :i64
+  (let [r (hc-path-call 60 dom-dir)]
+    (if (or (not (hc-ok? r)) (= (vector-count r) 1) (not (ksl-utf8? (mc-read-data r)))) 0
+      (let [lst (hc-text (mc-read-data r))
+            n (string-length lst)]
+        (loop [at 0 unlinked 0]
+          (if (>= at n) unlinked
+            (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
+                  name (string-substring lst at nl)
+                  len (string-length name)
+                  stale-tmp? (and (> len 4) (string=? (string-substring name 0 4) "tmp-"))
+                  kmod? (and (= len 69) (string=? (string-substring name 64 69) ".kmod")
+                             (kpc-digest? (string-substring name 0 64)))
+                  orphan? (and kmod? (< (string-index-of cur-idx (string-substring name 0 64)) 0))
+                  rm (if (or stale-tmp? orphan?) (hc-path-call 4 (mc-join dom-dir name)) [1 22 0])]
+              (recur (+ nl 1) (+ unlinked (if (hc-ok? rm) 1 0))))))))))
 ;; Store all newly emitted .kso objects under the ALREADY-LOCKED verified dom-dir (single flock + single dir fsync).
 (defn- mc-mod-store-emitted-locked [dom-dir :string domain :string text :string parsed :vector-i64 objdir :string rand-hex :string] :i64
   (let [lr (hc-read (mc-join objdir "emitted.list"))]
@@ -248,7 +266,8 @@
                             old-idx)
                   rem-keys (if (> stored 0) (kpc-idx-removed-keys old-idx cur-idx) "")
                   ul (if (> (string-length rem-keys) 0) (mc-mod-unlink-list dom-dir rem-keys) 0)
-                  iw (if (> stored 0) (kpc-atomic-write dom-dir idx-path (hc-bytes cur-idx) rand-hex "midx.tmp") false)]
+                  iw (if (> stored 0) (kpc-atomic-write dom-dir idx-path (hc-bytes cur-idx) rand-hex "midx.tmp") false)
+                  sw (if (> stored 0) (mc-mod-sweep-orphans-locked dom-dir cur-idx) 0)]
               stored)
             (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
                   nmh (string-substring lst at nl)

@@ -658,8 +658,12 @@
                     ird (hc-read idx-path)
                     old-idx (if (and (hc-ok? ird) (<= (vector-count ird) KPC-MAX-INDEX-BYTES) (ksl-utf8? (mc-read-data ird)))
                               (hc-text (mc-read-data ird)) "")
-                    new-idx (kpc-idx-plan old-idx (if (>= now 0) now 0) key
-                              (vector-count env) expires KPC-MAX-ENTRIES KPC-MAX-TOTAL-BYTES)
+                    now0 (if (>= now 0) now 0)
+                    row (string-concat key (string-concat " "
+                        (string-concat (hc-dec (vector-count env)) (string-concat " "
+                        (string-concat (hc-dec now0) (string-concat " "
+                        (string-concat (hc-dec expires) "\n")))))))
+                    new-idx (kpc-idx-batch-plan old-idx row KPC-MAX-ENTRIES KPC-MAX-TOTAL-BYTES now0)
                     removed (kpc-idx-removed-keys old-idx new-idx)
                     unlinked (kpc-unlink-list dom-dir removed)
                     idx-ok (kpc-atomic-write dom-dir idx-path (hc-bytes new-idx) rand-hex "idx.tmp")]
