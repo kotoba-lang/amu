@@ -53,6 +53,9 @@
             :else " cannot be read")) 1)))
 (defn- mc-no-source [shown :string] :i64
   (mc-error (str "EINPUT " shown " is not Kotoba source: it is empty, larger than 1 MiB or not UTF-8 text") 1))
+;; the name after -o or --output as the user wrote it, or the given one
+(defn- mc-output-name [path :string] :string
+  (loop [i 2] (cond (>= (+ i 1) (hc-argc)) path (or (string=? (hc-arg i) "-o") (string=? (hc-arg i) "--output")) (hc-arg (+ i 1)) :else (recur (+ i 1)))))
 ;; why no new file can be made at the absolute path
 (defn- mc-no-output [path :string shown :string] :i64
   (let [st (hc-path-call 8 path) e (hc-errno st)]
@@ -988,7 +991,7 @@
               (if (mc-cache-write-exec output payload)
                 (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
                   (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
-                (mc-no-output output output)))
+                (mc-no-output output (mc-output-name output))))
             (let [status (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false kind)
                   image (mc-join dir "program.macho")]
               (if (not= status 0) status
@@ -1014,7 +1017,7 @@
                                                      (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                        (if (string=? sr "store") "miss-store" sr))))))))]
                       (hc-out (mc-cache-compiled-line output cache-stats? st key)))
-                    (mc-no-output output output)))))))
+                    (mc-no-output output (mc-output-name output))))))))
       :else (let [use-cache? (and (not artifact) (> (string-length cache-dir) 0) (not cache-bypass?))
                   src-sha (if use-cache? (kpc-sha256-bytes source) "")
                   lock-sha (if use-cache? (kpc-sha256-text (string-concat "single-v1:" src-sha)) "")
@@ -1287,7 +1290,7 @@
                         (mo-ended (mo-run dir "" img guest-start (mo-image-kind payload)))))
                     (if (mc-cache-write-exec output payload)
                       (hc-out (mc-cache-compiled-line output cache-stats? "hit" key))
-                      (mc-no-output output output))))
+                      (mc-no-output output (mc-output-name output)))))
             (let [shown (mc-shown-write dir text)
                   compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 14
                     (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
@@ -1350,7 +1353,7 @@
                                                    (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                      (if (string=? sr "store") "miss-store" sr))))]
                                   (hc-out (mc-cache-compiled-line output cache-stats? st key)))
-                                (mc-no-output output output)))))))))))))))))))
+                                (mc-no-output output (mc-output-name output))))))))))))))))))))
 ;; Retry without --object-dir only on crashes, empty/unreadable logs, or object-cache errors;
 ;; normal user source diagnostics fail once without retrying or printing ECACHE.
 (defn- mc-obj-should-retry? [log-path :string cst0 :i64] :bool
@@ -1447,7 +1450,7 @@
                   (if (mc-cache-write-exec output payload)
                     (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
                       (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
-                    (mc-no-output output output)))
+                    (mc-no-output output (mc-output-name output))))
                 ;; Cache miss / bypass / corrupt-regen: stage ONCE into temp dir & compile.
                 (let [use-obj? (and use-cache? (not= lstat 3))
                       made-dir (hc-path-call 3 dir)
@@ -1536,7 +1539,7 @@
                                                                     line)]
                                                      (hc-out out-line))
                                                  :else
-                                                   (mc-no-output output output))))))))
+                                                   (mc-no-output output (mc-output-name output)))))))))
                         co (if use-obj? (mc-clean-obj dir text parsed) 0)
                         clean (mc-clean-n dir count)]
                     status))))))))
@@ -1931,19 +1934,24 @@
                   dir (string-concat "/private/tmp/amu-" (hc-info-random info))
                   project-artifact? (and artifact (mc-project-bundle? source))]
         (cond (or (= (vector-count source) 0)
-                  (> (vector-count source) (if project-artifact? 10485760 1048576)))
-                (mc-error "EINPUT expected bounded Kotoba source or a locked Amu project artifact" 1)
+                  (> (vector-count source) (if project-artifact? 10485760 1048576))
+                  (and (not artifact) (not (ksl-utf8? source))))
+                (if artifact (mc-error (str "EINPUT " source-path " is not a program made by amu") 1) (mc-no-source source-path))
           (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
           :else (let [status (if project-artifact?
                               (mc-project-run-artifact dir compiler packager source input "amu-program" guest-start)
                               (mc-operation command source input artifact dir compiler packager
-                                profile (if (string=? output "") "" (mc-absolute (hc-info-cwd info) output)) guest-start
+                                profile (if (string=? output "") "" (mc-canonical (hc-info-cwd info) output)) guest-start
                                 eff-cache cache-domain cflags (hc-info-random info) pins-out rt-ver))
                       clean (mc-clean-n dir (if project-artifact? 256 0))] status))))))
 ;; commands the C-loader removal (amu#1460) took away: refused by name, not as a typo (JUN-282)
 (defn- mc-removed? [command :string] :bool
   (or (string=? command "measure-runtime") (string=? command "package-ios")
       (string=? command "package-macos") (string=? command "test")))
+;; check, compile and run: 1 when an argument before -- is empty, 2 when one has a line break, a tab or a similar character
+(defn- mc-odd-arg [command :string n :i64] :i64
+  (if (or (string=? command "check") (string=? command "compile") (string=? command "run"))
+    (loop [i 1] (cond (or (>= i n) (string=? (hc-arg i) "--")) 0 (string=? (hc-arg i) "") 1 (not (mc-path? (hc-arg i))) 2 :else (recur (+ i 1)))) 0))
 (defn- mc-usage [] :i64
   (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] (compile also takes --target aarch64-macos|x86_64-linux|wasm32-wasi; cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
 ;; `amu run FILE words.txt`: what stands where an option or -- was expected, most likely the first argument of the program
@@ -2496,6 +2504,8 @@
             (mc-usage)
       (and (string=? command "run") (< (mo-limit) 0))
             (let [said (hc-err "amu: --time-limit needs a whole number of seconds from 1 to 86400\n")] 2)
+      (= (mc-odd-arg command n) 1) (mc-error "EINPUT a path is empty or too long" 1)
+      (= (mc-odd-arg command n) 2) (mc-error "EPATH a path of this program has a line break, a tab or a similar character, or is not UTF-8; rename that folder or file" 1)
       (and (or (string=? command "check") (string=? command "run")) (> (hc-target-find) 0))
             (mc-error "ETARGET only compile takes --target; leave it out with check and run" 1)
       (and (> (string-length word) 0) (= (string-length target) 0) (or (not (mc-target-name? word)) (hc-target-form? (hc-raw-arg (hc-target-at)))))

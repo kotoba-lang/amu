@@ -309,7 +309,7 @@
           :else
             (let [text (xpd-text (io-read-bytes entry)) name (xpd-ns-name text) row (xpd-row name text entry)
                   first (string-concat row "\n")
-                  lock (cond (= (string-length text) 0) (xpd-fail "EINPUT expected bounded UTF-8 Kotoba source")
+                  lock (cond (= (string-length text) 0) (xpd-fail (string-concat "EINPUT " (string-concat entry " is not Kotoba source: it is empty, larger than 1 MiB or not UTF-8 text")))
                              (= (string-length name) 0) (xpd-fail "ELOCK cannot read the entry namespace (expected a plain (ns NAME form)")
                              :else (xpd-walk entry first first (xpd-requires text) 0))]
               (if (= (string-length lock) 0) 1

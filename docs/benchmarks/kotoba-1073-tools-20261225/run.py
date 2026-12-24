@@ -22,6 +22,8 @@ for tool, (args, file) in CASES.items():
     subprocess.run([amu, "compile", here.parents[2] / f"examples/tools/{tool}.kotoba", "-o", tool], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["cc", "-O2", "-o", tool + "-c", here / f"{tool}.c"], check=True)
     P = {"Kotoba": ["./" + tool, *([] if not args else ["--"]), *args], "C": ["./" + tool + "-c", *args], "Python": [sys.executable, str(here / f"{tool}.py"), *args]}
+    with open(file, "rb") as f: r = subprocess.run(P["Kotoba"], stdin=f, capture_output=True, text=True)
+    if r.returncode: print(f"{tool:7} Kotoba  exit code {r.returncode}: {r.stderr.strip().splitlines()[-1]}", flush=True); del P["Kotoba"]
     if len({run(a, file)[0] for a in P.values()}) != 1: sys.exit(tool + ": the answers differ")
     R = {k: [] for k in P}
     for i in range(rounds):

@@ -2194,16 +2194,23 @@
   (if (= r -13)
     (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x4d5445203a756d61 8) 0x206f6e2052494450 8) 0x206d6172676f7270 8) 0x72617473206e6163 8) 0x656874206e692074 8) 0x20524944504d5420 8) 0x28207265646c6f66 8) 0x65687720706d742f 8) 0x207369207469206e 8) 0x2974657320746f6e 8) 0x79616d207469203a 8) 0x6e756f6d20656220 8) 0x78656f6e20646574 8) 0x20746573203b6365 8) 0x7420524944504d54 8) 0x6568746f6e61206f 8) 0x7265646c6f662072 8) 0xa 1) 127)
     (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x4f4845203a756d61 8) 0x7320656874205453 8) 0x6163206d65747379 8) 0x61747320746f6e6e 8) 0x7020656874207472 8) 0xa6d6172676f72 7) 127)))
-;; why the file cannot be read: 0 it can, 1 not there, 2 a link, 3 a folder, a pipe or a device, 4 no permission. A program
+;; 5 when a source file of n bytes is empty, larger than 8 MiB or not UTF-8, else 0
+(defn- kxrt-h-source [path :i64 n :i64] :i64
+  (if (or (<= n 0) (> n 8388607)) 5
+    (let [fd (kxrt-syscall 257 -100 path 524288 0 0 0) m (if (< fd 0) -1 (kxrt-syscall 9 0 n 1 2 fd 0)) c (if (< fd 0) 0 (kxrt-syscall 3 fd 0 0 0 0 0))]
+      (if (< m 0) 0 (let [r (kxrt-utf8 m n) u (kxrt-syscall 11 m n 0 0 0 0)] (if (= r 0) 0 5))))))
+;; why the file cannot be read: 0 it can, 1 not there, 2 a link, 3 a folder, a pipe or a device, 4 no permission, 5 no source. A program
 ;; that is no source text may be a link and may be executable only.
 (defn- kxrt-h-not-file [path :i64 st :i64] :i64
   (let [r (kxrt-syscall 6 path st 0 0 0 0) src (or (kxrt-h-ends? path 0x61626f746f6b2e 7) (kxrt-h-ends? path 0x6b6c6a632e 5))
         q (if (and (>= r 0) (not src)) (kxrt-syscall 4 path st 0 0 0 0) r) m (if (< q 0) 0 (bit-and (kxrt-load64 (+ st 24)) 61440))]
-    (cond (= q -13) 4 (< q 0) 1 (= m 40960) 2 (not= m 32768) 3 (and src (< (kxrt-syscall 21 path 4 0 0 0 0) 0)) 4 :else 0)))
+    (cond (= q -13) 4 (< q 0) 1 (= m 40960) 2 (not= m 32768) 3 (not src) 0
+          (< (kxrt-syscall 21 path 4 0 0 0 0) 0) 4 :else (kxrt-h-source path (kxrt-load64 (+ st 48))))))
 (defn- kxrt-h-no-file [b :i64 path :i64] :i64
   (let [why (kxrt-h-not-file path b) x (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x4e4945203a756d61 8) 0x20545550 4) 0) y (kxrt-write-all 2 path (kxrt-cstrlen path))]
     (case why 1 (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x6f6e2073656f6420 8) 0xa74736978652074 8) 1)
       2 (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x696c206120736920 8) 0x65766967203b6b6e 8) 0x6c69662065687420 8) 0x696f702074692065 8) 0xa6f742073746e 7) 1)
+      5 (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x20746f6e20736920 8) 0x732061626f746f4b 8) 0x69203a656372756f 8) 0x706d652073692074 8) 0x6772616c202c7974 8) 0x206e616874207265 8) 0x726f2042694d2038 8) 0x46545520746f6e20 8) 0xa7478657420382d 8) 1)
       4 (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x20746f6e6e616320 8) 0x3a64616572206562 8) 0x76616820756f7920 8) 0x726570206f6e2065 8) 0xa6e6f697373696d 8) 1)
       (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6f66206120736920 8) 0x2061202c7265646c 8) 0x20726f2065706970 8) 0x6563697665642061 8) 0x742065766967203b 8) 0x20656d616e206568 8) 0x6f6b2e206120666f 8) 0x6c69662061626f74 8) 0xa65 2) 1))))
 (defn- kxrt-h-mute-out [page :i64] :i64
@@ -2400,9 +2407,10 @@
               (kxrt-h-defout raw-out src))
         abs-out (+ page 8192) ol (kxrt-h-abs abs-out cwd cl raw-out)
         d2 (+ page 16384) d2l (kxrt-h-dir d2 abs-out ol)]
-    (if (kxrt-h-no-room? abs-out (if (= d2l 1) 0 d2l) (+ page 24576) (+ page 52000))
+    (cond (= (kxrt-load8 raw-out) 0) (kxrt-m-long page)
+          (kxrt-h-no-room? abs-out (if (= d2l 1) 0 d2l) (+ page 24576) (+ page 52000))
       (kxrt-h-eoutput (+ page 49000) raw-out abs-out (+ page 24576))
-      (let [rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) abs-out d1 d1l d2 d2l true false)]
+      :else (let [rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) abs-out d1 d1l d2 d2l true false)]
         (if (not= rc 0) rc
           (if (< (kxrt-syscall 90 abs-out 493 0 0 0 0) 0) 70
             (let [b (+ page 49000)
