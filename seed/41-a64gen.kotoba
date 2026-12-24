@@ -4196,14 +4196,16 @@
     (-> M (gn-protect t s) (gn-fix FX-FADDR f) (gn-emit (gn-e-adr d))
         (gn-emit (+ 0x91000000 (* d 32) d)) (gn-emit (+ 0x91000000 (* d 32) d)) (gn-fin t s d))))
 (defn- gn-op-cap [M :vector-i64 i :i64 wire :i64 kind :i64 t :i64] :vector-i64
-  (-> M
-      (gn-save 0 t)
-      (gn-into 4 t)
-      (gn-mov-imm 1 wire)
-      (gn-mov-imm 2 kind)
-      (gn-mov-imm 3 kind)
-      (gn-rtcall RT-TYPED-CAP-CALL)
-      (gn-take i t 0)))
+  (if (= kind CK-I64)
+    (-> M (gn-save 0 t) (gn-into 2 t) (gn-mov-imm 1 wire) (gn-rtcall RT-CAP-CALL) (gn-take i t 0))
+    (-> M
+        (gn-save 0 t)
+        (gn-into 4 t)
+        (gn-mov-imm 1 wire)
+        (gn-mov-imm 2 kind)
+        (gn-mov-imm 3 kind)
+        (gn-rtcall RT-TYPED-CAP-CALL)
+        (gn-take i t 0))))
 ;; string literal: pair_new(ctx, code-relative pool offset (FX-LIT32 on movz x1 + movk x1), byte length);
 ;; no code when only string-length / string-code-point-at read it (gn-str-fold)
 (defn- gn-op-str [M :vector-i64 i :i64 t :i64 lit :i64] :vector-i64

@@ -34,7 +34,8 @@
   [:c OP-BRNZ 12 "BRNZ t l -- jump to l when temp t != 0 (t keeps its value)"]
   [:c OP-CALL 13 "CALL f t n -- temp t := f(temp t .. temp t+n-1), f an FN index, n <= 5 (R4B: n <= 16, seed/SIR :a64 :r4b)"]
   [:c OP-RT 14 "RT rt t n -- temp t := runtime helper rt (RT-*) applied to (ctx, temp t .. temp t+n-1)"]
-  [:c OP-CAP 15 "CAP wire kind t -- temp t := typed_cap_call(ctx, wire, kind, temp t) ; kind = CK-*"]
+  [:c OP-CAP 15 "CAP wire kind t -- temp t := typed_cap_call(ctx, wire, kind, temp t) ; kind = CK-*. CK-I64: cap_call(ctx, wire, temp t).
+                 The only instruction that asks the host for something, and its wire is always a number in it (KOTOBA-1078)"]
   [:c OP-STR 16 "STR t lit -- temp t := the string handle of literal lit (LIT index)"]
   [:c OP-VEC 17 "VEC t n -- temp t := a fresh vector of the n values temp t .. temp t+n-1 (n <= 64)"]
   [:c OP-FUEL 18 "FUEL -- charge one fuel unit, trap when exhausted"]
@@ -119,7 +120,7 @@
   [:c RT-STRING-FROM-UTF8 352 "string_from_utf8(ctx, v) -- v a vector of bytes 0..255 that is canonical UTF-8 (ABI v11; NULL in
                                kexe-benchmark: only string-from-i64 uses it)"]
   [:c RT-CAP-CALL 48 "R5B: cap_call(ctx, wire, request) -- the untyped i64 capability call; (perform :clock/now x) = wire 7 (stage-0's
-                     lowering, measured 2026-10-03: mov x1,#7 ; mov x2,x ; blr [ctx,#48])"]
+                     lowering, measured 2026-10-03: mov x1,#7 ; mov x2,x ; blr [ctx,#48]). Never in an RT instruction: CAP with CK-I64"]
   [:c RT-BYTES-SHA256 448 "compiler-emitted hardware SIMD SHA-256(ctx, bytes) -> 32-byte :bytes"]
   [:c RT-BYTES-BLAKE3 456 "compiler-emitted hardware SIMD BLAKE3(ctx, bytes) -> 32-byte :bytes"]
   [:c RT-BYTES-SHA256-SCALAR 464 "compiler-emitted scalar fallback SHA-256(ctx, bytes) -> 32-byte :bytes"]
@@ -274,7 +275,7 @@
                             arguments into slots 2.., FUEL, BR entry (the state stays in slot 1)"
   "(resume v n)"           "[v -> t] [n -> t+1] RET2 t"
   "end of g_h"             "[body -> 0] LGET 1 1 RET2 0 ; a recur with no loop sets slots 2.. (slot 1 is the state)"
-  "(perform :clock/now x)" "CONST t 7 [x -> t+1] RT RT-CAP-CALL t 2"
+  "(perform :clock/now x)" "[x -> t] CAP 7 CK-I64 t"
   "cells"                  "(let [a (atom e)] ..): [e -> t] LSET slot(a) t ; @a / (deref a): LGET t slot(a) ; (reset! a v): [v -> t] LSET slot(a) t"}
 
  ;; Fuel rule (matches machine-ir entry-fuel-prefixes; T5 checks the seed's minimal passing fuel <= stage-0's):

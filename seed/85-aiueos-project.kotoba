@@ -37,7 +37,7 @@
 ;; interface stubs become rel32 tail jumps to the already compiled module.
 ;; Every stub keeps the same arguments, return address and hidden context.
 (defn- kp-copy-link [M :vector-i64 L :vector-i64] :vector-i64
-  (let [base (pj-l L pj-k-base) size (xg-pos M)
+  (let [base (pj-l L pj-k-base) size (xg-pos M) asked (pj-last-note M L)
         copied (loop [i 0]
                  (if (>= i size) 0
                    (let [w (pj-ibset L (+ base i) (xg-code-byte M i))] (recur (inc i)))))
@@ -109,7 +109,7 @@
   (let [discovered (pj-discover M L P root)
         reserved (pj-ls L pj-k-img 77)]
     (loop [k 0 P discovered]
-      (if (or (>= k (pj-l L pj-k-nord)) (not (pj-ok M))) P
+      (if (or (>= k (pj-l L pj-k-nord)) (not (pj-ok M))) (let [last (pj-last-check M (pj-l L pj-k-asked) (pj-last-list L))] P)
         (recur (inc k) (kp-module-h M L P G (pj-l L (+ pj-o-base k)) (ck-hint-new)))))))
 
 (defn- kp-isr-target [G :vector-i64 v :i64] :i64

@@ -2286,7 +2286,7 @@
         (if (or (ck-io-caps? (vector-at M MM-CAPS)) (> (nm-command-clause M) 0))   ; KOTOBA-1073
           (let [e (mc-error "compile-dev does not build a program that reads input or files, or a command; use amu compile" 1)] [])
         (if (or (not= (vector-at A MM-ERR) 0) (out-llm-note? A))
-          (let [e (mc-error "EDEV unsupported lowering or runtime" 1)] [])
+          (let [e (if (= (vector-at A MM-ERR) E-CAP-FAULT) (hc-err (drv-err-text-src A path written "")) (mc-error "EDEV unsupported lowering or runtime" 1))] [])
           (let [nf (vector-at A MM-FN-N) reuse (md-cacheable? A)
                 L (if reuse (md-functions A K keep) [0])
                 G (if reuse A (gn-emit-ac (gn-run-open A 1 nf)))

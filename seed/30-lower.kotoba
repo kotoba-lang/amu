@@ -902,7 +902,7 @@
         (lw-emit OP-LABEL l) (lw-emit OP-LGET t cs) (lw-emit OP-LGET (inc t) (inc cs)) (lw-emit OP-RT RT-VECTOR-AT t 2)
         (lw-emit OP-LABEL (inc l))))))
 
-(defn- lw-run-raw [M :vector-i64] :vector-i64
+(defn- lw-run-all [M :vector-i64] :vector-i64
   (let [M1 (lw-mt-fns (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1))   ; SEEDFIX: late exports of the KIR route
         nl (vector-at M1 MM-LABEL-N)
         ns (vector-at M1 MM-SIR-N)]
@@ -910,12 +910,31 @@
         (lw-put MM-R0 (dec ns))
         (cond-> (>= nl MM-LABEL-CAP) (lw-fail E-LOWER-FULL -1 0)))))
 
+(defn- lw-run-raw [M :vector-i64] :vector-i64 (lw-last-check (lw-run-all M)))
+
 (defn- lw-run [M :vector-i64] :vector-i64
-  (let [M1 (lw-run-raw M)
+  (let [M1 (lw-run-all M)
         M2 (if (= (vector-at M1 MM-ERR) 0)
              (lw-sfa-run M1)
              M1)]
-    (lw-put M2 MM-R0 (dec (vector-at M2 MM-SIR-N)))))
+    (lw-last-check (lw-put M2 MM-R0 (dec (vector-at M2 MM-SIR-N))))))
+
+;; KOTOBA-1078: the last look at the finished SIR, for every target. OP-CAP is the only instruction that asks the host for
+;; something, and its wire is a number in it. Each one must be in M[MM-CAPS], the capabilities 21-check found: the list
+;; `amu check` prints and every limit come from there. When one is missing, the compiler has a fault, and nothing is built.
+;; M[MM-CAPS-SIR] = what the SIR asks for; 60-proj compares it with the list of the whole program (pj-last-check).
+(defn- lw-last-check [M :vector-i64] :vector-i64
+  (let [n (vector-at M MM-SIR-N) listed (vector-at M MM-CAPS)]
+    (if (not (zero? (vector-at M MM-ERR))) M
+      (loop [i 1 asked 0]
+        (if (>= i n) (lw-put M MM-CAPS-SIR asked)
+          (let [op (lw-sir M i IF-OP)]
+            (cond (= op OP-CAP)
+                    (let [w (lw-sir M i IF-A) b (ck-wire-bit w)]
+                      (if (zero? (bit-and b listed)) (lw-fail M E-CAP-FAULT -1 w) (recur (inc i) (bit-or asked b))))
+                  (and (= op OP-RT) (or (= (lw-sir M i IF-A) RT-CAP-CALL) (= (lw-sir M i IF-A) RT-TYPED-CAP-CALL)))   ; its wire would be in a temp
+                    (lw-fail M E-CAP-FAULT -1 -1)
+                  :else (recur (inc i) asked))))))))
 
 ;; ============================================================================================================
 ;; R3 (agent R3, 2026-10-03): values (seed/HEADS 76-130, seed/SIR :r3-lowering). No new SIR opcode: everything
@@ -1966,7 +1985,7 @@
     (lw-set-ff M6 f FF-DEPTH (inc (vector-at M6 94)))))
 
 ;; ============================================================================================================
-;; R5B (agent R5B, 2026-10-03): effects (seed/SIR :r5b-lowering, OP-RES2 OP-RET2 RT-CAP-CALL). Reads what 21-check wrote: FN2 at
+;; R5B (agent R5B, 2026-10-03): effects (seed/SIR :r5b-lowering, OP-RES2 OP-RET2). Reads what 21-check wrote: FN2 at
 ;; M[MM-FN2] (templates, specializations), NF-TYPE of a perform head (the state slot) and of its keyword (the handler's get
 ;; clause FN; put = get + 1), of a stateful call's head (the state slot; its NF-RES = RES-FN of the specialization), of a handle
 ;; head (its state slot). Cells are frame slots (deref/reset! above).
@@ -1988,7 +2007,7 @@
           (= code KW-STATE-PUT)
           (-> M (lw-emit OP-LGET t sl) (lw-expr v (inc t) 0) (lw-emit OP-CALL (inc hf) t 2) (lw-emit OP-RES2 (inc t))
               (lw-emit OP-LSET sl (inc t)))
-          :else (-> M (lw-emit OP-CONST t 7) (lw-expr v (inc t) 0) (lw-emit OP-RT RT-CAP-CALL t 2)))))
+          :else (-> M (lw-expr v t 0) (lw-emit OP-CAP (lw-wire code) CK-I64 t)))))
 
 ;; (g a ..) of a stateful defn: CALL its specialization with the state first; a self call in tail position of a specialization
 ;; jumps to the entry (its arguments into slots 2.., the state stays in slot 1)

@@ -11,9 +11,10 @@
 (defn- xr-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
   (-> M (xr-args t 0 n) (xr-call slot) (xg-save t)))
 (defn- xr-cap [M :vector-i64 wire :i64 kind :i64 t :i64] :vector-i64
-  (-> M (xg-load t 0x858b4c) (xg-byte 0xbe) (xg-bytes wire 4)
-      (xg-byte 0xba) (xg-bytes kind 4) (xg-byte 0xb9) (xg-bytes kind 4)
-      (xr-call RT-TYPED-CAP-CALL) (xg-save t)))
+  (if (= kind CK-I64) (-> M (xg-load t 0x958b48) (xg-byte 0xbe) (xg-bytes wire 4) (xr-call RT-CAP-CALL) (xg-save t))
+    (-> M (xg-load t 0x858b4c) (xg-byte 0xbe) (xg-bytes wire 4)
+        (xg-byte 0xba) (xg-bytes kind 4) (xg-byte 0xb9) (xg-bytes kind 4)
+        (xr-call RT-TYPED-CAP-CALL) (xg-save t))))
 (defn- xr-str [M :vector-i64 t :i64 lit :i64] :vector-i64
   (-> M (xg-rel 0xbe 1 4 lit) (xg-byte 0xba)
       (xg-bytes (vector-at M (+ MM-LIT-BASE (* lit MM-LIT-W) LF-LEN)) 4)

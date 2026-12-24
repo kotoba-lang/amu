@@ -124,10 +124,10 @@
 (defn- xj-rcall [f :string args :string] :string
   (string-concat "R(" (string-concat f (string-concat "(" (string-concat (xj-ctx) (string-concat args "))"))))))
 (defn- xj-cap [M :vector-i64 wire :i64 kind :i64 t :i64] :vector-i64
-  (let [f (xj-rtf M RT-TYPED-CAP-CALL 4)]
-    (if (= (string-length f) 0) (xg-err M 7101 RT-TYPED-CAP-CALL)
-      (xj-set M t (xj-rcall f (string-concat "," (string-concat (xj-n wire) (string-concat "," (string-concat (xj-n kind)
-                    (string-concat "," (string-concat (xj-n kind) (string-concat "," (xj-t M t)))))))))))))
+  (let [i64? (= kind CK-I64) slot (if i64? RT-CAP-CALL RT-TYPED-CAP-CALL) f (xj-rtf M slot (if i64? 2 4))
+        kinds (if i64? "" (string-concat "," (string-concat (xj-n kind) (string-concat "," (xj-n kind)))))]
+    (if (= (string-length f) 0) (xg-err M 7101 slot)
+      (xj-set M t (xj-rcall f (string-concat "," (string-concat (xj-n wire) (string-concat kinds (string-concat "," (xj-t M t))))))))))
 (defn- xj-str [M :vector-i64 t :i64 lit :i64] :vector-i64
   (let [f (xj-rtf M RT-PAIR-NEW 2)]
     (if (= (string-length f) 0) (xg-err M 7101 RT-PAIR-NEW)

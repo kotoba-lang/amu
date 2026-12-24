@@ -100,7 +100,8 @@
         reserved (pj-ls L pj-k-img 128)]
     (loop [index 0 pool discovered]
       (if (or (not (pj-ok M)) (>= index (pj-l L pj-k-nord)))
-        (let [patched (if (pj-ok M) (xpj-kw-patch M L) L)] pool)
+        (let [last (pj-last-check M (pj-l L pj-k-asked) (bit-and (pj-last-list L) (pj-l L pj-k-incr-caps)))
+              patched (if (pj-ok last) (xpj-kw-patch M L) L)] pool)
         (recur (inc index) (xpj-module M L pool (pj-l L (+ pj-o-base index)) (ck-hint-new) allowed))))))
 
 (defn- xpj-out-text [M :vector-i64 text :string index :i64] :vector-i64

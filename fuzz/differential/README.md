@@ -31,6 +31,10 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 
 Not generated: floats, strings, records, documents, maps and closures. Maps and sets have their own test: `../maps`.
 
+`last_check.py COMPILER` builds ten compilers that are broken on purpose. In each one a call to the host is missing from the
+capability list in another way: a wrong number, a forgotten bit, a forgotten library, a library that comes from the cache.
+Each one must refuse the program with E2189 and write no output (KOTOBA-1078).
+
 `.github/workflows/differential.yml` runs the three Linux tests with fixed seeds on every change, and 8,000 programs
 per mode with new seeds every night. A failed night opens an issue, or adds a comment if that issue is already open.
 
