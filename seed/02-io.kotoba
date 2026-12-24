@@ -163,6 +163,8 @@
     9 "last of an empty vector or list"
     10 "range with a step of 0"
     11 "range with a start and an end too far apart"
+    12 "it asked for "
+    13 ", which is not allowed"
     16 "a map can hold at most 31 entries"
     17 "a set can hold at most 32 items"
     18 "the same key twice in a map"
@@ -179,6 +181,29 @@
     29 "the text to look for is empty"
     30 "it used up its fuel of "
     31 " steps; set KEXE_FUEL to a larger number for more (in a browser: the option fuel)"
+    ""))
+;; the name of capability w; also in a stop for a missing permission (KOTOBA-1079): sentence 12, the name, sentence 13, exit 126
+(defn- io-cap-name [w :i64] :string
+  (case w
+    3 ":hash/sha256"
+    7 ":clock/now"
+    11 ":llm/generate"
+    20 ":process/spawn"
+    23 ":entropy/draw"
+    33 ":env/read"
+    34 ":fs/browse"
+    35 ":fs/app-data"
+    37 ":io/write"
+    38 ":cli/args"
+    39 ":io/write-error"
+    40 ":sys/cwd"
+    41 ":io/read"
+    42 ":gpu/compute"
+    43 ":net/listen"
+    44 ":net/accept"
+    45 ":net/dial"
+    46 ":net/read"
+    47 ":net/write"
     ""))
 ;; 64 and up name an operation and a reason: n = 64 * reason + operation, printed "operation: reason". The macOS packager
 ;; (seed/macos-fs2-runtime-packager.kotoba, mh-stop-table) holds the same three tables; fuzz/differential/stops.py compares.
@@ -235,7 +260,7 @@
     ""))
 ;; the runtime (seed/76, seed/77, seed/82) has no strings: the sentences become 8-byte stores into its text buffer.
 ;; (kxrt-stop-part b i k) writes part k at offset i and answers the new offset: k = the number below 64, 64 + the operation,
-;; 128 + the reason.
+;; 128 + the reason, 192 + the capability.
 (defn- io-stop-words [text :string at :i64 inner :string] :string
   (let [n (string-length text)]
     (if (>= at n) inner
@@ -245,8 +270,8 @@
           (string-concat "(kxrt-w b " (string-concat inner (string-concat " " (string-concat (mem-u2dec w)
             (string-concat " " (string-concat (mem-u2dec m) ")")))))))))))
 (defn- io-stop-parts [k :i64 acc :string] :string
-  (if (> k 191) acc
-    (let [text (cond (< k 64) (io-stop-text k) (< k 128) (io-stop-op (- k 64)) :else (io-stop-why (- k 128)))]
+  (if (> k 255) acc
+    (let [text (cond (< k 64) (io-stop-text k) (< k 128) (io-stop-op (- k 64)) (< k 192) (io-stop-why (- k 128)) :else (io-cap-name (- k 192)))]
       (io-stop-parts (+ k 1)
         (if (= (string-length text) 0) acc
           (string-concat acc (string-concat "\n    " (string-concat (mem-u2dec k) (string-concat " " (io-stop-words text 0 "i"))))))))))

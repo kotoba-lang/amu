@@ -23,11 +23,12 @@
                 request (.replace (.replace (u/geti case "request") "{port}" (str port)) "{marker}" (str marker))
                 file (source name (str "(defn main [] :i64 (let [r (typed-cap-call " capability
                                        " :string :string " (json/dumps request ** :ensure_ascii false) ")] 42))"))]
-            (run (str name "-check") ["check" (.-name file)] :expected (u/geti without-grants "checkExit") :stdout (b "ok\n"))
+            (run (str name "-check") ["check" (.-name file)] :expected (u/geti without-grants "checkExit")
+                 :stdout (b (str "ok\n" capability " is used in " (.-name file) ", line 2. amu run does not grant it.\n")))
             (run (str name "-compile") ["compile" (.-name file) "-o" name] :expected (u/geti without-grants "compileExit"))
             (run name ["run" name] :expected (u/geti without-grants "runExit")
                  :stdout (b (u/geti without-grants "stdout"))
-                 :stderr (b (str "amu: stopped: this program asked for " capability ", which is not granted\n")))))
+                 :stderr (b (str "program stopped: it asked for " capability ", which is not allowed\n")))))
         (let [[ready] (select/select [peer] [] [] 0)]
           (u/chk (zero? (python/len ready)) "ungranted guest connected to the loopback peer"))))
     (u/chk (not (.exists marker)) "ungranted guest launched the marker child")))
@@ -425,7 +426,9 @@
           (run "guest-argv" ["run" (.-name p) "--" "hello 日本語"] :stdout (b "hello 日本語42\n")))
         (let [p (source "deny-fs" (str "(defn main [] :i64 (let [r (typed-cap-call :fs/app-data-bytes :bytes :bytes "
                                        "(bytes-from-vector-i64 [0 70 83 50 0 65 120 0]))] 42))"))
-              r (subprocess/run (python/list (map str [cli "run" p])) ** :cwd out :capture_output true :timeout 150)]
+              r (subprocess/run (python/list (map str [cli "run" p])) ** :cwd out
+                                :env (python/dict {"PATH" "/nonexistent" "LANG" "C"})
+                                :capture_output true :timeout 150)]
           (.write_bytes (.joinpath out "denied-fs.stdout") (.-stdout r))
           (.write_bytes (.joinpath out "denied-fs.stderr") (.-stderr r))
           (u/chk (and (not (zero? (.-returncode r))) (not (u/deq (.-stdout r) (b "42\n")))) "fs")

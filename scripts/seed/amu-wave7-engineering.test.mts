@@ -36,9 +36,11 @@ function runCmd(
   args: readonly string[],
   cwd: string,
 ): { stdout: string; stderr: string; status: number } {
+  const env = bin === AMU_CLI ? Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "HOME")) : process.env;
   try {
     const out = execFileSync(bin, [...args], {
       cwd,
+      env,
       encoding: "utf8",
       timeout: 120_000,
       maxBuffer: 32 * 1024 * 1024,

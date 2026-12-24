@@ -786,7 +786,7 @@ def run(amu, encoder_text, work, tag):
     d.mkdir()
     src = d / "unit.kotoba"
     src.write_text(unit(encoder_text))
-    p = subprocess.run([str(amu), "run", src.name], cwd=d, capture_output=True, text=True, timeout=120)
+    p = subprocess.run([str(amu), "run", src.name, "--no-cache"], cwd=d, capture_output=True, text=True, timeout=120)
     if p.returncode != 0:
         raise RuntimeError(f"{tag}: bin/amu exit {p.returncode}: {p.stderr.strip()}")
     lines = p.stdout.rstrip("\n").split("\n")

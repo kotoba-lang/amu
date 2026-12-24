@@ -212,15 +212,18 @@
         stop (if (and (= stop0 0) fuel0) 30 stop0)
         y5 (if (> stop 0) (kxrt-stop-line b stop) 0)
         y4 (kxrt-arena-use)]
-    (kxrt-exit 120)))
+    (kxrt-exit (if (>= stop 65536) 126 120))))
 (defn- kxrt-fail [] :i64 (kxrt-trap 0))
 ;; KOTOBA-1080: a stop with the number of its sentence (io-stop-text, seed/02); the first one counts
 (defn- kxrt-stop [n :i64] :i64 (let [z (if (= (kxrt-gl 824) 0) (kxrt-gs 824 n) 0)] (kxrt-fail)))
+;; 65536 + w: capability w is not granted; this stop alone exits with 126 (ADR 0430)
 ;; program stopped: and the sentence, one line on stderr; a number without a sentence prints nothing
 (defn- kxrt-stop-line [b :i64 n :i64] :i64
   (let [i (kxrt-w b (kxrt-w b (kxrt-w b 0 0x206d6172676f7270 8) 0x3a646570706f7473 8) 32 1)
-        j (if (< n 64) (if (= n 30) (let [k (kxrt-stop-part b i 30)] (kxrt-stop-part b (+ k (kxrt-dec (+ b k) (kxrt-gl 168))) 31)) (kxrt-stop-part b i n))
-            (kxrt-stop-part b (kxrt-w b (kxrt-stop-part b i (+ 64 (bit-and n 63))) 0x203a 2) (+ 128 (quot n 64))))]
+        j (cond (>= n 65536) (let [w (- n 65536) k (kxrt-stop-part b i 12) m (kxrt-stop-part b k (+ 192 w))]
+                               (kxrt-stop-part b (if (= m k) (+ k (kxrt-dec (+ b k) w)) m) 13))
+                (< n 64) (if (= n 30) (let [k (kxrt-stop-part b i 30)] (kxrt-stop-part b (+ k (kxrt-dec (+ b k) (kxrt-gl 168))) 31)) (kxrt-stop-part b i n))
+                :else (kxrt-stop-part b (kxrt-w b (kxrt-stop-part b i (+ 64 (bit-and n 63))) 0x203a 2) (+ 128 (quot n 64))))]
     (if (> j i) (kxrt-err-text b (kxrt-w b j 10 1)) 0)))
 (defn- kxrt-budget [code :i64] :i64
   (let [z (if (= (kxrt-gl 216) 0) (kxrt-gs 216 code) 0)] (kxrt-fail)))
@@ -612,12 +615,13 @@
       (if (>= i (kxrt-gl 656)) -1
         (let [k (kxrt-admit-root m i)]
           (if (< k 0) (recur (inc i)) (let [z (kxrt-gs 664 (kxrt-gl (+ 528 (* 8 i))))] k)))))))
-;; openat2(root, rest, {flags, mode, RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS}); fd or negative
+;; openat2(root, rest, {flags, mode, RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS}); fd or negative.
+;; No link is followed below the root, also one that stays below it (capability-catalog.edn :symlinks).
 (defn- kxrt-open-mode [m :i64 flags :i64 mode :i64 strict :bool] :i64
   (let [k (kxrt-admit m) d (kxrt-gl 208) how (+ (kxrt-gl 200) 4096)]
     (if (< k 0) -1
       (let [rest (if (>= k m) (let [z (kxrt-store8 (+ d m 1) 46) y (kxrt-store8 (+ d m 2) 0)] (+ d m 1)) (+ d k))
-            x (kxrt-store64 how flags) y (kxrt-store64 (+ how 8) mode) z (kxrt-store64 (+ how 16) (if strict 14 10))]
+            x (kxrt-store64 how flags) y (kxrt-store64 (+ how 8) mode) z (kxrt-store64 (+ how 16) 14)]
         (kxrt-syscall 437 (kxrt-gl 664) rest how 24 0 0)))))
 (defn- kxrt-open [m :i64 flags :i64 mode :i64] :i64 (kxrt-open-mode m flags mode false))
 (defn- kxrt-sink-close [] :i64
@@ -1615,7 +1619,7 @@
   (let [b (kxrt-gl 200) z (kxrt-flush) i (kxrt-w b (kxrt-w b 0 0x5041435f4558454b 8) 0x20657269773a7b20 8)
         j (+ i (kxrt-dec (+ b i) id))
         y (kxrt-err-text b (kxrt-w b (kxrt-w b (kxrt-w b j 0x6573756665723a20 8) 0x672d746f6e3a2064 8) 0x0a7d6465746e6172 8))]
-    (kxrt-fail)))
+    (kxrt-stop (+ 65536 id))))
 (defn- kxrt-typed-cap-call [id :i64 rk :i64 sk :i64 req :i64] :i64
   (cond (not (kxrt-admitted? id)) (kxrt-not-granted id)
         ;; KSL1 is a separate exact native lock-read operation. Ordinary raw
