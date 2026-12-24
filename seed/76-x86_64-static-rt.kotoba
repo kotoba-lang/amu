@@ -331,6 +331,7 @@
       (let [p (kxrt-arena-mark d)
             a (kxrt-store64 p (kxrt-gl 8)) b (kxrt-store64 (+ p 8) (kxrt-gl 32))
             e (kxrt-store64 (+ p 16) (kxrt-gl 48)) f (kxrt-store64 (+ p 24) (kxrt-gl 64))
+            i (kxrt-store64 (+ p 40) (bit-and (+ (kxrt-gl 728) d 1) 2147483647))   ; the number of this scope (kxrt-shared)
             g (kxrt-store64 (+ p 32) (kxrt-gl 704)) h (kxrt-gs 680 (inc d))] 0))))
 (defn- kxrt-slot-232 [c :i64] :i64
   (let [d (kxrt-gl 680)]
@@ -412,16 +413,45 @@
 (defn- kxrt-count [k :i64 n :i64] :i64 (kxrt-gs k (+ (kxrt-gl k) n)))
 ;; Region metadata is private; descriptors remain the two-word ABI.
 ;; A retained prefix appends in place only at its region's current fill.
+;; The word of a handle in rmap: bits 0..31 the region id, bit 32 = its items may also belong to another vector (an append in
+;; place or a drop made one from the other). kxrt-own (slot 248) then gives the handle items of its own before a write.
+;; Bits 33..63: 0, or the number of the arena-scope the other vector was made in. That vector is gone with the scope, so
+;; the mark of an older vector ends there too; without this a loop with a scope would copy the vector in every round.
 (defn- kxrt-rmap [h :i64] :i64 (+ (kxrt-gl 688) (* (dec h) 8)))
 (defn- kxrt-region [id :i64] :i64 (+ (kxrt-gl 696) (* (dec id) 16)))
 (defn- kxrt-rattach [h :i64 id :i64] :i64
   (let [z (kxrt-store64 (kxrt-rmap h) id)] h))
-(defn- kxrt-conj-regular [off :i64 n :i64 x :i64] :i64
+(defn- kxrt-outer? [h :i64] :bool   ; is h older than the innermost open arena-scope?
+  (let [d (kxrt-gl 680)] (if (<= d 0) false (<= h (kxrt-load64 (+ (kxrt-arena-mark (dec d)) 16))))))
+(defn- kxrt-scope-open? [id :i64] :bool
+  (loop [k (dec (kxrt-gl 680))] (cond (< k 0) false (= (kxrt-load64 (+ (kxrt-arena-mark k) 40)) id) true :else (recur (dec k)))))
+(defn- kxrt-marked? [m :i64] :bool   ; does the mark in the word m still count?
+  (if (= (bit-and m 4294967296) 0) false (let [s (u64-shift-right m 33)] (if (= s 0) true (kxrt-scope-open? s)))))
+(defn- kxrt-shared [a :i64 b :i64 id :i64] :i64
+  (let [m (kxrt-load64 (kxrt-rmap a))
+        s (if (kxrt-outer? a) (kxrt-load64 (+ (kxrt-arena-mark (dec (kxrt-gl 680))) 40)) 0)
+        y (if (kxrt-marked? m) 0 (kxrt-store64 (kxrt-rmap a) (+ (bit-and m 4294967295) 4294967296 (i64-shift-left s 33))))]
+    (kxrt-rattach b (+ id 4294967296))))
+;; an enclosing arena-scope that is older than the handle must keep the new items: raise its items checkpoint
+(defn- kxrt-own-scopes [h :i64 e :i64] :i64
+  (loop [k (dec (kxrt-gl 680))]
+    (if (< k 0) h
+      (let [p (kxrt-arena-mark k)
+            z (if (and (<= h (kxrt-load64 (+ p 16))) (< (kxrt-load64 (+ p 24)) e)) (kxrt-store64 (+ p 24) e) 0)] (recur (dec k))))))
+(defn- kxrt-own [h :i64] :i64
+  (let [n (kxrt-vlen h) r (kxrt-rmap h)]
+    (if (not (kxrt-marked? (kxrt-load64 r))) (kxrt-rattach h (bit-and (kxrt-load64 r) 4294967295))
+      (let [u (kxrt-gl 64) e (+ u n)]
+        (if (> n (- KXRT-ITEMS u)) (kxrt-arena 3)
+          (let [t (kxrt-count 272 1) t2 (kxrt-count 280 n) z (kxrt-icopy u (kxrt-voff h) n) w (kxrt-gs 64 e)
+                x (kxrt-store64 (kxrt-vec h) u) y (kxrt-store64 r 0) high (if (> e (kxrt-gl 760)) (kxrt-gs 760 e) 0)]
+            (kxrt-own-scopes h e)))))))
+(defn- kxrt-conj-regular [h :i64 off :i64 n :i64 x :i64] :i64
   (let [u (kxrt-gl 64) need (inc n)]
-    (cond (= (+ off n) u)
+    (cond (and (= (+ off n) u) (not (kxrt-outer? h)))
             (if (>= u KXRT-ITEMS) (kxrt-arena 3)
               (let [t (kxrt-count 264 1) z (kxrt-store64 (kxrt-item u 0) x)
-                    w (kxrt-gs 64 (inc u))] (kxrt-vnew off need)))
+                    w (kxrt-gs 64 (inc u)) v (kxrt-vnew off need)] (if (= n 0) v (kxrt-shared h v 0))))
           (> need (- KXRT-ITEMS u)) (kxrt-arena 3)
           :else
             (let [t (kxrt-count 272 1) t2 (kxrt-count 280 n)
@@ -438,18 +468,19 @@
                 (let [w (kxrt-gs 64 (+ u need))] (kxrt-vnew u need)))))))
 (defn- kxrt-conj [h :i64 x :i64] :i64
   (let [n (kxrt-vlen h) off (kxrt-voff h) u (kxrt-gl 64) c (kxrt-count 256 1)
-        id (kxrt-load64 (kxrt-rmap h)) used (kxrt-gl 704)]
+        id (bit-and (kxrt-load64 (kxrt-rmap h)) 4294967295) used (kxrt-gl 704)]
     (cond (>= n KXRT-VECTOR-MAX) (kxrt-fail)
-          (or (< used 0) (> used KXRT-REGIONS) (< id 0) (> id used)) (kxrt-fail)
-          (= id 0) (kxrt-conj-regular off n x)
+          (or (< used 0) (> used KXRT-REGIONS) (> id used)) (kxrt-fail)
+          (or (= id 0) (kxrt-outer? h)) (kxrt-conj-regular h off n x)   ; in a scope an older vector is copied, never marked
           :else (let [p (kxrt-region id) fill (kxrt-load64 p) end (kxrt-load64 (+ p 8))]
                   (cond (or (< fill 0) (> fill end) (> end u)) (kxrt-fail)
                         (and (= (+ off n) fill) (< fill end))
                           (let [z (kxrt-store64 (kxrt-item fill 0) x) w (kxrt-store64 p (inc fill))
-                                t (kxrt-count 712 1)] (kxrt-rattach (kxrt-vnew off (inc n)) id))
-                        :else (kxrt-conj-regular off n x))))))
+                                t (kxrt-count 712 1)] (kxrt-shared h (kxrt-vnew off (inc n)) id))
+                        :else (kxrt-conj-regular h off n x))))))
 (defn- kxrt-drop [h :i64 k :i64] :i64
-  (let [n (kxrt-vlen h)] (if (or (< k 0) (> k n)) (kxrt-fail) (kxrt-vnew (+ (kxrt-voff h) k) (- n k)))))
+  (let [n (kxrt-vlen h)] (if (or (< k 0) (> k n)) (kxrt-fail)
+                             (let [v (kxrt-vnew (+ (kxrt-voff h) k) (- n k))] (if (= k n) v (kxrt-shared h v 0))))))
 ;; bytes: copy n raw bytes at a into the items arena
 (defn- kxrt-bytes-raw [a :i64 n :i64] :i64
   (let [u (kxrt-gl 64)]
@@ -1699,6 +1730,7 @@
 (defn- kxrt-slot-208 [c :i64 h :i64 i :i64 x :i64] :i64 (kxrt-assoc-in-place h i x))
 (defn- kxrt-slot-216 [c :i64 h :i64 m :i64] :i64 (kxrt-index-of h m))
 (defn- kxrt-slot-240 [c :i64 a :i64 b :i64] :i64 (kxrt-compare a b))
+(defn- kxrt-slot-248 [c :i64 h :i64] :i64 (kxrt-own h))
 (defn- kxrt-slot-352 [c :i64 h :i64] :i64 (kxrt-from-utf8 h))
 (defn- kxrt-slot-360 [c :i64 h :i64] :i64 (kxrt-bytes-from-vector h))
 (defn- kxrt-slot-368 [c :i64 h :i64 s :i64 e :i64] :i64 (kxrt-bytes-slice h s e))

@@ -800,7 +800,7 @@
           :else (lw-fns (lw-fn M f) (inc f)))))
 
 (defn- lw-run-raw [M :vector-i64] :vector-i64
-  (let [M1 (lw-fns (lw-sx-exports M 1) 1)   ; SEEDFIX: late exports of the KIR route
+  (let [M1 (lw-ow-run (lw-fns (lw-sx-exports M 1) 1))   ; SEEDFIX: late exports of the KIR route
         nl (vector-at M1 MM-LABEL-N)
         ns (vector-at M1 MM-SIR-N)]
     (-> M1
@@ -1432,6 +1432,10 @@
       (lw-ix-trap H0 2)
       (lw-put (lw-put H0 (+ b (+ 2 i)) x) 1 v))))
 
+;; memory of its own for v: conj here shares blocks too, but keeps no mark, so this always copies
+(defn- lw-ix-own [H0 :vector-i64 v :i64] :vector-i64
+  (let [cnt (vector-at H0 (+ v 1)) H1 (lw-ix-vnew H0 cnt cnt (+ (vector-at H0 v) 2) cnt)]
+    (if (> (vector-at H1 0) 0) H1 (lw-put (lw-put H1 v (vector-at H1 (vector-at H1 1))) 1 v))))
 (defn- lw-ix-valloc [H0 :vector-i64 n :i64] :vector-i64
   (if (< n 0) (lw-ix-trap H0 2) (lw-ix-vnew H0 n n 0 0)))
 
@@ -1475,6 +1479,7 @@
       RT-VECTOR-ASSOC-IN-PLACE (lw-ix-vassoc! H x y z)
       RT-STRING-CODE-POINT-AT (lw-ix-cpa H x y)
       RT-VECTOR-CONJ (lw-ix-conj H x y)
+      RT-VECTOR-OWN (lw-ix-own H x)
       RT-VECTOR-ASSOC (lw-ix-vassoc H x y z)
       RT-VECTOR-ALLOC (lw-ix-valloc H x)
       RT-STRING-LENGTH-VIA (lw-put H 1 (vector-at H x))
@@ -2106,3 +2111,78 @@
       M1
       (lw-fail M1 E-LOWER-NODE -1 0))))
 ;; ==== END KOTOBA-964 ================================================================================================
+
+;; ==== BEGIN KOTOBA-1085: memory of its own before vector-assoc! (prefix lw-ow-) =====================================
+;; conj and drop may give two vectors the same memory; the runtime marks both records then. vector-assoc! changes one vector
+;; and no other one, so before it RT-VECTOR-OWN gives a marked vector memory of its own. The backends test the mark in line
+;; and call the runtime only when it is set; the call removes the mark, so a vector is copied at most once.
+;; It is not needed in a module without conj and drop, nor for a value nobody else can have yet: a new vector, a copy
+;; (vector-assoc), or the answer of another vector-assoc!.
+;; a project module: the trailer (60-proj) follows the module's own text, so its ns form comes after the first definition
+(defn- lw-ow-proj? [M :vector-i64] :bool
+  (and (> (vector-at M MM-FN-N) 1) (< (lw-pos M (lw-ff M 1 FF-NODE)) (lw-pos M (vector-at M MM-NS-NODE)))))
+(defn- lw-ow-shares? [M :vector-i64 i :i64] :bool
+  (cond (>= i (vector-at M MM-SIR-N)) false
+        (and (= (lw-sir M i IF-OP) OP-RT) (or (= (lw-sir M i IF-A) RT-VECTOR-CONJ) (= (lw-sir M i IF-A) RT-VECTOR-DROP))) true
+        :else (lw-ow-shares? M (inc i))))
+(defn- lw-ow-set? [M :vector-i64 i :i64] :bool (and (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) RT-VECTOR-ASSOC-IN-PLACE)))
+;; where the step for the vector-assoc! at i belongs: before the returned instruction. The place is right after the vector is
+;; in its temp t, when only plain reads and arithmetic for the index and the value follow (none of them can share the vector).
+;; 0 = not needed, -1 = directly before i, with the index and the value kept in two slots meanwhile
+(defn- lw-ow-at [M :vector-i64 i :i64] :i64
+  (let [t (lw-sir M i IF-B)]
+    (loop [q (dec i)]
+      (let [op (lw-sir M q IF-OP) a (lw-sir M q IF-A) b (lw-sir M q IF-B)]
+        (case op
+          OP-LGET (cond (= a t) (inc q) (> a t) (recur (dec q)) :else -1)
+          OP-CONST (if (> a t) (recur (dec q)) -1)
+          (OP-BIN OP-CMP OP-UN) (if (> b t) (recur (dec q)) -1)
+          (OP-VEC OP-VECP) (if (= a t) 0 -1)
+          (OP-CALL OP-CALLI) (if (= b t) (inc q) -1)
+          OP-RT (cond (= b t) (if (or (= a RT-VECTOR-ASSOC-IN-PLACE) (= a RT-VECTOR-ASSOC) (= a RT-VECTOR-ALLOC)) 0 (inc q))
+                      (and (> b t) (or (= a RT-VECTOR-AT) (= a RT-VECTOR-COUNT))) (recur (dec q))
+                      :else -1)
+          -1)))))
+(defn- lw-ow-w [M :vector-i64 j :i64 op :i64 a :i64 b :i64 c :i64] :vector-i64
+  (let [p (+ MM-SIR-BASE (* j MM-SIR-W))]
+    (-> M (lw-put (+ p IF-OP) op) (lw-put (+ p IF-A) a) (lw-put (+ p IF-B) b) (lw-put (+ p IF-C) c))))
+;; two more slots for a function with a place -1 (M[95] = the FN instruction of the function that has them already)
+(defn- lw-ow-widen [M :vector-i64 s :i64] :vector-i64
+  (if (= (vector-at M 95) s) M
+    (let [f (lw-sir M s IF-A) ns (+ 2 (lw-sir M s IF-C))]
+      (-> M (lw-put 95 s) (lw-put (+ MM-SIR-BASE (* s MM-SIR-W) IF-C) ns) (lw-set-ff f FF-NSLOTS ns)))))
+;; M[MM-R0] := how many instructions are added
+(defn- lw-ow-count [M0 :vector-i64] :vector-i64
+  (loop [M (-> M0 (lw-put 95 0) (lw-put MM-R0 0)) i 1 s 0]
+    (cond (>= i (vector-at M MM-SIR-N)) M
+          (= (lw-sir M i IF-OP) OP-FN) (recur M (inc i) i)
+          (lw-ow-set? M i)
+            (let [w (lw-ow-at M i)]
+              (recur (cond (= w 0) M
+                           (> w 0) (lw-put M MM-R0 (inc (vector-at M MM-R0)))
+                           :else (-> (lw-ow-widen M s) (lw-put MM-R0 (+ 5 (vector-at M MM-R0)))))
+                     (inc i) s))
+          :else (recur M (inc i) s))))
+;; the slots of the function around i
+(defn- lw-ow-ns [M :vector-i64 i :i64] :i64 (if (= (lw-sir M i IF-OP) OP-FN) (lw-sir M i IF-C) (lw-ow-ns M (dec i))))
+;; every instruction moves to its new place, from the last one to the first; at = the instruction a step stands before, t its temp
+(defn- lw-ow-move [M0 :vector-i64 n :i64 x :i64] :vector-i64
+  (loop [M (lw-put M0 MM-SIR-N (+ n x)) i (dec n) j (dec (+ n x)) at 0 t 0]
+    (if (or (< i 1) (= i j)) M
+      (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B)
+            w (if (lw-ow-set? M i) (lw-ow-at M i) 0) at1 (if (> w 0) w at) t1 (if (> w 0) b t)
+            M1 (cond-> (lw-ow-w M j op a b (lw-sir M i IF-C)) (= op OP-FN) (lw-set-ff a FF-SIR j))]
+        (cond (= w -1)
+                (let [s (dec (lw-ow-ns M1 i))]
+                  (recur (-> M1 (lw-ow-w (- j 5) OP-LSET s (inc b) 0) (lw-ow-w (- j 4) OP-LSET (inc s) (+ b 2) 0) (lw-ow-w (- j 3) OP-RT RT-VECTOR-OWN b 1)
+                                (lw-ow-w (- j 2) OP-LGET (inc b) s 0) (lw-ow-w (dec j) OP-LGET (+ b 2) (inc s) 0))
+                         (dec i) (- j 6) 0 0))
+              (= at1 i) (recur (lw-ow-w M1 (dec j) OP-RT RT-VECTOR-OWN t1 1) (dec i) (- j 2) 0 0)
+              :else (recur M1 (dec i) (dec j) at1 t1))))))
+(defn- lw-ow-run [M :vector-i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (not (or (lw-ow-proj? M) (lw-ow-shares? M 1)))) M
+    (let [M1 (lw-ow-count M) n (vector-at M1 MM-SIR-N) x (vector-at M1 MM-R0)]
+      (cond (= x 0) M1
+            (>= (+ n x) MM-SIR-CAP) (lw-fail M1 E-LOWER-FULL -1 0)
+            :else (lw-ow-move M1 n x)))))
+;; ==== END KOTOBA-1085 ================================================================================================

@@ -1,6 +1,6 @@
 """Compile random programs, run them, and compare each result with the evaluator in gen.py (amu#2002).
 
-  run.py --compiler AMU --target x86_64-linux|macos [--mode general,vector,trap,diamond] [--seed N] [--count N]
+  run.py --compiler AMU --target x86_64-linux|macos [--mode general,vector,trap,diamond,shared] [--seed N] [--count N]
          [--jobs N] [--seconds N] [--fuel] [--keep DIR] [--cases DIR]
 
 Exit 0 only when every program compiled and agreed. A program that is refused, does not agree or is not reached within
@@ -12,7 +12,7 @@ import argparse,collections,concurrent.futures as cf,os,re,subprocess,sys,tempfi
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import gen
 A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",required=True,choices=["x86_64-linux","macos"])
-A.add_argument("--mode",default="general,vector,trap,diamond"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
+A.add_argument("--mode",default="general,vector,trap,diamond,shared"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
 A.add_argument("--jobs",type=int,default=4); A.add_argument("--seconds",type=int,default=600); A.add_argument("--fuel",action="store_true"); A.add_argument("--keep"); A.add_argument("--cases")
 def call(a,D,env=None,t=30):
     try: r=subprocess.run(a,cwd=D,env={"PATH":"/usr/bin:/bin",**(env or {})},capture_output=True,timeout=t)
