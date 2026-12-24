@@ -83,5 +83,6 @@ language change and not part of this decision.
 
 ## Tests
 
-`fuzz/maps` (random operations against Python's `dict` and `set`), `fuzz/maps/faults.py` (one wrong change in each part
+`fuzz/maps` (random operations against Python's `dict` and `set`), `fuzz/maps/projects.py` (values that
+cross module borders), `fuzz/maps/faults.py` (one wrong change in each part
 must be noticed) and `fuzz/differential/cases/large-map-*`.
