@@ -37,6 +37,8 @@ C={ # name: program, sentence after "program stopped: " (None = runs and answers
  "inside-substring":(M('(string-length (string-substring "aéb" 0 (+ 2 (zero))))',V),"position inside a character"),
  "upper":(M('(string-length (string-upper "é"))'),"only ASCII letters can change between upper and lower case"),
  "alloc":(M("(vector-count (vector-alloc (- (zero) 1)))",V),"a vector cannot have a negative length"),
+ "vectors-used-up":(M("(loop [v [0] n 0] (if (= n 6000000) (vector-count v) (recur (vector-conj [n] 1) (+ n 1))))"),"out of memory"),
+ "maps-used-up":(M("(loop [m {1 1} n 0] (if (= n 6000000) (count m) (recur (assoc m 1 n) (+ n 1))))"),"out of memory"),
  "alloc-huge":(M("(vector-count (vector-alloc (+ 999999999999 (zero))))",V),"out of memory"),
  "map-32":(M("(loop [m {0 0} i 1] (if (= i 40) (count m) (recur (assoc m i i) (+ i 1))))"),"a map can hold at most 31 entries"),
  "string-memory":(M('(loop [s "abcdefgh" n 0] (if (= n 60) (string-length s) (recur (string-concat s s) (+ n 1))))'),"out of memory"),
