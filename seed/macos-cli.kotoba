@@ -441,7 +441,7 @@
           (string=? profile "amu-program-llm-v1")
             (bit-or base (i64-shift-left 1 11))
           (string=? profile "amu-program-resident-v1")
-            (bit-or base (bit-or (i64-shift-left 1 35) (bit-or (i64-shift-left 1 41) (i64-shift-left 1 42))))
+            (bit-or base (bit-or (i64-shift-left 1 35) (bit-or (i64-shift-left 1 41) (i64-shift-left 1 11))))
           :else base)))
 (defn- mc-wire-granted? [mask :i64 w :i64] :bool
   (and (>= w 0) (< w 63) (not= (bit-and mask (i64-shift-left 1 w)) 0)))
@@ -487,9 +487,13 @@
             granted? (mc-wire-granted? (mc-profile-caps-mask profile) (drv-r5b-wire name))]
         (recur (+ e 1) (cond granted? out (= (string-length out) 0) name :else (str out " or " name)))))))
 ;; the one place of the sentence about a program that was stopped for a capability
-(defn- mc-stopped [names :string status :i64] :i64
-  (mc-error (str "stopped: this program asked for " names ", which is not granted") status))
-(defn- mc-trap? [status :i64] :bool (or (= status 133) (= status 132)))
+;; a permission stop is SIGILL (132) and nothing else is (the gate of seed/macos-fs2-runtime-packager.kotoba); amu answers 133
+;; for it, as before the gate
+(defn- mc-stopped [names :string] :i64
+  (mc-error (str "stopped: this program asked for " names ", which is not granted") 133))
+(defn- mc-refused? [status :i64] :bool (= status 132))
+(defn- mc-signal [status :i64] :i64
+  (mc-error (string-concat "program stopped (signal " (string-concat (hc-dec (- status 128)) ")")) status))
 ;; a checked program of one file: [] after its error was printed. The clause is taken out of the text and checked afterwards.
 (defn- mc-caps-front [M1 :vector-i64 S :string original :string path :string] :vector-i64
   (let [open (pj-caps-open M1 S)]
@@ -758,9 +762,8 @@
                       written (if receipt (mc-receipt output source (mc-read-data r) status out) 0)]
                   (cond (= status 124) (mc-error "ETIME native program exceeded 5 seconds" 124)
                         (> status 128)
-                          (let [ungranted (if (mc-trap? status) (mc-ungranted-single (hc-text source) profile) "")]
-                            (if (> (string-length ungranted) 0) (mc-stopped ungranted status)
-                              (mc-error (string-concat "program stopped (signal " (string-concat (hc-dec (- status 128)) ")")) status)))
+                          (let [ungranted (if (mc-refused? status) (mc-ungranted-single (hc-text source) profile) "")]
+                            (if (> (string-length ungranted) 0) (mc-stopped ungranted) (mc-signal status)))
                         (not= written 0) written
                         :else status)))))))))))
 (defn- mc-project-check [dir :string compiler :string text :string] :i64
@@ -927,9 +930,9 @@
                                              (mc-guest-args guest-start))
                                     status (mc-exit result)]
                                 (cond (= status 124) (mc-error "ETIME native project exceeded 5 seconds" 124)
-                                      (mc-trap? status)
-                                        (let [names (mc-project-ungranted dir compiler rewritten profile)]
-                                          (if (> (string-length names) 0) (mc-stopped names status) status))
+                                      (> status 128)
+                                        (let [names (if (mc-refused? status) (mc-project-ungranted dir compiler rewritten profile) "")]
+                                          (if (> (string-length names) 0) (mc-stopped names) (mc-signal status)))
                                       :else status))
                               (if (mc-cache-write-exec output (mc-read-data packaged))
                                 (let [st (cond cache-bypass? "bypass"

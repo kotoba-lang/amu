@@ -1178,7 +1178,7 @@
         M3 (if (pj-ok M2) (pj-splice M2 L) M2)
         M4 (if (pj-ok M3) (pj-c3 M3 L S H) M3)
         w9 (if (pj-ok M4) (pj-kw-note M4 L m) L)]   ; R6D
-    (cond (and (pj-ok M4) (ck-hint-again? H M4)) (pj-module-h M4 L P m H)   ; R6C
+    (cond (ck-hint-again? H M4) (pj-module-h (pj-reset M4) L P m H)   ; R6C: the check asks by failing, so the error is cleared first (KOTOBA-1079)
           (not (pj-ok M4)) (let [w2 (pj-err-back M4 L m (string-length S1))] P)   ; R6C: the trailer starts after the library
           (>= (pj-n L) (- pj-s-cap 1)) (let [w2 (pj-err M4 E-PROJ-IMAGE 0)] P)
           (not (pj-ok (pj-r5b-after M4 L P S m))) P   ; R5B: namespace :capabilities, stateful library exports
