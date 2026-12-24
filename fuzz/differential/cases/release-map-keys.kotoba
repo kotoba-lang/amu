@@ -1,0 +1,9 @@
+;; expect: 7004
+;; KOTOBA-1071: the keys of a large map are memory of the map
+(ns t (:export [main]))
+(defn- mk [n :i64] [:map :string :i64] (loop [i 0 m (typed-map-new [:map :string :i64])] (if (= i n) m (recur (+ i 1) (assoc m (string-from-i64 (+ 7000 i)) i)))))
+(defn- noise [n :i64] :i64 (loop [i 0 t 0] (if (= i n) t (recur (+ i 1) (+ t (string-length (string-concat (string-from-i64 i) "zzzz")) (vector-count [i i i]))))))
+(defn- num [s :string] :i64 (loop [i 0 t 0] (if (= i (string-length s)) t (recur (+ i 1) (+ (* t 10) (- (string-code-point-at s i) 48))))))
+(defn- pick [m [:map :string :i64]] :string (nth (keys m) 4))
+(defn- go [n :i64] :string (pick (mk n)))
+(defn main [] :i64 (let [r (go 40) z (noise 300)] (+ (* 0 z) (num r))))

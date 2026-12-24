@@ -3033,6 +3033,25 @@
 (defn- lw-ar-sum [M :vector-i64 g :i64 k :i64] :i64 (vector-at M (+ (lw-ar-h M lw-ah-sum) (* 3 g) k)))
 (def lw-ar-unknown (dec (i64-shift-left 1 56)))
 
+;; The large-map library (21-check ck-mt-lib) keeps its handles in numbers: vector * 65536 + place. Its own functions are walked with
+;; that, and little is released in them. What a call from outside does is said here: the library writes only into vectors it has just
+;; made, and a number made from a handle is nowhere but in the answer. The address of the summary of g for the function walked now
+(def lw-ah-fix 55)
+(def lw-ar-ref 281474976710656)   ; in the pm of a value: it is such a number, from __mt-find. lw-scan-open takes it apart
+(defn- lw-ar-sm [M :vector-i64 g :i64] :i64
+  (let [sm (+ (lw-ar-h M lw-ah-sum) (* 3 g))]
+    (if (or (not (lw-mt? M g)) (lw-mt? M (lw-ar-h M lw-ah-f)) (>= (vector-at M (inc sm)) (i64-shift-left 1 55))) sm
+      (let [h (vector-at M (+ MM-SYM-BASE (* (lw-ff M g FF-SYM) MM-SYM-W) SF-HASH))
+            w (cond (= h lw-mt-put) (+ (* 3 lw-ar-own) 60129542146)    ; the map itself, or a new one that holds the map, key and value
+                    (= h lw-mt-del) (+ (* 3 lw-ar-own) 8589934594)     ; the same without them
+                    (= h lw-mt-list) (+ lw-ar-own 8589934592)          ; a new vector with items of the map
+                    (= h lw-mt-nth) 131072                             ; something in the set
+                    (= h lw-mt-find) (+ (* 4 lw-ar-own) 131074)        ; bit 50: lw-ar-ref, to the map or something in it
+                    (or (= h lw-mt-eq) (= h lw-mt-ccmp)) 0 :else -1)]
+        (if (= w -1) sm
+          (let [a (lw-ar-h! M lw-ah-fix w) b (lw-ar-h! M (+ lw-ah-fix 1) (bit-and (vector-at M (inc sm)) (i64-shift-left 31 50))) c (lw-ar-h! M (+ lw-ah-fix 2) 0)]
+            (+ MM-OUT-BASE lw-ah-fix)))))))
+
 ;; ---- before the walks: sizes, labels, jumps back ----
 ;; what a label knows about one walk
 (defn- lw-ar-fresh! [M :vector-i64 l :i64] :i64
@@ -3298,6 +3317,13 @@
   (let [p (lw-ar-p i) k (- p MM-SIR-W) v (vector-at M (+ k IF-B))]
     (and (= (vector-at M p) OP-BIN) (= (vector-at M (+ p IF-A)) BOP-ADD) (= (vector-at M (+ p IF-B)) t)
          (= (vector-at M k) OP-CONST) (= (vector-at M (+ k IF-A)) (inc t)) (not= v 0) (= (bit-and v 4294967295) 0))))
+;; a number of __mt-find: is it compared, or cut into the handle (>> 16) and the place (& 65535)?
+(defn- lw-ar-place? [M :vector-i64 i :i64 op :i64 a :i64 t :i64] :bool
+  (let [pm (lw-ar-vp M t)]
+    (if (or (= (bit-and pm lw-ar-ref) 0) (not= (lw-sir M (dec i) IF-OP) OP-CONST) (not= (lw-sir M (dec i) IF-A) (inc t))) false
+      (cond (and (= op OP-BIN) (= a BOP-USHR) (= (lw-sir M (dec i) IF-B) 16)) (let [z (lw-ar-v! M t (lw-ar-v M t) (bit-xor pm lw-ar-ref))] true)
+            (or (= op OP-CMP) (and (= op OP-BIN) (= a BOP-AND) (= (lw-sir M (dec i) IF-B) 65535))) (let [z (lw-ar-v! M t lw-ar-big 0)] true)
+            :else false))))
 (defn- lw-ar-rt! [M :vector-i64 i :i64 slot :i64 v :i64 n :i64] :i64
   (let [w (lw-ar-rt slot) kinds (bit-and w 31) s (lw-ar-v M v) pm (lw-ar-vp M v)
         num (case slot (144 176 184 192 208) (lw-ar-leak! M i (inc v)) (136 368) (let [z (lw-ar-leak! M i (inc v))] (lw-ar-leak! M i (+ v 2)))
@@ -3339,7 +3365,7 @@
           (recur (inc k) (if (= (bit-and pm 4294967297) 0) bar (lw-max bar (lw-ar-new-of (lw-ar-v M (+ v k))))) (bit-or ps (lw-ar-params pm))))))))
 ;; a call: what the summary of g says about the arguments
 (defn- lw-ar-call! [M :vector-i64 i :i64 g :i64 v :i64 n :i64] :i64
-  (let [sm (+ (lw-ar-h M lw-ah-sum) (* 3 g)) w0 (vector-at M sm) w1 (vector-at M (+ sm 1)) w2 (vector-at M (+ sm 2)) kinds (bit-and (u64-shift-right w1 50) 31)]
+  (let [sm (lw-ar-sm M g) w0 (vector-at M sm) w1 (vector-at M (+ sm 1)) w2 (vector-at M (+ sm 2)) kinds (bit-and (u64-shift-right w1 50) 31)]
     (cond (>= w1 (i64-shift-left 1 55)) (lw-ar-any! M i v n)
           (and (= w0 0) (= w1 0) (= w2 0)) (lw-ar-v! M v lw-ar-big 0)
       :else (let [se (lw-ar-h M lw-ah-se) sp (lw-ar-h M lw-ah-sepm) x (if (= w2 0) 0 (lw-ar-call-leak! M i w2 v n))
@@ -3352,7 +3378,7 @@
                   deep? (not= (bit-and w1 (* 2 lw-ar-own)) 0)
                   z (if st? (lw-ar-store! M i kinds (if deep? 0 slo) (if deep? 0 spc) hv spm) (lw-ar-site! M i kinds lw-ar-big))]
               (if (or (= w0 0) (and (> (u64-shift-right w0 56) 0) (= (bit-and p 4294967295) 0))) (lw-ar-v! M v lw-ar-big 0)
-                (lw-ar-v! M v (lw-ar-st (if own? (lw-ar-min lo i) lo) (if own? (lw-max hi i) hi) (if in? (lw-max el i) el)) p)))
+                (lw-ar-v! M v (lw-ar-st (if own? (lw-ar-min lo i) lo) (if own? (lw-max hi i) hi) (if in? (lw-max el i) el)) (if (= (bit-and w0 (* 4 lw-ar-own)) 0) p (bit-or p lw-ar-ref)))))
             (let [b (i64-shift-left 1 (lw-ar-min (inc k) 15)) bi (i64-shift-left b 16) bh (i64-shift-left b 32) s (lw-ar-v M (+ v k)) pm (lw-ar-vp M (+ v k))
                   ab (bit-or b (bit-or bi bh))]
               (if (= (bit-and (bit-or w0 w1) ab) 0) (recur (inc k) lo hi el p (lw-ar-min slo (lw-ar-lo s)) (bit-or spc pm) shv spm)
@@ -3439,7 +3465,7 @@
               (OP-CONST OP-FADDR) (let [z (lw-ar-v! M a lw-ar-big 0)] (recur (inc i) true ts))
               ;; arithmetic makes numbers; only library code, whose words may be handles, is not trusted with it. "= 0" says nothing
               (OP-BIN OP-CMP OP-UN)
-                (if (and (= op OP-BIN) (lw-ar-noted? M i b)) (recur (inc i) true ts) (let [t b n (if (= op OP-UN) 1 2) free (and (= op OP-CMP) (= a CC-EQ) (or (lw-ar-zero? M (dec i) (inc b)) (and (= (lw-sir M (dec i) IF-OP) OP-LGET) (lw-ar-zero? M (- i 2) b))))
+                (if (or (and (= op OP-BIN) (lw-ar-noted? M i b)) (lw-ar-place? M i op a b)) (recur (inc i) true ts) (let [t b n (if (= op OP-UN) 1 2) free (and (= op OP-CMP) (= a CC-EQ) (or (lw-ar-zero? M (dec i) (inc b)) (and (= (lw-sir M (dec i) IF-OP) OP-LGET) (lw-ar-zero? M (- i 2) b))))
                       x (if free 0 (let [z (lw-ar-leak! M i t)] (if (= n 2) (lw-ar-leak! M i (inc t)) 0))) hv (if (and lib (not= op OP-CMP)) (lw-ar-held M t n) 0) pm (if (and lib (not= op OP-CMP)) (lw-ar-h M lw-ah-r1) 0)
                       z (lw-ar-v! M t (if (and (= hv 0) (= pm 0)) lw-ar-big (lw-ar-st 0 hv hv)) pm)] (recur (inc i) true ts)))
               OP-STR (let [z (lw-ar-site! M i 1 lw-ar-big) y (lw-ar-v! M a (lw-ar-st i i 0) 0)] (recur (inc i) true ts))

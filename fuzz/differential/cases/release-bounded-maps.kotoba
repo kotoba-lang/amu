@@ -1,0 +1,8 @@
+;; expect: 847000
+;; KOTOBA-1071: maps of 100 entries that are made, asked and compared in a loop; without release the records of vectors run out
+(ns t (:export [main]))
+(defn- build [n :i64 base :i64] [:map :i64 :i64]
+  (loop [i 0 m (typed-map-new [:map :i64 :i64])] (if (= i n) m (recur (+ i 1) (assoc m (+ base i) (* i 3))))))
+(defn- round [i :i64] :i64
+  (let [m (build 100 i) d (dissoc m i)] (+ (count m) (get m (+ i 7) 0) (if (typed-map-equal [:map :i64 :i64] m d) 1000 0))))
+(defn main [] :i64 (loop [i 0 s 0] (if (= i 7000) s (recur (+ i 1) (+ s (round i))))))

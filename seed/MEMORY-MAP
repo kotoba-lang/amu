@@ -163,10 +163,14 @@
 ;; kir-execution static build of FULL-MANIFEST left 65,346 NODE records, under the 65,536 floor of
 ;; scripts/seed/check-token-headroom-native.cljc. The static profile raises NODE by 65536 records (+524288 words); every later
 ;; base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS 33308672 < 2^25). Capacity only.
+;; TOK growth (2026-12-25, KOTOBA-1071, owner-gates rule 32): the automatic release of memory (30-lower, 17,900 tokens) left the
+;; kir-execution static build of FULL-MANIFEST 58,058 tokens, under the 65,536 floor of
+;; scripts/seed/check-token-headroom-native.cljc. The static profile raises TOK by 32768 entries (+131072 words); every later
+;; base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS 33439744 < 2^25). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
-;; [:s MM-TOK-CAP 1048576]
+;; [:s MM-TOK-CAP 1081344]
 ;; [:s MM-NODE-CAP 851968]
 ;; [:s MM-FN-CAP 9216]
 ;; [:s MM-SIR-CAP 655360]

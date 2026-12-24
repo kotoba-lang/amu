@@ -3612,8 +3612,9 @@
     (mh-b 0x14000000 16)
 
     ;; Slow path: copy into fresh block.
-    ;; Owned (not older than open scope, rmap!=0, id!=0, unshared): reserve max(4, 2*need).
-    ;; Otherwise (not owned yet or shared/outer): reserve max(4, need + need/8).
+    ;; Match seed/76 & seed/77: double only when not older than an open scope,
+    ;; rmap!=0, id!=0, and this vector's region is full (off + n == fill && fill == end).
+    ;; Do NOT check BIT32 here (in single-module programs conj sets BIT32 on both vectors).
     ;; Preserves x3 (m). If m == 2, sets BIT33 on the new vector's rmap entry.
     (mh-label 4)
     (mh-add 15 13 1)                                        ;; need = n + 1
@@ -3628,16 +3629,14 @@
     (mh-ldr 16 0 CONJ-CTX-RMAP) (mh-b (bit-or 0xb4000000 16) 64)
     (mh-sub 8 1 1) (mh-conj-ldr3 6 16 8)                    ;; x6 = rmap[h-1]
     (mh-i 0x2a0603e8) (mh-b (bit-or 0xb4000000 8) 64)       ;; id == 0 -> small reserve
-    (mh-i 0xd36080c8) (mh-b (bit-or 0xb5000000 8) 64)       ;; BIT32 != 0 (shared) -> small reserve
-    ;; Match seed/76 & seed/77: double only when this vector's region is full (off + n == fill && fill == end).
-    (mh-i 0x2a0603e8) (mh-ldr 6 0 CONJ-CTX-REG-USED)
+    (mh-ldr 6 0 CONJ-CTX-REG-USED)
     (mh-cmp 8 6) (mh-b 0x54000008 64)
     (mh-ldr 6 0 CONJ-CTX-REGS) (mh-b (bit-or 0xb4000000 6) 64)
     (mh-sub 8 8 1) (mh-ar 8 6 8 4)
     (mh-conj-ldp 4 5 8 0)                                   ;; x4=fill, x5=end
     (mh-cmp 4 5) (mh-b 0x54000001 64)                       ;; fill != end -> small reserve
     (mh-ar 6 12 13 0) (mh-cmp 6 4) (mh-b 0x54000001 64)     ;; off + n != fill -> small reserve
-    (mh-ar 5 15 15 0) (mh-b 0x14000000 66)                  ;; owned & full -> cap = 2*need
+    (mh-ar 5 15 15 0) (mh-b 0x14000000 66)                  ;; full region -> cap = 2*need
     (mh-label 64)
     ;; Match seed/76 & seed/77: need + max(4, need >> 3).
     (mh-i 0xd343fdf1) (mh-cmpi 17 4) (mh-b 0x54000002 67)

@@ -135,8 +135,8 @@ actual guest receipts; full scheduling and shared Browser remain separate.
 - The complete candidate uses `seed/FULL-MANIFEST` (48 modules), retaining
   every adopted core module. Static OUT is 12MiB because the complete
   TCP/spawn image exceeded the old 8MiB bound. The complete static profile
-  also uses LitB1MiB, TOK1048576, NODE851968, FN9216, SIR655360 and MM-WORDS33,308,672 (<2^25).
-  TOK is not fixed: it was raised from 786432 by owner decision (2026-11-01, JUN-737), and
+  also uses LitB1MiB, TOK1081344, NODE851968, FN9216, SIR655360 and MM-WORDS33,439,744 (<2^25).
+  TOK is not fixed: it was raised from 786432 by owner decision (2026-11-01, JUN-737) and by 32768 under owner-gates rule 32 (KOTOBA-1071), and
   `scripts/seed/check-token-headroom-native.cljc` (native-definition-graph `headroom` job) reports
   the TOK/NODE/FN table headroom of the largest static builds and fails below its floors. Change any capacity through the `seed/MEMORY-MAP` static
   overrides and `seed/gen-static-ns.kotoba`, never by hand. Heap size, expected results,

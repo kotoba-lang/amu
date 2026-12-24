@@ -1,6 +1,6 @@
 """Compile random programs, run them, and compare each result with the evaluator in gen.py (amu#2002).
 
-  run.py --compiler AMU --target x86_64-linux|x86_64-kx64|aarch64-linux|wasm32-wasi|macos [--mode general,vector,trap,diamond,shared,owner,holder,lines] [--seed N] [--count N]
+  run.py --compiler AMU --target x86_64-linux|x86_64-kx64|aarch64-linux|wasm32-wasi|macos [--mode general,vector,trap,diamond,shared,owner,holder,lines,mapfree] [--seed N] [--count N]
          [--jobs N] [--seconds N] [--fuel] [--keep DIR] [--cases DIR]
 
 Exit 0 only when every program compiled and agreed. A program that is refused, does not agree or is not reached within
@@ -19,9 +19,9 @@ program that both compilers refuse counts as "skipped".
 """
 import argparse,collections,concurrent.futures as cf,hashlib,os,re,shutil,subprocess,sys,tempfile,time
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
-import gen,gen_release
+import gen,gen_maps,gen_release
 A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",required=True,choices=["x86_64-linux","x86_64-kx64","aarch64-linux","wasm32-wasi","macos"])
-A.add_argument("--mode",default="general,vector,trap,diamond,shared,owner,holder,lines"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
+A.add_argument("--mode",default="general,vector,trap,diamond,shared,owner,holder,lines,mapfree"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
 A.add_argument("--jobs",type=int,default=4); A.add_argument("--seconds",type=int,default=600); A.add_argument("--fuel",action="store_true"); A.add_argument("--keep"); A.add_argument("--cases"); A.add_argument("--against"); A.add_argument("--project",action="store_true")
 def call(a,D,env=None,t=30):
     try: r=subprocess.run(a,cwd=D,env={"PATH":"/usr/bin:/bin",**(env or {})},capture_output=True,timeout=t)
@@ -57,6 +57,7 @@ def one(o,D,mode,seed,end):
     if time.time()>end: return "not-run",mode,seed,""
     if mode=="case": src=open(f"{o.cases}/{seed}.kotoba").read(); want=re.match(r";; expect: (\S+)",src)[1]
     elif mode in gen_release.MODES: src,want=gen_release.MODES[mode](seed)[0],None
+    elif mode=="mapfree": src,want=gen_maps.prog(seed)
     else: src,want=gen.prog(seed,mode)
     f=f"{mode}-{seed}"; open(f"{D}/{f}.kotoba","w").write(src)
     try:
