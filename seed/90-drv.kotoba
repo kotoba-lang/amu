@@ -489,6 +489,7 @@
   (let [c (vector-at M MM-ERR) n (vector-at M MM-ERR-N)]
     (cond (= c E-CAP-UNDECLARED) (string-concat (drv-r5b-wname (bit-and n 63)) (string-concat " is used here, but " (drv-caps-limit-text n entry)))
           (= c E-CAP-UNKNOWN) (string-concat (drv-slice-src src (vector-at M MM-ERR-A) (vector-at M MM-ERR-B)) " is not a known capability.")
+          (= c E-CAP-PLACE) (string-concat (drv-slice-src src (vector-at M MM-ERR-A) (vector-at M MM-ERR-B)) " has no effect here. Write the limit as (:capabilities [...]) in the ns form.")
           :else "")))
 (defn- drv-caps-fail [M :vector-i64 path :string entry :string] :i64
   (let [src (if (drv-source-path? path) (io-read-file [0] path) "")
@@ -811,7 +812,7 @@
         b (vector-at M MM-ERR-B)
         w (if (> b flen) (-> M (vector-assoc! MM-ERR-A 0) (vector-assoc! MM-ERR-B 0)) M)
         w2 (if (> (vector-at M MM-ERR-POS) flen) (vector-assoc! M MM-ERR-POS -1) M)]
-    (if (or (= (vector-at M MM-ERR) E-CAP-UNDECLARED) (= (vector-at M MM-ERR) E-CAP-UNKNOWN))
+    (if (or (= (vector-at M MM-ERR) E-CAP-UNDECLARED) (= (vector-at M MM-ERR) E-CAP-UNKNOWN) (= (vector-at M MM-ERR) E-CAP-PLACE))
       (drv-caps-fail M path (drv-shown (pj-p L P (pj-mf L 0 pj-mf-path))))
     (drv-fail-in M path (if (> (vector-at L pj-k-errmod) 0) (string-concat " in " (drv-shown path)) "")))))
 
@@ -1336,6 +1337,7 @@
     (= c 2176) "{cap} is used here, but {limit}"
     (= c 2177) "{cap} is used here, but the policy file does not allow it."
     (= c 2185) "{name} is not a known capability."
+    (= c 2186) "{name} has no effect here. Write the limit as (:capabilities [...]) in the ns form."
     :else ""))
 
 (def drv-r5b-m24 16777215)

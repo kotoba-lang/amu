@@ -27,6 +27,11 @@ A file without the clause has no limit.
 The clause is a limit, not a request: listing a capability does not make `amu run` grant it. A name that is not a
 capability is refused (E2185), so a spelling mistake cannot pass for a limit.
 
+Write the limit as the clause `(:capabilities [...])` in the `ns` form. In a program of several files,
+`{:kotoba/capabilities [...]}` in the attribute map of the `ns` form means the same; `compile` and `run` of a single file refuse
+an attribute map. A limit in metadata (`^{:capabilities [...]}`), or under a misspelled key, would have no effect, so the
+compiler refuses it (E2186).
+
 ## What counts
 
 The list is made from the text of the program, not from one run of it.

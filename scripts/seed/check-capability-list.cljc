@@ -133,6 +133,29 @@
       (let [d (folder (str name "-" (first command)) {"p.kotoba" (single clause (str "(defn main [] :i64 " call ")"))})
             [rc out err] (apply amu-in d command)]
         (u/chk (and (not= 0 rc) (= "" out) (str/includes? err code) (.startswith err "p.kotoba:1:")) (str name command rc out err))))
+    ;; a limit written where it has no effect is refused, not ignored: metadata anywhere, look-alike keys
+    (doseq [[name head] [["meta-name" "(ns ^{:kotoba/capabilities #{}} p (:export [main]))"]
+                         ["meta-plain" "(ns ^{:doc \"d ; :x\" :capabilities []} p (:export [main]))"]
+                         ["meta-form" "^{:kotoba/capabilities []} (ns p (:export [main]))"]
+                         ["meta-beside" "(ns ^{:kotoba/capabilities #{}} p (:export [main]) (:capabilities [:net/dial]))"]
+                         ["meta-clause" "(ns p (:export [main]) ^{:x ^:capabilities y} (:capabilities [:net/dial]))"]
+                         ["key-typo" "(ns p {:kotoba/capabilites #{}} (:export [main]))"]
+                         ["key-plain" "(ns p {:capabilities #{}} (:export [main]))"]]
+            command [["check" "p.kotoba"] ["compile" "p.kotoba" "-o" "x"] ["run" "p.kotoba"]]]
+      (let [[rc out err] (apply amu-in (folder (str name "-" (first command)) {"p.kotoba" (str head "\n(defn main [] :i64 " call ")\n")}) command)]
+        (u/chk (and (not= 0 rc) (= "" out)) (str name command rc out err))
+        (when (or (= "check" (first command)) (str/starts-with? name "meta"))
+          (u/chk (and (str/includes? err "E2186 :") (str/includes? err "has no effect here")) (str name command rc out err)))))
+    ;; metadata and comments that only talk about capabilities are fine
+    (want "meta-text" (amu-in (folder "meta-text" {"p.kotoba" "(ns ^{:doc \"the :capabilities clause\" ; :capabilities\n :x 1} p (:export [main]))\n(defn main [] :i64 5)\n"}) "run" "p.kotoba") [0 "5\n" ""])
+    ;; the clause works however the ns form is laid out, and behind any comment
+    (doseq [[name head] [["comment" "; use: (ns app (:require p))\n(ns p (:export [main])"] ["newline" "(ns\n p (:export [main])"] ["tab" "(ns\tp (:export [main])"]
+                         ["comma" "(ns, p (:export [main])"] ["space" "( ns p (:export [main])"]]]
+      (let [d (folder (str "layout-" name) {"ok.kotoba" (str head " (:capabilities [:io/write]))\n(defn main [] :i64 6)\n")
+                                            "no.kotoba" (str head " (:capabilities [:io/write]))\n(defn main [] :i64 " call ")\n")})]
+        (want name (amu-in d "run" "ok.kotoba") [0 "6\n" ""])
+        (doseq [args [["check" "no.kotoba"] ["compile" "no.kotoba" "-o" "x"] ["run" "no.kotoba"]]]
+          (let [[rc out err] (apply amu-in d args)] (u/chk (and (= 1 rc) (= "" out) (str/includes? err "E2176 :net/dial")) (str name args rc out err))))))
     ;; a clause must not change what the program means: parameter types are still inferred (they were not, since amu#1843)
     (doseq [[name body answer] [["row" "(defn- r [m] (+ (:a m) 1))\n(defn main [] :i64 (r {:a 1}))" "2\n"]
                                 ["text" "(defn- r [m] (string-length m))\n(defn main [] :i64 (r \"abc\"))" "3\n"]]]
@@ -177,6 +200,14 @@
           (let [e (folder (str "library-" name) {"app.kotoba" (str "(ns app (:require [lib :as l]) (:export [main]))\n(defn main [] :i64 " use ")\n") "lib.kotoba" text})
                 [code out err] (apply amu-in e "check" "app.kotoba" (concat sp ["--capabilities"]))]
             (u/chk (and (= 0 code) (= "" err) (.startswith out ":net/dial lib.kotoba:2:") (= 1 (.count out "\n"))) (str name code out err))))
+        ;; a misspelled limit is refused in the entry and in a library
+        (doseq [[name entry library place] [["entry-key" "(ns app {:kotoba/capabilites #{}} (:require [lib :as l]) (:export [main]))" "(ns lib (:export [go]))" "app.kotoba:1:10: E2186 :kotoba/capabilites has"]
+                                            ["library-meta" "(ns app (:require [lib :as l]) (:export [main]))" "(ns ^{:capabilities []} lib (:export [go]))" "lib.kotoba:1:7: E2186 :capabilities has"]
+                                            ["unknown-key" "(ns app {:kotoba/limit #{}} (:require [lib :as l]) (:export [main]))" "(ns lib (:export [go]))" "app.kotoba:1:10: E6007 "]]
+                command [["check"] ["compile" "-o" "x"] ["run"]]]
+          (let [e (folder (str "key-" name "-" (first command)) {"app.kotoba" (str entry "\n(defn main [] :i64 (l/go 1))\n") "lib.kotoba" (str library "\n(defn go [x :i64] :i64 (+ x " call "))\n")})
+                [rc out err] (apply amu-in e (concat [(first command) "app.kotoba" "--source-path" "."] (rest command)))]
+            (u/chk (and (not= 0 rc) (= "" out) (.startswith err place)) (str name command rc out err))))
         (println "projects")))
 
     (when dev?
