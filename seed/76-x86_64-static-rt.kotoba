@@ -592,12 +592,13 @@
       (if (>= i (kxrt-gl 656)) -1
         (let [k (kxrt-admit-root m i)]
           (if (< k 0) (recur (inc i)) (let [z (kxrt-gs 664 (kxrt-gl (+ 528 (* 8 i))))] k)))))))
-;; openat2(root, rest, {flags, mode, RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS}); fd or negative
+;; openat2(root, rest, {flags, mode, RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS}); fd or negative.
+;; No link is followed below the root, also one that stays below it (capability-catalog.edn :symlinks).
 (defn- kxrt-open-mode [m :i64 flags :i64 mode :i64 strict :bool] :i64
   (let [k (kxrt-admit m) d (kxrt-gl 208) how (+ (kxrt-gl 200) 4096)]
     (if (< k 0) -1
       (let [rest (if (>= k m) (let [z (kxrt-store8 (+ d m 1) 46) y (kxrt-store8 (+ d m 2) 0)] (+ d m 1)) (+ d k))
-            x (kxrt-store64 how flags) y (kxrt-store64 (+ how 8) mode) z (kxrt-store64 (+ how 16) (if strict 14 10))]
+            x (kxrt-store64 how flags) y (kxrt-store64 (+ how 8) mode) z (kxrt-store64 (+ how 16) 14)]
         (kxrt-syscall 437 (kxrt-gl 664) rest how 24 0 0)))))
 (defn- kxrt-open [m :i64 flags :i64 mode :i64] :i64 (kxrt-open-mode m flags mode false))
 (defn- kxrt-sink-close [] :i64

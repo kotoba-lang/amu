@@ -54,6 +54,14 @@
                (str "(say (fs " (lit (str scope "/finalRENAME_SEP" scope "/link/stolen")) "))")
                (str "(say (fs " (p "finalEXISTS_SEP") "))")])))
 
+(defn link-guest [scope]
+  (let [p (fn [rest-] (lit (str scope "/" rest-)))]
+    (guest-of [(str "(say (fs " (p "realEXISTS_SEP") "))")
+               (str "(say (fs " (p "dir/fEXISTS_SEP") "))")
+               (str "(say (fs " (p "file-linkEXISTS_SEP") "))")
+               (str "(say (fs " (p "dir-link/fEXISTS_SEP") "))")
+               (str "(say (fs " (p "file-linkFSYNC_SEP") "))")])))
+
 (defn unlink-guest [scope outside]
   (let [p (fn [rest-] (lit (str scope "/" rest-)))]
     (guest-of [(str "(say (fs " (p "remove-meUNLINK_SEP") "))")
@@ -116,6 +124,15 @@
     (case "replace-and-refusals" (compile- producer "replace" (fs-guest scope outside) target) fs-env :stdout-is (b "1|1|hello|0|1|new|1|a|1|0|0|0|0|1|"))
     (chk (and (u/deq (rd (pathlib/Path scope "final")) (b "hello")) (not (.exists (pathlib/Path scope "tmp"))) (not (.exists (pathlib/Path outside "stolen")))) "replace result")
     (chk (and (u/deq (rd (pathlib/Path scope "old")) (b "new")) (not (.exists (pathlib/Path scope "new"))) (u/deq (rd (pathlib/Path scope "b")) (b "a"))) "rename results")
+    ;; A link that stays inside the granted root is not followed either.
+    (let [link-scope (pathlib/Path output "link-scope")
+          _ (do (.mkdir link-scope) (.mkdir (pathlib/Path link-scope "dir")))
+          _ (.write_text (pathlib/Path link-scope "real") "r")
+          _ (.write_text (pathlib/Path link-scope "dir" "f") "f")
+          _ (os/symlink "real" (pathlib/Path link-scope "file-link"))
+          _ (os/symlink "dir" (pathlib/Path link-scope "dir-link") ** :target_is_directory true)]
+      (case "links-inside-the-scope" (compile- producer "links" (link-guest link-scope) target)
+            (pyenv "KEXE_ALLOW" "35,37,38" "KEXE_CAP_RESOURCES_35" (str link-scope)) :stdout-is (b "1|1|0|0|0|")))
     (let [unlink-scope (pathlib/Path output "unlink-scope") unlink-outside (pathlib/Path output "unlink-outside")
           _ (do (.mkdir unlink-scope) (.mkdir unlink-outside))
           _ (.write_text (pathlib/Path unlink-scope "remove-me") "inside")
