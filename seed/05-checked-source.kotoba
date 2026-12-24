@@ -273,6 +273,10 @@
         (dsb-typed-list M S C n depth)
       (= hd HD-TYPED-CAP-CALL) (dsb-cap M S C n depth)
       (= hd HD-LOOP) (if (> (dsb-lam-depth M C) 0) (dsb-bad C 3 n) (dsl-call M S C n depth))
+      ;; KOTOBA-1080: a stop with a sentence (__r6-stop N). The number is part of the meaning, so it is part of the CID
+      ;; (names that start with __ are the language's own)
+      (and (= hd HD-TRAP) (> (nm-nf M n NF-AUX) 0))
+        (string-concat "(__r6-stop " (string-concat (mem-u2dec (nm-nf M n NF-AUX)) ")"))
       (= (string-length op) 0) (dsb-bad C 3 n)
       :else (string-concat "(" (string-concat op
         (string-concat (dsb-seq M S C (nm-next M h) depth)

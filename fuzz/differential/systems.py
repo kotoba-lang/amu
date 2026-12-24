@@ -3,8 +3,8 @@
   systems.py --compiler AMU [--arm-compiler AMU --arm-run CMD] [--node NODE] [--generator NAME,NAME]
              [--seed N] [--count N] [--jobs N] [--keep DIR]
 
-Generators: fixed (small programs with known answers), mix (many types, no expected answer), loops, documents, names, and the
-modes of gen.py (general, vector, trap, diamond). See the top of each file.
+Generators: fixed (small programs with known answers), mix (many types, no expected answer), loops, documents, nested, names, and
+the modes of gen.py (general, vector, trap, diamond). See the top of each file.
 
 Systems: x86_64-linux (always), aarch64-linux (with --arm-run, for example qemu-aarch64-static, or "env" on an ARM machine),
 wasm32-browser and js-browser (with --node; node:wasi itself crashes at random, so wasm32-wasi is left out). An answer is a number, a stop, or a refusal by the compiler.
