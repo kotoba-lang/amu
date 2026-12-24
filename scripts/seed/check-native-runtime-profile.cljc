@@ -9,10 +9,12 @@
 (def standard 4194304)
 (def large 67108864)
 
+;; n vectors that are all in use when the program ends: each round hands its vector to the next one, and at the
+;; end the number of a newer pair is read, so that nothing is released automatically (KOTOBA-1071)
 (defn vectors [n]
   (str "(ns profile-bound (:export [main]))\n(defn main [] :i64\n"
-       " (loop [i 0] (if (= i " n ") 0\n"
-       "  (let [v (vector-alloc 0)] (if (= (vector-count v) 0) (recur (inc i)) 1)))))\n"))
+       " (loop [i 1 v (vector-alloc 0)] (if (= i " n ") (if (= (pair 0 0) -1) 1 0)\n"
+       "  (if (= (vector-count v) 0) (recur (inc i) (vector-alloc 0)) 1))))\n"))
 
 (defn- ok-result? [stdout] (u/has-bytes? (.encode ":status :ok :result 0 ") stdout))
 (defn- group-int [pattern data] (python/int (.group (re/search (.encode pattern) data) 1)))
@@ -121,7 +123,7 @@
             region (build "region-at-limit-plus-one" region-source :profile "large-vectors-v1")
             [r fields] (observe "region-at-limit-plus-one" region)]
         (u/chk (and (zero? (.-returncode r)) (ok-result? (.-stdout r))))
-        (u/chk (= {"regions" standard "reserved-words" (* standard 2) "vectors" (* (inc standard) 3) "vector-items" (- (* (inc standard) 6) 2)}
+        (u/chk (= {"regions" standard "reserved-words" (* standard 2) "vectors" (inc (* (inc standard) 3)) "vector-items" (dec (* (inc standard) 6))}
                   (into {} (for [k ["regions" "reserved-words" "vectors" "vector-items"]] [k (get fields k)]))))
         (let [region-marker "(def KXRT-REGIONS 4194304)"
               _ (u/chk (= 2 (.count unity region-marker)))

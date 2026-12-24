@@ -1104,9 +1104,9 @@ jobs:
       - name: Static runtime spawn, wire 20 (x86_64, native)
         if: steps.gate.outputs.skip != 'true'
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-spawn-runtime.cljc -- --compiler "$RUNNER_TEMP/complete/F2.elf" --target x86_64-linux --output "$RUNNER_TEMP/runtime/spawn"
-      - name: Auto arena reclaim soundness, poison mode, G+ overlap and opcode checks (x86_64, KOTOBA-1071)
+      - name: Known programs and random programs with shared vectors, compared by their full results (x86_64, KOTOBA-1071)
         if: steps.gate.outputs.skip != 'true'
-        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/seed/check-arena-reclaim-soundness.py --new "$RUNNER_TEMP/complete/F2.elf" --count 100 --seed 1071
+        run: PYTHONDONTWRITEBYTECODE=1 python3 fuzz/differential/run.py --compiler "$RUNNER_TEMP/complete/F2.elf" --target x86_64-linux --mode shared --count 50 --cases fuzz/differential/cases
       - name: KSEEDO1 E-line escaping and randomized cache parity (x86_64 host, KSEEDO1 target aarch64-macos)
         if: steps.gate.outputs.skip != 'true'
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-kseedo1-eline-escape.cljc -- --compiler "$RUNNER_TEMP/complete/F2.elf" --target aarch64-macos --output "$RUNNER_TEMP/runtime/kseedo1-eline-escape"

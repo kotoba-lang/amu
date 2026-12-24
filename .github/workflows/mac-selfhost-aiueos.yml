@@ -41,6 +41,7 @@ on:
       - 'scripts/seed/check-aiueos-object-outport.cljc'
       - 'scripts/seed/check-macos-arena-scope.cljc'
       - 'scripts/seed/check-arena-reclaim.cljc'
+      - 'fuzz/differential/**'
       - 'scripts/seed/check-macos-keyword-intern.cljc'
       - 'scripts/seed/check_llm_v1_checker_macos.py'
       - 'scripts/seed/check-macos-llm-broker.cljc'
@@ -289,7 +290,7 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-macos-arena-scope.cljc -- \
             --output "$RUNNER_TEMP/mac-scope"
-      - name: Automatic scalar arena reclamation RSS guard (KOTOBA-1071)
+      - name: Automatic release of memory, peak memory and results (KOTOBA-1071)
         if: steps.gate.outputs.skip != 'true'
         run: |
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-arena-reclaim.cljc -- \

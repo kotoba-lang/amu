@@ -1,0 +1,7 @@
+;; expect: 4004
+(ns t (:export [main]))
+(defrecord Box [v :vector-i64 n :i64])
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- box [v :vector-i64 k :i64] [:ref :t/Box] (if (= k 0) (->Box v 1) (box v (- k 1))))
+(defn- go [v :vector-i64 n :i64 k :i64] :i64 (if (= k 0) 0 (let [b (box v 2) z (vector-assoc! (:v b) 0 (pair n 3)) y (go v n (- k 1))] (+ y (:n b)))))
+(defn main [] :i64 (let [v (vector-alloc 1) a (go v 4 1) q (pair 70 71)] (+ a (use (vector-at v 0)))))
