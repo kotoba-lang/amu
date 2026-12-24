@@ -43,7 +43,7 @@
                     (recur (inc module)))))))))
 
 (defn- xpj-emit-module [M :vector-i64 L :vector-i64 S :string module :i64 allowed :i64] :vector-i64
-  (let [admitted (-> M (xs-clear 197) (xg-set 0 0) (xg-set 1 0) (xg-set 4 1)
+  (let [admitted (-> M (ac-clear) (xs-clear 197) (xg-set 0 0) (xg-set 1 0) (xg-set 4 1)
                     (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1))
         entry (xg-get admitted 1)]
     (cond (not (pj-ok admitted)) admitted
@@ -53,7 +53,7 @@
           (and (= module 0) (= entry 0)) (xg-err admitted 7102 0)
           :else
           (let [code (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
-                         (xg-index-labels 1) (xg-code 1) (xr-pool 1) (xg-fix 1)
+                         (xg-index-labels 1) (xg-code 1) (xc-emit-x64) (xr-pool 1) (xg-fix 1)
                          (xpj-pool-fix (pj-l L pj-k-base) 1))
                 size (xg-pos code)]
             (cond (not (pj-ok code)) code

@@ -1,5 +1,5 @@
 (ns x86-project.values
-  (:export [label keyword-value make-record sum8 apply-one make-document])
+  (:export [label keyword-value make-record sum8 apply-one make-document sha256-first])
   (:schemas {:x86-project/value
              [:record :x86-project/value [[:label :string] [:count :i64]]]}))
 
@@ -9,6 +9,8 @@
   (record [:ref :x86-project/value] (label) count))
 (defn sum8 [a :i64 b :i64 c :i64 d :i64 e :i64 f :i64 g :i64 h :i64] :i64
   (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ g h))))
+;; The hash helpers are emitted once per module that uses them (KOTOBA-1081).
+(defn sha256-first [text :string] :i64 (bytes-at (bytes-sha256 (string-to-utf8 text)) 0))
 (defn apply-one [f [:fn [[:i64] :i64]] value :i64] :i64 (f value))
 (defn make-document [] :document
   (document-map :x86-project/shared (document-string "library😀")
