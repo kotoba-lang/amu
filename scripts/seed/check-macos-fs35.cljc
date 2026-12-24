@@ -200,7 +200,8 @@
           _ (u/chk (zero? (.-returncode plain-build)) (.-stderr plain-build))
           _ (mac/verify-macho plain-image)
           _ (observe "public-cli-command-no-fs35" plain-image [] "public-cli-command-no-fs35" :expect 7 :expected-stdout (.encode "command-output\n"))
-          default-scope (observe "public-cli-default-no-wire35" public-default ["amu-program" "roundtrip"] "public-cli-default" :trap true)]
+          default-scope (observe "public-cli-default-no-wire35" public-default ["amu-program" "roundtrip"] "public-cli-default"
+                                 :trap true :stop-signal signal/SIGILL)]
       (u/chk (not (.exists (.joinpath default-scope "d" "a"))) "default public CLI profile performed an ungranted write")
       (doseq [[k v] [["publicCli" (u/pin cli)] ["publicCliSourceLock" (u/pin lock)]
                      ["publicCliFs35Artifact" (u/pin public-explicit)] ["publicCliDefaultArtifact" (u/pin public-default)]
