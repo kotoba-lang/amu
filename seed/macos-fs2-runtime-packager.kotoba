@@ -1108,6 +1108,7 @@
         metal-start (+ extra 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4)))
         resident-llm (+ metal-start RESIDENT-INPUT-CODE)
         resident-fs (+ resident-llm LLM-ADAPTER-BYTES)
+        conj-start (mh-conj-start raw-bytes mode source)
         result (-> v
       ;; mach_header_64: MH_EXECUTE, CPU_TYPE_ARM64, nine commands.
       ;; Direct-syscall launch uses NOUNDEFS|DYLDLINK|PIE (0x00200005).
@@ -1157,9 +1158,12 @@
       (u32-at (+ at 480) 2) (u32-at (+ at 484) 24)
       (words-at (+ at 1024) (wrapper-prefix text-bytes))
       (words-at (+ at 1152) (wrapper-suffix raw-bytes mode entry-offset general))
-      (words-at (+ at SLICE-SETUP-START) (slice-setup-words))
+      (words-at (+ at SLICE-SETUP-START)
+                (vector-assoc! (slice-setup-words) 8 (b-direct (+ SLICE-SETUP-START 32) (+ conj-start 20))))
       (words-at (+ at REFUSE-START) (refuse-words))
-      (words-at (+ at SCOPE-START) (scope-words))
+      (words-at (+ at SCOPE-START)
+                (vector-assoc! (vector-assoc! (scope-words) 0 (b-direct SCOPE-START (+ conj-start 4)))
+                               20 (b-direct SCOPE-LEAVE-START (+ conj-start 8))))
       (words-at (+ at KG-START)
                 (vector-assoc! (kg-words) 79 (adr-x1 (+ KG-START 316) KG-MSG-START)))
       (text-at (+ at KG-MSG-START) KG-MSG)
@@ -1184,8 +1188,11 @@
       (words-at (+ at SUBSTRING-START)
                 (vector-assoc! (substring-helper-words) 65
                   (b-direct (+ SUBSTRING-START 260) CODEPOINT-FAST-START)))
-      (words-at (+ at VECTOR-RUNTIME-START) (vector-helper-words))
-      (words-at (+ at PURE-RUNTIME-START) (pure-helper-words))
+      (words-at (+ at VECTOR-RUNTIME-START)
+                (vector-assoc! (vector-helper-words) 144 (b-direct (+ VECTOR-RUNTIME-START 576) (+ conj-start 12))))
+      (words-at (+ at PURE-RUNTIME-START)
+                (vector-assoc! (pure-helper-words) 12 (b-direct (+ PURE-RUNTIME-START 48) conj-start)))
+      (words-at (+ at conj-start) (mh-conj-grow-words conj-start))
       (words-at (+ at CODEPOINT-FAST-START)
                 (codepoint-fast-words CODEPOINT-FAST-START))
       (words-at (+ at BYTES-SLICE-START) (bytes-slice-helper-words))
@@ -1305,18 +1312,12 @@
             (string-concat fs2-prefix (string-concat "A" (string-concat
               (typed-cap-call :cli/args :string :string "4") (string-from-utf8 (bytes-from-vector-i64 [0])))))))
           [0 70 83 50 0])
-        fs2-end (+ (mh-extra-start raw-bytes) (if (mh-host? mode) (+ HOST-CODE-BYTES 1024 FS35-BYTES)
-          (if (amu-program-mode? mode)
-            (+ 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4))
-              (if (amu-program-fs35? mode) FS35-BYTES 0)
-              (if (amu-program-metal? mode) METAL-BYTES 0)
-              (if (amu-program-llm? mode) LLM-ADAPTER-BYTES 0)
-              (if (amu-program-resident? mode) (+ RESIDENT-INPUT-CODE LLM-ADAPTER-BYTES FS35-BYTES) 0))
-            (if (string=? mode "fs2-cli-stdio-general") FS35-BYTES
-              (if (or (string=? mode "fs2-cli-stdio-cwd") (string=? mode "fs2-cli-stdio-read")) (+ FS35-BYTES 1024) 0)))))
+        fs2-end (+ (mh-conj-start raw-bytes mode source) CONJ-GROW-BYTES)
         text-bytes (* 16384 (quot (+ fs2-end 16383) 16384))
         total-bytes (+ text-bytes (mh-data-bytes mode) (mh-tail-bytes mode))]
     (if (or (= length 0) (> length 255) (not admitted)
+            (let [words (vector-count (mh-conj-grow-words (mh-conj-start raw-bytes mode source)))]
+              (or (= words 0) (> (* words 4) CONJ-GROW-BYTES)))
             (and (mh-host? mode)
               (let [words (vector-count (mh-service-words (+ (mh-extra-start raw-bytes) 64) 0 0))
                     release (vector-count (mh-scope-release-words (+ (mh-extra-start raw-bytes) HOST-SCOPE-RELEASE-OFFSET)))]
@@ -3043,3 +3044,353 @@
     (mh-imm 0 0) (mh-sys 1) (mh-i 0xd4200000)
     (mh-label 5) (mh-cmpi 0 4) (mh-b 0x54000000 4)
     (mh-label 6) (mh-imm 0 74) (mh-sys 1) (mh-i 0xd4200000))))
+
+;; ---- KOTOBA-1084: Mac vector-conj fast path, region doubling, COW & RT-VECTOR-OWN (slot 248) ----
+;; Self-contained tail block (CONJ-GROW-BYTES = 2048 bytes). Mirrors Linux
+;; seed/76-x86_64-static-rt.kotoba (kxrt-conj / kxrt-conj-regular) with lazy
+;; mmap of rmap (32 MiB) and regions (64 MiB) outside the arenas, so persistent
+;; branching ((conj v 1) vs (conj v 2)) always forks a fresh doubled region
+;; while unshared loop appends run in O(1) amortized time and O(N) memory.
+;; Shared-flag protocol (agreed with KOTOBA-1085 across macOS, Linux, ARM64, Wasm):
+;;   - Low 32 bits of rmap[h-1] hold the region id (0 = no region).
+;;   - Bit 32 (0x100000000 = 4294967296) of rmap[h-1] is SHARED_BIT.
+;;   - Vectors from vector-alloc, literals, bytes conversions, vector-assoc,
+;;     and copying conj start with SHARED_BIT = 0.
+;;   - An in-place conj (top-of-arena or region append) sets SHARED_BIT = 1 on
+;;     both parent handle h and new child handle vu+1 — except when an open
+;;     arena-scope exists and h <= saved_vu[depth-1], in which case conj copies
+;;     into the scope without marking h shared (prevents outer-vector pinning
+;;     in loops doing arena-scope + conj + vector-assoc!).
+;;   - RT-VECTOR-OWN (ABI slot 248, own(ctx, h) -> h) keeps the SAME handle h:
+;;     if SHARED_BIT == 1 it copies n items to fresh memory [u, u+n), updates
+;;     vecs[h-1].off = u (n unchanged), sets rmap[h-1] = 0, and raises
+;;     saved_iu[k] = max(saved_iu[k], u+n) for every active arena-scope k with
+;;     h <= saved_vu[k] so scope_leave preserves the copy until the scope that
+;;     created h exits. If SHARED_BIT == 0, own() is a no-op returning h.
+;;   - vector-assoc! (RT slot 208) also runs the same idempotent own() check
+;;     for non-inlined callers before writing items[off+i] = x and returning h.
+;;     (Inlined slot 208 in seed/41-a64gen.kotoba relies on KOTOBA-1085 emitting
+;;     calls to slot 248 in seed/30-lower.)
+;; Fixed __DATA slots (all strictly inside 16 KiB DATA-BYTES, disjoint from
+;; vecs/items at 16000..16031, KG tables at 1760..1815, scope LIFO at 4096..12303,
+;; and host at 16384+):
+;;   ctx+1712          rmap base (4M * 8 B, lazy mmap, 0 if unmapped; matches Linux G+688)
+;;   ctx+12304..14351  saved_reg_used[0..255] (parallel to scope LIFO)
+;;   ctx+16040         regs base (4M * 16 B, lazy mmap, 0 if unmapped)
+;;   ctx+16048         reg_used (count of allocated regions)
+;;   ctx+16056         rmap_hi (highest 1-based handle written to rmap)
+(def CONJ-GROW-BYTES 2048)
+(def CONJ-CTX-RMAP 1712)
+(def CONJ-CTX-REGS 16040)
+(def CONJ-CTX-REG-USED 16048)
+(def CONJ-CTX-RMAP-HI 16056)
+
+(defn- mh-conj-start [raw-bytes :i64 mode :string source :vector-i64] :i64
+  (+ (mh-extra-start raw-bytes)
+     (if (mh-host? mode) (+ HOST-CODE-BYTES 1024 FS35-BYTES)
+       (if (amu-program-mode? mode)
+         (+ 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4))
+           (if (amu-program-fs35? mode) FS35-BYTES 0)
+           (if (amu-program-metal? mode) METAL-BYTES 0)
+           (if (amu-program-llm? mode) LLM-ADAPTER-BYTES 0)
+           (if (amu-program-resident? mode) (+ RESIDENT-INPUT-CODE LLM-ADAPTER-BYTES FS35-BYTES) 0))
+         (if (string=? mode "fs2-cli-stdio-general") FS35-BYTES
+           (if (or (string=? mode "fs2-cli-stdio-cwd") (string=? mode "fs2-cli-stdio-read")) (+ FS35-BYTES 1024) 0))))))
+
+(defn- mh-conj-stp [s :vector-i64 rt1 :i64 rt2 :i64 rn :i64 off :i64] :vector-i64
+  (mh-i s (bit-or 0xa9000000
+    (bit-or (i64-shift-left (bit-and (quot off 8) 0x7f) 15)
+      (bit-or (i64-shift-left rt2 10)
+        (bit-or (i64-shift-left rn 5) rt1))))))
+
+(defn- mh-conj-ldp [s :vector-i64 rt1 :i64 rt2 :i64 rn :i64 off :i64] :vector-i64
+  (mh-i s (bit-or 0xa9400000
+    (bit-or (i64-shift-left (bit-and (quot off 8) 0x7f) 15)
+      (bit-or (i64-shift-left rt2 10)
+        (bit-or (i64-shift-left rn 5) rt1))))))
+
+(defn- mh-conj-movzh [s :vector-i64 rd :i64 imm16 :i64] :vector-i64
+  (mh-i s (bit-or 0xd2a00000 (bit-or (i64-shift-left imm16 5) rd))))
+
+(defn- mh-conj-ldr3 [s :vector-i64 rt :i64 rn :i64 rm :i64] :vector-i64
+  (mh-i s (bit-or 0xf8607800 (bit-or (i64-shift-left rm 16) (bit-or (i64-shift-left rn 5) rt)))))
+
+(defn- mh-conj-str3 [s :vector-i64 rt :i64 rn :i64 rm :i64] :vector-i64
+  (mh-i s (bit-or 0xf8207800 (bit-or (i64-shift-left rm 16) (bit-or (i64-shift-left rn 5) rt)))))
+
+(defn- mh-conj-csel-lo [s :vector-i64 rd :i64 rn :i64 rm :i64] :vector-i64
+  (mh-i s (bit-or 0x9a803000 (bit-or (i64-shift-left rm 16) (bit-or (i64-shift-left rn 5) rd)))))
+
+(defn- mh-conj-adr-entry [s :vector-i64 offset :i64] :vector-i64
+  (let [delta (- (+ (vector-at s 2) offset) (+ (vector-at s 2) (* 4 (vector-at s 0))))]
+    (mh-i s (bit-or 0x10000008
+      (bit-or (i64-shift-left (bit-and delta 3) 29)
+              (i64-shift-left (bit-and (i64-shift-right delta 2) 0x7ffff) 5))))))
+
+(defn- mh-conj-grow-words [base :i64] :vector-i64
+  (mh-finish (-> (mh-new base)
+    ;; Entry vector: +0 conj, +4 scope-enter, +8 scope-leave, +12 vector-assoc!, +16 own (slot 248), +20 setup.
+    (mh-b 0x14000000 1) (mh-b 0x14000000 30) (mh-b 0x14000000 31)
+    (mh-b 0x14000000 40) (mh-b 0x14000000 50) (mh-b 0x14000000 60)
+
+    ;; ---- conj(ctx=x0, h=x1, x=x2) -> new_h=x0 ----
+    ;; Only touches caller-saved x3..x17 (never x18 or callee-saved regs).
+    (mh-label 1)
+    (mh-ldr 8 0 0) (mh-cmpi 8 11) (mh-b 0x54000001 29)
+    (mh-cmpi 1 1) (mh-b 0x54000003 29)
+    (mh-ldr 9 0 16008) (mh-cmp 1 9) (mh-b 0x54000008 29)
+    (mh-ldr 10 0 16000) (mh-sub 11 1 1) (mh-ar 11 10 11 4)
+    (mh-conj-ldp 12 13 11 0)                                ;; x12=off, x13=n
+    (mh-ldr 14 0 16024)                                     ;; x14=items_used (u)
+    (mh-cmp 12 14) (mh-b 0x54000008 29)
+    (mh-subr 15 14 12) (mh-cmp 13 15) (mh-b 0x54000008 29)
+    (mh-conj-movzh 15 0x0080) (mh-cmp 13 15) (mh-b 0x54000002 29)  ;; n < 8M
+    (mh-conj-movzh 15 0x0040) (mh-cmp 9 15) (mh-b 0x54000002 29)   ;; vu < 4M
+    ;; If inside an arena-scope and parent h is older than the innermost scope
+    ;; (h <= saved_vu[depth-1]), copy via slow path without marking h shared so a
+    ;; loop doing (arena-scope (conj outer i)) + (vector-assoc! outer ...) stays
+    ;; in constant memory instead of pinning a new copy every iteration.
+    (mh-ldr 6 0 4096) (mh-b (bit-or 0xb4000000 6) 19)       ;; depth == 0 -> fast paths OK
+    (mh-sub 6 6 1) (mh-i 0x91400407) (mh-add 7 7 16)
+    (mh-ar 7 7 6 5) (mh-ldr 6 7 16)                         ;; x6 = saved_vu[depth-1]
+    (mh-cmp 1 6) (mh-b 0x54000009 4)                        ;; b.ls slow path (h <= saved_vu[depth-1])
+    (mh-label 19)
+    (mh-ar 15 12 13 0) (mh-cmp 15 14) (mh-b 0x54000001 2)
+    ;; Fast path 1: vector ends at top of items arena (off + n == u).
+    (mh-conj-movzh 15 0x0800) (mh-cmp 14 15) (mh-b 0x54000002 29)  ;; u < 128M
+    (mh-ldr 16 0 CONJ-CTX-RMAP) (mh-b (bit-or 0xb4000000 16) 14)   ;; lazy mmap rmap so SHARED_BIT can be set
+    (mh-label 15)
+    (mh-ldr 17 0 16016) (mh-conj-str3 2 17 14)
+    (mh-add 14 14 1) (mh-str 14 0 16024)
+    (mh-ar 17 10 9 4) (mh-add 13 13 1) (mh-conj-stp 12 13 17 0)
+    ;; Mark parent h and child vu with SHARED_BIT (bit 32 = 0x100000000).
+    (mh-i 0xd2c00026)                                       ;; movz x6, #1, lsl #32
+    (mh-sub 17 1 1) (mh-conj-ldr3 7 16 17)
+    (mh-i 0xaa0600e7)                                       ;; orr x7, x7, x6
+    (mh-conj-str3 7 16 17)
+    (mh-conj-str3 6 16 9)                                   ;; rmap[vu] = SHARED_BIT (id = 0)
+    (mh-add 9 9 1) (mh-str 9 0 16008)
+    (mh-ldr 6 0 CONJ-CTX-RMAP-HI) (mh-cmp 9 6) (mh-b 0x54000009 16)
+    (mh-str 9 0 CONJ-CTX-RMAP-HI)
+    (mh-label 16) (mh-mov 0 9) (mh-i 0xd65f03c0)
+
+    ;; Lazy mmap for fast path 1: if mmap succeeds return to 15; else exact-size copy (no reserve).
+    (mh-label 14)
+    (mh-sub 31 31 96)
+    (mh-conj-stp 0 1 31 0) (mh-conj-stp 2 5 31 16) (mh-conj-stp 9 10 31 32)
+    (mh-conj-stp 12 13 31 48) (mh-conj-stp 14 15 31 64)
+    (mh-mov 0 31) (mh-conj-movzh 1 0x0200) (mh-i 0xd2800062) (mh-i 0xd2820043)
+    (mh-i 0x92800004) (mh-mov 5 31) (mh-sys 197) (mh-b 0x54000002 18)
+    (mh-str 0 31 80)
+    (mh-mov 0 31) (mh-conj-movzh 1 0x0400) (mh-i 0xd2800062) (mh-i 0xd2820043)
+    (mh-i 0x92800004) (mh-mov 5 31) (mh-sys 197) (mh-b 0x54000002 17)
+    (mh-ldr 16 31 80) (mh-ldr 7 31 0)
+    (mh-str 16 7 CONJ-CTX-RMAP) (mh-str 0 7 CONJ-CTX-REGS)
+    (mh-conj-ldp 0 1 31 0) (mh-conj-ldp 2 5 31 16) (mh-conj-ldp 9 10 31 32)
+    (mh-conj-ldp 12 13 31 48) (mh-conj-ldp 14 15 31 64) (mh-add 31 31 96)
+    (mh-b 0x14000000 15)
+    (mh-label 17) (mh-ldr 0 31 80) (mh-conj-movzh 1 0x0200) (mh-sys 73)
+    (mh-label 18)
+    (mh-conj-ldp 0 1 31 0) (mh-conj-ldp 2 5 31 16) (mh-conj-ldp 9 10 31 32)
+    (mh-conj-ldp 12 13 31 48) (mh-conj-ldp 14 15 31 64) (mh-add 31 31 96)
+    (mh-add 15 13 1) (mh-mov 4 31) (mh-b 0x14000000 9)
+
+    ;; Fast path 2: vector ends at its reserved region's fill cursor (fill < end).
+    (mh-label 2)
+    (mh-ldr 16 0 CONJ-CTX-RMAP) (mh-b (bit-or 0xb4000000 16) 4)
+    (mh-sub 17 1 1) (mh-conj-ldr3 17 16 17)
+    (mh-i 0x2a1103f1)                                       ;; mov w17, w17 (mask off bit 32 -> region id)
+    (mh-b (bit-or 0xb4000000 17) 4)
+    (mh-ldr 7 0 CONJ-CTX-REG-USED)
+    (mh-conj-movzh 6 0x0040) (mh-cmp 7 6) (mh-b 0x54000008 29)
+    (mh-cmp 17 7) (mh-b 0x54000008 29)
+    (mh-ldr 6 0 CONJ-CTX-REGS) (mh-b (bit-or 0xb4000000 6) 29)
+    (mh-sub 7 17 1) (mh-ar 7 6 7 4)
+    (mh-conj-ldp 4 5 7 0)                                   ;; x4=fill, x5=end
+    (mh-cmp 4 5) (mh-b 0x54000008 29)
+    (mh-cmp 5 14) (mh-b 0x54000008 29)
+    (mh-cmp 15 4) (mh-b 0x54000001 4)
+    (mh-cmp 4 5) (mh-b 0x54000002 4)
+    (mh-ldr 6 0 16016) (mh-conj-str3 2 6 4)
+    (mh-add 4 4 1) (mh-str 4 7 0)
+    (mh-ar 15 10 9 4) (mh-add 13 13 1) (mh-conj-stp 12 13 15 0)
+    ;; Mark both parent h and child vu with (id | SHARED_BIT).
+    (mh-i 0xd2c00026)                                       ;; movz x6, #1, lsl #32
+    (mh-i 0xaa060231)                                       ;; orr x17, x17, x6
+    (mh-sub 15 1 1) (mh-conj-str3 17 16 15)
+    (mh-conj-str3 17 16 9)
+    (mh-add 9 9 1) (mh-str 9 0 16008)
+    (mh-ldr 6 0 CONJ-CTX-RMAP-HI) (mh-cmp 9 6) (mh-b 0x54000009 3)
+    (mh-str 9 0 CONJ-CTX-RMAP-HI)
+    (mh-label 3) (mh-mov 0 9) (mh-i 0xd65f03c0)
+
+    ;; Slow path: copy into fresh block; reserve max(4, 2*need) when tables & space fit.
+    ;; New copy is unshared (SHARED_BIT = 0) and parent's SHARED_BIT is unchanged.
+    (mh-label 4)
+    (mh-add 15 13 1)                                        ;; need = n + 1
+    (mh-conj-movzh 6 0x0800)                                ;; MAX_ITEMS = 128M
+    (mh-cmp 14 6) (mh-b 0x54000008 29)
+    (mh-subr 7 6 14) (mh-cmp 15 7) (mh-b 0x54000008 29)
+    (mh-ar 5 15 15 0) (mh-cmpi 5 4) (mh-b 0x54000002 5)
+    (mh-i 0xd2800085)                                       ;; cap = max(4, 2*need)
+    (mh-label 5)
+    (mh-mov 4 31)                                           ;; reserve = 0
+    (mh-cmp 5 7) (mh-b 0x54000008 9)
+    (mh-ldr 6 0 CONJ-CTX-REG-USED)
+    (mh-conj-movzh 3 0x0040) (mh-cmp 6 3) (mh-b 0x54000002 9)
+    (mh-ldr 6 0 CONJ-CTX-RMAP) (mh-b (bit-or 0xb5000000 6) 7)
+    (mh-sub 31 31 96)
+    (mh-conj-stp 0 1 31 0) (mh-conj-stp 2 5 31 16) (mh-conj-stp 9 10 31 32)
+    (mh-conj-stp 12 13 31 48) (mh-conj-stp 14 15 31 64)
+    (mh-mov 0 31) (mh-conj-movzh 1 0x0200) (mh-i 0xd2800062) (mh-i 0xd2820043)
+    (mh-i 0x92800004) (mh-mov 5 31) (mh-sys 197) (mh-b 0x54000002 8)
+    (mh-str 0 31 80)
+    (mh-mov 0 31) (mh-conj-movzh 1 0x0400) (mh-i 0xd2800062) (mh-i 0xd2820043)
+    (mh-i 0x92800004) (mh-mov 5 31) (mh-sys 197) (mh-b 0x54000002 6)
+    (mh-ldr 6 31 80) (mh-ldr 7 31 0)
+    (mh-str 6 7 CONJ-CTX-RMAP) (mh-str 0 7 CONJ-CTX-REGS)
+    (mh-conj-ldp 0 1 31 0) (mh-conj-ldp 2 5 31 16) (mh-conj-ldp 9 10 31 32)
+    (mh-conj-ldp 12 13 31 48) (mh-conj-ldp 14 15 31 64) (mh-add 31 31 96)
+    (mh-i 0xd2800024) (mh-b 0x14000000 9)
+    (mh-label 6) (mh-ldr 0 31 80) (mh-conj-movzh 1 0x0200) (mh-sys 73)
+    (mh-label 8)
+    (mh-conj-ldp 0 1 31 0) (mh-conj-ldp 2 5 31 16) (mh-conj-ldp 9 10 31 32)
+    (mh-conj-ldp 12 13 31 48) (mh-conj-ldp 14 15 31 64) (mh-add 31 31 96)
+    (mh-mov 4 31) (mh-b 0x14000000 9)
+    (mh-label 7)
+    (mh-ldr 6 0 CONJ-CTX-REGS) (mh-b (bit-or 0xb4000000 6) 9)
+    (mh-i 0xd2800024)
+    (mh-label 9)
+    (mh-ldr 16 0 16016) (mh-ar 17 16 12 3) (mh-ar 6 16 14 3) (mh-mov 7 13)
+    (mh-label 10) (mh-b (bit-or 0xb4000000 7) 11)
+    (mh-i 0xf8408623) (mh-i 0xf80084c3) (mh-sub 7 7 1) (mh-b 0x14000000 10)
+    (mh-label 11) (mh-str 2 6 0)
+    (mh-ar 3 10 9 4) (mh-conj-stp 14 15 3 0)
+    (mh-b (bit-or 0xb5000000 4) 12)
+    (mh-ar 14 14 15 0) (mh-str 14 0 16024)
+    (mh-add 9 9 1) (mh-str 9 0 16008)
+    (mh-mov 0 9) (mh-i 0xd65f03c0)
+    (mh-label 12)
+    (mh-ldr 3 0 CONJ-CTX-REG-USED) (mh-add 6 3 1) (mh-str 6 0 CONJ-CTX-REG-USED)
+    (mh-ldr 7 0 CONJ-CTX-REGS) (mh-ar 7 7 3 4)
+    (mh-ar 15 14 15 0) (mh-ar 5 14 5 0) (mh-conj-stp 15 5 7 0)
+    (mh-str 5 0 16024)
+    (mh-ldr 7 0 CONJ-CTX-RMAP) (mh-conj-str3 6 7 9)        ;; bit 32 = 0 (unshared)
+    (mh-add 9 9 1) (mh-str 9 0 16008)
+    (mh-ldr 6 0 CONJ-CTX-RMAP-HI) (mh-cmp 9 6) (mh-b 0x54000009 13)
+    (mh-str 9 0 CONJ-CTX-RMAP-HI)
+    (mh-label 13) (mh-mov 0 9) (mh-i 0xd65f03c0)
+    (mh-label 29) (mh-i 0xd4200000)
+
+    ;; ---- arena-scope enter hook: save reg_used at ctx+12304+8*d ----
+    (mh-label 30)
+    (mh-ldr 8 0 0) (mh-cmpi 8 11) (mh-b 0x54000001 35)
+    (mh-ldr 9 0 4096) (mh-cmpi 9 256) (mh-b 0x54000002 35)
+    (mh-ldr 10 0 CONJ-CTX-REG-USED)
+    (mh-i 0x91400c0b) (mh-add 11 11 16) (mh-conj-str3 10 11 9)
+    (mh-jump (+ SCOPE-START 4))
+
+    ;; ---- arena-scope leave hook: validate all 5 counters, clear released rmap slots ----
+    (mh-label 31)
+    (mh-ldr 8 0 0) (mh-cmpi 8 11) (mh-b 0x54000001 35)
+    (mh-i 0x9140040f)
+    (mh-ldr 9 15 0) (mh-b (bit-or 0xb4000000 9) 35) (mh-cmpi 9 256) (mh-b 0x54000008 35)
+    (mh-sub 9 9 1) (mh-add 10 15 16) (mh-ar 10 10 9 5)
+    (mh-conj-ldp 11 12 10 0) (mh-conj-ldp 13 14 10 16)
+    (mh-ldr 8 0 288) (mh-ldr 8 8 0) (mh-cmp 11 8) (mh-b 0x54000008 35)
+    (mh-ldr 8 0 408) (mh-cmp 12 8) (mh-b 0x54000008 35)
+    (mh-ldr 8 0 16008) (mh-cmp 13 8) (mh-b 0x54000008 35)
+    (mh-ldr 8 0 16024) (mh-cmp 14 8) (mh-b 0x54000008 35)
+    (mh-i 0x91400c0b) (mh-add 11 11 16) (mh-conj-ldr3 12 11 9)
+    (mh-ldr 11 0 CONJ-CTX-REG-USED) (mh-cmp 12 11) (mh-b 0x54000008 35)
+    (mh-ldr 10 0 CONJ-CTX-RMAP) (mh-b (bit-or 0xb4000000 10) 34)
+    (mh-ldr 11 0 CONJ-CTX-RMAP-HI) (mh-cmp 13 11) (mh-b 0x54000002 34)
+    (mh-ldr 14 0 16008) (mh-cmp 11 14) (mh-conj-csel-lo 11 11 14)
+    (mh-ar 10 10 13 3) (mh-subr 14 11 13)
+    (mh-label 32) (mh-b (bit-or 0xb4000000 14) 33)
+    (mh-i 0xf800855f) (mh-sub 14 14 1) (mh-b 0x14000000 32)
+    (mh-label 33) (mh-str 13 0 CONJ-CTX-RMAP-HI)
+    (mh-label 34) (mh-str 12 0 CONJ-CTX-REG-USED)
+    (mh-i 0xd2800168) (mh-jump (+ SCOPE-LEAVE-START 4))
+
+    (mh-label 35) (mh-jump REFUSE-START)
+
+    ;; ---- vector-assoc!(ctx=x0, h=x1, i=x2, x=x3) -> h (same handle) ----
+    ;; Idempotent check for non-inlined callers: if SHARED_BIT == 1, call own_copy
+    ;; (preserving x1..x3 and handle h), reload off, write items[off+i] = x, return h.
+    (mh-label 40)
+    (mh-ldr 8 0 0) (mh-cmpi 8 11) (mh-b 0x54000001 59)
+    (mh-cmpi 1 1) (mh-b 0x54000003 59)
+    (mh-ldr 9 0 16008) (mh-cmp 1 9) (mh-b 0x54000008 59)
+    (mh-cmpi 2 0) (mh-b 0x5400000b 59)
+    (mh-ldr 10 0 16000) (mh-sub 11 1 1) (mh-ar 11 10 11 4)
+    (mh-conj-ldp 12 13 11 0)                                ;; x12=off, x13=n
+    (mh-cmp 2 13) (mh-b 0x54000002 59)                      ;; i < n
+    (mh-ldr 14 0 16024)                                     ;; x14=items_used (u)
+    (mh-cmp 12 14) (mh-b 0x54000008 59)
+    (mh-subr 15 14 12) (mh-cmp 13 15) (mh-b 0x54000008 59)
+    (mh-ldr 16 0 CONJ-CTX-RMAP) (mh-b (bit-or 0xb4000000 16) 41)
+    (mh-sub 17 1 1) (mh-conj-ldr3 17 16 17)
+    (mh-i 0xd3608231)                                       ;; ubfx x17, x17, #32, #1
+    (mh-b (bit-or 0xb4000000 17) 41)
+    ;; Shared: call own_copy (preserves x1, x2, x3, x19..x28), save ctx & LR on sp.
+    (mh-i 0xa9bf7be0)                                       ;; stp x0, x30, [sp, #-16]!
+    (mh-b 0x94000000 51)                                    ;; bl label_own_copy
+    (mh-i 0xa8c17be0)                                       ;; ldp x0, x30, [sp], #16
+    (mh-ldr 10 0 16000) (mh-sub 11 1 1) (mh-ar 11 10 11 4)
+    (mh-ldr 12 11 0)                                        ;; reload new off
+    (mh-label 41)
+    (mh-ldr 16 0 16016) (mh-ar 17 12 2 0) (mh-conj-str3 3 16 17)
+    (mh-mov 0 1) (mh-i 0xd65f03c0)
+
+    ;; ---- RT-VECTOR-OWN (slot 248): own(ctx=x0, h=x1) -> h (same handle) ----
+    (mh-label 50)
+    (mh-ldr 8 0 0) (mh-cmpi 8 11) (mh-b 0x54000001 59)
+    (mh-cmpi 1 1) (mh-b 0x54000003 59)
+    (mh-ldr 9 0 16008) (mh-cmp 1 9) (mh-b 0x54000008 59)
+    (mh-ldr 10 0 16000) (mh-sub 11 1 1) (mh-ar 11 10 11 4)
+    (mh-conj-ldp 12 13 11 0)                                ;; x12=off, x13=n
+    (mh-ldr 14 0 16024)                                     ;; x14=items_used (u)
+    (mh-cmp 12 14) (mh-b 0x54000008 59)
+    (mh-subr 15 14 12) (mh-cmp 13 15) (mh-b 0x54000008 59)
+    (mh-ldr 16 0 CONJ-CTX-RMAP) (mh-b (bit-or 0xb4000000 16) 58)
+    (mh-sub 17 1 1) (mh-conj-ldr3 17 16 17)
+    (mh-i 0xd3608231)                                       ;; ubfx x17, x17, #32, #1
+    (mh-b (bit-or 0xb4000000 17) 58)
+
+    ;; Shared copy helper (inputs: x0=ctx, x1=h, x11=&vecs[h-1], x12=off, x13=n, x14=u, x16=rmap).
+    ;; Preserves x1, x2, x3, x18..x30. Copies n items to [u, u+n), updates vecs[h-1].off = u,
+    ;; sets items_used = u+n, clears rmap[h-1] = 0, and bumps saved_iu[k] for active scopes k
+    ;; with h <= saved_vu[k].
+    (mh-label 51)
+    (mh-conj-movzh 6 0x0800)                                ;; MAX_ITEMS = 128M
+    (mh-cmp 14 6) (mh-b 0x54000008 59)
+    (mh-subr 7 6 14) (mh-cmp 13 7) (mh-b 0x54000008 59)
+    (mh-ldr 9 0 16016) (mh-ar 17 9 12 3) (mh-ar 6 9 14 3) (mh-mov 7 13)
+    (mh-label 52) (mh-b (bit-or 0xb4000000 7) 53)
+    (mh-i 0xf8408628) (mh-i 0xf80084c8) (mh-sub 7 7 1) (mh-b 0x14000000 52)
+    (mh-label 53)
+    (mh-str 14 11 0)                                        ;; vecs[h-1].off = u (n unchanged)
+    (mh-ar 15 14 13 0) (mh-str 15 0 16024)                  ;; items_used = u + n
+    (mh-sub 17 1 1) (mh-conj-str3 31 16 17)                ;; rmap[h-1] = 0 (no region, no flag)
+    ;; Outer-handle arena-scope safety: raise saved_iu[k] to u+n if h <= saved_vu[k].
+    (mh-ldr 6 0 4096)                                       ;; x6 = scope depth
+    (mh-b (bit-or 0xb4000000 6) 58)
+    (mh-mov 7 31)                                           ;; k = 0
+    (mh-i 0x91400408) (mh-add 8 8 16)                       ;; x8 = ctx + 4112
+    (mh-label 54)
+    (mh-cmp 7 6) (mh-b 0x54000002 58)                       ;; done when k >= depth
+    (mh-conj-ldp 17 9 8 16)                                 ;; x17 = saved_vu[k], x9 = saved_iu[k]
+    (mh-cmp 1 17) (mh-b 0x54000008 55)                      ;; skip if h > saved_vu[k]
+    (mh-cmp 9 15) (mh-b 0x54000002 55)                      ;; skip if saved_iu[k] >= u+n
+    (mh-str 15 8 24)                                        ;; saved_iu[k] = u+n
+    (mh-label 55)
+    (mh-add 8 8 32) (mh-add 7 7 1) (mh-b 0x14000000 54)
+    (mh-label 58) (mh-mov 0 1) (mh-i 0xd65f03c0)
+    (mh-label 59) (mh-i 0xd4200000)
+
+    ;; ---- Setup hook (called from slice-setup-words): install RT-VECTOR-OWN (slot 248) ----
+    (mh-label 60)
+    (mh-conj-adr-entry 16)
+    (mh-str 8 19 248)
+    (mh-jump KG-START))))
