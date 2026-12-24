@@ -3,6 +3,7 @@
 A small tool reads standard input or a file, prints, and ends with an exit code. It works the same on macOS (Apple
 silicon) and Linux x86-64, by `amu run` and compiled (KOTOBA-1073). The example is
 [`wc.kotoba`](../seed/tests/small-tools/wc.kotoba): 18 lines that count lines, words and bytes.
+Three larger ones are in [`examples/tools`](../examples/tools).
 
 ```console
 $ cat words.txt | amu run wc.kotoba
@@ -129,6 +130,10 @@ pieces: an input of 1 GiB does not fit yet. Automatic release of memory (amu#199
 lines is full, the program stops with `out of memory`. That table also counts other calls that make or take text, so a loop
 that reads or writes a file some 300,000 to 2 million times ends in the same way. On Linux one
 argument can be about 50,000 bytes long.
+
+Go through a long list with `(nth xs i)`: `(recur (rest xs))` copies the list each time, and 20,000 items need 1.5 GB
+([amu#2037](https://github.com/kotoba-lang/amu/issues/2037)). A program cannot list a folder yet
+([amu#2040](https://github.com/kotoba-lang/amu/issues/2040)).
 
 Text is UTF-8; other bytes are refused. `wc.kotoba` separates words at ASCII white space only, so it can differ from the
 system's `wc` for a text with, for example, no-break spaces.

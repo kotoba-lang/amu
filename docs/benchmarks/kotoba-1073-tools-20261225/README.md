@@ -1,0 +1,48 @@
+# Three small tools in Kotoba, C and Python (KOTOBA-1073), 2026-12-25
+
+`tally`, `csvsum` and `top` ([source](../../../examples/tools)) against the same tools in C (`cc -O2`) and Python, on files of
+10 MB. **Kotoba is the slowest in all three.** The reasons are below, each with an issue.
+
+Median processor time (user and system) of 24 rounds, the programs in turn; peak memory of one run. `run.py` first checks that
+the three programs print the same answer. The time to start is included.
+
+## Linux x86-64
+
+Ryzen AI Max+ 395, gcc 13.3, Python 3.12.3, amu from `kotoba-preview-4` at ded856913. The machine was **busy** (load 73 to 132
+with 32 threads), so the times are a rough guide; the ratios are more reliable. [Raw output](raw/linux-x86-64.txt).
+
+| Tool | Kotoba | | C | | Python | |
+|---|--:|--:|--:|--:|--:|--:|
+| `tally`: 143,047 lines, 1,360,332 words | 0.380 s | 14 MB | 0.021 s | 11 MB | 0.110 s | 93 MB |
+| `csvsum amount`: 238,717 rows | 3.141 s | 97 MB | 0.024 s | 11 MB | 0.221 s | 12 MB |
+| `top 10`: 5,523 different words | 3.951 s | 790 MB | 0.048 s | 12 MB | 0.351 s | 102 MB |
+
+Kotoba needs 18, 130 and 83 times the time of C, and 3.5, 14 and 11 times the time of Python.
+
+## macOS
+
+Not measured yet.
+
+## What was hard to write, and what is slow
+
+| | Issue |
+|---|---|
+| `(recur (rest xs))` copies the list: 20,000 items need 1.5 GB. The first `csvsum` ended with `out of memory` on 1 MB. | [#2037](https://github.com/kotoba-lang/amu/issues/2037) |
+| `string-split` needs 112 ns per byte, a third of the time of `csvsum`. | [#2038](https://github.com/kotoba-lang/amu/issues/2038) |
+| Counting in a map takes most of the time of `top` and nearly all of its memory. | [#2039](https://github.com/kotoba-lang/amu/issues/2039) |
+| No name lists a folder or gives the size of a file, so "the largest files here" cannot be written. | [#2040](https://github.com/kotoba-lang/amu/issues/2040) |
+| Only standard input can be read line by line. | [#2041](https://github.com/kotoba-lang/amu/issues/2041) |
+| In a `loop`, a binding cannot use an earlier one, and the message misleads. | [#2036](https://github.com/kotoba-lang/amu/issues/2036) |
+| `{}` and `result-ok?` need the type written out. | [#2042](https://github.com/kotoba-lang/amu/issues/2042) |
+| Lower case stops at the first letter outside ASCII. | [#2043](https://github.com/kotoba-lang/amu/issues/2043) |
+| No `sort-by`. | [#2044](https://github.com/kotoba-lang/amu/issues/2044) |
+| `string-to-utf8` of a large text says `out of memory` when a size limit is the reason. | [#2045](https://github.com/kotoba-lang/amu/issues/2045) |
+
+Two more, without an issue: every tool that goes through text needs its own `width` function to find the next character, and
+decimals have to be added as integers, because `+` takes no `:f64`.
+
+## Run it
+
+```console
+$ python3 run.py path/to/amu 24
+```
