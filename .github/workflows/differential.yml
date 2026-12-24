@@ -64,6 +64,29 @@ jobs:
           name: differential-failed-${{ matrix.target }}
           path: ${{ runner.temp }}/failed
           if-no-files-found: ignore
+  # A compiled program and the compiler start with a large environment, many arguments and small stacks (amu#2025). The compiler
+  # is built from the source of the change, twice, so that the second one starts with the new start code itself.
+  start:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
+    name: start (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the compiler from this source, twice
+        run: |
+          python3 fuzz/differential/build.py ${{ matrix.compiler }} ./amu-first ${{ matrix.target }}
+          python3 fuzz/differential/build.py ./amu-first ./amu-second ${{ matrix.target }}
+      - name: Large environments, many arguments and small stacks
+        run: python3 scripts/seed/check-start-limits.py --compiler ./amu-second --target ${{ matrix.target }}
   nightly:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
