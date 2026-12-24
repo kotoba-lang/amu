@@ -78,6 +78,25 @@ for `check` only) with one exported `main [] :i64` and a 5-second `run`
 timeout. Compiled programs receive only stdout, stderr, and argv by default
 (no file, process, or network access).
 
+### What a program may touch (from the next preview)
+
+`amu check` names every permission a program asks for that `amu run` does not grant, with the file and the line, libraries included.
+`(:capabilities [...])` in the first file is the limit for the whole program: the compiler refuses anything beyond it, in your code and in every library.
+`amu check FILE --capabilities` prints the full list, one permission per line, for a script or a review.
+
+```console
+$ amu check report.kotoba --source-path .
+ok
+:net/dial is used in chart.kotoba, line 14. amu run does not grant it.
+
+$ amu check report.kotoba --source-path .    # after adding (:capabilities [:io/write]) to report.kotoba
+chart.kotoba:14:18: E2176 :net/dial is used here, but report.kotoba does not allow it. Its (:capabilities ...) is the limit for the whole program.
+  (string-length (typed-cap-call :net/dial :string :string "127.0.0.1:9")))
+                 ^
+```
+
+Code that is never called counts too. [How the list is made, and what it does not cover](docs/capability-list.md).
+
 ## Performance (published benchmarks, including slower cases)
 
 Measured on earlier snapshots (not the `v0.1.0-preview.2` commit). Reproduce

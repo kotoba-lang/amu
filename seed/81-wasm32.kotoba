@@ -557,8 +557,8 @@
         names (if (pj-ok tree) (nm-run tree S) tree)
         stub0 (if (pj-ok names) (pj-ls L pj-k-stub0 (- (vector-at names MM-FN-N) (pj-l L pj-k-nstub))) L)
         checked (if (pj-ok names) (ck-run-h names S H) names)]
-    (if (and (pj-ok checked) (ck-hint-again? H checked))
-      (xw-project-front-h checked L P S module H)
+    (if (ck-hint-again? H checked)
+      (xw-project-front-h (pj-reset checked) L P S module H)
       (let [lowered (if (pj-ok checked) (lw-run checked) checked)
             policy (if (pj-ok lowered) (pj-r5b-after lowered L P S module) lowered)]
         (if (pj-ok policy)

@@ -20,6 +20,8 @@
 (def POOL-SETUP-START 2048)
 (def CONCAT-START 2184)
 (def POOL-EQUAL-START 2556)
+(def GATE-SETUP-START 1476)   ; 12 words, the free span before LEGACY-TYPED-START
+(def GATE-START (+ GATE-SETUP-START 20))
 (def HELPER-START 1408)
 (def LEGACY-TYPED-START 1536)
 (def STDERR-TYPED-START 2816)
@@ -216,7 +218,8 @@
    ;; invokes the existing bounded pool setup at 2048.
    (bl-direct 1204 (if (string=? mode "amu-cli-host-cwd") (+ (mh-extra-start raw-bytes) HOST-CODE-BYTES)
                     (if (string=? mode "amu-cli-host") (mh-extra-start raw-bytes)
-                     (if (string=? mode "fs2-cli-stdio-cwd") (+ (mh-extra-start raw-bytes) FS35-BYTES) SLICE-SETUP-START))))
+                     (if (string=? mode "fs2-cli-stdio-cwd") (+ (mh-extra-start raw-bytes) FS35-BYTES)
+                      (if (amu-program-mode? mode) GATE-SETUP-START SLICE-SETUP-START)))))
    (bl-direct 1208 (+ RAW-START entry-offset))
    ;; The full compiler is a CLI: propagate its actual exit status after
    ;; check/compile. Short fixed fixtures keep their expected-result check.
@@ -263,6 +266,25 @@
    0xf9007668
    (b-direct (+ SLICE-SETUP-START 32) KG-START)
    0xd503201f])
+
+;; KOTOBA-1079: a guest program (amu-program modes) that asks for a capability its image does not grant stops here, by udf
+;; (SIGILL, 132), before any handler runs. Every other fault of a program is a brk (SIGTRAP, 133), so the CLI can say
+;; `asked for NAME` only when that is what happened. The gate is slot 128 of these images: x1 = the wire; it passes the one
+;; wire the mode serves outside the grant mask (ctx+16), then the mask's wires, to TYPED-START. Slot 48 (perform :clock/now)
+;; was never installed, so that call landed on address 0 (SIGSEGV, 139); no guest mode grants the wire, and it stops here too.
+;;   cmp x1,#extra ; b.eq pass ; ldr x8,[x0,#16] ; lsr x8,x8,x1 ; tbz x8,#0,stop ; pass: b TYPED-START ; stop: udf #0
+;; setup: slot 128 = the gate, slot 48 = stop, then the common setup (LR is the wrapper's).
+(defn- gate-extra-wire [mode :string] :i64
+  (cond (amu-program-metal? mode) 42
+        (or (amu-program-llm? mode) (amu-program-resident? mode)) 11
+        :else 37))
+(defn- gate-words [mode :string] :vector-i64
+  [(adr8 GATE-SETUP-START GATE-START) 0xf9004268
+   (adr8 (+ GATE-SETUP-START 8) (+ GATE-START 24)) 0xf9001a68
+   (b-direct (+ GATE-SETUP-START 16) SLICE-SETUP-START)
+   (bit-or 0xf100003f (i64-shift-left (gate-extra-wire mode) 10)) 0x54000080
+   0xf9400808 0x9ac12508 0x36000048
+   (b-direct (+ GATE-START 20) TYPED-START) 0])
 
 ;; JUN-707 / JUN-710: the generated code calls context ABI slots 80/88 (the
 ;; public keyword graph behind __r6-kgput / __r6-kgget) and 96/104 (the private
@@ -1229,6 +1251,7 @@
           (let [program (-> result
                        (u32-at (+ at 504) 49) (u32-at (+ at 508) 40)
                        (text-at (+ at 512) "AMU-SOURCE-V1")
+                       (words-at (+ at GATE-SETUP-START) (gate-words mode))
                        (u64-at (+ at 528) start) (u64-at (+ at 536) (- (vector-count source) 5))
                        (words-at (+ at extra) (mh-result-words extra))
                        (generated-at (+ at start) source))]

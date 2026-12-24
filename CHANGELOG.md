@@ -25,6 +25,19 @@ file's own addition was written with a changelog in mind.
 
 - Linux now refuses links inside a granted folder, as macOS does and as the capability catalog says. Programs that read through a symlinked folder inside a granted folder must pass the real path instead.
 
+### What a program may touch, before it runs (KOTOBA-1079)
+
+- `amu check` names each capability of the whole program that `amu run` does not grant, with file and line.
+  `amu check FILE --capabilities` prints the full list. See `docs/capability-list.md`.
+- `(:capabilities [...])` in the first file now limits the whole program, libraries included. Before, it limited that
+  file only, so a program whose library uses more than the clause names is now refused (E2176).
+- An unknown name in the clause is refused (E2185). E2176 and E2177 have new texts.
+- A program that is stopped for a capability says which one, also with `--source-path` and `--source-lock`.
+- A comment ends at CR as well as at LF, as in Clojure. Before, code after a lone CR was silently part of the comment.
+- An error in a program of several files names the file as you wrote it, on macOS too.
+- Fixed: with `--source-path`, a file with a docstring or a `:capabilities` clause and a parameter without a type could
+  be refused with E2104 (since #1843).
+
 ### Fixed: wrong results on Linux x86-64 for `recur` in both arms of an `if` (amu#2002)
 
 A `loop` with an `if` whose two arms are both `recur` could give a wrong result with exit code 0. The merge of the two

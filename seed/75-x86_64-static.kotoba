@@ -625,6 +625,8 @@
       (string-concat body
         (string-concat " " (string-concat (mem-u2dec n)
           (loop [i 0 cls ""] (if (>= i n) (string-concat cls ")\n") (recur (+ i 1) (string-concat cls ")"))))))))))
+;; KOTOBA-1079: xs-caps-open, xs-caps-text and xs-caps-front read the (:capabilities ..) clause of a program of one file.
+;; They need the project module, so they are in seed/78-full-entry. seed/73-x86-linux-entry has none and refuses the clause.
 (defn- xs-command [mode :i64] :i64
   (let [src (io-arg 1) out (io-arg 5) packed (= mode 2) base (if packed 10 8)
         profile (if (= mode 0) (xs-static-profile base) (xs-runtime-profile base))
@@ -637,14 +639,16 @@
           (and packed (= (io-exists (io-arg 9)) 0)) (drv-fail0 E-READ)
           (= (io-exists src) 0) (drv-fail0 E-READ)
           packed (xs-packed src out (io-arg 9) profile)
-          :else (let [original (drv-read src) guest (string-concat original (ck-r6b-lib original))
-                      rt (if (= mode 7) (xs-rt-public-rt profile)
+          :else (let [written (drv-read src) open (xs-caps-open written)
+                      original (xs-caps-text written open) guest (string-concat original (ck-r6b-lib original))
+                      rt (if (= mode 7) (xs-rt-public-rt profile (xs-public-kind (io-arg 7)))
                            (string-concat (xs-rt-core-profile profile)
                                           (cond (= mode 4) (xs-rt-launch) (= mode 5) (xs-rt-b2)
-                                                (= mode 6) (string-concat (xs-rt-host-ver-fn AMU-VERSION (xs-sha12 original)) (xs-rt-host-start))
+                                                (= mode 6) (string-concat (xs-rt-host-ver-fn AMU-VERSION (xs-sha12 written)) (xs-rt-host-start))
                                                 :else (xs-rt-start))))
                       s (string-concat guest rt)
-                      m (xs-build (xg-front s) s (string-length guest) build)]
+                      front (xs-caps-front s written (string-length guest) open)
+                      m (xs-build front s (string-length guest) build)]
                   (cond (not= (vector-at m MM-ERR) 0) (xg-report m src out)
                         (not= (xs-write-receipt m receipt) 0) 1
                         (= mode 6) (xs-write-named m out profile ":host-entry")

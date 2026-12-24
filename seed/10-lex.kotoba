@@ -112,9 +112,10 @@
 ;; scanners over S (read-only)
 ;; ---------------------------------------------------------------------------------------------------------
 ;; R3: a comment may hold UTF-8: step over whole code points (string-code-point-at traps inside one)
+;; the end of a comment: LF or CR, as in Clojure and as pj-line-col counts lines. Code an editor shows on its own line is code
 (defn- lx-eol [S :string i :i64] :i64
   (loop [j i]
-    (if (>= j (string-length S)) j (if (= (lx-ch S j) 10) j (recur (+ j (lx-cpw (lx-ch S j))))))))
+    (if (>= j (string-length S)) j (if (or (= (lx-ch S j) 10) (= (lx-ch S j) 13)) j (recur (+ j (lx-cpw (lx-ch S j))))))))
 
 (defn- lx-word-end [S :string i :i64] :i64
   (loop [j i]
@@ -320,7 +321,10 @@
           (= c 64) (lx-scan (lx-push M TK-AT i (+ i 1) 0) S (+ i 1) end)
           ;; R6A (agent R6A, minimal delimited change): ^meta before a form reads as nothing (the reference keeps metadata off
           ;; the value; 932 of the 940 uses in the R6 modules are (def ^:private ..), and a def is never an export)
-          (= c 94) (let [q (lx-sk-next S (+ i 1))] (if (< q 0) (lx-fail M E-LEX-SYNTAX i i (+ i 1)) (lx-scan M S q end)))
+          (= c 94) (let [q (lx-sk-next S (+ i 1)) k (if (< q 0) -1 (lx-meta-caps S (+ i 1) q))]
+                     (cond (< q 0) (lx-fail M E-LEX-SYNTAX i i (+ i 1))
+                           (>= k 0) (lx-fail M E-CAP-PLACE k k (lx-sk-atom S k))
+                           :else (lx-scan M S q end)))
           (lx-multi? c)
           (let [j (lx-tok-end S i)]
             (lx-scan (lx-token M S i j) S (lx-after S i j) end))
@@ -396,6 +400,18 @@
           (and (= c 126) (< (+ p 1) (string-length S)) (= (lx-ch S (+ p 1)) 64)) (lx-sk-next S (+ p 2))
           (or (= c 39) (= c 96) (= c 126) (= c 64)) (lx-sk-next S (+ p 1))
           :else (lx-sk-atom S p))))
+;; KOTOBA-1079: the first keyword of the metadata S[p, e) that speaks of capabilities, -1 without one. Metadata reads as nothing,
+;; so a limit written there would be ignored without a word: it is refused (E2186).
+(defn- lx-meta-caps [S :string from :i64 e :i64] :i64
+  (loop [p from]
+    (if (>= p e) -1
+      (let [c (lx-ch S p) j (lx-sk-atom S p)]
+        (cond (= c 59) (recur (lx-eol S p))
+              (= c 34) (recur (lx-sk-str S (+ p 1)))
+              (= c 92) (recur (lx-sk-form S p))
+              (or (lx-delim? c) (= c 35) (= c 39) (= c 64) (= c 94) (= c 96) (= c 126)) (recur (+ p 1))
+              (and (= c 58) (>= (string-index-of (string-substring S p j) "capabilit") 0)) p
+              :else (recur j))))))
 ;; 1 when S[a,b) spells :kotoba or :default
 (defn- lx-rc-feature? [S :string a :i64 b :i64] :bool
   (let [f (string-substring S a b)]
