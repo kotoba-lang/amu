@@ -727,7 +727,7 @@ example : scaled BOP_SHL 64#64 = false := by decide
 
 /-! ## What the proofs rest on
 
-Only Lean's own standard axioms: no `sorry`, no new axiom, no compiled checker. -/
+Only Lean's own standard axioms: no gap, no new axiom, no compiled checker. -/
 
 /-- info: 'ConstantFolding.fold_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in

@@ -24,7 +24,7 @@ def build(o,D,src,out):
     if o.target=="macos-code": return call([os.path.abspath(o.compiler),"compile",src,"--target","aarch64-macos","--output",out],D,{"KEXE_CAP_RESOURCES_35":D})
     linux=o.target!="macos"; c=os.path.abspath(o.compiler)
     a=[c,"compile",src,"--target",o.target,"--output",out,"--format","static"] if linux else [c,"compile",src,"-o",out,"--no-cache"]
-    r=call(a,D,{"KEXE_CAP_RESOURCES_35":D} if linux else {"HOME":D}); 
+    r=call(a,D,{"KEXE_CAP_RESOURCES_35":D} if linux else {"HOME":D})
     if r[0]==0: os.chmod(f"{D}/{out}",0o755)
     return r
 def execute(o,D,exe,fuel=None):
