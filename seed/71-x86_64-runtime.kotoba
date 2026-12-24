@@ -10,12 +10,14 @@
     (xr-args (xg-load M (+ t i) (case i 0 0xb58b48 1 0x958b48 2 0x8d8b48 3 0x858b4c 4 0x8d8b4c 0)) t (inc i) n)))
 ;; KOTOBA-1085: slot 248 is needed only while the mark "items shared" of the handle is set (bit 32 of its word in
 ;; the region map, whose base is at context + 1712). One load and one bit test in line, the call only when it is set:
-;; mov rax,[r9+1712] ; test byte [rax+rsi*8-4],1 ; mov rax,rsi ; jz +14 ; the slot call. The C loader's runtime
-;; (profile 1 without a runtime text) has no such mark and no slot 248: the handle stays as it is.
+;; mov rax,[r9+1712] ; test byte [rax+rsi*8-4],1 ; mov rax,rsi ; jz +14 ; the slot call.
+;; A KX64V1 image is run by a separate runner. One from before slot 248 sets no mark, and the program would go on with a
+;; wrong value; there the word of the slot is 0, and the program stops: cmp qword [r9+248],0 ; jne +2 ; ud2
+(defn- xr-own-can [M :vector-i64] :vector-i64
+  (if (> (vector-at M 197) 0) M (-> M (xg-bytes 0xb98349 3) (xg-bytes RT-VECTOR-OWN 4) (xg-byte 0) (xg-bytes 0x0275 2) (xg-bytes 0x0b0f 2))))
 (defn- xr-own [M :vector-i64 t :i64] :vector-i64
-  (if (= (vector-at M 197) 0) M
-    (-> M (xg-load t 0xb58b48) (xg-bytes 0x818b49 3) (xg-bytes 1712 4) (xg-bytes 0xfcf044f6 4) (xg-byte 1)
-        (xg-bytes 0xf08948 3) (xg-bytes 0x0e74 2) (xr-call RT-VECTOR-OWN) (xg-save t))))
+  (-> M (xr-own-can) (xg-load t 0xb58b48) (xg-bytes 0x818b49 3) (xg-bytes 1712 4) (xg-bytes 0xfcf044f6 4) (xg-byte 1)
+      (xg-bytes 0xf08948 3) (xg-bytes 0x0e74 2) (xr-call RT-VECTOR-OWN) (xg-save t)))
 (defn- xr-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
   (if (= slot RT-VECTOR-OWN) (xr-own M t)
     (-> M (xr-args t 0 n) (xr-call slot) (xg-save t))))

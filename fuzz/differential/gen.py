@@ -9,7 +9,7 @@ Modes: general   arithmetic, shifts, comparisons, let, if, loop/recur, private c
        diamond   loops whose `if` has recur in both arms, with arms of one shape that read different variables
        shared    vectors made from each other with conj and vector-drop, changed with vector-assoc! (amu#2011)
 """
-import random
+import random,re
 M=1<<64
 def w(x): x&=M-1; return x-M if x>>63 else x
 class Trap(Exception): pass
@@ -245,6 +245,10 @@ class S:
         for _ in range(n):
             vv=[x for x,t in env if t=="V"]; k=r.random()
             if not vv or k<.34: q=s.V(env); add(s.nm("v"),"V",*q)
+            elif k<.37:                          # the answer of an expression is changed directly
+                q=s.V(env); x=s.I(env)
+                def f(e,q=q,x=x): u=q[1](e); y=x[1](e); u[0]=y; return u
+                add(s.nm("v"),"V",f"(vector-assoc! {q[0]} 0 {x[0]})",f)
             elif k<.62:
                 v=r.choice(vv); i=s.X(v); x=s.I(env)
                 def f(e,v=v,i=i,x=x): j=i[1](e); y=x[1](e); e[v][j]=y; return e[v]
@@ -335,6 +339,12 @@ def shared(seed):
         out.append(f"(defn- g{k} [{' '.join(n+(' :i64' if t=='I' else ' :vector-i64') for n,t in env)}] {':i64' if ty=='I' else ':vector-i64'} {b[0]})")
         s.fns.append((f"g{k}",ty,ps,(lambda b,ns:lambda *a:b[1](dict(zip(ns,a))))(b,ns)))
     b=s.block([],r.randint(5,12),2,"I"); out.append(f"(defn main [] :i64 {b[0]})"); return "\n".join(out)+"\n",str(b[1]({}))
+def split(src):
+    """The same program as two modules: the functions of mode shared (g0, g1, ..) move to lib, main calls them there."""
+    head,*rest=src.split("\n"); own=[l for l in rest if re.match(r"\(defn- g\d+ ",l)]; both=[l for l in rest if l and l not in own and not l.startswith("(defn main ")]
+    main=[l for l in rest if l.startswith("(defn main ")]; names=" ".join(re.match(r"\(defn- (g\d+)",l)[1] for l in own)
+    lib="\n".join([f"(ns lib (:export [{names}]))"]+both+[l.replace("(defn- g","(defn g",1) for l in own])+"\n"
+    return "\n".join(["(ns main (:require [lib :as l]) (:export [main]))"]+both+[re.sub(r"\((g\d+) ",r"(l/\1 ",l) for l in main])+"\n",lib
 def prog(seed,mode="general"):
     if mode=="shared": return shared(seed)
     r=random.Random(f"{mode}:{seed}"); g=G(r,mode); trap=g.trap; out=["(ns t (:export [main]))"]; calls=[]

@@ -912,6 +912,14 @@
       (if (= k (vector-at S 178)) cur
         (recur (inc k) (-> cur (xg-rbp-imm 0xc7 0 (vector-at S (+ 181 k)) 0 4)
                            (xg-rbp-imm 0xc7 0 (- (vector-at S (+ 181 k)) 8) 0 4)))))))
+;; slot 248 for the handle in temp t, as xr-own (seed/71): the call runs only while the mark is set. The handle stays the
+;; same, so t and everything the generated code knows stay as they are; only the kept item pointers go, after the call.
+(defn- xg-own [M :vector-i64 S :vector-i64 t :i64] :vector-i64
+  (let [m1 (-> M (xg-spill-rax S) (xg-spill-r10 S) (xr-own-can) (xg-load-t S t 6) (xg-bytes 0x818b49 3) (xg-bytes 1712 4)
+               (xg-bytes 0xfcf044f6 4) (xg-byte 1) (xg-bytes 0x0074 2))
+        p (xg-pos m1)
+        m2 (-> m1 (xr-call RT-VECTOR-OWN) (xg-vc-forget S))]
+    (xg-put-byte m2 (dec p) (- (xg-pos m2) p))))
 (defn- xg-owns? [M :vector-i64 j :i64] :i64
   (cond (>= j (vector-at M MM-SIR-N)) 0
         (and (= (xg-si M j IF-OP) OP-RT) (= (xg-si M j IF-A) RT-VECTOR-OWN)) 1
@@ -1904,6 +1912,7 @@
                           (xg-code-run m1 S (inc i)))))
             (= op OP-RT)
               (let [mf (xg-flush-fuel M S)]
+                (if (= a RT-VECTOR-OWN) (xg-code-run (xg-own mf S b) S (inc i))
                 (if (and (xs-on? mf) (or (= a 168) (= a 176) (= a 184) (= a 208)))
                   (if (= a 184)
                     (let [fv (vector-at S 192)
@@ -1941,7 +1950,7 @@
                       (xg-code-run m1 S (inc i)))
                     (let [zf (vector-assoc! S 192 0)]
                       (xg-code-run (xg-rt-inline mf S a b) S (inc i))))
-                  (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-vc-forget (xg-one m0 i) S) S (inc i)))))
+                  (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i))))))
             (= op OP-FUEL)
               (let [zf (if (not (xs-rt? M (xg-get M 0))) (vector-assoc! S 185 (inc (vector-at S 185))) S)]
                 (xg-code-run M S (inc i)))
@@ -2180,7 +2189,7 @@
         (recur (inc f) (xg-il-fn cur f))))))
 (defn- xg-code [M :vector-i64 i :i64] :vector-i64
   (if (= (xg-get M 4) 1)
-    (let [S (vector-alloc 338) z (-> S (vector-assoc! 208 1) (vector-assoc! 337 (if (> (vector-at M 197) 0) (xg-owns? M 1) 0))) nf (vector-at M MM-FN-N)]
+    (let [S (vector-alloc 338) z (-> S (vector-assoc! 208 1) (vector-assoc! 337 (xg-owns? M 1))) nf (vector-at M MM-FN-N)]
       (loop [f 1 cur M]
         (if (or (not= (vector-at cur MM-ERR) 0) (= f nf)) cur
           (let [kind (xg-f cur f FF-KIND) sf (xg-f cur f FF-SIR)]
