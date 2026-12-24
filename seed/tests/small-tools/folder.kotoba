@@ -1,0 +1,9 @@
+;; The older capability for one folder beside the files of a small tool: what was allowed for one is nothing for the other.
+(ns folder (:command main))
+
+(defn main [] :i64
+  (let [args *command-line-args*]
+    (println (typed-cap-call :fs/app-data :string :string (first args)))
+    (if (= (count args) 2) (spit (second args) "made") 0)
+    (println (typed-cap-call :fs/app-data :string :string (first args)))
+    0))

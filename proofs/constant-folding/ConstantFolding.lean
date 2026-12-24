@@ -959,16 +959,16 @@ ones: no gap, no new axiom, no compiled checker. -/
 #guard_msgs in
 #print axioms immediate_encodable
 
-/-- info: ConstantFolding.lateImmediate_sound (op x y ky : Word) (xc yc : Bool) (i : Instr) (hy : yc = true → ky = y)
-  (rule : lateImmediate op xc yc ky = some i) : binary op x y = some (Result.value (Instr.run x i)) -/
+/-- info: ConstantFolding.lateImmediate_sound (op x y ky : Word) (xc yc inRegister : Bool) (i : Instr) (hy : yc = true → ky = y)
+  (rule : lateImmediate op xc yc inRegister ky = some i) : binary op x y = some (Result.value (Instr.run x i)) -/
 #guard_msgs in
 #check lateImmediate_sound
 /-- info: 'ConstantFolding.lateImmediate_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms lateImmediate_sound
 
-/-- info: ConstantFolding.lateImmediate_encodable (op ky : Word) (xc yc : Bool) (i : Instr)
-  (rule : lateImmediate op xc yc ky = some i) : i.encodable -/
+/-- info: ConstantFolding.lateImmediate_encodable (op ky : Word) (xc yc inRegister : Bool) (i : Instr)
+  (rule : lateImmediate op xc yc inRegister ky = some i) : i.encodable -/
 #guard_msgs in
 #check lateImmediate_encodable
 /-- info: 'ConstantFolding.lateImmediate_encodable' depends on axioms: [propext, Classical.choice, Quot.sound] -/

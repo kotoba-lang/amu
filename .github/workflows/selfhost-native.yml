@@ -1411,6 +1411,9 @@ jobs:
       - name: Names people write first, on the public Linux command (KOTOBA-1076)
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-first-names.cljc -- --amu bin/x86_64-linux/amu
+      - name: Small tools read standard input and granted files, by amu run and compiled (KOTOBA-1073)
+        if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
+        run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-small-tools.cljc -- --amu bin/x86_64-linux/amu
       - name: A program's own name wins over the names people write first (KOTOBA-1080)
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-name-shadowing.cljc -- --amu bin/x86_64-linux/amu

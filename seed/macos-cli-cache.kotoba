@@ -744,6 +744,10 @@
 ;; Verify or materialize the reusable in-place executable <dom-dir>/<key>.macho for `amu run`.
 ;; Checks owner-only folders (op 40) and verifies the exact SHA-256 of the file before returning it.
 ;; Reusing the same inode avoids macOS re-checking a newly written Mach-O on every run.
+;; The mode is set again each time: a copy or a restore of the folder may have changed it to 600.
+;; The amu that writes the file keeps the lock of the folder until the program has ended. Do not release it earlier: macOS checks
+;; a new program for about 200 ms at its first start, and a file that another amu sweeps in that time kills the program or
+;; lets it hang.
 ;; Returns "" on any error/contention so the caller silently falls back to a temp copy.
 (defn- kpc-ensure-exec [cache-root :string domain :string key :string payload :vector-i64 rand-hex :string] :string
   (if (or (= (vector-count payload) 0) (not (kpc-digest? key))
@@ -755,7 +759,7 @@
         (let [dst (kpc-exec-path dom-dir key)
               want (kpc-sha256-bytes payload)
               er (hc-read dst)]
-          (if (and (hc-ok? er) (string=? (kpc-sha256-bytes (mc-read-data er)) want))
+          (if (and (hc-ok? er) (string=? (kpc-sha256-bytes (mc-read-data er)) want) (hc-ok? (hc-path-call 6 dst)))
             dst
             (let [lk (kpc-try-lock dom-dir)]
               (if (not= lk 0) ""

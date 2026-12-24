@@ -100,6 +100,7 @@
     (= c 2007) "closed dispatch: '"
     (= c 2008) "export of private function '"
     (= c 2009) "export of function '"
+    (= c 2010) "(:command "
     (= c 2101) "unknown or unsupported form '"
     (= c 2102) "unknown symbol '"
     (= c 2103) "wrong number of arguments to '"
@@ -235,6 +236,7 @@
     (= c 2006) "'"
     (= c 2007) "' is not declared in this module (no cross-module or runtime extension)"
     (= c 2008) "' (^:private or {:private true}: not part of the module's interface)"
+    (= c 2010) "): a command always starts with its function main; write (:command main)"
     (= c 2009) "' whose signature reaches a private record (^:private or {:private true} defrecord: not part of the module's interface)"
     (= c 2179) "'"
     (= c 2180) "' for this receiver's type"
@@ -250,8 +252,8 @@
     (= c 5002) "' not exported by the container"
     (= c 1006) "'"
     (= c 6002) " is missing from the explicit source paths"
-    (= c 6006) " is not admitted: an unqualified ambient namespace is outside the language; the admitted clauses are :export, :capabilities, :schemas, :params and :require"
-    (= c 6007) " is not admitted: the admitted clauses are :export, :capabilities, :schemas, :params and :require"
+    (= c 6006) " is not admitted: an unqualified ambient namespace is outside the language; the admitted clauses are :export, :command, :capabilities, :schemas, :params and :require"
+    (= c 6007) " is not admitted: the admitted clauses are :export, :command, :capabilities, :schemas, :params and :require"
     (= c 6009) " exports nothing: every top-level defn is private; declare one with defn, or add an explicit :export vector"
     (= c 6010) " is not a registered capability"
     (= c 6017) " uses a type the seed does not carry across modules (records, keywords, functions, variadic clauses)"
@@ -314,6 +316,7 @@
     (= c 2007) 1
     (= c 2008) 1
     (= c 2009) 1
+    (= c 2010) 1
     (= c 2179) 1
     (= c 2180) 1
     (= c 2181) 1
@@ -503,6 +506,13 @@
   (string-concat " vector list-of array make-vector \twrite [1 2 3]\n"
   (string-concat " hash-map dict make-map make-hash sorted-map empty-map map-new \twrite {\"a\" 1}, or (typed-map-new [:map :string :i64]) for an empty map\n"
   " set hash-set sorted-set \twrite (typed-set-new [:set :i64] 1 2)\n"))))))))))))))))))
+(defn- drv-hint-t4 [] :string   ; KOTOBA-1073
+  (string-concat " gets getline readline readLine read-char input prompt scanf stdin read-stdin line-seq \twrite (read-line). It gives an option: (if-some [line (read-line)] ... ...). All of the input is (slurp *in*)\n"
+  (string-concat " read-file readFile open file-read load-file slurp-file with-open \twrite (slurp path), and start the program with --allow-read and the path\n"
+  (string-concat " write-file writeFile save file-write append-file \twrite (spit path text), and start the program with --allow-write and the path\n"
+  (string-concat " argv args sys.argv ARGV command-line-args getopt \twrite *command-line-args*. It is a list of strings\n"
+  (string-concat " print-error perror warn console.error printerr stderr \twrite (eprintln x)\n"
+  " exit System/exit sys.exit quit halt \tthe value of main is the exit code when ns has (:command main)\n"))))))
 (defn- drv-hint-t3 [] :string
   (string-concat " str/split clojure.string/split split str-split .split \twrite (string-split s \",\"). The separator is text, and empty texts at the end stay in the list\n"
   (string-concat " str/join clojure.string/join join str-join \twrite (string-join \", \" xs)\n"
@@ -527,7 +537,7 @@
   " sqrt math/sqrt \twrite (f64-sqrt x)\n")))))))))))))))))))))
 ;; the names that a typing mistake is compared with
 (defn- drv-hint-names [] :string
-  (string-concat " println print str count nth conj assoc dissoc get contains? keys vals first second last rest take drop empty? reverse concat range sort vec map filter reduce apply doseq dotimes for loop recur let cond case when when-not if-not if-let if-some when-some quot rem mod inc dec min max abs even? odd? zero? pos? neg? and or not not= assert atom deref reset! swap! merge "
+  (string-concat " println print eprintln eprint slurp spit read-line read-input read-part try-slurp try-spit str count nth conj assoc dissoc get contains? keys vals first second last rest take drop empty? reverse concat range sort vec map filter reduce apply doseq dotimes for loop recur let cond case when when-not if-not if-let if-some when-some quot rem mod inc dec min max abs even? odd? zero? pos? neg? and or not not= assert atom deref reset! swap! merge "
   (string-concat "bit-and bit-or bit-xor bit-not i64-shift-left i64-shift-right string-length string-substring string-byte-at string-index-of string-contains? string-compare string-upper string-fold-case string-replace-all string-split string-join string-trim string-starts-with? string-ends-with? string-from-utf8 string-to-utf8 parse-long "
   (string-concat "option-or option-some-of option-none-of result-ok-of result-err-of typed-list-new typed-map-new typed-set-new typed-cap-call vector-assoc vector-count vector-alloc subvec "
   "f64-add f64-sub f64-mul f64-div f64-sqrt f64-abs f64-lt f64-le f64-gt f64-ge f64-eq f64-neg i64-to-f64-rounded f64-to-i64-truncating defn defrecord "))))
@@ -614,7 +624,8 @@
 (defn- drv-hint-near [src :string pos :i64 k :string] :string
   (let [n (string-length k)
         most (cond (< n 4) 0 (< n 7) 1 :else 2)]
-    (if (or (= most 0) (> n 40) (not (drv-hint-ascii? k)))
+    ;; a source over 1 MiB is no file of a person (the compiler itself): the list of its names would use up the memory for text
+    (if (or (= most 0) (> n 40) (> (string-length src) 1048576) (not (drv-hint-ascii? k)))
       ""
       (let [own (string-concat (drv-hint-syms src (drv-hint-top src pos) pos) (drv-hint-defs src))
             w0 (drv-hint-word (drv-hint-names) k most)
@@ -632,7 +643,7 @@
                  (drv-hint-in? k (drv-hint-names)) (string-concat k " is the name of a value here, so it is no function. Give that value another name")
                  :else (drv-hint-row (drv-hint-t1) q))
         r2 (if (= (string-length r1) 0) (drv-hint-row (drv-hint-t2) q) r1)
-        r3 (if (= (string-length r2) 0) (drv-hint-row (drv-hint-t3) q) r2)]
+        r3 (if (= (string-length r2) 0) (drv-hint-row (string-concat (drv-hint-t3) (drv-hint-t4)) q) r2)]
     (if (= (string-length r3) 0) (drv-hint-near src pos k) r3)))
 ;; the end of the bracket that opens at i
 (defn- drv-hint-close [src :string i :i64] :i64
@@ -811,7 +822,7 @@
   (if (not (or (= c 2101) (or (= c 2102) (or (= c 6010) (or (= c 2104) (= c 2111))))))
     ""
     (let [n (string-length src)
-          T (string-concat (drv-hint-t1) (string-concat (drv-hint-t2) (drv-hint-t3)))]
+          T (string-concat (drv-hint-t1) (string-concat (drv-hint-t2) (string-concat (drv-hint-t3) (drv-hint-t4))))]
       (loop [i 0 ln 1 seen (string-concat " " (string-concat (if (and (>= a 0) (<= b n)) (drv-slice-src src a b) "") " defn defn- defrecord ns main nil? record string set vector ")) k 0 out ""]
         (if (or (>= i n) (> k 4))
           out
@@ -869,12 +880,15 @@
 ;; ==== KOTOBA-1079: what a program may touch ==============================================================================
 ;; `check FILE` prints ok, then one sentence for every capability `amu run` does not grant; `check FILE --capabilities` prints
 ;; every capability the program asks for, one per line and in the order of the names: NAME FILE:LINE:COLUMN (the first use).
-;; The wires `amu run` grants: :io/write 37, :cli/args 38, :io/write-error 39.
-(def drv-run-grants 962072674304)
+;; The wires `amu run` grants: :io/write 37, :cli/args 38, :io/write-error 39, :io/read 41.
+(def drv-run-grants 3161095929856)
 ;; the one place of the sentence about `amu run`
-(defn- drv-caps-run-text [w :i64] :string "amu run does not grant it.")
+(defn- drv-caps-run-text [w :i64] :string
+  (cond (= w 48) "amu run allows it for the paths you give with --allow-read."
+        (= w 49) "amu run allows it for the paths you give with --allow-write."
+        :else "amu run does not grant it."))
 ;; the wires in the order of their names
-(def drv-caps-order [38 7 23 33 35 34 42 3 41 37 39 11 44 45 43 46 47 20 40])
+(def drv-caps-order [38 7 23 33 35 34 48 49 42 3 41 37 39 11 44 45 43 46 47 20 40])
 (defn- drv-caps-list? [] :bool
   (and (string=? (io-arg 0) "check") (= (drv-pj-has 1 (io-argc) "--capabilities") 1)))
 (defn- drv-caps-limit-text [n :i64 entry :string] :string
@@ -1753,7 +1767,7 @@
         (string=? s ":io/write-error") 39 (string=? s ":io/read") 41 (string=? s ":gpu/compute") 42
         (string=? s ":process/spawn") 20 (string=? s ":entropy/draw") 23 (string=? s ":sys/cwd") 40
         (string=? s ":net/listen") 43 (string=? s ":net/accept") 44 (string=? s ":net/dial") 45
-        (string=? s ":net/read") 46 (string=? s ":net/write") 47 :else -1))
+        (string=? s ":net/read") 46 (string=? s ":net/write") 47 (string=? s ":fs/read") 48 (string=? s ":fs/write") 49 :else -1))
 ;; the items of mask m (bit 47 = :state first, then the wires in ascending order), each wrapped by pre/post, as #{..}. R5B rung
 ;; proof (a handler written in the language): the text is the state of handler drv-acc, whose put APPENDS (it was a loop
 ;; accumulator); drv-r5b-items is stateful and self-recursive
