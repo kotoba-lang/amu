@@ -481,3 +481,41 @@ default has the type of what is in it
 (defn main [] :i64 0)
 --- err
 give the whole value one name, m, and read each field: (:x m) of a record, (get m :x 0) of a map
+## own-local-==
+(defn- same [== [:fn [[:i64 :i64] :bool]]] :i64 (if (== 4 5) 1 2))
+(defn main [] :i64 (println (same (fn [a b] (< a b)))) 0)
+--- out
+1
+## own-local-min
+(defn- f [min [:fn [[:i64 :i64 :i64] :i64]]] :i64 (min 1 2 3))
+(defn main [] :i64 (println (f (fn [a b c] (+ a (+ b c))))) 0)
+--- out
+6
+## own-local-max-let
+(defn main [] :i64 (let [max (fn [a b c] (+ a (+ b c)))] (println (max 1 2 3))) 0)
+--- out
+6
+## own-local-min-here-only
+(defn- f [min :i64] :i64 (+ min 1))
+(defn main [] :i64 (println (+ (f 3) (min 5 4 3))) 0)
+--- out
+7
+## own-local-==-here-only
+(defn- f [== :i64] :i64 (+ == 1))
+(defn main [] :i64 (println (if (== 4 4) (f 1) 0)) 0)
+--- out
+2
+## own-local-even
+(defn- f [even? [:fn [[:i64] :bool]]] :i64 (if (even? 4) 1 2))
+(defn main [] :i64 (println (f (fn [a] (< a 1)))) 0)
+--- out
+2
+## own-local-max-from-max
+(defn main [] :i64 (let [max (max 1 9 3)] (println max)) (let [a (min 4 2 3) min a] (println min)) 0)
+--- out
+9
+2
+## own-local-==-from-==
+(defn main [] :i64 (let [== (if (== 3 3) 5 6)] (println ==)) 0)
+--- out
+5

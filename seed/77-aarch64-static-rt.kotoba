@@ -243,7 +243,7 @@
             z (kxrt-store8 (+ (kxrt-gl 16) u) 0) w (kxrt-gs 8 (inc u))]
         (inc u)))))
 (defn- kxrt-pair [h :i64] :i64
-  (if (or (<= h 0) (> h (kxrt-gl 8))) (kxrt-fail) (+ (kxrt-gl 0) (* (dec h) 16))))
+  (if (or (<= h 0) (> h (kxrt-gl 8))) (kxrt-stop 1) (+ (kxrt-gl 0) (* (dec h) 16))))   ; KOTOBA-1080: also the 0 at the end of a pair list
 (defn- kxrt-pf [h :i64] :i64 (kxrt-load64 (kxrt-pair h)))
 (defn- kxrt-ps [h :i64] :i64 (kxrt-load64 (+ (kxrt-pair h) 8)))
 (defn- kxrt-mark [h :i64] :i64 (let [z (kxrt-store8 (+ (kxrt-gl 16) (dec h)) 1)] h))

@@ -25,7 +25,7 @@
   (or (dsr-suffix? path ".kotoba") (dsr-suffix? path ".cljk")))
 (defn- dsr-row? [M :vector-i64 f :i64] :bool
   (let [kind (nm-ff M f FF-KIND)]
-    (and (or (= kind FK-DEFN) (= kind FK-PRIV)) (not (dsb-cdef? M f)))))
+    (and (or (= kind FK-DEFN) (= kind FK-PRIV)) (not (dsb-cdef? M f)) (not (dsb-names? M f)))))
 (defn- dsr-reset [C :vector-i64] :vector-i64 (-> C (vector-assoc! 0 0) (vector-assoc! 1 0)))
 (defn- dsr-refuse [C :vector-i64 Q :vector-i64 f :i64 code :i64] :vector-i64
   (let [q (vector-assoc! Q f code)] (dsr-reset C)))
@@ -38,6 +38,10 @@
     (if (or (= kind ND-LIST) (= kind ND-VEC) (= kind ND-MAP) (= kind ND-SET))
       (loop [p (nm-first M n) count own]
         (if (= p 0) count (recur (nm-next M p) (+ count (dsr-fn-count M p))))) own)))
+;; A name of the names library (println, even?, ..) is a generic function: a row that uses one is refused (2), the others stay.
+(defn- dsr-mark-names [M :vector-i64 Q :vector-i64] :i64
+  (loop [f 1] (if (= f (vector-at M MM-FN-N)) 0
+    (let [q (if (dsb-names? M f) (vector-assoc! Q f 2) Q)] (recur (inc f))))))
 (defn- dsr-body [M :vector-i64 f :i64] :i64 (nm-nth M (nm-ff M f FF-NODE) 4))
 (defn- dsr-mark-effects [M :vector-i64 Q :vector-i64] :i64
   (let [allowed (dsr-registered)]
@@ -73,9 +77,10 @@
           (dsb-cdef? M f)
             (if (dsb-literal? M (dsb-thunk-value M f)) (recur (inc f) (typed-list-conj [:list :string] out ""))
               (let [bad (dsb-bad C 3 f)] out))
-          (or (not (or (= kind FK-DEFN) (= kind FK-PRIV)))
-              (not= (nm-sf M sym SF-FN) f)
-              (lw-tmpl? M f) (lw-spec? M f)) (let [bad (dsb-bad C 3 f)] out)
+          (and (= (vector-at Q f) 0)
+               (or (not (or (= kind FK-DEFN) (= kind FK-PRIV)))
+                   (not= (nm-sf M sym SF-FN) f)
+                   (lw-tmpl? M f) (lw-spec? M f))) (let [bad (dsb-bad C 3 f)] out)
           (not= (vector-at Q f) 0)
             (let [skip (vector-assoc! Q 0 (+ (vector-at Q 0) (dsr-fn-count M (dsr-body M f))))]
               (recur (inc f) (typed-list-conj [:list :string] out "")))
@@ -118,7 +123,7 @@
                 (recur (inc f) count))))]
       (if (= changed 0) round (recur (inc round))))))
 (defn- dsr-refused-any? [M :vector-i64 Q :vector-i64] :bool
-  (loop [f 1] (cond (= f (vector-at M MM-FN-N)) false (and (dsr-row? M f) (> (vector-at Q f) 0)) true
+  (loop [f 1] (cond (= f (vector-at M MM-FN-N)) false (and (> (vector-at Q f) 0) (or (dsr-row? M f) (dsb-copy? M f))) true
                 :else (recur (inc f)))))
 ;; The KIR of the kept rows and their helpers, "" when no row is kept. The module row is the union of the kept
 ;; rows' rows, so the producer's per-row and union checks still hold.
@@ -169,7 +174,7 @@
           (not (loop [f 1] (cond (= f (vector-at M MM-FN-N)) false (dsr-row? M f) true :else (recur (inc f)))))
             (let [out (io-err "DSB:IDENTITY:1\n")] 1)
           :else
-          (let [marked (dsr-mark-effects M Q)
+          (let [names (dsr-mark-names M Q) marked (dsr-mark-effects M Q)
                 carried (loop [f 1 mask 0]
                   (if (= f (vector-at M MM-FN-N)) mask
                     (recur (inc f) (if (dsr-row? M f) (bit-or mask (ck-f2 M f FN2-FX)) mask))))]

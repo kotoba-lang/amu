@@ -18,12 +18,17 @@ and documents whose equality depended on the order in which they were written.
    The check is one compare and one branch that is never taken in a correct program.
 2. **A document has one canonical text.** `document-edn-read` checks its input, writes numbers and strings in one way and
    puts map entries and set members in the order the constructors use. A document is a string of that text, so equality,
-   `document-get`, `document-contains`, set membership, sorting, `document-sha256` and printing all follow. Input that is not one
+   `document-get`, `document-contains`, set membership, sorting and `document-sha256` all follow. Equal documents print alike, but
+   for one thing: an f64 keeps its spelling, so `1.0`, `1.00` and `1e0` are equal, have the same hash, and print as they were
+   written. A program that prints a set or map it has read, or reads it by position, sees this order. Input that is not one
    well-formed document stops: open or crossed brackets, a second form, a duplicate key or member, a number outside
    i64, an unknown escape or tag.
 3. **The library keeps its own names.** The library text the compiler adds to a program shares its symbol table. A program
    that defined `inc`, `first` or `not=` replaced the one the library calls. The text is now marked, and inside the marks
    a name means the library's definition. Defining `true`, `false` or `nil` is refused with file and line (E2001).
+   The other way round, a name that a program binds itself wins over a form of the language that goes by its name: a parameter,
+   a `let`, a loop variable or a function called `min`, `==`, `println`, `inc` or `str` is the program's own
+   (`ck-nm-own`, `scripts/seed/check-name-shadowing.cljc`). Before, a call of a parameter `inc` added 1 without a message.
 4. **One rule for `main`.** `main` is an exported `(defn main [] :i64 ..)`. Every route that makes a program checks it with
    the same function and prints the same sentence (`drv-main-shape`): single file and project, macOS, Linux x86-64 and
    ARM64, Wasm and JS. `check` applies it when a function named `main` is exported; a library without one is good. The

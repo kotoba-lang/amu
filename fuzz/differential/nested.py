@@ -47,6 +47,7 @@ SHAPES=[lambda:rep(18,lambda p:S(p,S(I(1)))), lambda:rep(30,lambda p:S(p,S(I(1))
  lambda:rep(16,lambda p:S(V(I(1),p),V(I(1),S(I(3)))),S(I(2),I(1))), lambda:rep(300,lambda p:V(p),S(S(I(2)),S(I(1)))),
  lambda:rep(10,lambda p:S(V(p,I(1)),V(p,I(2)))),   # two members alike but for the end
  lambda:wide(1,2000,lambda x:("s","w%d"%x)), lambda:numbers(200), lambda:wide(2,1000,lambda x:V(I(7),I(x))),
+ lambda:wide(5,300,lambda x:V(*[I(7)]*100,I(x))),   # long members alike but for the end
  lambda:wide(4,3000,lambda x:V(I(x),I(x+4))),
  lambda:("m",[(V(I(x)),I(x)) for x in random.Random(3).sample(range(10**6),500)])]
 def other(v):   # the same document with one number changed or added

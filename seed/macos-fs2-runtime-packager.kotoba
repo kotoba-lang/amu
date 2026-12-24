@@ -3268,6 +3268,7 @@
     20 "a colon without a name"
     21 "this is not the text of a document"
     22 "the document is larger than 32768 bytes"
+    23 "a number is outside the range of :f64"
     ""))
 (defn- mh-cap-name [w :i64] :string
   (case w
@@ -3333,10 +3334,11 @@
     (mh-lw 9 10 0) (mh-cmpi 9 0) (mh-b 0x54000001 20) (mh-imm 9 1) (mh-b 0x14000000 30)
     (mh-label 12) (mh-ldr 9 8 0) (mh-ldr 10 8 264) (mh-subr 9 9 10) (mh-imm 10 65536) (mh-ar 9 9 10 0)
     (mh-cmpi 9 0) (mh-b 0x5400000b 20) (mh-imm 10 131072) (mh-cmp 9 10) (mh-b 0x54000008 20) (mh-imm 9 6) (mh-b 0x14000000 30)
-    ;; no number: the default action (the kernel never resets SIGILL and SIGTRAP itself), then sigreturn: the same instruction
-    ;; stops again and ends the program by its signal
-    (mh-label 20) (mh-mov 9 1) (mh-mov 10 5) (mh-sub 31 31 32) (mh-str 31 31 0) (mh-str 31 31 8) (mh-str 31 31 16)
+    ;; no number: the default action (the kernel never resets SIGILL and SIGTRAP itself) and the signal once more, which waits
+    ;; until sigreturn and then ends the program, also when it came from outside and the instruction would not fault again
+    (mh-label 20) (mh-mov 9 1) (mh-mov 10 5) (mh-mov 11 2) (mh-sub 31 31 32) (mh-str 31 31 0) (mh-str 31 31 8) (mh-str 31 31 16)
     (mh-mov 0 2) (mh-add 1 31 0) (mh-imm 2 0) (mh-sys 46)
+    (mh-sys 20) (mh-mov 1 11) (mh-imm 2 1) (mh-sys 37)
     (mh-mov 0 4) (mh-mov 1 9) (mh-mov 2 10) (mh-sys 184) (mh-imm 0 120) (mh-sys 1)
     ;; the line, built on the alternate stack: x12 = end, x13 = keys still to write (low byte first)
     ;; number 12: x1 = the capability; sentence 12, its name, sentence 13 and exit 126, for every other stop 120 (x17)

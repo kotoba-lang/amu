@@ -39,8 +39,15 @@ about 200,000.
    document and byte search functions (`string-find-byte`). Other CIDs stay. `assert` had no identity before (`REFUSED:unbridged-source`) and has one now.
 9. **Nested sets and maps are put in order from the inside out**, each collection once, with a table of its members. Before,
    each level did the work of the level below twice: 30 levels took minutes. The order itself is that of ADR 0429.
+   Members are compared item by item up to the first difference, without a text of their own.
+10. **The end of a pair list is number 1**: `first`, `rest`, `second`, `pair-first` and `pair-second` of a value that is no pair.
+11. **On macOS a signal from outside ends the program at once**: a stop without a number sets the default action and sends the
+    signal again.
 
 ## Limits that remain
+
+An endless recursion uses its 64 MiB before it stops. Where the system gives a program less, for example a container with 48 MB,
+it kills the program and there is no sentence; `KEXE_STACK_BYTES` sets a smaller stack.
 
 A map of 31 entries, a set of 32 items and a document collection of 32 items are still limits; now the program names them.
 Stops of file, network and process operations have no sentence yet; a refused permission has its own (KOTOBA-1073).
