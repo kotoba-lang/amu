@@ -6489,7 +6489,7 @@
     (if (= (bit-and w 1) 1)
       (let [s (__mt-slot v o n x md) z1 (+ z 1 (* n wd))
             need (if (= (bit-and s 1) 1) z1 (+ z1 wd (* 2 f1) (cond (zero? f1) 0 (= f1 depth) 3 :else 1)))]
-        (__mt-putleaf (vector-alloc (if (< need 63) 63 need)) 2 r s x y wd))
+        (__mt-putleaf (vector-alloc (if (< need 65) 65 need)) 2 r s x y wd))
       (let [c (__mt-child v o n x md) e (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1 (* 2 c))))]
         (__mt-putnode (__mt-putr e x y md (+ z (* 2 n)) f1 (+ depth 1)) r c (__mt-size v e))))))
 (defn- __mt-putnode [q :vector-i64 r :i64 c :i64 old :i64] :vector-i64
@@ -6509,7 +6509,7 @@
 (defn- __mt-delr [r :i64 x :i64 md :i64 z :i64] :vector-i64
   (let [v (__mt-v r) o (bit-and r 65535) w (vector-at v o) n (__mt-n w) wd (bit-and md 3)]
     (if (= (bit-and w 1) 1)
-      (let [i (* wd (quot (__mt-slot v o n x md) 2)) t (* wd (- n 1)) need (+ z 1 t) out (vector-alloc (if (< need 63) 63 need))]
+      (let [i (* wd (quot (__mt-slot v o n x md) 2)) t (* wd (- n 1)) need (+ z 1 t) out (vector-alloc (if (< need 65) 65 need))]
         (__mt-res (vector-assoc! (__mt-copy (__mt-copy out 3 v (+ o 1) i) (+ 3 i) v (+ o 1 i wd) (- t i)) 2 (+ (* (- n 1) 258) 1))
                   (if (= n 1) 0 2) 0 (+ 3 t) 0))
       (let [c (__mt-child v o n x md) e (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1 (* 2 c))))]
@@ -6567,7 +6567,7 @@
         (recur (+ j 1) (vector-assoc! q (+ d j) (if (and (zero? (bit-and (+ j par) 1)) (< w 65536)) (+ h w) w)))))))
 (defn- __mt-tree [f :vector-i64 wd :i64] :vector-i64
   (let [c (quot (vector-count f) wd) l (quot (+ c 7) 8) z (+ 2 (* 2 l) l (* c wd))
-        out (vector-alloc (if (< z 63) 63 z))]
+        out (vector-alloc (if (< z 65) 65 z))]
     (loop [i 0 at 0 p (+ 2 (* 2 l)) q (vector-assoc! (vector-assoc! (vector-assoc! out 0 c) 1 2) 2 (+ (* c 256) (* 2 l)))]
       (if (>= i l) q
         (let [n (- (quot (* c (+ i 1)) l) at)
