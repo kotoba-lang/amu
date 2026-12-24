@@ -2715,6 +2715,9 @@
     (mh-sb 31 22 0) (mh-lb 8 21 6)
     (mh-cmpi 28 20) (mh-b 0x54000001 7)
     (mh-cmpi 8 9) (mh-b 0x54000001 91) (mh-b 0x14000000 60)
+    ;; The table of host calls. A new call takes the number below, and the comment then says the next one. Labels are shared by
+    ;; the whole host: scripts/seed/check-host-call-numbers.py prints free ones and refuses a number or a label used twice.
+    ;; The next free host call number is 72.
     (mh-label 7) (mh-cmpi 8 9) (mh-b 0x54000000 91)
     (mh-cmpi 8 0) (mh-b 0x54000000 10)
     (mh-cmpi 8 1) (mh-b 0x54000000 30)
@@ -2763,6 +2766,8 @@
     (mh-cmpi 8 61) (mh-b 0x54000000 486)
     (mh-cmpi 8 62) (mh-b 0x54000000 498)
     (mh-cmpi 8 64) (mh-b 0x54000000 501)
+    (mh-cmpi 8 70) (mh-b 0x54000000 410)
+    (mh-cmpi 8 71) (mh-b 0x54000000 410)
     (mh-cmpi 8 65) (mh-b 0x54000000 437)
     (mh-cmpi 8 66) (mh-b 0x54000000 427)
     (mh-cmpi 8 67) (mh-b 0x54000000 431)
@@ -2984,6 +2989,11 @@
     (mh-label 462) (mh-add 31 31 2208) (mh-b 0x14000000 93)
     (mh-label 503) (mh-imm 0 13) (mh-b 0x14000000 93)
     (mh-label 502) (mh-text "com.apple.quarantine")
+    ;; PUBLISH (op 70 a program, op 71 a file): chmod(0777 or 0666 without the bits of umask), the mode of a new file of the user.
+    (mh-label 410) (mh-b 0x94000000 20) (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
+    (mh-imm 24 511) (mh-lb 8 21 6) (mh-cmpi 8 71) (mh-b 0x54000001 411) (mh-imm 24 438)
+    (mh-label 411) (mh-imm 0 63) (mh-sys 60) (mh-mov 25 0) (mh-sys 60)
+    (mh-mov 0 26) (mh-i 0x8a390301) (mh-sys 15) (mh-b 0x54000002 92)
     ;; SHA256-FILE (op 65): stream regular file in 64KiB chunks via ARMv8 SHA-256.
     ;; Reply: [0, 64 lowercase hex bytes] or [1, errno, 0].
     (mh-label 437) (mh-b 0x94000000 20) (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
@@ -3505,6 +3515,7 @@
     11 "range with a start and an end too far apart"
     12 "it asked for "
     13 ", which is not allowed"
+    14 "the page gave no text for :io/read"
     18 "the same key twice in a map"
     19 "no branch matches the value"
     20 "pop of an empty vector"

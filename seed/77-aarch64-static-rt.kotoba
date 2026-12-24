@@ -1771,8 +1771,23 @@
 ;; ordinary faults, which RLIMIT_AS does not refuse. Touching every page cost ~240 faults.
 ;; The default budget is touched by a system call, which answers EFAULT where the mapping cannot grow (little memory, an
 ;; emulator with a stack of its own); then the next smaller size is tried, down to 1 MiB.
+;; amu#2025: Linux counts what stands above sp (the arguments, the environment and their texts, up to 6 MiB) as stack, so
+;; the limit is the budget plus that, and never more than the hard limit of the process. sp = the first stack pointer:
+;; argc, the arguments, 0, the environment, 0. The last text ends at most a path and 8 bytes below the end of the stack.
+(defn- kxrt-stack-above [sp :i64] :i64
+  (let [argc (kxrt-load64 sp) e (+ sp (* 8 (+ argc 2)))
+        s (loop [p e last (if (> argc 0) (kxrt-load64 (- e 16)) sp)]
+            (let [v (kxrt-load64 p)] (if (= v 0) last (recur (+ p 8) v))))
+        n (- (* 4096 (quot (+ s (kxrt-cstrlen s) 8200) 4096)) sp)]
+    (if (or (< n 0) (> n 8388608)) 0 n)))
+;; sets the limit for a budget of n bytes; answers how far below sp the stack may be touched
+(defn- kxrt-stack-room [sp :i64 n :i64] :i64
+  (let [p (+ (kxrt-gl 200) 12288) r (kxrt-syscall 163 3 p 0 0 0 0) hard (kxrt-load64 (+ p 8))
+        above (kxrt-stack-above sp) want (+ n above) lim (if (and (>= r 0) (>= hard 0) (> want hard)) hard want)
+        s (kxrt-rlimit 3 lim) room (- lim (+ above 65536))]
+    (if (< room 0) 0 room)))
 (defn- kxrt-stack-grow [sp :i64 stack :i64 own :bool] :i64
-  (let [s (kxrt-rlimit 3 stack) low (* 4096 (quot (- sp (- stack 65536)) 4096))]
+  (let [low (* 4096 (quot (- sp (kxrt-stack-room sp stack)) 4096))]
     (if (or own (<= stack 1048576)) (kxrt-load8 low)
       (if (< (kxrt-syscall 163 3 low 0 0 0 0) 0) (kxrt-stack-grow sp (quot stack 8) own) 0))))
 (defn- kxrt-limits [sp :i64] :i64
@@ -2328,8 +2343,8 @@
 ;; set plus read, close, ppoll, wait4 and kill; no pipe2, clone or execve, as
 ;; the children exist.
 (defn- kxrt-l-seal [sp :i64] :i64
-  (let [l0 (kxrt-rlimit 3 1048576)
-        t (loop [k 1] (if (> (* k 4096) 983040) 0 (let [z (kxrt-load8 (- sp (* k 4096)))] (recur (inc k)))))
+  (let [l0 (kxrt-stack-room sp 1048576)
+        t (loop [k 1] (if (> (* k 4096) l0) 0 (let [z (kxrt-load8 (- sp (* k 4096)))] (recur (inc k)))))
         l1 (kxrt-rlimit 4 0) l2 (kxrt-rlimit 9 67108864)
         act (+ (kxrt-gl 200) 8192)
         a0 (kxrt-store64 act 1) a1 (kxrt-store64 (+ act 8) 0) a2 (kxrt-store64 (+ act 16) 0) a3 (kxrt-store64 (+ act 24) 0)

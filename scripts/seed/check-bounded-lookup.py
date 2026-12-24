@@ -9,8 +9,11 @@ import re
 import shutil
 import subprocess
 import struct
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import evidence
 # The full-image structure golden was audited on the compiler adopted before the same-algorithm m104 adoption.
 # It is checked on that compiler (AUDITED); the current adopted compiler is checked by the structural properties
 # below and by every behavioural case.
@@ -31,6 +34,7 @@ def payload_exports(container, native):
 
 
 def main():
+    evidence.ensure(AUDITED)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--selfbuild-output', type=Path, required=True)
     args = parser.parse_args()
