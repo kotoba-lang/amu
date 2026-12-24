@@ -1,7 +1,7 @@
 # Three small tools in Kotoba, C and Python (KOTOBA-1073), 2026-12-25
 
 `tally`, `csvsum` and `top` ([source](../../../examples/tools)) against the same tools in C (`cc -O2`) and Python, on files of
-10 MB. **Kotoba is the slowest in all three.** The reasons are below, each with an issue.
+10 MB. **Kotoba is the slowest in all three, and `csvsum` cannot read the whole file on macOS.** The reasons are below, each with an issue.
 
 Median processor time (user and system) of 24 rounds, the programs in turn; peak memory of one run. `run.py` first checks that
 the three programs print the same answer. The time to start is included.
@@ -21,13 +21,27 @@ Kotoba needs 18, 130 and 83 times the time of C, and 3.5, 14 and 11 times the ti
 
 ## macOS
 
-Not measured yet.
+Apple M4, 10 cores, Apple clang 17.0.0, Python 3.9.6, amu from the branch of this change (built at dcda0bc12). Load 2.2 at the
+start and 4.9 at the end. [Raw output](raw/macos-arm64.txt).
+
+| Tool | Kotoba | | C | | Python | |
+|---|--:|--:|--:|--:|--:|--:|
+| `tally` | 0.455 s | 11 MB | 0.006 s | 13 MB | 0.045 s | 94 MB |
+| `csvsum amount` | **stops: out of memory** | | 0.013 s | 13 MB | 0.129 s | 10 MB |
+| `top 10` | 4.420 s | 1,011 MB | 0.020 s | 13 MB | 0.168 s | 104 MB |
+
+Kotoba needs 76 and 218 times the time of C, and 10 and 26 times the time of Python.
+
+`csvsum` does not finish on macOS: there, adding an item to a list copies the whole list, so `string-split` into lines needs memory
+with the square of their number. 16,000 lines work, 16,400 do not. On Linux the same file needs 97 MB.
+[#2018](https://github.com/kotoba-lang/amu/pull/2018) brings the way of Linux to macOS.
 
 ## What was hard to write, and what is slow
 
 | | Issue |
 |---|---|
 | `(recur (rest xs))` copies the list: 20,000 items need 1.5 GB. The first `csvsum` ended with `out of memory` on 1 MB. | [#2037](https://github.com/kotoba-lang/amu/issues/2037) |
+| On macOS a list that grows is copied for every item: a text of more than about 16,000 lines cannot be split. | [#2018](https://github.com/kotoba-lang/amu/pull/2018) |
 | `string-split` needs 112 ns per byte, a third of the time of `csvsum`. | [#2038](https://github.com/kotoba-lang/amu/issues/2038) |
 | Counting in a map takes most of the time of `top` and nearly all of its memory. | [#2039](https://github.com/kotoba-lang/amu/issues/2039) |
 | No name lists a folder or gives the size of a file, so "the largest files here" cannot be written. | [#2040](https://github.com/kotoba-lang/amu/issues/2040) |

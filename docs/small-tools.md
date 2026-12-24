@@ -132,7 +132,9 @@ that reads or writes a file some 300,000 to 2 million times ends in the same way
 argument can be about 50,000 bytes long.
 
 Go through a long list with `(nth xs i)`: `(recur (rest xs))` copies the list each time, and 20,000 items need 1.5 GB
-([amu#2037](https://github.com/kotoba-lang/amu/issues/2037)). A program cannot list a folder yet
+([amu#2037](https://github.com/kotoba-lang/amu/issues/2037)). On macOS `conj` and `string-split` copy the list for every item
+as well, so a text of more than about 16,000 lines cannot be split there until
+[amu#2018](https://github.com/kotoba-lang/amu/pull/2018) is in. A program cannot list a folder yet
 ([amu#2040](https://github.com/kotoba-lang/amu/issues/2040)).
 
 Text is UTF-8; other bytes are refused. `wc.kotoba` separates words at ASCII white space only, so it can differ from the
