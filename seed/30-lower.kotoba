@@ -2142,6 +2142,8 @@
 (defn- lw-ar-back? [a :i64] :bool (= (bit-and (- a lw-ar-op) 8) 8))
 (defn- lw-ar-at [a :i64] :i64 (+ 1024 (case (lw-ar-counter a) 0 8 1 32 2 48 3 64 704)))
 (def lw-ar-own 281474976710656)
+(def lw-ar-cur (+ MM-OUT-BASE 64))   ; the state of the walk, two words for each slot and temp
+(def lw-ar-wide 4096)           ; more of them in one function: it is given up
 (def lw-ar-pass 32)             ; walks of one function before it is given up
 
 (defn- lw-ar-h [M :vector-i64 k :i64] :i64 (vector-at M (+ MM-OUT-BASE k)))
@@ -2153,11 +2155,11 @@
 ;; header cells
 (def lw-ah-nf 0) (def lw-ah-nl 1) (def lw-ah-n 2) (def lw-ah-rt 3) (def lw-ah-sum 4) (def lw-ah-tar 5) (def lw-ah-ins 6) (def lw-ah-inm 7)
 (def lw-ah-rec 8) (def lw-ah-recn 9) (def lw-ah-lab 10) (def lw-ah-area 11) (def lw-ah-top 12) (def lw-ah-xs 13)
-(def lw-ah-f 20) (def lw-ah-ns 21) (def lw-ah-w 22) (def lw-ah-nlab 23) (def lw-ah-lw 24) (def lw-ah-cur 25) (def lw-ah-live 26) (def lw-ah-lst 27)
+(def lw-ah-f 20) (def lw-ah-ns 21) (def lw-ah-w 22) (def lw-ah-nlab 23) (def lw-ah-lw 24) (def lw-ah-new 25) (def lw-ah-live 26) (def lw-ah-lst 27)
 (def lw-ah-arm 28) (def lw-ah-ent 29) (def lw-ah-loop 30) (def lw-ah-mark 31) (def lw-ah-dom 32) (def lw-ah-narm 33) (def lw-ah-nent 34)
 (def lw-ah-nloop 35) (def lw-ah-nmark 36) (def lw-ah-ndom 37) (def lw-ah-se 38) (def lw-ah-sepm 39) (def lw-ah-chg 40) (def lw-ah-w0 41)
 (def lw-ah-w1 42) (def lw-ah-leak 43) (def lw-ah-lib 44) (def lw-ah-back 45) (def lw-ah-end 46) (def lw-ah-over 47) (def lw-ah-typed 48)
-(def lw-ah-w2 49) (def lw-ah-r1 50) (def lw-ah-klim 51) (def lw-ah-kbar 52)
+(def lw-ah-w2 49) (def lw-ah-r1 50) (def lw-ah-again 53) (def lw-ah-klim 51) (def lw-ah-kbar 52)
 ;; per label (lw-ar-lab-w words): position, smallest branch to it in this walk, last jump back to it, returned temp + 1, index; and
 ;; for a loop's head the limit and the bar of its rounds, kept from walk to walk (a way out of the loop is met before its rounds end);
 ;; counters, limit and bar of the arms that have jumped to it in this walk
@@ -2195,10 +2197,10 @@
 (defn- lw-ar-in [pm :i64] :i64 (bit-or (i64-shift-left (bit-and pm 65534) 16) (bit-and pm 281474976645120)))            ; pm of what it holds, as a holder
 (defn- lw-ar-loaded [pm :i64] :i64 (bit-or (lw-ar-in pm) (u64-shift-right pm 32)))                                      ; pm of something in it
 (defn- lw-ar-hold [pm :i64] :i64 (bit-or (bit-and pm 4294901760) (i64-shift-left (bit-and (bit-or pm (u64-shift-right pm 32)) 65535) 32)))   ; pm of a new holder
-(defn- lw-ar-v [M :vector-i64 v :i64] :i64 (vector-at M (+ (lw-ar-h M lw-ah-cur) (* 2 v))))
-(defn- lw-ar-vp [M :vector-i64 v :i64] :i64 (vector-at M (+ (lw-ar-h M lw-ah-cur) (* 2 v) 1)))
+(defn- lw-ar-v [M :vector-i64 v :i64] :i64 (vector-at M (+ lw-ar-cur (* 2 v))))
+(defn- lw-ar-vp [M :vector-i64 v :i64] :i64 (vector-at M (+ (inc lw-ar-cur) (* 2 v))))
 (defn- lw-ar-v! [M :vector-i64 v :i64 s :i64 pm :i64] :i64
-  (let [at (+ (lw-ar-h M lw-ah-cur) (* 2 v)) a (lw-ar-s! M at s) b (lw-ar-s! M (inc at) pm)] 0))
+  (let [at (+ lw-ar-cur (* 2 v)) a (vector-assoc! M at s) b (vector-assoc! M (inc at) pm)] 0))
 (defn- lw-ar-t [M :vector-i64 t :i64] :i64 (+ (lw-ar-h M lw-ah-ns) 1 t))
 
 ;; ---- functions ----
@@ -2213,21 +2215,24 @@
 
 ;; ---- before the walks: sizes, labels, jumps back ----
 (defn- lw-ar-pre [M :vector-i64 f :i64 s :i64] :i64
-  (loop [i (inc s) ns (lw-max (lw-ff M f FF-NSLOTS) (lw-ff M f FF-NPARAMS)) dp 1 k 0 back 0 odd 0]
+  (loop [i (inc s) ns (lw-max (lw-ff M f FF-NSLOTS) (lw-ff M f FF-NPARAMS)) dp 1 k 0 back 0 odd 0 new 0]
     (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B) c (lw-sir M i IF-C)]
       (case op
         OP-END (let [x1 (lw-ar-h! M lw-ah-ns ns) x2 (lw-ar-h! M lw-ah-w (+ ns 2 dp)) x3 (lw-ar-h! M lw-ah-nlab k)
-                     x4 (lw-ar-h! M lw-ah-back back) x5 (lw-ar-h! M lw-ah-end i)] odd)
+                     x4 (lw-ar-h! M lw-ah-back back) x6 (lw-ar-h! M lw-ah-new new) x5 (lw-ar-h! M lw-ah-end i)] odd)
         OP-LABEL (let [x1 (lw-ar-l! M a 0 i) x2 (lw-ar-l! M a 2 0) x3 (lw-ar-l! M a 3 0) x4 (lw-ar-l! M a 4 k) x5 (lw-ar-l! M a 5 lw-ar-big) x6 (lw-ar-l! M a 6 0)]
-                   (recur (inc i) ns dp (inc k) back odd))
-        OP-BR (if (> (lw-ar-l M a 0) 0) (let [x (lw-ar-l! M a 2 i)] (recur (inc i) ns dp k 1 odd)) (recur (inc i) ns dp k back odd))
-        (OP-BRZ OP-BRNZ) (recur (inc i) ns (lw-max dp a) k back (if (> (lw-ar-l M b 0) 0) 1 odd))
-        OP-LGET (recur (inc i) (lw-max ns b) (lw-max dp a) k back odd)
-        OP-LSET (recur (inc i) (lw-max ns a) (lw-max dp b) k back odd)
-        OP-RET2 (recur (inc i) ns (lw-max dp (inc a)) k back 1)
-        (OP-CONST OP-BIN OP-CMP OP-UN OP-CALL OP-RT OP-CAP OP-STR OP-VEC OP-FUEL OP-RET OP-TRAP OP-TAB OP-FADDR OP-CALLI OP-VECP OP-RES2)
-          (recur (inc i) ns (lw-max dp (lw-hi op a b c)) k back odd)
-        (recur (inc i) ns dp k back 1)))))
+                   (recur (inc i) ns dp (inc k) back odd new))
+        OP-BR (if (> (lw-ar-l M a 0) 0) (let [x (lw-ar-l! M a 2 i)] (recur (inc i) ns dp k 1 odd new)) (recur (inc i) ns dp k back odd new))
+        (OP-BRZ OP-BRNZ) (recur (inc i) ns (lw-max dp a) k back (if (> (lw-ar-l M b 0) 0) 1 odd) new)
+        OP-LGET (recur (inc i) (lw-max ns b) (lw-max dp a) k back odd new)
+        OP-LSET (recur (inc i) (lw-max ns a) (lw-max dp b) k back odd new)
+        OP-RET2 (recur (inc i) ns (lw-max dp (inc a)) k back 1 new)
+        (OP-CONST OP-BIN OP-CMP OP-UN OP-FUEL OP-RET OP-TRAP OP-TAB OP-FADDR) (recur (inc i) ns (lw-max dp (lw-hi op a b c)) k back odd new)
+        (OP-CALL OP-RT OP-CAP OP-STR OP-VEC OP-CALLI OP-VECP OP-RES2)
+          (recur (inc i) ns (lw-max dp (lw-hi op a b c)) k back odd
+                 (case op OP-RT (if (= (bit-and (lw-ar-rt a) 31) 0) (if (= a 224) 1 new) 1)
+                          OP-CALL (if (and (< (lw-ar-sum M a 1) lw-ar-own) (< (lw-ar-sum M a 0) lw-ar-own)) new 1) 1))
+        (recur (inc i) ns dp k back 1 new)))))
 
 ;; ---- live slots and temps at labels, backwards (32 per word) ----
 (defn- lw-ar-bit? [M :vector-i64 at :i64 v :i64] :bool
@@ -2367,8 +2372,8 @@
                     (if (and (= x o) (= xp op)) (recur (inc v) ch)
                       (let [a (lw-ar-s! M at x) b (lw-ar-s! M (inc at) xp)] (recur (inc v) 1))))))))
 (defn- lw-ar-take! [M :vector-i64 l :i64] :i64          ; the state of label l
-  (let [w (lw-ar-h M lw-ah-w) d (+ (lw-ar-h M lw-ah-lst) (* 2 w (lw-ar-l M l 4))) c (lw-ar-h M lw-ah-cur)]
-    (loop [k 0] (if (= k (* 2 w)) 0 (let [z (lw-ar-s! M (+ c k) (vector-at M (+ d k)))] (recur (inc k)))))))
+  (let [w (lw-ar-h M lw-ah-w) d (+ (lw-ar-h M lw-ah-lst) (* 2 w (lw-ar-l M l 4))) c lw-ar-cur]
+    (loop [k 0] (if (= k (* 2 w)) 0 (let [z (vector-assoc! M (+ c k) (vector-at M (+ d k)))] (recur (inc k)))))))
 ;; ways to position i that begin after m do not pass p in (m, i): the ranges met so far join
 (defn- lw-ar-dom! [M :vector-i64 m0 :i64 i :i64 l :i64] :i64
   (let [b (lw-ar-h M lw-ah-dom) k (lw-ar-l M l 7) lim (lw-ar-l M l 8) bar (lw-ar-l M l 9) z (if (and (= k 0) (= lim lw-ar-big) (= bar 0)) 0 (lw-ar-push! M i k lim 0 bar))]
@@ -2485,8 +2490,9 @@
 ;; a call: what the summary of g says about the arguments
 (defn- lw-ar-call! [M :vector-i64 i :i64 g :i64 v :i64 n :i64] :i64
   (let [w0 (lw-ar-sum M g 0) w1 (lw-ar-sum M g 1) w2 (lw-ar-sum M g 2) kinds (bit-and (u64-shift-right w1 50) 31)]
-    (if (>= w1 (i64-shift-left 1 55)) (lw-ar-any! M i v n)
-      (let [se (lw-ar-h M lw-ah-se) sp (lw-ar-h M lw-ah-sepm) x (if (= w2 0) 0 (lw-ar-call-leak! M i w2 v n))]
+    (cond (>= w1 (i64-shift-left 1 55)) (lw-ar-any! M i v n)
+          (and (= w0 0) (= w1 0) (= w2 0)) (lw-ar-v! M v lw-ar-big 0)
+      :else (let [se (lw-ar-h M lw-ah-se) sp (lw-ar-h M lw-ah-sepm) x (if (= w2 0) 0 (lw-ar-call-leak! M i w2 v n))]
         ;; the answer: lo hi el pm; what is stored: oldest place, pm of the places, largest site, pm
         (loop [k 0 lo lw-ar-big hi 0 el 0 p (bit-and w0 4294967297) slo lw-ar-big spc 0 shv 0 spm (bit-and w1 4294967297)]
           (if (= k n)
@@ -2536,11 +2542,10 @@
           (> r 0) (lw-ar-return! M i (dec r))
           :else (let [a (lw-ar-arm-end! M i l) b (lw-ar-edge! M l) c (lw-ar-wait! M l)] (lw-ar-l! M l 1 (lw-ar-min i (lw-ar-l M l 1)))))))
 (defn- lw-ar-zero? [M :vector-i64 i :i64 t :i64] :bool (and (= (lw-sir M i IF-OP) OP-CONST) (= (lw-sir M i IF-A) t) (= (lw-sir M i IF-B) 0)))
-(defn- lw-ar-walk [M :vector-i64 s :i64] :i64
+(defn- lw-ar-walk [M :vector-i64 s :i64 n :i64] :i64        ; n = 0: the first walk ever
   (let [e (lw-ar-h M lw-ah-end) f (lw-ar-h M lw-ah-f) w (lw-ar-h M lw-ah-w) lib (= (lw-ar-h M lw-ah-lib) 1)
         x1 (lw-ar-h! M lw-ah-narm 0) x2 (lw-ar-h! M lw-ah-nent 0) x3 (lw-ar-h! M lw-ah-nloop 0) x4 (lw-ar-h! M lw-ah-nmark 0) x5 (lw-ar-h! M lw-ah-ndom 0)
-        x6 (lw-ar-h! M lw-ah-chg 0) x7 (lw-ar-h! M lw-ah-leak 0) x0 (lw-ar-h! M lw-ah-w2 0) x8 (lw-ar-fill! M (+ (lw-ar-h M lw-ah-ins) s) (- e s) 0)
-        x9 (lw-ar-fill! M (+ (lw-ar-h M lw-ah-inm) s) (- e s) 0)
+        x6 (lw-ar-h! M lw-ah-chg 0) x7 (lw-ar-h! M lw-ah-leak 0) x0 (lw-ar-h! M lw-ah-w2 0) x8 (if (= n 0) 0 (let [z (lw-ar-fill! M (+ (lw-ar-h M lw-ah-ins) s) (- e s) 0)] (lw-ar-fill! M (+ (lw-ar-h M lw-ah-inm) s) (- e s) 0)))
         y (loop [v 0] (if (= v w) 0 (let [z (lw-ar-v! M v lw-ar-big 0)] (recur (inc v)))))
         z (loop [k 1]
             (if (> k (lw-ff M f FF-NPARAMS)) 0
@@ -2613,26 +2618,27 @@
         lib (lw-ar-lib? M S f) kind (lw-ff M f FF-KIND)
         typed (and (not lib) (or (= kind FK-DEFN) (= kind FK-PRIV)) (not (lw-aborts? M f)) (not (lw-spec? M f)))
         lw (inc (u64-shift-right w 5)) base (lw-ar-h M lw-ah-area) len (- e s)
-        cur base live (+ cur (* 2 w)) at (+ live (* nl lw)) lst (+ at lw) arm (+ lst (* 2 w nl)) dom (+ arm (* 2 (+ len 2))) lp (+ dom (* 2 (+ nl 2)))
+        live base at (+ live (* nl lw)) lst (+ at lw) arm (+ lst (* 2 w nl)) dom (+ arm (* 2 (+ len 2))) lp (+ dom (* 2 (+ nl 2)))
         mark (+ lp (* 6 (+ nl 2))) ent (+ mark (* 4 (+ len 2))) end (+ ent (* lw-ar-ent-w (+ len 4)))
         old0 (lw-ar-sum M f 0) old1 (lw-ar-sum M f 1) old2 (lw-ar-sum M f 2)
-        ok (and (= odd 0) (<= (* w nl) 524288) (<= end (+ MM-OUT-BASE MM-OUT-CAP)))
+        ok (and (= odd 0) (<= w lw-ar-wide) (<= (* w nl) 524288) (<= end (+ MM-OUT-BASE MM-OUT-CAP)))
+        rn0 (lw-ar-h M lw-ah-recn)
         run (if (not ok) 0
-              (let [a1 (lw-ar-h! M lw-ah-lw lw) a2 (lw-ar-h! M lw-ah-cur cur) a3 (lw-ar-h! M lw-ah-live live) a4 (lw-ar-h! M lw-ah-lst lst) a5 (lw-ar-h! M lw-ah-arm arm)
+              (let [a1 (lw-ar-h! M lw-ah-lw lw) a3 (lw-ar-h! M lw-ah-live live) a4 (lw-ar-h! M lw-ah-lst lst) a5 (lw-ar-h! M lw-ah-arm arm)
                     a6 (lw-ar-h! M lw-ah-ent ent) a7 (lw-ar-h! M lw-ah-loop lp) a8 (lw-ar-h! M lw-ah-mark mark) a9 (lw-ar-h! M lw-ah-dom dom)
                     b1 (lw-ar-h! M lw-ah-se 0) b2 (lw-ar-h! M lw-ah-sepm 0) b3 (lw-ar-h! M lw-ah-w0 0) b4 (lw-ar-h! M lw-ah-w1 0) b5 (lw-ar-h! M lw-ah-over 0)
                     b6 (lw-ar-h! M lw-ah-lib (if lib 1 0)) b7 (lw-ar-h! M lw-ah-typed (if typed 1 0)) b8 (lw-ar-h! M lw-ah-top (lw-max end (lw-ar-h M lw-ah-top)))
-                    c1 (lw-ar-fill! M live (* (inc nl) lw) 0)
-                    c2 (loop [k 0] (if (= k (* w nl)) 0 (let [z (lw-ar-s! M (+ lst (* 2 k)) lw-ar-big) y (lw-ar-s! M (+ lst (* 2 k) 1) 0)] (recur (inc k)))))
-                    c3 (loop [k 0] (let [ch (lw-ar-live-walk M s at lw)] (if (and (= ch 1) (= (lw-ar-h M lw-ah-back) 1)) (recur (inc k)) 0)))
+                    c1 (if (= (lw-ar-h M lw-ah-new) 0) (lw-ar-fill! M live (* (inc nl) lw) 4294967295) (lw-ar-fill! M live (* (inc nl) lw) 0))
+                    c2 (loop [k 0] (if (= k (* w nl)) 0 (let [z (vector-assoc! M (+ lst (* 2 k)) lw-ar-big) y (vector-assoc! M (+ lst (* 2 k) 1) 0)] (recur (inc k)))))
+                    c3 (if (= (lw-ar-h M lw-ah-new) 0) 0 (loop [k 0] (let [ch (lw-ar-live-walk M s at lw)] (if (and (= ch 1) (= (lw-ar-h M lw-ah-back) 1)) (recur (inc k)) 0))))
                     r0 (lw-ar-h M lw-ah-recn)]
                 (loop [k 0]
                   (let [y (loop [i (inc s)] (if (= i e) 0 (let [z (if (= (lw-sir M i IF-OP) OP-LABEL) (let [l (lw-sir M i IF-A) a (lw-ar-l! M l 7 0) b (lw-ar-l! M l 8 lw-ar-big) c (lw-ar-l! M l 9 0)] (lw-ar-l! M l 1 lw-ar-big)) 0)] (recur (inc i)))))
-                        z (lw-ar-h! M lw-ah-recn r0) x (lw-ar-walk M s)]
+                        z (lw-ar-h! M lw-ah-recn r0) x (lw-ar-walk M s (+ k (lw-ar-h M lw-ah-again)))]
                     (cond (= (lw-ar-h M lw-ah-over) 1) 0 (or (= (lw-ar-h M lw-ah-chg) 0) (= (lw-ar-h M lw-ah-back) 0)) 1 (= k lw-ar-pass) 0 :else (recur (inc k)))))))
         col (if (= run 1) (lw-ar-colors M f s) 0)
         good (and (= run 1) (= (lw-ar-h M lw-ah-over) 0))
-        clr (if good 0 (let [a (lw-ar-fill! M (+ (lw-ar-h M lw-ah-ins) s) len 0) b (lw-ar-fill! M (+ (lw-ar-h M lw-ah-inm) s) len 0)] (lw-ar-s! M (+ (lw-ar-h M lw-ah-xs) f) 0)))
+        clr (if good 0 (let [c (lw-ar-h! M lw-ah-recn rn0) a (lw-ar-fill! M (+ (lw-ar-h M lw-ah-ins) s) len 0) b (lw-ar-fill! M (+ (lw-ar-h M lw-ah-inm) s) len 0)] (lw-ar-s! M (+ (lw-ar-h M lw-ah-xs) f) 0)))
         n0 (bit-or old0 (if good (lw-ar-h M lw-ah-w0) 0))
         n1 (bit-or old1 (if good (bit-or (lw-ar-h M lw-ah-w1) (i64-shift-left (lw-ar-h M lw-ah-leak) 50)) lw-ar-unknown))
         n2 (bit-or old2 (if good (lw-ar-h M lw-ah-w2) 0))
@@ -2642,9 +2648,10 @@
 
 ;; ---- callees first: Tarjan's components without recursion; T = [number, low, on stack, stack, path, next instruction] * nf ----
 (defn- lw-ar-group [M :vector-i64 S :string T :i64 nf :i64 from :i64 to :i64 self :bool] :i64
-  (loop [r 0]
-    (let [ch (loop [k from c 0] (if (= k to) c (recur (inc k) (bit-or c (lw-ar-fn M S (vector-at M (+ T (* 3 nf) k)))))))]
-      (if (and (= ch 1) self) (recur (inc r)) 0))))
+  (loop [r 0 rec0 (lw-ar-h M lw-ah-recn)]
+    (let [a (lw-ar-h! M lw-ah-recn rec0) b (lw-ar-h! M lw-ah-again r)
+          ch (loop [k from c 0] (if (= k to) c (recur (inc k) (bit-or c (lw-ar-fn M S (vector-at M (+ T (* 3 nf) k)))))))]
+      (if (and (= ch 1) self) (recur (inc r) rec0) 0))))
 (defn- lw-ar-order [M :vector-i64 S :string root :i64 num0 :i64] :i64
   (let [T (lw-ar-h M lw-ah-tar) nf (lw-ar-h M lw-ah-nf) st (+ T (* 3 nf)) pa (+ T (* 4 nf)) nx (+ T (* 5 nf))
         a (lw-ar-s! M (+ T root) num0) b (lw-ar-s! M (+ T nf root) num0) c (lw-ar-s! M st root) d (lw-ar-s! M (+ T nf nf root) 1) e (lw-ar-s! M pa root)
@@ -2693,31 +2700,28 @@
                   w (if (= more 0) M (let [k (+ (lw-ff M a FF-NSLOTS) more)]
                                             (-> M (lw-set-ff a FF-NSLOTS k) (lw-set-ff a FF-DEPTH (inc t)) (lw-put (+ MM-SIR-BASE (* j MM-SIR-W) IF-C) k))))]
               (recur (dec i) (dec j) 0))
-            (let [j1 (lw-ar-emit M (dec j) (vector-at M (+ inm i)) 0 t)]
-              (recur (dec i) (lw-ar-emit M j1 (vector-at M (+ ins i)) 8 t) (if (= op OP-END) (lw-ff M a FF-DEPTH) t)))))))))
-(defn- lw-ar-count [M :vector-i64 n :i64] :i64
-  (loop [i 1 x 0]
-    (if (= i n) x
-      (recur (inc i) (loop [r (vector-at M (+ (lw-ar-h M lw-ah-inm) i)) x (loop [r (vector-at M (+ (lw-ar-h M lw-ah-ins) i)) x x] (if (= r 0) x (recur (vector-at M (+ r 2)) (+ x (lw-ar-pop (bit-and (vector-at M r) 31))))))]
-                       (if (= r 0) x (recur (vector-at M (+ r 2)) (+ x (lw-ar-pop (bit-and (vector-at M r) 31))))))))))
+            (let [p (vector-at M (+ inm i)) q (vector-at M (+ ins i)) j1 (if (= p 0) (dec j) (lw-ar-emit M (dec j) p 0 t))]
+              (recur (dec i) (if (= q 0) j1 (lw-ar-emit M j1 q 8 t)) (if (= op OP-END) (lw-ff M a FF-DEPTH) t)))))))))
+(defn- lw-ar-count [M :vector-i64] :i64
+  (loop [r (lw-ar-h M lw-ah-rec) k (lw-ar-h M lw-ah-recn) x 0]
+    (if (= k 0) x (recur (+ r 3) (dec k) (+ x (lw-ar-pop (bit-and (vector-at M r) 31)))))))
 
 ;; S = the source M was made from; rt = where the runtime's own source begins in it (0: none). Its functions are left alone and
 ;; a call of one may do anything.
 (defn- lw-ar-run [M :vector-i64 S :string rt :i64] :vector-i64
-  (if (not= (vector-at M MM-ERR) 0) M
+  (if (or (not= (vector-at M MM-ERR) 0) (> (vector-at M MM-OUT-N) 1)) M     ; OUT is empty and zero here
     (let [nf (vector-at M MM-FN-N) nl (vector-at M MM-LABEL-N) n (vector-at M MM-SIR-N)
-          sum (+ MM-OUT-BASE 64) tar (+ sum (* 3 nf)) xs (+ tar (* 6 nf)) lab (+ xs nf) ins (+ lab (* lw-ar-lab-w nl)) inm (+ ins n) rec (+ inm n) area (+ rec 64 n n)]
+          sum (+ lw-ar-cur lw-ar-wide lw-ar-wide) tar (+ sum (* 3 nf)) xs (+ tar (* 6 nf)) lab (+ xs nf) ins (+ lab (* lw-ar-lab-w nl)) inm (+ ins n) rec (+ inm n) area (+ rec 64 n n)]
       (if (>= (+ area 4096) (+ MM-OUT-BASE MM-OUT-CAP)) M
         (let [a1 (lw-ar-h! M lw-ah-nf nf) a2 (lw-ar-h! M lw-ah-nl nl) a3 (lw-ar-h! M lw-ah-n n) a4 (lw-ar-h! M lw-ah-rt (if (= rt 0) 4611686018427387904 rt))
               a5 (lw-ar-h! M lw-ah-sum sum) a6 (lw-ar-h! M lw-ah-tar tar) a7 (lw-ar-h! M lw-ah-xs xs) a8 (lw-ar-h! M lw-ah-lab lab) a9 (lw-ar-h! M lw-ah-ins ins)
               b1 (lw-ar-h! M lw-ah-inm inm) b2 (lw-ar-h! M lw-ah-rec rec) b3 (lw-ar-h! M lw-ah-recn 0) b4 (lw-ar-h! M lw-ah-area area) b5 (lw-ar-h! M lw-ah-top area)
-              c1 (lw-ar-fill! M sum (- area sum) 0)
               own (loop [f 1 k 0]                          ; functions without code here, and the runtime's: unknown, never walked
                     (if (= f nf) k
                       (if (or (<= (lw-ff M f FF-SIR) 0) (lw-ar-rt-fn? M f))
                         (let [z (lw-ar-s! M (+ sum (* 3 f) 1) lw-ar-unknown) y (lw-ar-s! M (+ tar f) 1)] (recur (inc f) k)) (recur (inc f) (inc k)))))
               num (loop [f 1 num 2] (if (= f nf) num (recur (inc f) (if (= (vector-at M (+ tar f)) 0) (lw-ar-order M S f num) num))))
-              x (lw-ar-count M n) fits (< (+ n x) MM-SIR-CAP)
+              x (lw-ar-count M) fits (< (+ n x) MM-SIR-CAP)
               y (if (and fits (> x 0)) (lw-ar-insert M n x) 0) top (lw-ar-h M lw-ah-top)
               z (lw-ar-fill! M MM-OUT-BASE (- top MM-OUT-BASE) 0)
               M1 (if (and fits (> x 0)) (lw-put M MM-SIR-N (+ n x)) M)]
