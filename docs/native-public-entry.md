@@ -286,9 +286,11 @@ hello
   proposed. Build scripts of this project use a few more names on macOS
   (`internal-wasm32`, `x86_64-windows`, `arm64-ios` and names with `aiueos`).
   These are internal formats, and amu says so on standard error.
-- The compile cache is used only for the system's own target, on macOS. With
-  `--target` the cache options are also accepted where there is no cache, as the
-  last options of the command, and change nothing.
+- The compile cache is used only for the system's own target, on macOS. The
+  cache options are also accepted where there is no cache, and change nothing.
+- The file has the mode your other new files have (0777 for a native program and
+  0666 for a Wasm file, without the bits of `umask`), so other users can start a
+  program that you copy to a server.
 
 ### Run a Wasm program
 
@@ -483,7 +485,7 @@ providers remain refused in mandatory native CDCI.
 On macOS, `amu check`, `amu compile`, and `amu run` reuse a compile cache at
 `~/Library/Caches/amu` by default (never inside your project folder). The
 compile cache is used only in a folder that belongs to you alone. Pass
-`--no-cache` (after output flags, and before `--` on `run`) to skip it for a
+`--no-cache` (anywhere before `--`) to skip it for a
 single command, or delete `~/Library/Caches/amu` to clear it. Each cache domain
 keeps at most 256 `.kpc` entries (256 MiB) and 512 `.kmod` entries (256 MiB)
 separately (up to 512 MiB per domain, and the same again for `--cache-domain ci-v1`).

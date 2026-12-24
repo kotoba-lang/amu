@@ -2591,14 +2591,42 @@
   (loop [k i]
     (if (< k 1) (let [z (kxrt-store64 (+ sp (* 8 w)) (- (kxrt-load64 sp) w))] (+ sp (* 8 w)))
       (let [z (kxrt-store64 (+ sp (* 8 (+ k w))) (kxrt-load64 (+ sp (* 8 k))))] (recur (dec k))))))
-;; amu on Linux has no compile cache: with --target its options are accepted, as on macOS, and change nothing
+;; amu on Linux has no compile cache: its options are accepted before --, as on macOS, and change nothing
 (defn- kxrt-t-cache [sp0 :i64] :i64
-  (loop [sp sp0 i 3]
-    (if (>= i (kxrt-load64 sp)) sp
-      (let [a (kxrt-h-arg sp i)
-            w (cond (or (kxrt-cstr= a 0x6361632d6f6e2d2d 0x6568 10) (kxrt-cstr= a 0x2d65686361632d2d 0x7374617473 13)) 1
-                    (and (< (inc i) (kxrt-load64 sp)) (or (kxrt-cstr= a 0x2d65686361632d2d 0x726964 11) (kxrt-cstr= a 0x2d65686361632d2d 0x6e69616d6f64 14))) 2 :else 0)]
-        (if (= w 0) (recur sp (inc i)) (recur (kxrt-t-drop sp i w) i))))))
+  (loop [sp sp0 i 2]
+    (let [a (if (>= i (kxrt-load64 sp)) 0 (kxrt-h-arg sp i))]
+      (if (or (= a 0) (kxrt-cstr= a 0x2d2d 0 2)) sp
+        (let [w (cond (or (kxrt-cstr= a 0x6361632d6f6e2d2d 0x6568 10) (kxrt-cstr= a 0x2d65686361632d2d 0x7374617473 13)) 1
+                      (and (< (inc i) (kxrt-load64 sp)) (or (kxrt-cstr= a 0x2d65686361632d2d 0x726964 11) (kxrt-cstr= a 0x2d65686361632d2d 0x6e69616d6f64 14))) 2 :else 0)]
+          (if (= w 0) (recur sp (inc i)) (recur (kxrt-t-drop sp i w) i)))))))
+;; Options may stand in any place before --. The forms know one order: the file, --source-path or --source-lock,
+;; --runtime-profile, the output, --capabilities. class * 8 + words; 1 for another word (the file); 0 for an unknown option.
+(defn- kxrt-o-class [a :i64] :i64
+  (cond (not= (kxrt-load8 a) 45) 1
+        (or (kxrt-cstr= a 0x656372756f732d2d 0x687461702d 13) (kxrt-cstr= a 0x656372756f732d2d 0x6b636f6c2d 13)) 10
+        (and (= (kxrt-cstrlen a) 17) (kxrt-tok-at a 0x6d69746e75722d2d 0x6c69666f72702d65 16)) 18
+        (or (kxrt-cstr= a 0x6f2d 0 2) (kxrt-cstr= a 0x74757074756f2d2d 0 8)) 26
+        (kxrt-cstr= a 0x6962617061632d2d 0x73656974696c 14) 33 :else 0))
+;; the number of words to put in order, or 0 when they are in order or are no such command
+(defn- kxrt-o-end [sp :i64] :i64
+  (loop [i 2 last 0 files 0 ordered true]
+    (let [a (if (< i (kxrt-load64 sp)) (kxrt-h-arg sp i) 0)]
+      (if (or (= a 0) (kxrt-cstr= a 0x2d2d 0 2)) (if (or ordered (not= files 1) (> i 500)) 0 i)
+        (let [o (kxrt-o-class a) k (quot o 8)]
+          (if (or (= o 0) (> (+ i (bit-and o 7)) (kxrt-load64 sp))) 0
+            (recur (+ i (bit-and o 7)) k (if (= k 0) (inc files) files) (and ordered (>= k last)))))))))
+(defn- kxrt-o-sort [sp :i64] :i64
+  (let [e (kxrt-o-end sp)]
+    (if (= e 0) 0
+      (let [t (kxrt-syscall 9 0 4096 3 16418 -1 0)
+            n (loop [k 0 j 2 p 2]
+                (cond (> k 4) p
+                      (>= j e) (recur (inc k) 2 p)
+                      :else (let [o (kxrt-o-class (kxrt-h-arg sp j)) m (bit-and o 7)]
+                              (if (not= (quot o 8) k) (recur k (+ j m) p)
+                                (let [x (kxrt-store64 (+ t (* 8 p)) (kxrt-h-arg sp j)) y (if (= m 2) (kxrt-store64 (+ t (* 8 (inc p))) (kxrt-h-arg sp (inc j))) 0)]
+                                  (recur k (+ j m) (+ p m)))))))]
+        (loop [i 2] (if (>= i n) 0 (let [z (kxrt-store64 (+ sp (* 8 (inc i))) (kxrt-load64 (+ t (* 8 i))))] (recur (inc i)))))))))
 (defn- kxrt-t-none [t :i64] :i64
   (let [b (kxrt-syscall 9 0 4096 3 16418 -1 0)
         x (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x415445203a756d61 8) 0x6e61632054454752 8) 0x706d6f6320746f6e 8) 0x20726f6620656c69 8) 0) y (kxrt-write-all 2 t (kxrt-cstrlen t))]
@@ -2618,12 +2646,16 @@
 (defn- kxrt-start [sp0 :i64] :i64
   (let [n0 (kxrt-load64 sp0) env0 (+ sp0 (* 8 (+ n0 2))) cmd (if (>= n0 3) (kxrt-h-arg sp0 1) 0)
         own (and (>= n0 3) (= (kxrt-h-env-find env0 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22) 0))
-        no (and own (or (kxrt-cstr= cmd 0x6b63656863 0 5) (kxrt-cstr= cmd 0x6e7572 0 3)) (> (kxrt-t-find sp0 n0) 0))
-        at (if (and own (kxrt-cstr= cmd 0x656c69706d6f63 0 7) (not (kxrt-t-form? sp0 n0))) (kxrt-t-find sp0 n0) 0)
+        look (and own (or (kxrt-cstr= cmd 0x6b63656863 0 5) (kxrt-cstr= cmd 0x6e7572 0 3)))
+        no (and look (> (kxrt-t-find sp0 n0) 0))
+        low (and own (kxrt-cstr= cmd 0x656c69706d6f63 0 7) (not (kxrt-t-form? sp0 n0)))
+        at (if low (kxrt-t-find sp0 n0) 0)
         w (if (= at 0) 0 (kxrt-t-width (kxrt-h-arg sp0 at)))
         t (cond (= at 0) 0 (= w 1) (+ (kxrt-h-arg sp0 at) 9) (>= (inc at) n0) 0 :else (kxrt-h-arg sp0 (inc at)))
-        sp (if (= t 0) sp0 (kxrt-t-cache (kxrt-t-drop sp0 at w)))]
+        sp1 (if (= t 0) sp0 (kxrt-t-drop sp0 at w)) sp (if (or look low) (kxrt-t-cache sp1) sp1) sorted (if (or look low) (kxrt-o-sort sp) 0)]
     (cond no (kxrt-syscall 231 (kxrt-t-only) 0 0 0 0 0)
+          (and (= at 0) low (> (kxrt-load64 sp) 3) (= (kxrt-m-form sp (kxrt-load64 sp) false) 0) (not (kxrt-t-one? sp (kxrt-load64 sp))))
+            (kxrt-syscall 231 (kxrt-h-usage) 0 0 0 0 0)
           (= at 0) (kxrt-u-start sp)
           (or (= t 0) (= (kxrt-load8 t) 0) (< (kxrt-load64 sp) 3) (> (kxrt-t-find sp (kxrt-load64 sp)) 0)) (kxrt-syscall 231 (kxrt-h-usage) 0 0 0 0 0)
           (kxrt-cstr= t 0x772d32336d736177 0x697361 11) (kxrt-syscall 231 (kxrt-t-wasm sp (kxrt-load64 sp) env0) 0 0 0 0 0)

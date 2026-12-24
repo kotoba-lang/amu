@@ -575,7 +575,7 @@
         checked (if (and (pj-ok typed) main? (not (ck-hint-again? H typed))) (drv-main-gate typed S true) typed)]
     (if (and (pj-ok checked) (ck-hint-again? H checked))
       (xw-project-front-h (pj-reset checked) L P S module main? H)
-      (let [placed (if (pj-ok checked) checked (pj-err-back checked L module (pj-l L pj-k-trail)))
+      (let [placed (if (pj-ok checked) checked (pj-err-back checked L S module (pj-l L pj-k-trail)))
             lowered (if (pj-ok placed) (lw-run placed) placed)
             policy (if (pj-ok lowered) (pj-r5b-after lowered L P S module) lowered)]
         (if (pj-ok policy)

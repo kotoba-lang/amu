@@ -81,10 +81,41 @@
   (let [t (hc-target-word)] (if (hc-public-target? t) t "")))
 (defn- hc-target-width [] :i64
   (cond (= (string-length (hc-target)) 0) 0 (hc-target-form? (hc-raw-arg (hc-target-at))) 1 :else 2))
-;; the arguments as the forms of compile know them: without that option
+;; The forms of check, compile and run know one order: the file, --source-path or --source-lock or --receipt, --runtime-profile,
+;; the output, --capabilities, the cache options. A person may write the options in any place before --: the words are read in
+;; that order here. class * 8 + words of an option; 1 for another word (the file); 0 for an option that is not known.
+(defn- hc-option [a :string] :i64
+  (cond (or (= (string-length a) 0) (not= (string-code-point-at a 0) 45)) 1
+        (or (string=? a "--source-path") (string=? a "--source-lock") (string=? a "--receipt")) 10
+        (string=? a "--runtime-profile") 18
+        (or (string=? a "-o") (string=? a "--output") (string=? a "--target") (string=? a "--artifact")) 26
+        (string=? a "--dwarf") 25
+        (string=? a "--capabilities") 33
+        (or (string=? a "--no-cache") (string=? a "--cache-stats")) 41
+        (or (string=? a "--cache-dir") (string=? a "--cache-domain")) 42
+        :else 0))
+;; at and w: the public --target, which is left out
+(defn- hc-word [i :i64 at :i64 w :i64] :string (hc-raw-arg (if (and (> w 0) (>= i at)) (+ i w) i)))
+;; the number of words to put in order, or 0 when they are in order or are no such command
+(defn- hc-unordered [at :i64 w :i64] :i64
+  (let [c (hc-raw-arg 0) n (- (hc-raw-argc) w)]
+    (if (not (or (string=? c "run") (string=? c "compile") (string=? c "check"))) 0
+      (loop [i 1 last 0 files 0 ordered true]
+        (let [a (if (< i n) (hc-word i at w) "--")]
+          (if (string=? a "--") (if (or ordered (not= files 1)) 0 i)
+            (let [o (hc-option a) k (quot o 8)]
+              (if (or (= o 0) (> (+ i (rem o 8)) n)) 0
+                (recur (+ i (rem o 8)) k (if (= k 0) (+ files 1) files) (and ordered (>= k last)))))))))))
 (defn- hc-arg [i :i64] :string
-  (let [w (if (< i 1) 0 (hc-target-width))]
-    (hc-raw-arg (if (and (> w 0) (>= i (hc-target-at))) (+ i w) i))))
+  (let [w (if (< i 1) 0 (hc-target-width)) at (if (= w 0) 0 (hc-target-at)) e (if (< i 1) 0 (hc-unordered at w))]
+    (if (>= i e) (hc-word i at w)
+      (loop [k 0 j 1 p 1]
+        (cond (> k 5) (hc-word i at w)
+              (>= j e) (recur (+ k 1) 1 p)
+              :else (let [o (hc-option (hc-word j at w)) m (rem o 8)]
+                      (cond (not= (quot o 8) k) (recur k (+ j m) p)
+                            (< i (+ p m)) (hc-word (+ j (- i p)) at w)
+                            :else (recur k (+ j m) (+ p m)))))))))
 (defn- hc-argc [] :i64 (- (hc-raw-argc) (hc-target-width)))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]

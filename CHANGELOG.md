@@ -16,6 +16,10 @@ under "Earlier changes (pre-release)" and "History".
 - **`amu compile --target` (`KOTOBA-1089`).** `amu compile hello.kotoba --target wasm32-wasi -o hello.wasm` writes a Wasm program for wasmtime and Node; `--target x86_64-linux` writes a Linux program, also on macOS. amu on macOS compiles for `aarch64-macos`, `x86_64-linux` and `wasm32-wasi`, amu on Linux for `x86_64-linux` and `wasm32-wasi`. Both systems write the same bytes, and programs of several files work. A permission that a Wasm program cannot have is refused when compiling (`E2176`). Node 22 needs `--no-turbo-fast-api-calls`. See `docs/native-public-entry.md`.
 - **Larger projects on macOS (`KOTOBA-1081`).** amu on macOS accepts projects of 256 files and library files of 1 MiB, as amu on Linux does. All files of one program together may have 4 MiB; above that amu says so (`ELIMIT`).
 - **An output that cannot be written, on Linux.** `amu compile p.kotoba -o no/such/folder/x` now answers with one sentence (`EOUTPUT`), as on macOS. Before, a raw internal line was printed.
+- **Options in any place.** `amu check`, `compile` and `run` take their options anywhere before `--`, also before the file name. amu on Linux accepts the cache options too; it has no cache, so they change nothing there.
+- **The `ns` form is read, not searched.** A comment or a docstring with `(ns ...` or `(:require ...`, a second `(:require ...)` clause, and a line break or tab after `(ns` no longer make amu say that a module is missing.
+- **A missing `main`** in a program of several files is named with its place, and the line to add is shown. Before, the name was empty.
+- **Files made by `amu compile` on macOS** have the usual mode of a new file (755 or 644 with the usual `umask`), so other users can start them. They had 700 or 600.
 - **`--target wasm32` on macOS** is refused and `wasm32-wasi` proposed. It wrote an internal format before; build scripts that need that format write `internal-wasm32`.
 
 ## [v0.1.0-preview.3] — Unreleased

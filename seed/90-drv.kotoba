@@ -762,6 +762,7 @@
     (string-concat "write (let [" (string-concat w (string-concat " value] ...). What uses " (string-concat w " stands inside this let, before its )"))))))
 (defn- drv-hint-text [c :i64 src :string pos :i64 k :string n :i64] :string
   (cond (or (= c 2101) (= c 6010)) (drv-hint-name src pos k)
+        (= c 2005) (if (string=? k "main") "the program has no main; add for example (defn main [] :i64 42)" "")
         (= c 2102) (cond (string=? (if (> (string-length k) 0) (string-substring k 0 1) "") "%") "% stands for the value only inside #( )"
                          (or (string=? k "nil") (or (string=? k "null") (string=? k "None")))
                          "for a value that may be missing use an option: (option-some-of [:option :i64] x) or (option-none-of [:option :i64])"
