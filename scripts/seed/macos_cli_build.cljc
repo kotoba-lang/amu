@@ -4,7 +4,7 @@
   (:require [basilisp.string :as str]
             [gate-util :as u]
             [macos-native-lib :as mac])
-  (:import json operator pathlib platform re sys))
+  (:import hashlib json operator pathlib platform re sys))
 
 (def pin-keys ["bytes" "sha256"])
 (def resident-peer-name "amu-resident-provider-fixture")
@@ -61,12 +61,18 @@
     core))
 
 (defn cli-pins
-  ([compiler-digest packager-digest] (cli-pins compiler-digest packager-digest "" ""))
+  ([compiler-digest packager-digest] (cli-pins compiler-digest packager-digest "" "" ""))
   ([compiler-digest packager-digest peer-digest peer-cdhash]
+   (cli-pins compiler-digest packager-digest peer-digest peer-cdhash ""))
+  ([compiler-digest packager-digest peer-digest peer-cdhash cli-source-digest]
    (str "(def MC-COMPILER-SHA256 \"" compiler-digest "\")\n"
         "(def MC-PACKAGER-SHA256 \"" packager-digest "\")\n"
         "(def MC-RESIDENT-PEER-SHA256 \"" peer-digest "\")\n"
-        "(def MC-RESIDENT-PEER-CDHASH \"" peer-cdhash "\")\n")))
+        "(def MC-RESIDENT-PEER-CDHASH \"" peer-cdhash "\")\n"
+        "(def MC-CLI-SOURCE-SHA256 \"" cli-source-digest "\")\n")))
+
+(defn cli-source-sha256 [root names]
+  (.hexdigest (hashlib/sha256 (cli-unity-bytes root names ""))))
 
 (defn resident-peer [compiler packager out & {:keys [body] :or {body nil}}]
   (let [api (.read_text (.joinpath u/root (first cli-sources)))
@@ -101,9 +107,10 @@
                       (u/geti (u/geti d "expectedFixedPoint") "packagerUnsignedSha256")))
           pins (.joinpath out "macos-cli-pins.kotoba")
           fixture (resident-peer compiler bootstrap out)
-          _ (.write_text pins (cli-pins (u/geti (mac/pin compiler) "sha256") (u/geti (mac/pin bootstrap) "sha256")
-                               (u/geti fixture "sha256") (u/geti fixture "cdhash")))
           names (cli-core-names)
+          cli-src-sha (cli-source-sha256 root names)
+          _ (.write_text pins (cli-pins (u/geti (mac/pin compiler) "sha256") (u/geti (mac/pin bootstrap) "sha256")
+                               (u/geti fixture "sha256") (u/geti fixture "cdhash") cli-src-sha))
           cli (native-image compiler bootstrap out "amu-cli" "amu-cli-host" (cli-unity-bytes root names (.read_text pins)))
           report (u/pydict "schema" "amu.macos-native-cli-build.v1" "status" "BUILT_NATIVE_MACOS_CLI"
                            "compiler" (mac/pin compiler) "packager" (mac/pin bootstrap) "rebuiltPackager" (mac/pin packager)

@@ -6,10 +6,14 @@ Policy: `com-junkawasaki/west-manifest` `docs/process-cycle/ontology/design-deci
 Criteria set: `design-default@2026-12-18.2` (canonical weights fixed by policy, never set by deciding agent)
 Status: proposal-only record (`Data != Authority`; `requiresOwner: false`, held until independent verifier clears `amu#1989`/`amu#1995` and `preview.2` releases)
 
-## Trust Boundary
+## Trust Boundary & Runtime Notes
 
 **Treat the cache folder with the same trust as compiled programs.**
 （cache のフォルダは、コンパイル済みのプログラムと同じように信頼して扱う。）
+
+- Default cache currently applies to macOS (`$HOME/Library/Caches/amu`). Linux `x86_64` default cache is tracked separately in `KOTOBA-1083`.
+- Cache keys bind the live `amu` CLI binary SHA-256 (TOCTOU-safe via `pins.kci` stat-before/hash/stat-after), embedded `MC-CLI-SOURCE-SHA256`, and `kern.osversion` (`AMUH op 62` via raw `SYS___sysctl`), in addition to compiler/packager hashes and T2 budget metadata.
+- On `amu run`, macOS evaluates newly written executables at a fresh random temporary path (AMFI / code-signature assessment), so warm `run` still takes ~105–143 ms and does not drop to single-digit milliseconds like `compile` or `check`.
 
 ## Decision 3 — Default Cache Location & Opt-Out Policy
 

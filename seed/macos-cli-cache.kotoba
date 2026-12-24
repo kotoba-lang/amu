@@ -117,9 +117,9 @@
              (kpc-digest? (string-substring tag 10 74))) true
         :else false))
 
-(defn- kpc-key [domain :string compiler :string packager :string target :string
-                profile :string dialect :string flags :string inline-meta :string
-                lock-sha :string defcid-tag :string entry-unit :string] :string
+(defn- kpc-key-rt [domain :string compiler :string packager :string target :string
+                   profile :string dialect :string flags :string inline-meta :string
+                   runtime-ver :string lock-sha :string defcid-tag :string entry-unit :string] :string
   (if (or (not (kpc-domain-ok? domain))
           (not (kpc-digest? compiler))
           (not (or (string=? packager "none") (kpc-digest? packager)))
@@ -128,10 +128,12 @@
           (= (string-length target) 0)
           (= (string-length profile) 0)
           (= (string-length dialect) 0)
+          (= (string-length runtime-ver) 0)
           (= (string-length entry-unit) 0)
           (not (kpc-safe-token? target))
           (not (kpc-safe-token? profile))
           (not (kpc-safe-token? dialect))
+          (not (kpc-safe-token? runtime-ver))
           (not (kpc-safe-token? entry-unit)))
     ""
     (let [flags-sha (kpc-sha256-text flags)
@@ -145,12 +147,18 @@
                (string-concat (kpc-lp "dialect" dialect)
                (string-concat (kpc-lp "flags" flags-sha)
                (string-concat (kpc-lp "inline" inline-sha)
-               (string-concat (kpc-lp "runtime" KPC-RUNTIME-VER)
+               (string-concat (kpc-lp "runtime" runtime-ver)
                (string-concat (kpc-lp "lock" lock-sha)
                (string-concat (kpc-lp "defcid" defcid-tag)
                (string-concat (kpc-lp "entry" entry-unit)
                               (kpc-lp "contract" KPC-CONTRACT-TAG))))))))))))))]
       (kpc-sha256-text body))))
+
+(defn- kpc-key [domain :string compiler :string packager :string target :string
+                profile :string dialect :string flags :string inline-meta :string
+                lock-sha :string defcid-tag :string entry-unit :string] :string
+  (kpc-key-rt domain compiler packager target profile dialect flags inline-meta
+              KPC-RUNTIME-VER lock-sha defcid-tag entry-unit))
 
 ;; ---- KPC1 self-describing single-file envelope ----
 (defn- kpc-header-body [key :string domain :string compiler :string packager :string
@@ -580,6 +588,24 @@
                     (if (and (kpc-digest? decl) (string=? (kpc-sha256-text body) decl))
                       (string-substring text dlen (+ marker 1))
                       "")))))))))))
+
+;; Look up a cached 64-hex digest for an exact (stat-hex, path) pair in pins.kci lines.
+(defn- kpc-pin-find-digest [lines :string stat-hex :string path :string] :string
+  (if (or (not (kpc-lower-hex? stat-hex 128)) (= (string-length path) 0))
+    ""
+    (let [suffix (string-concat " " (string-concat stat-hex (string-concat " " path)))
+          slen (string-length suffix)
+          n (string-length lines)]
+      (loop [at 0]
+        (if (>= at n) ""
+          (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))
+                ll (- nl at)]
+            (if (and (= ll (+ 68 slen))
+                     (string=? (string-substring lines at (+ at 4)) "pin ")
+                     (string=? (string-substring lines (+ at 68) nl) suffix)
+                     (kpc-digest? (string-substring lines (+ at 4) (+ at 68))))
+              (string-substring lines (+ at 4) (+ at 68))
+              (recur (+ nl 1)))))))))
 
 ;; Check whether pins lines contain an exact verified row for (digest, stat-hex, path).
 (defn- kpc-pin-has? [lines :string digest :string stat-hex :string path :string] :bool
