@@ -241,13 +241,13 @@
                         out (.read (if late (.-stdout p) (python/open r "rb"))) e (.read (.-stderr p)) c (.wait p ** :timeout 60)]
                     (.join writer)
                     (result name (and (= 0 c) (= e #b "") (= out (or late in))) [c (count out) (str e)])))
-        group (fn [name]
-                (let [w (.joinpath d "group") _ (.mkdir w) f (.joinpath w "f") _ (.write_text f "old")
+        group (fn [name before after]
+                (let [w (.joinpath d (str "group" before)) _ (.mkdir w) f (.joinpath w "f") _ (.write_text f "old")
                       other (if (= 0 (os/geteuid)) 12345 (first (remove #(= % (.-st_gid (.stat f))) (os/getgroups))))
-                      _ (when other (os/chown (str f) -1 other)) _ (.chmod f 436)
+                      _ (when other (os/chown (str f) -1 other)) _ (.chmod f before)
                       r (run [(.joinpath bin "tool") "--allow-write" "." "--" "write" "f" "new"] :cwd w)
                       st (.stat f) mode (bit-and 511 (.-st_mode st))]
-                  (result name (and (= 0 (first r)) (= "new" (.read_text f)) (= mode (if (or (nil? other) (= other (.-st_gid st))) 436 420))) [r mode other (.-st_gid st)])))
+                  (result name (and (= 0 (first r)) (= "new" (.read_text f)) (= mode (if (or (nil? other) (= other (.-st_gid st))) before after))) [r mode other (.-st_gid st)])))
         ;; as an ordinary user: the superuser may raise a limit of the system again
         limited (fn [name which n argv expected]
                   (let [_ (.write_text (.joinpath d "small.txt") "small")
@@ -279,7 +279,8 @@
                  [2 "" (stop "--allow-read names ., which cannot be opened: the system allows this program too few open files (ulimit -n)")])
        #(unready "output to a slow reader that does not wait" nil)
        #(unready "input that is not there yet" #b "late\n")
-       #(group "a replaced file gives its new group no more than everybody")
+       #(group "a replaced file gives its new group no more than everybody" 436 420)
+       #(group "nor the members of its old group more than they had" 388 384)
        #(if mac? (result "a full disk" true nil)
           (with-open [f (python/open "/dev/full" "w")]
             (let [r (subprocess/run (python/list [(str (.joinpath bin "tool")) "errors"]) ** :stdout f :stderr subprocess/PIPE :stdin subprocess/DEVNULL :timeout 60)]
@@ -332,6 +333,10 @@
        #(starts "the clause names another function" [amu "check" both] 1 "E2010 (:command run): a command always starts with its function main; write (:command main)")
        #(want "what the system does not have" [amu "compile" lack "-o" "lack"]
               [1 "" (str "amu: this program asks for :env/read, which a compiled program cannot have on " system "\n")])
+       ;; a Wasm program has no exit code and no files yet: the build says so and writes nothing
+       #(let [r (run [amu "compile" (src "wc") "--target" "wasm32-wasi" "-o" "wc.wasm"] :cwd d)]
+          (result "a command for Wasm" (and (= r [1 "" "amu: ETARGET a program with (:command main) cannot be compiled to Wasm yet, because its exit code would be lost\n"])
+                                            (not (.exists (.joinpath d "wc.wasm")))) r))
        #(want "and when it is run" [amu "run" lack] [126 "" (stop "it asked for :env/read, which is not allowed")])])))
 
 (defn -main [& args]

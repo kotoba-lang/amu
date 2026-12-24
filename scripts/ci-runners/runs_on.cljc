@@ -32,6 +32,7 @@
    "native-checked-source.yml" #{"${{ matrix.runner }}"}
    "native-capability-names.yml" #{"ubuntu-24.04-arm"}
    "native-capability-list.yml" #{"ubuntu-24.04"}
+   "native-compile-target.yml" #{"ubuntu-24.04"}
    "mac-selfhost-aiueos.yml" #{"ubuntu-24.04-arm" "ubuntu-24.04" "macos-15"}})
 
 ;; (file, job) that stay hosted: they need Docker-in-job or Chrome, which the runner image does not provide.

@@ -22,12 +22,15 @@
 (defn- hc-path-call [op :i64 path :string] :vector-i64
   (hc-call op (hc-bytes (hc-field path))))
 (defn- hc-read [path :string] :vector-i64 (hc-path-call 1 path))
-(defn- hc-write [path :string bytes :vector-i64] :vector-i64
-  (hc-call 2 (hc-cat (hc-bytes (hc-field path)) bytes)))
 (defn- hc-ok? [reply :vector-i64] :bool
   (and (> (vector-count reply) 0) (= (vector-at reply 0) 0)))
 (defn- hc-errno [reply :vector-i64] :i64
   (if (>= (vector-count reply) 2) (vector-at reply 1) 22))
+;; the request holds the bytes twice; the scope gives that memory back
+(defn- hc-write [path :string bytes :vector-i64] :vector-i64
+  (let [status (arena-scope (let [reply (hc-call 2 (hc-cat (hc-bytes (hc-field path)) bytes))]
+                              (if (hc-ok? reply) 0 (+ 1 (hc-errno reply)))))]
+    (if (= status 0) [0] [1 (- status 1) 0])))
 (defn- hc-hex-value [c :i64] :i64
   (cond (and (>= c 48) (<= c 57)) (- c 48)
         (and (>= c 65) (<= c 70)) (- c 55) :else -1))
@@ -80,8 +83,22 @@
               (and (> (hc-option s) 0) (<= (+ r (hc-step (hc-option s))) n)) (recur (+ r (hc-step (hc-option s))) v)
               (= v want) r
               :else (recur (+ r 1) (+ v 1)))))))
-(defn- hc-arg [i :i64] :string (hc-raw-arg (hc-place i)))
-(defn- hc-argc [] :i64 (- (hc-raw-argc) (- -1 (hc-place -1))))
+;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target, or 0
+(defn- hc-target-at [] :i64
+  (if (not (string=? (hc-raw-arg 0) "compile")) 0
+    (let [n (hc-raw-argc)]
+      (loop [i 2] (cond (>= (+ i 1) n) 0 (string=? (hc-raw-arg i) "--target") i :else (recur (+ i 1)))))))
+(defn- hc-public-target? [t :string] :bool
+  (or (string=? t "aarch64-macos") (string=? t "x86_64-linux") (string=? t "wasm32-wasi")))
+;; the target a person can name in any form of compile, or ""
+(defn- hc-target [] :string
+  (let [i (hc-target-at) t (if (> i 0) (hc-raw-arg (+ i 1)) "")] (if (hc-public-target? t) t "")))
+;; the place of argument i, and the number of arguments, as the forms of run and compile know them: without those options of
+;; run, and without that pair of compile
+(defn- hc-arg [i :i64] :string
+  (hc-raw-arg (cond (or (< i 2) (= (string-length (hc-target)) 0)) (hc-place i) (>= i (hc-target-at)) (+ i 2) :else i)))
+(defn- hc-argc [] :i64
+  (- (hc-raw-argc) (if (= (string-length (hc-target)) 0) (- -1 (hc-place -1)) 2)))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]
     (if (or (>= i (vector-count v)) (= (vector-at v i) 0)) i (recur (+ i 1)))))

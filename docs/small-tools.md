@@ -67,8 +67,8 @@ options match, the one that names the most of the path counts, in any order. Onl
 `spit` writes a new file beside the old one and renames it, so a failure leaves the old text. There are two exceptions:
 `:append`, and a file that was granted by its own name. There the directory is not granted, the text goes into the file
 itself, and a full disk can leave it incomplete. The new file has the permissions of the old one, but it belongs to the user
-who runs the program. When it also belongs to another group than the old one, that group gets no more rights than everybody
-has. Access lists and extended attributes of macOS are not copied.
+who runs the program. When it also belongs to another group than the old one, that group and everybody else
+get only the rights that both had. Access lists and extended attributes of macOS are not copied.
 A folder that is moved or replaced while the program runs stays the folder it was at the start: the program goes on in the
 moved one. A file that is allowed by its own name, and not through its folder, stays the file it was when the program started, even when
 another program puts a new one in its place. A program that is killed while it writes can leave its

@@ -632,7 +632,7 @@
 ;; They need the project module, so they are in seed/98-x86_64-project. seed/73-x86-linux-entry has none and refuses the clause.
 (defn- xs-command [mode :i64] :i64
   (let [src (io-arg 1) out (io-arg 5) packed (= mode 2) base (if packed 10 8)
-        profile (if (= mode 0) (xs-static-profile base) (xs-runtime-profile base))
+        profile (cond (= mode 0) (xs-static-profile base) (= mode 7) (xs-runtime-profile (io-argc)) :else (xs-runtime-profile base))
         receipt (if (= mode 0) (xs-static-receipt base) "")
         build (if (or (= mode 6) (= mode 7)) 0 mode)]
     (cond (or (< profile 0) (not (string=? (io-arg 4) "--output")) (= (string-length out) 0) (= (io-exists out) 1)

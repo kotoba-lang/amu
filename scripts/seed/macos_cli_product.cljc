@@ -398,7 +398,7 @@
             (u/chk (not (.exists (.joinpath out (str name ".out")))))))
         (let [bad (source "bad" "(defn main [] :i64 \"bad\")")]
           (run "check-type-error" ["check" (.-name bad)] :expected 1 :diagnostic (b "E")))
-        (doseq [[i args] (map-indexed vector [["compile" (.-name hello) "--target" "x86_64-linux"]
+        (doseq [[i args] (map-indexed vector [["compile" (.-name hello) "--target"]
                                               ["check" (.-name hello) "--source-path"]
                                               ["check" (.-name hello) "--source-path" "." "--source-lock" "x.ksl"]
                                               ["compile" (.-name hello) "-o"] ["garbage" (.-name hello)]
