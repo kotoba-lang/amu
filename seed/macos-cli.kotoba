@@ -11,6 +11,15 @@
     (if (= at 0) "/" (hc-text (hc-slice v 0 at)))))
 (defn- mc-absolute [cwd :string path :string] :string
   (if (and (> (string-length path) 0) (= (string-code-point-at path 0) 47)) path (mc-join cwd path)))
+;; an absolute path without empty and "." segments: the form a project lock takes
+(defn- mc-canonical [cwd :string path :string] :string
+  (let [p (mc-absolute cwd path) n (string-length p)]
+    (loop [a 1 out ""]
+      (if (> a n) (if (= (string-length out) 0) "/" out)
+        (let [e (loop [i a] (if (>= i n) i
+                              (let [c (string-code-point-at p i)] (if (= c 47) i (recur (+ i (ksl-width c)))))))
+              seg (string-substring p a e)]
+          (recur (+ e 1) (if (or (= e a) (string=? seg ".")) out (string-concat out (string-concat "/" seg)))))))))
 (defn- mc-path? [s :string] :bool
   (let [v (hc-bytes s) n (vector-count v)]
     (and (> n 0) (< n 4095)
@@ -495,6 +504,35 @@
           (and (< (+ f 1) (vector-at M MM-FN-N)) (= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))
             "EABI multiple 'main' definitions found"
           :else "")))
+;; The same rule for the entry of a project, from its reader tree: the checker
+;; cannot name the other modules here. "" = nothing wrong seen; a main without a
+;; written result type is not judged.
+(defn- mc-project-main-error [S :string] :string
+  (let [M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
+        M (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
+    (if (> (vector-at M MM-ERR) 0) ""
+      (let [f (loop [f (pj-first M (vector-at M MM-ROOT))]
+                (cond (= f 0) 0
+                      (and (or (pj-head? M S f "defn") (pj-head? M S f "defn-"))
+                           (pj-is M S (pj-next M (pj-first M f)) "main")) f
+                      :else (recur (pj-next M f))))
+            ps (if (= f 0) 0 (pj-next M (pj-next M (pj-first M f))))]
+        (cond (= f 0) "EABI no 'main' function found (add (defn main [] :i64 42))"
+              (pj-head? M S f "defn-") "EABI 'main' is not exported (add (:export [main]) to ns)"
+              (or (= ps 0) (not= (pj-kind M ps) ND-VEC)) ""
+              (not= (pj-first M ps) 0)
+                (string-concat "EABI 'main' must take 0 arguments (found "
+                  (string-concat (hc-dec (loop [e (pj-first M ps) n 0]
+                                           (if (= e 0) (if (= n 0) 1 n)
+                                             (recur (pj-next M e) (if (= (pj-kind M e) ND-SYM) (+ n 1) n))))) ")"))
+              :else
+                (let [ty (pj-next M ps)]
+                  (if (or (= ty 0) (= (pj-next M ty) 0)
+                          (not (or (= (pj-kind M ty) ND-KW) (= (pj-kind M ty) ND-VEC)))
+                          (pj-is M S ty ":i64")) ""
+                    (if (= (pj-kind M ty) ND-KW)
+                      (string-concat "EABI 'main' must return :i64 (found " (string-concat (pj-text M S ty) ")"))
+                      "EABI 'main' must return :i64"))))))))
 ;; Validate single-file source for compile/run; prints exact lex/read/name/type error
 ;; (with file:line:col + caret) instead of masking it as EABI. Returns 0 if ok, 1 on refusal.
 (defn- mc-wire-name [w :i64] :string
@@ -938,6 +976,8 @@
                   compiled-status (mc-exit compiled)]
               (if (not= compiled-status 0)
                 (let [logged (mc-log-error (mc-join dir "compile.log"))] compiled-status)
+              (let [shape (mc-project-main-error (hc-text (mc-read-data staged-entry)))]
+              (if (> (string-length shape) 0) (mc-error shape 1)
                 (let [extracted (hc-spawn 1 dir (mc-join dir "extract.log") compiler 7
                       (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "extract-native")
                       (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--symbol")
@@ -983,7 +1023,7 @@
                                                    (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                      (if (string=? sr "store") "miss-store" sr))))]
                                   (hc-out (mc-cache-compiled-line output cache-stats? st key)))
-                                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))))))))))
+                                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))))))))))))
 (defn- mc-project-compile-fast [compiler :string packager :string text :string parsed :vector-i64 profile :string output :string dir :string cache-dir :string cache-domain :string cache-bypass? :bool cache-stats? :bool rand-hex :string already-verified? :bool pre-unit :string] :i64
   (let [count (mc-ksl2-count parsed)
         entry-idx (mc-ksl2-entry-idx parsed)
@@ -1047,6 +1087,9 @@
                                        cst (mc-exit compiled)]
                                    (if (not= cst 0)
                                      (let [l (mc-log-error (mc-join dir "compile.log"))] cst)
+                                     (let [entry-rd (hc-read (mc-join dir (mc-project-name entry-idx)))
+                                           shape (if (hc-ok? entry-rd) (mc-project-main-error (hc-text (mc-read-data entry-rd))) "")]
+                                     (if (> (string-length shape) 0) (mc-error shape 1)
                                      (let [incr-tail (if (and use-obj? cache-stats?) (mc-log-incr-stats (mc-join dir "compile.log")) "")
                                            extracted (hc-spawn 1 dir (mc-join dir "extract.log") compiler 7
                                            (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "extract-native")
@@ -1055,8 +1098,8 @@
                                            extract-log (hc-read (mc-join dir "extract.log"))
                                            offset (if (hc-ok? extract-log) (mc-offset (mc-read-data extract-log)) -1)]
                                        (if (or (not= (mc-exit extracted) 0) (< offset 0))
-                                         (let [l (mc-log-error (mc-join dir "extract.log"))]
-                                           (mc-error "EHOST native project extraction failed" 70))
+                                         (let [logged (mc-log-error (mc-join dir "extract.log"))]
+                      (mc-error "EHOST native project extraction failed" 70))
                                          (let [image (mc-join dir "program.macho")
                                                packed (hc-spawn 1 dir (mc-join dir "package.log") packager 6
                                                  (string-concat (mc-argv "amu-packager") (string-concat (mc-argv "program.macho")
@@ -1098,7 +1141,7 @@
                                                                     line)]
                                                      (hc-out out-line))
                                                  :else
-                                                   (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
+                                                   (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))
                         co (if use-obj? (mc-clean-obj dir text parsed) 0)
                         clean (mc-clean-n dir count)]
                     status))))))))
@@ -1106,8 +1149,8 @@
   (let [root (mc-parent (hc-info-exe info))
         compiler (mc-join root "amu-full-root.macho")
         packager (mc-join root "kotoba-packager-root.macho")
-        abs-entry (mc-absolute (hc-info-cwd info) entry)
-        abs-lock (mc-absolute (hc-info-cwd info) lock-path)
+        abs-entry (mc-canonical (hc-info-cwd info) entry)
+        abs-lock (mc-canonical (hc-info-cwd info) lock-path)
         lock-reply (hc-read abs-lock)]
     (cond (not (hc-ok? lock-reply)) (mc-error "EINPUT expected a bounded regular source lock (symlinks are refused)" 1)
           (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
@@ -1319,14 +1362,13 @@
         (mc-sp-requires (hc-text bytes)) 0 (vector-count bytes)))))
 ;; mode 1 check, 2 compile (JUN-838): the derived KSL2 lock goes through the same
 ;; locked-project check/compile as --source-lock, so the root re-verifies every
-;; digest and the namespace map. Like --source-lock compile it adds no wrapper
-;; main-ABI check (mc-main-abi? cannot validate a multi-file project).
+;; digest and the namespace map.
 (defn- mc-source-path-work [mode :i64 entry :string roots :string profile :string output :string guest-start :i64 info :vector-i64 cache-dir :string cache-domain :string cache-bypass? :bool cache-stats? :bool] :i64
   (let [root (mc-parent (hc-info-exe info))
         compiler (mc-join root "amu-full-root.macho")
         packager (mc-join root "kotoba-packager-root.macho")
-        abs-entry (mc-absolute (hc-info-cwd info) entry)
-        abs-output (if (= mode 2) (mc-absolute (hc-info-cwd info) output) "")
+        abs-entry (mc-canonical (hc-info-cwd info) entry)
+        abs-output (if (= mode 2) (mc-canonical (hc-info-cwd info) output) "")
         read (hc-read abs-entry)
         bytes (if (hc-ok? read) (mc-read-data read) [])]
     (cond (not (hc-ok? read)) (mc-error "EINPUT expected a bounded regular source file (symlinks are refused)" 1)
@@ -1354,10 +1396,7 @@
                                          (mc-project-compile dir compiler packager text profile abs-output guest-start
                                            (= mode 3) false [] cache-dir cache-domain cache-bypass? cache-stats? (hc-info-random info)))
                                 clean (mc-clean-n dir (mc-ksl2-count parsed))] status))))))
-(defn- mc-sp-root [cwd :string path :string] :string
-  (let [abs (if (string=? path ".") cwd (mc-absolute cwd path))
-        n (string-length abs)]
-    (if (and (> n 1) (= (string-code-point-at abs (- n 1)) 47)) (string-substring abs 0 (- n 1)) abs)))
+(defn- mc-sp-root [cwd :string path :string] :string (mc-canonical cwd path))
 (defn- mc-sp-roots [cwd :string i :i64 n :i64 out :string] :string
   (if (>= i n) out
     (mc-sp-roots cwd (+ i 2) n (string-concat out (string-concat (mc-sp-root cwd (hc-arg (+ i 1))) "\n")))))
@@ -1859,7 +1898,7 @@
         (let [info (hc-call 0 [])]
           (if (hc-ok? info)
             (mc-project-work source (hc-arg 3)
-              (if project-compile? (mc-absolute (hc-info-cwd info) output) "")
+              (if project-compile? (mc-canonical (hc-info-cwd info) output) "")
               (cond project-check? "check" project-compile? "compile" :else "run")
               profile (if project-run? project-run-start 0) info
               (if project-compile? (mc-cache-tail-dir ctail raw-n (hc-info-cwd info)) "")

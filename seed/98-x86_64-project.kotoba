@@ -147,6 +147,20 @@
             image (xs-build-payload (xg-front source) source (string-length guest) 2 code 0 size 0)]
         (if (not= (vector-at image MM-ERR) 0) (xg-report image out out)
           (xs-write-named image out 0 ":public"))))))
+;; The words of the macOS command for an entry without a usable main; "" = main is not the problem.
+(defn- xpj-main-error [M :vector-i64 S :string] :string
+  (let [f (pj-fn-named M S "main")]
+    (cond (= f 0) "EABI no 'main' function found (add (defn main [] :i64 42))"
+          (not= (pj-ff M f FF-EXPORT) 1) "EABI 'main' is not exported (add (:export [main]) to ns)"
+          (not= (pj-ff M f FF-NPARAMS) 0)
+            (string-concat "EABI 'main' must take 0 arguments (found " (string-concat (mem-u2dec (pj-ff M f FF-NPARAMS)) ")"))
+          (not= (pj-ff M f FF-RTYPE) TY-I64)
+            (string-concat "EABI 'main' must return :i64 (found " (string-concat (drv-tyname (pj-ff M f FF-RTYPE)) ")"))
+          :else "")))
+(defn- xpj-fail [M :vector-i64 L :vector-i64 P :string public :bool] :i64
+  (let [text (if (and public (and (= (vector-at M MM-ERR) 7102) (= (pj-l L pj-k-errmod) 0))) (xpj-main-error M (drv-read (pj-err-path L P))) "")]
+    (if (= (string-length text) 0) (drv-pj-fail M L P)
+      (let [w (io-err (string-concat "amu: " (string-concat text "\n")))] 1))))
 ;; Compile-time admission only: the native runner still enforces its own grants.
 ;; Require one canonical sorted wire list. Wire 47 uses the checker extension bit.
 (defn- xpj-caps-index [index :i64 count :i64 found :i64] :i64
@@ -183,7 +197,7 @@
                 locked (drv-pj-lock M L roots path)
                 pool (if (pj-ok M) (xpj-project M L (pj-padd L locked path) (dec (pj-n L))
                                       (if (< caps-index 0) (if public -1 0) (xpj-caps-mask caps 0 0))) locked)]
-            (cond (not (pj-ok M)) (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M path "") (drv-pj-fail M L pool))
+            (cond (not (pj-ok M)) (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M path "") (xpj-fail M L pool public))
                   :else (if public (xpj-public L output kind) (xpj-write M L output)))))))
 
 ;; ---- source-lock ENTRY --source-path DIR [--source-path DIR ...] --output NEW.ksl ----

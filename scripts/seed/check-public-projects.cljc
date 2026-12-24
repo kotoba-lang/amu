@@ -23,12 +23,15 @@
    "x" "hello"
    "bad.kotoba" (app "bad" "" "(u/nope 1)")
    "missing.kotoba" (str/replace (app "missing" "" "(u/f 1)") "my.util" "my.gone")
+   "main-arg.kotoba" (str/replace (app "main-arg" "" "(u/f x)") "(defn main []" "(defn main [x :i64]")
+   "main-string.kotoba" (str/replace (app "main-string" "" "(if (= (u/f 0) 1) \"a\" \"b\")") "[] :i64" "[] :string")
+   "main-none.kotoba" (str/replace (app "main-none" "" "(u/f 1)") "main" "other")
    "one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 7)\n"})
 
 (def entry "src/x86_project/entry.kotoba")
 (def P ["--source-path" "lib"])
 (def L ["--source-lock" "k.ksl"])
-;; macOS names its private copy, not the file of the user.
+;; macOS names its private copy, not the file of the user
 (def named-error {"macos" "/project/000.kotoba:3:4: E6004 " "linux" "/bad.kotoba:3:4: E6004 "})
 ;; [name arguments exit stdout stderr]; stdout is exact, stderr is a part of the text (nil: empty).
 ;; A map gives the answer per system.
@@ -59,7 +62,12 @@
    ["linked-root" ["check" "sum.kotoba" "--source-path" "lib-link"] 0 "ok\n" nil]
    ["linked-entry" (concat ["check" "sum-link.kotoba"] P) 1 "" {"macos" "EINPUT" "linux" "E3 cannot read input file"}]
    ["linked-module" ["check" "sum.kotoba" "--source-path" "file-link"] 1 "" "E6002 required module my.util is missing"]
-   ["dot-paths" ["check" "./sum.kotoba" "--source-path" "./lib/"] {"macos" 1 "linux" 0} {"macos" "" "linux" "ok\n"} {"macos" "ELOCK" "linux" nil}]
+   ["dot-paths" ["check" "./sum.kotoba" "--source-path" "./lib/"] 0 "ok\n" nil]
+   ["dot-paths-lock" ["run" ".//sum.kotoba" "--source-lock" "./k.ksl"] 0 "42\n" nil]
+   ["main-argument" (concat ["run" "main-arg.kotoba"] P) 1 "" "EABI 'main' must take 0 arguments (found 1)"]
+   ["main-string" (concat ["run" "main-string.kotoba"] P) 1 "" "EABI 'main' must return :i64 (found :string)"]
+   ["main-string-compile" (concat ["compile" "main-string.kotoba"] P ["-o" "main-string"]) 1 "" "EABI 'main' must return :i64 (found :string)"]
+   ["main-missing" (concat ["run" "main-none.kotoba"] P) 1 "" "EABI no 'main' function found"]
    ["one-file" ["run" "one.kotoba"] 0 "7\n" nil]
    ["one-file-arguments" ["run" "one.kotoba" "--" "x"] 0 "7\n" nil]
    ;; --runtime-profile: programs says below what each one prints and exits with

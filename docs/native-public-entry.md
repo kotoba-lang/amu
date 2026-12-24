@@ -311,9 +311,10 @@ preserved (`EOUTPUT`).
 
 `amu run ENTRY.kotoba --source-path DIR [...] [-- ARG...]` runs a project with
 the grants of `amu run FILE.kotoba`: output and its own arguments, no files.
-Open item on macOS: a project whose `main` takes an argument or does not
-return `:i64` is not refused by `compile` and `run`, and prints a meaningless
-number. Linux refuses it (`E7102`).
+`compile` and `run` refuse a project whose `main` is missing, takes an argument
+or states another result than `:i64` (`EABI`). On macOS a `main` without a
+written result type is not judged. A macOS diagnostic names the private copy
+(`/project/000.kotoba`), a Linux one names the file of the user.
 
 ### Linux x86_64 (KOTOBA-1081)
 
