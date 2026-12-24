@@ -2043,7 +2043,11 @@
           ;; JUN-556 (R4B raised to 8): parameters past the fifth arrive on the stack internally, where AAPCS64
           ;; passes them in x5..x7, and no aarch64 entry shim converts them yet. Refuse such an explicit export
           ;; rather than emit an entry a native caller would call with the wrong arguments.
-          (and (= (gn-fnf M1 f FF-EXPORT) 1) (> np 5)) (gn-err M1 E-GEN-OP OP-FN)
+          (and (= (gn-fnf M1 f FF-EXPORT) 1) (> np 5))
+          (let [tok (vector-at M1 (+ MM-NODE-BASE (* (vector-at M1 (+ MM-NODE-BASE (* (vector-at M1 (+ MM-NODE-BASE (* (gn-fnf M1 f FF-NODE) MM-NODE-W) NF-FIRST)) MM-NODE-W) NF-NEXT)) MM-NODE-W) NF-TOK))
+                a (vector-at M1 (+ MM-TOK-BASE (* tok MM-TOK-W) TF-START)) b (vector-at M1 (+ MM-TOK-BASE (* tok MM-TOK-W) TF-END))]
+            (if (not= (vector-at M1 MM-ERR) 0) M1
+              (-> (gn-err M1 E-GEN-EXPORT np) (gn-put MM-ERR-POS a) (gn-put MM-ERR-A a) (gn-put MM-ERR-B b))))   ; KOTOBA-1094: it names the function
           :else
           (let [MM (fh-admit (if (gn-small-tail M1 i f np) (gn-gs M1 gn-f-leaf 2) M1) i np)
                 M2 (sl-assign (gn-vmode (gn-assign MM) i) i f np)

@@ -182,6 +182,7 @@
         (not (full-argv-ok? 1)) (drv-usage)
         (not (full-lock-ok?)) (drv-fail0 E-PROJ-UNPINNED)
         (not (full-source-ok?)) (drv-usage)
+        (and (or (string=? (io-arg 0) "check") (string=? (io-arg 0) "compile")) (drv-not-text? (drv-arg (if (full-native?) 1 (drv-pos 1 (io-argc) 0))))) 1
         ;; The engine-neutral default is not implemented in this native
         ;; closure. Refuse it rather than substituting an AArch64 target.
         (and (string=? (io-arg 0) "compile") (= (drv-pj-has 1 (io-argc) "--target") 0)) (drv-fail0 E-TARGET)

@@ -168,7 +168,21 @@
       (rd-set (rd-set (rd-nset (rd-nset M l NF-FIRST h) h NF-NEXT x) MM-R0 nx) MM-R1 l))
     (rd-id M)))
 
+;; KOTOBA-1094: the first token that stands inside more than RD-DEPTH forms, -1 when there is none. The compiler walks
+;; the forms with its own calls, so the text decides how deep its stack goes: without a limit such a file ended it.
+(defn- rd-deep [M :vector-i64] :i64
+  (let [n (vector-at M MM-TOK-N)]
+    (loop [t 1 d 0 at 0]
+      (if (>= t n) -1
+        (let [k (vector-at M (+ MM-TOK-BASE (* t MM-TOK-W) TF-KIND))]
+          (cond (> (+ d at) RD-DEPTH) t
+                (= k TK-AT) (recur (+ t 1) d (+ at 1))
+                (or (= k TK-LPAREN) (= k TK-LBRACK) (= k TK-LBRACE) (= k TK-HASH-BRACE) (= k TK-HASH-PAREN)) (recur (+ t 1) (+ d 1) at)
+                (rd-closer? k) (recur (+ t 1) (if (> d 0) (- d 1) 0) 0)
+                :else (recur (+ t 1) d 0)))))))
 (defn- rd-run2 [M :vector-i64] :vector-i64
+  (if (>= (rd-deep M) 0) (rd-fail-tok M E-READ-DEPTH (rd-deep M)) (rd-run3 M)))
+(defn- rd-run3 [M :vector-i64] :vector-i64
   (if (= (vector-at M MM-ERR) 0)
     (let [root (vector-at M MM-R0)]
       (rd-set (rd-items (vector-assoc! M MM-ROOT root) 1 root 0) MM-R0 root))

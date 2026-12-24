@@ -805,8 +805,9 @@
   (let [h (nm-first M n)
         x (nm-next M h)
         s1 (nm-next M x)]
-    (if (= x 0)
-      (ck-err M E-CHECK-ARITY h 1)
+    (cond (= x 0) (ck-err M E-CHECK-ARITY h 1)
+          (> (nm-count M n) RD-DEPTH) (ck-err M E-READ-DEPTH h 0)   ; KOTOBA-1094: each step stands inside the next one
+          :else
       (let [M1 (ck-link M x 0)
             M2 (ck-thr-steps M1 x s1 (+ lst (* 2 (ck-htok M1 n))))
             acc (ck-r M2)]
@@ -2237,6 +2238,7 @@
           (= k ND-KW) (ck-mark M n TY-KW 0)
           (and (= k ND-SYM) (ck-r6d-opaque-ref? M n)) (ck-expr (ck-r6d-inline-def M n) n fx ctx)   ; R6D
           (and (= k ND-SYM) (ck-r6f-cdef-ref? M n)) (ck-expr (ck-r6f-cdef-call M n) n fx ctx)   ; R6F: a computed def
+          (and (= k ND-SYM) (ck-fnname? M n) (not (ck-row-gen? M (nm-sf M (nm-sym-of M n) SF-FN)))) (ck-expr (ck-fnname M n) n fx ctx)   ; KOTOBA-1094
           (= k ND-SYM) (ck-sym M n)
           (= k ND-VEC) (ck-veclit M n fx)
           (= k ND-MAP) (ck-maplit M n fx)
@@ -2281,6 +2283,15 @@
           (= (nm-sf M s SF-HEAD) HD-TRUE) (ck-mark M n TY-BOOL (+ (* RES-CONST RES-SCALE) 1))
           (= (nm-sf M s SF-HEAD) HD-FALSE) (ck-mark M n TY-BOOL (* RES-CONST RES-SCALE))
           :else (ck-err M E-CHECK-SYM n 0))))
+;; KOTOBA-1094: a function's name as a value, (twice square 3): the name becomes (fn-ref square)
+(defn- ck-fnname? [M :vector-i64 n :i64] :bool
+  (let [s (nm-sym-of M n) fi (nm-sf M s SF-FN)]
+    (and (= (nm-kind M n) ND-SYM) (< (nm-local-slot M s) 0) (pos? fi) (nm-ne (nm-local-type M s) (ck-poison)) (= (ck-callable M fi) 1)
+         (not (ck-r5b-tmpl? M fi)) (nm-ne (nm-ff M fi FF-KIND) FK-DEF) (not (ck-r6f-cdef-ref? M n)))))
+(defn- ck-fnname [M :vector-i64 n :i64] :vector-i64
+  (let [M1 (ck-n-ref M (nm-nf M n NF-TOK) (nm-sym-of M n)) r (ck-r M1)
+        M2 (ck-r6b-wrap M1 (nm-nf M1 n NF-TOK) HD-FN-REF 261 r)]
+    (ck-become M2 n (ck-r M2))))
 
 ;; items c.. of a vector literal must be i64
 (defn- ck-items [M :vector-i64 c :i64 fx :i64] :vector-i64
@@ -3946,8 +3957,8 @@
           (let [M2 (ck-expr M1 c fx2 0)
                 t (ck-ty M2)]
             (cond (nm-failed M2) (ck-touch M2)
-                  ;; the reference: a #{..} literal is [:set :keyword]; typed-set-new builds the others
-                  (nm-ne t TY-KW) (ck-err M2 E-CHECK-TYPE c TY-KW)
+                  ;; the reference: a #{..} literal is [:set :keyword]. KOTOBA-1094: also of numbers and of texts
+                  (not (or (= t TY-KW) (= t TY-I64) (= t TY-STR))) (ck-err M2 E-CHECK-TYPE c TY-KW)
                   :else
                   (let [M3 (ck-lit-items M2 (nm-next M2 c) fx2 t t 1)
                         M4 (ck-ct-intern M3 TC-SET t 0)
@@ -4749,6 +4760,8 @@
               (ck-r6b-nth (ck-r6b-keyed M3 n) n fx ck-r6b-h-document-contains)
               (and (zero? rt) (= hd HD-NTH) (= na 2) (= (ck-tcon M3 ty) ck-r6m-tc-hvec)) (ck-r6m-hnth M3 n ty fx)   ; R6M: a literal index
               (and (zero? rt) (= ty TY-I64) (or (= hd HD-GCOUNT) (= hd HD-NTH) (= hd HD-CONJ))) (ck-nm-terr M3 a h (if (= (nm-kind M3 a) ND-SYM) TY-VEC ty))   ; KOTOBA-1076: (count xs), xs without a type
+              (and (zero? rt) (ck-nm-rec? M3 a hd ty na)) (ck-nm-rec M3 n hd ty fx)   ; KOTOBA-1094
+              (and (zero? rt) (ck-rec-ty? M3 ty) (or (= hd HD-CONTAINS) (= hd HD-VALS))) (ck-err M3 E-CHECK-TYPE h 900005)
               (zero? rt) (ck-err M3 E-CHECK-TYPE h ty)
               :else (let [M4 (ck-g-args M3 (nm-next M3 a) (+ (* hd 65536) 1) fx2 ty)]
                       (if (nm-failed M4) (ck-touch M4) (ck-mark (ck-fuel M4 (ck-fx-f fx)) n rt hd))))))))
@@ -5411,6 +5424,7 @@
 ;; parameters, lang/guest-grammar.edn :callable-type)
 (defn- ck-arg [M :vector-i64 c :i64 fx :i64 want :i64] :vector-i64
   (cond (and (ck-fn-form? M c) (pos? want) (= (ck-tcon M want) TC-FN)) (ck-fnlit M c fx want)   ; JUN-733
+        (and (pos? want) (= (ck-tcon M want) TC-FN) (ck-fnname? M c)) (ck-arg (ck-fnname M c) c fx want)   ; KOTOBA-1094
         (and (pos? want) (= (ck-tcon M want) TC-FN) (ck-fnref-gen-form? M c)) (ck-fnref-gen M c fx want)   ; KOTOBA-1045
         :else (ck-expr-to M c fx want)))
 ;; KOTOBA-1045 (ADR 0417): (fn-ref g) of a generic g in a slot of fn type want is the specialization of g at want's
@@ -8124,10 +8138,15 @@
   (string-concat "(defn- vector-f64-assoc [v :vector-f64 i :i64 x :f64] :vector-f64 (__r6-as :vector-f64 (vector-assoc (__r6-as :vector-i64 v) i (__r6-as :i64 x))))\n"
   (string-concat "(defn- vector-f64-drop [v :vector-f64 n :i64] :vector-f64 (__r6-as :vector-f64 (vector-drop (__r6-as :vector-i64 v) n)))\n"
   "(defn- vector-f64-take [v :vector-f64 n :i64] :vector-f64 (__r6-as :vector-f64 (vector-take (__r6-as :vector-i64 v) n)))\n"))))))))
+;; KOTOBA-1094: one walk over s that copies each piece once (before, every match copied the rest of the text)
+(defn- ck-r6m-t-repl [] :string
+  (string-concat "(defn- __r6m-at [s :string a :string i :i64] :bool (loop [k 0] (if (>= k (string-byte-length a)) true (let [c (string-code-point-at a k)] (if (= (string-code-point-at s (+ i k)) c) (recur (+ k (__r6m-w c))) false)))))\n"
+    (string-concat "(defn- __r6m-w [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n"
+      "(defn- string-replace-all [s :string a :string b :string] :string (let [n (string-byte-length s) m (string-byte-length a) j (string-index-of s a)] (if (< j 0) s (loop [i j f 0 r (string-substring s 0 0)] (cond (> (+ i m) n) (string-concat r (string-substring s f n)) (__r6m-at s a i) (recur (+ i m) (+ i m) (string-concat (string-concat r (string-substring s f i)) b)) :else (recur (+ i (__r6m-w (string-code-point-at s i))) f r))))))\n")))
 (defn- ck-r6m-t-lib [m :i64] :string
   (-> ""
       (string-concat (ck-r6b-pick m ck-r6m-g-res (ck-r6m-t-res)))
-      (string-concat (ck-r6b-pick m ck-r6m-g-repl "(defn- __r6m-repl [s :string a :string b :string i :i64 acc :string] :string (let [r (string-substring s i (string-byte-length s)) j (string-index-of r a)] (if (< j 0) (string-concat acc r) (__r6m-repl s a b (+ i (+ j (string-byte-length a))) (string-concat acc (string-concat (string-substring r 0 j) b))))))\n(defn- string-replace-all [s :string a :string b :string] :string (__r6m-repl s a b 0 (string-substring \"x\" 0 0)))\n"))
+      (string-concat (ck-r6b-pick m ck-r6m-g-repl (ck-r6m-t-repl)))
       (string-concat (ck-r6b-pick m ck-r6m-g-vnew "(defn- vector-new [] :vector-i64 (vector-alloc 0))\n"))
       (string-concat (ck-r6b-pick m ck-r6m-g-vf64 (ck-r6m-t-vf64)))   ; JUN-846
       (string-concat (ck-r6b-pick m ck-r6m-g-i32 (ck-r6m-t-i32)))))
@@ -8793,7 +8812,7 @@
           (string-concat (ck-r6b-pick m 33800192 (string-concat "(defn- __nm-at [s :string p :string i :i64 w :any] :bool (let [n (string-byte-length p)] (if (> (+ i n) (string-byte-length s)) false (loop [k 0] (cond (>= k n) true (= (string-code-point-at s (+ i k)) (string-code-point-at p k)) (recur (+ k (__nm-w (string-code-point-at p k) 0))) :else false)))))\n"
     (string-concat "(defn- __nm-w [c :i64 w :any] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n"
     (string-concat "(defn- __nm-starts [s :string p :string w :any] :bool (__nm-at s p 0 0))\n"
-    (string-concat "(defn- __nm-split [s :string p :string w :any] [:list :string] (let [n (string-byte-length s) m (string-byte-length p)] (loop [a 0 i 0 r (typed-list-new [:list :string])] (cond (>= i n) (if (= m 0) r (conj r (string-substring s a n))) (= m 0) (let [e (+ i (__nm-w (string-code-point-at s i) 0))] (recur e e (conj r (string-substring s i e)))) (__nm-at s p i 0) (recur (+ i m) (+ i m) (conj r (string-substring s a i))) :else (recur a (+ i (__nm-w (string-code-point-at s i) 0)) r)))))\n"
+    (string-concat "(defn- __nm-split [s :string p :string w :any] [:list :string] (let [n (string-byte-length s) m (string-byte-length p) c (loop [i 0 c 0] (cond (>= i n) (if (= m 0) c (+ c 1)) (= m 0) (recur (+ i (__nm-w (string-code-point-at s i) 0)) (+ c 1)) (__nm-at s p i 0) (recur (+ i m) (+ c 1)) :else (recur (+ i (__nm-w (string-code-point-at s i) 0)) c)))] (__r6-as [:list :string] (loop [a 0 i 0 k 0 r (vector-alloc c)] (cond (>= i n) (if (= m 0) r (vector-assoc! r k (__r6-as :i64 (string-substring s a n)))) (= m 0) (let [e (+ i (__nm-w (string-code-point-at s i) 0))] (recur e e (+ k 1) (vector-assoc! r k (__r6-as :i64 (string-substring s i e))))) (__nm-at s p i 0) (recur (+ i m) (+ i m) (+ k 1) (vector-assoc! r k (__r6-as :i64 (string-substring s a i)))) :else (recur a (+ i (__nm-w (string-code-point-at s i) 0)) k r))))))\n"
     (string-concat "(defn- __nm-ws [c :i64 w :any] :bool (cond (< c 33) (or (= c 32) (or (and (>= c 9) (<= c 13)) (and (>= c 28) (<= c 31)))) (< c 5760) false (and (>= c 8192) (<= c 8202)) (not= c 8199) :else (or (= c 5760) (or (= c 8232) (or (= c 8233) (or (= c 8287) (= c 12288)))))))\n"
     (string-concat "(defn- __nm-trim [s :string w :any] :string (let [n (string-byte-length s) a (loop [i 0] (if (>= i n) n (let [c (string-code-point-at s i)] (if (__nm-ws c 0) (recur (+ i (__nm-w c 0))) i)))) e (loop [i a k a] (if (>= i n) k (let [c (string-code-point-at s i) j (+ i (__nm-w c 0))] (recur j (if (__nm-ws c 0) k j)))))] (string-substring s a e)))\n"
     (string-concat "(defn- __nm-ends [s :string p :string w :any] :bool (let [d (- (string-byte-length s) (string-byte-length p))] (loop [i 0] (cond (= i d) (__nm-at s p d 0) (> i d) false :else (recur (+ i (__nm-w (string-code-point-at s i) 0)))))))\n"
@@ -9042,6 +9061,39 @@
 ;; the open list type of a closed tuple [:vector [T ..]]; any other type as it is. R0 = the type
 (defn- ck-nm-open [M :vector-i64 ty :i64] :vector-i64
   (if (and (= (ck-tcon M ty) TC-LIST) (pos? (ck-tb M ty))) (ck-ct-intern M TC-LIST (ck-ta M ty) 0) (nm-put M MM-R0 ty)))
+;; KOTOBA-1094: count, contains?, keys and vals of a record, {:a 1 :b 2}: its keys are known here. contains? takes a keyword that is
+;; written out, vals fields of one type. A field of an option type may be a key that is not there, so such a record is refused.
+(defn- ck-nm-rec? [M :vector-i64 a :i64 hd :i64 ty :i64 na :i64] :bool
+  (let [b (ck-blk M ty) n (if (zero? b) 0 (ck-blk-n M b)) t (if (zero? n) 0 (ck-blk-ty M b 0))]
+    (and (pos? n) (<= n 64)
+         (case hd HD-GCOUNT (= na 1) HD-KEYS (= na 1) HD-VALS (= na 1) HD-CONTAINS (and (= na 2) (= (nm-kind M (nm-next M a)) ND-KW)) false)
+         (loop [i 0] (cond (>= i n) true
+                           (= (ck-tcon M (ck-blk-ty M b i)) TC-OPTION) false
+                           (and (= hd HD-VALS) (nm-ne (ck-blk-ty M b i) t)) false
+                           :else (recur (inc i)))))))
+;; (keys m) -> (let [g (CHK m)] (list :a :b)), (vals m) -> .. (list (:a g) (:b g)), count and contains? -> .. a constant
+(defn- ck-nm-rec [M :vector-i64 n :i64 hd :i64 ty :i64 fx :i64] :vector-i64
+  (let [h (nm-first M n)
+        tok (nm-nf M h NF-TOK)
+        a (nm-next M h)
+        b (ck-blk M ty)
+        nb (ck-blk-n M b)
+        k (if (= hd HD-CONTAINS) (ck-field M b (nm-sym-of M (nm-next M a))) 0)
+        M1 (ck-nm-chk M tok a ty) w (ck-r M1)
+        M2 (nm-gensym M1 (nm-tf M1 tok TF-START) 0) gs (ck-r M2)
+        M3 (ck-n-ref M2 tok gs) g (ck-r M3)
+        M4 (cond (= hd HD-GCOUNT) (ck-n-int M3 tok nb)
+                 (= hd HD-CONTAINS) (ck-n-head M3 tok (if (< k 0) HD-FALSE HD-TRUE))
+                 :else (loop [M5 M3 i (- nb 1) nx 0]
+                         (if (< i 0) (let [M6 (ck-r6b-nhead M5 tok HD-LIST 262) l (ck-r M6)] (ck-n-list (ck-link M6 l nx) tok l))
+                           (let [M6 (ck-new M5 ND-KW tok 0 (ck-blk-key M5 b i)) q (ck-r M6)
+                                 M7 (if (= hd HD-KEYS) M6
+                                      (let [M8 (ck-n-ref M6 tok gs) r (ck-r M8)] (ck-n-list (ck-chain2 M8 q r) tok q)))
+                                 x (ck-r M7)]
+                             (recur (ck-link M7 x nx) (- i 1) x)))))
+        e (ck-r M4)
+        M9 (ck-let1 M4 g w e tok)]
+    (ck-expr (ck-become M9 n (ck-r M9)) n fx 0)))
 ;; every argument after node p checked and replaced by (CHK x)
 (defn- ck-nm-args [M :vector-i64 p :i64 fx :i64] :vector-i64
   (let [x (nm-next M p)]

@@ -91,6 +91,8 @@
     (= c 1101) "unexpected '"
     (= c 1102) "unclosed '"
     (= c 1103) "mismatched bracket '"
+    (= c 1007) "the file is not UTF-8 text. Save it as UTF-8"
+    (= c 1104) "too many forms inside each other (at most 3000). Give a part of it a name with let or defn"
     (= c 1105) "maps are not supported"
     (= c 2001) "duplicate definition '"
     (= c 2003) "unsupported top-level form '"
@@ -152,6 +154,7 @@
     (= c 4101) "code buffer full"
     (= c 4102) "internal: unsupported SIR op "
     (= c 4103) "frame too large ("
+    (= c 4106) "'"
     (= c 4201) "branch out of range ("
     (= c 5001) "output buffer full"
     (= c 5003) "malformed kseed container"
@@ -207,6 +210,8 @@
     (= c 2103) "': expected "
     (= c 2104) "': expected "
     (= c 2105) "'"
+    (= c 4106) "' has more than 5 parameters and is exported. On this system only a function that is not exported can have so many"
+    (= c 101) (drv-full-text n)
     (= c 2107) " arguments"
     (= c 2108) "'"
     (= c 2111) "'"
@@ -260,6 +265,16 @@
     (= c 6021) "'"
     (= c 6025) " has no object in the object directory"
     :else ""))
+;; KOTOBA-1094: what a full table (E101) means for the program
+(defn- drv-full-text [n :i64] :string
+  (let [w (cond (= n 1) (string-concat (mem-u2dec MM-TOK-CAP) " words and brackets")
+                (= n 2) (string-concat (mem-u2dec MM-LIT-CAP) " texts in quotes")
+                (= n 3) (string-concat (mem-u2dec MM-LITB-CAP) " bytes of text in quotes")
+                (= n 4) (string-concat (mem-u2dec MM-NODE-CAP) " forms")
+                (= n 5) (string-concat (mem-u2dec MM-SYM-CAP) " different names")
+                (= n 6) (string-concat (mem-u2dec MM-FN-CAP) " functions")
+                :else "")]
+    (if (= (string-length w) 0) "" (string-concat ". One program has room for " (string-concat w ". Large data belongs into a file that the program reads")))))
 ;; error text piece 2
 (defn- drv-et2 [c :i64] :string
   (cond
@@ -326,6 +341,7 @@
     (= c 3004) 2
     (= c 4001) 2
     (= c 4102) 2
+    (= c 4106) 1
     (= c 4103) 2
     (= c 4201) 2
     (= c 4202) 2
@@ -710,6 +726,8 @@
         "it takes text, :i64 and true or false. For the items of a vector write (doseq [x xs] (println x)), for a value of a map (get m key 0)"
         (or (string=? k "option-value") (string=? k "option-or")) (string-concat "in (" (string-concat k " x default) x is a value that may be missing, and default has the type of what is in it"))
         (string=? k "string-join") "the items must be text or :i64. For others make text first: (string-join \" \" (map (fn [x] (str x)) xs))"
+        (string=? k "contains?") "of a record, {:a 1}, write the key itself: (contains? m :a). A key that is known only when the program runs needs a map with texts or numbers as keys, {\"a\" 1}"
+        (string=? k "vals") "a record gives its values as a list only when all have the same type. Read them by name, (:a m)"
         (string=? k "conj") "an empty [] holds :i64 values. For text start with (typed-list-new [:list :string])"
         (string=? k "concat") "every argument must be a vector or a list of the same type. For one value x write [x]"
         (and (= t 3) (or (string=? k "nth") (string=? k "count"))) "for a text the length is (string-length s), one letter is (string-substring s i (+ i 1))"
@@ -775,6 +793,9 @@
         (= c 2136) (if (drv-hint-after? src pos "(reduce ") (drv-hint-start k) "")
         (= c 2104) (drv-hint-mismatch src pos k n)
         (= c 1005) (drv-hint-syntax src pos k)
+        (= c 4106) "take it out of (:export [...])"
+        (and (= c 2105) (drv-hint-before? src pos "[:fn ")) "the types of the parameters stand in brackets of their own: [:fn [[:i64 :i64] :i64]] takes two numbers and gives a number"
+        (= c 2140) "swap!, reset! and @ work only directly in the let that makes the atom, not inside dotimes, doseq, loop or fn. To count in a loop write (loop [i 0 sum 0] (if (= i n) sum (recur (+ i 1) (+ sum i)))), for the items of a vector (reduce + 0 xs)"
         (= c 1103) "the bracket that is open here closes with another sign. ( needs ), [ needs ] and { needs }"
         (= c 2111) (if (string=? k "for") "for takes one name and one value: (for [x xs] (* x x)). To print for every item write (doseq [x xs] ...)" (cond (string=? k "fn") "a fn has no name: (fn [x] ...). For a function that calls itself write defn"
                                  (string=? k "loop") "write (loop [i 0] ...), at least one name with its first value"
@@ -1184,6 +1205,12 @@
     (drv-fail M path)))
 
 (defn- drv-read [path :string] :string (io-fs2-text 65 path ""))
+;; KOTOBA-1094: true, with the error printed, when the file is there and is not UTF-8 text
+(defn- drv-not-text? [path :string] :bool
+  (let [p (if (= (io-exists path) 1) (io-not-text path) 0)]
+    (if (= p 0) false
+      (let [w (io-err (string-concat (drv-shown path) (string-concat ":" (string-concat (mem-u2dec (quot p 16777216)) (string-concat ":"
+                (string-concat (mem-u2dec (bit-and p 16777215)) (string-concat ": E1007 " (string-concat (drv-et0 1007) "\n"))))))))] true))))
 
 ;; ==== BEGIN R5A project route (owner: agent R5A; module seed/60-proj.kotoba) =========================================
 ;;   compile <entry> [--source-path D ..] [--unpinned] [--policy P] --output X
