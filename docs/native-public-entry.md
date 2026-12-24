@@ -486,7 +486,7 @@ providers remain refused in mandatory native CDCI.
 
 On macOS, `amu check`, `amu compile`, and `amu run` reuse a compile cache at
 `~/Library/Caches/amu` by default (never inside your project folder). The
-compile cache is used only in a folder that belongs to you alone. Pass
+compile cache is used only in a folder that belongs to you alone. A cache folder belongs to one Mac; do not copy it. Pass
 `--no-cache` (anywhere before `--`) to skip it for a
 single command, or delete `~/Library/Caches/amu` to clear it. Each cache domain
 keeps at most 256 `.kpc` entries (256 MiB) and 512 `.kmod` entries (256 MiB)

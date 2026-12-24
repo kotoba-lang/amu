@@ -2753,7 +2753,8 @@
     (mh-cmpi 8 61) (mh-b 0x54000000 486)
     (mh-cmpi 8 62) (mh-b 0x54000000 498)
     (mh-cmpi 8 64) (mh-b 0x54000000 501)
-    (mh-cmpi 8 65) (mh-b 0x54000000 501)
+    (mh-cmpi 8 70) (mh-b 0x54000000 410)
+    (mh-cmpi 8 71) (mh-b 0x54000000 410)
     (mh-b 0x14000000 90)
     ;; INFO: actual executable vnode path, cwd and 128 bits of kernel entropy.
     (mh-label 10) (mh-cmpi 20 7) (mh-b 0x54000001 90)
@@ -2955,10 +2956,27 @@
     (mh-sub 25 25 1)
     (mh-label 500) (mh-add 25 25 1) (mh-b 0x14000000 95)
     (mh-label 499) (mh-imm 0 22) (mh-b 0x14000000 92)
-    ;; PUBLISH (op 64 a program, op 65 a file): chmod(0777 or 0666 without the bits of umask), the mode of a new file of the user.
+    ;; CACHE-FILE-STATE (op 64): refuse files carrying com.apple.quarantine and report MNT_NOEXEC.
+    ;; Opens O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC, checks fgetxattr(235) returns ENOATTR(93),
+    ;; then checks fstatfs64(346) f_flags@64 & MNT_NOEXEC(4). Reply: [0, noexec_byte] or [1, errno, 0].
     (mh-label 501) (mh-b 0x94000000 20) (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
-    (mh-imm 24 511) (mh-lb 8 21 6) (mh-cmpi 8 65) (mh-b 0x54000001 502) (mh-imm 24 438)
-    (mh-label 502) (mh-imm 0 63) (mh-sys 60) (mh-mov 25 0) (mh-sys 60)
+    (mh-mov 0 26) (mh-imm 1 16777476) (mh-imm 2 0) (mh-sys 5) (mh-b 0x54000002 92)
+    (mh-mov 24 0) (mh-b (bit-or 0x10000000 1) 502)
+    (mh-mov 0 24) (mh-imm 2 0) (mh-imm 3 0) (mh-imm 4 0) (mh-imm 5 0)
+    (mh-sys 235) (mh-b 0x54000003 503)
+    (mh-cmpi 0 93) (mh-b 0x54000001 93)
+    (mh-sub 31 31 2208) (mh-mov 0 24) (mh-add 1 31 0) (mh-sys 346) (mh-b 0x54000002 462)
+    (mh-lw 8 31 64) (mh-add 31 31 2208)
+    (mh-imm 9 4) (mh-and 8 8 9) (mh-cmpi 8 0) (mh-i 0x9a9f07e8)
+    (mh-str 31 22 0) (mh-sb 8 22 1)
+    (mh-mov 0 24) (mh-sys 6) (mh-imm 25 2) (mh-b 0x14000000 95)
+    (mh-label 462) (mh-add 31 31 2208) (mh-b 0x14000000 93)
+    (mh-label 503) (mh-imm 0 13) (mh-b 0x14000000 93)
+    (mh-label 502) (mh-text "com.apple.quarantine")
+    ;; PUBLISH (op 70 a program, op 71 a file): chmod(0777 or 0666 without the bits of umask), the mode of a new file of the user.
+    (mh-label 410) (mh-b 0x94000000 20) (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
+    (mh-imm 24 511) (mh-lb 8 21 6) (mh-cmpi 8 71) (mh-b 0x54000001 411) (mh-imm 24 438)
+    (mh-label 411) (mh-imm 0 63) (mh-sys 60) (mh-mov 25 0) (mh-sys 60)
     (mh-mov 0 26) (mh-i 0x8a390301) (mh-sys 15) (mh-b 0x54000002 92)
     (mh-label 56) (mh-imm 25 1) (mh-b 0x14000000 95)
     ;; KOTOBA-1073: the processor time in seconds (four bytes, 1 or more) of the next program that is started in mode 0
