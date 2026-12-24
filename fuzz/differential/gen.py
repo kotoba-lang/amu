@@ -562,6 +562,35 @@ def split(src):
     main=[l for l in rest if l.startswith("(defn main ")]; names=" ".join(re.match(r"\(defn- (g\d+)",l)[1] for l in own)
     lib="\n".join([f"(ns lib (:export [{names}]))"]+both+[l.replace("(defn- g","(defn g",1) for l in own])+"\n"
     return "\n".join(["(ns main (:require [lib :as l]) (:export [main]))"]+both+[re.sub(r"\((g\d+) ",r"(l/\1 ",l) for l in main])+"\n",lib
+def modules(src,mode):
+    """The same program as two or three modules, the last one main. Modes owner and holder: every function g0, g1, .. goes to a, b or
+    main, in this order, so it calls only its own module and earlier ones; the m functions stay in main. Other modules make the
+    records of a with its functions mkr and mkw."""
+    if mode=="shared": m,l=split(src); return [("lib",l),("main",m)]
+    head,*L=[l for l in src.split("\n") if l]; r=random.Random(src); fn=lambda l:re.match(r"\(defn-? (\S+)",l); g=[l for l in L if fn(l) and re.match(r"g\d+$",fn(l)[1])]
+    cut=sorted(r.choice([0,1,1,2]) for _ in g); cut[0]=0; home={fn(l)[1]:c for l,c in zip(g,cut)}; rec=any(l.startswith("(defrecord") for l in L); out=[]
+    for k,name in enumerate(["a","b","main"]):
+        body=[]; use=set()
+        for l in L:
+            f=fn(l)
+            if f and f[1][:2]=="ap": body.append(l); continue
+            if (home[f[1]] if f and f[1] in home else 2 if f else 0)!=k: continue
+            def ref(m):
+                h=home[m[1]]
+                if h==k: return m[0]
+                use.add(h); return f"({'ab'[h]}/{m[1]} "
+            l=re.sub(r"\((g\d+) ",ref,l)
+            if f and f[1] in home and k<2: l=l.replace("(defn- ","(defn ",1)
+            if k: l=re.sub(r"\(->([RW]) ",lambda m:f"(a/mk{m[1].lower()} ",l)
+            body.append(l.replace(":t/",":a/"))
+        if name=="b" and 1 not in home.values(): continue
+        if rec and k==0: body+=["(defn mkr [a :vector-i64 b :vector-i64 n :i64] [:ref :a/R] (->R a b n))","(defn mkw [r [:ref :a/R] v :vector-i64] [:ref :a/W] (->W r v))"]
+        if rec: use|={0} if k else set(); body.append("(defn- spelled [r [:ref :a/R] w [:ref :a/W]] :i64 (+ (vector-count (:a r)) (vector-count (:b (:r w))) (vector-count (:v w)) (:n r)))")
+        # a module must name the types it meets, and the one that makes a record all fields of it (E2128 on main, 2026-12-25)
+        ex=["main"] if k==2 else [n for n,h in home.items() if h==k]+(["mkr","mkw"] if rec and k==0 else [])
+        out.append((name,"\n".join([f"(ns {name} "+(f"(:require {' '.join(f'[{x} :as {x}]' for x in sorted('ab'[u] for u in use))}) " if use else "")+f"(:export [{' '.join(ex)}]))"]+body)+"\n"))
+        if k==2 and "[b :as b]" not in out[-1][1]: out=[x for x in out if x[0]!="b"]   # a module nobody needs is refused
+    return [x for x in out if x[0]!="a" or any("[a :as a]" in t for _,t in out)]
 def prog(seed,mode="general"):
     if mode=="shared": return shared(seed)
     if mode in ("owner","holder"):
