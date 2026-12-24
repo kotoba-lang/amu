@@ -133,6 +133,9 @@ argument can be about 50,000 bytes long.
 Text is UTF-8; other bytes are refused. `wc.kotoba` separates words at ASCII white space only, so it can differ from the
 system's `wc` for a text with, for example, no-break spaces.
 
+A small tool cannot be compiled with `--target wasm32-wasi` yet: a Wasm program has no standard input, no files and no exit
+code of its own. `amu compile` says which of these the program asks for. `--target x86_64-linux` works on macOS as well.
+
 ## How it is made
 
 - Requests go through two capabilities, `:fs/read` (48) and `:fs/write` (49), and the existing `:io/read` (41) and

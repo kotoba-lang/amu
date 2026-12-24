@@ -13,6 +13,7 @@ under "Earlier changes (pre-release)" and "History".
 
 ### What changed for you
 
+- **Small tools that read input and files (`KOTOBA-1073`).** `(slurp *in*)`, `(read-line)`, `(slurp path)`, `(spit path text)`, `(eprintln ..)` and `*command-line-args*` work without `require`, on macOS and on Linux x86-64. With `(:command main)` in the `ns` form, the value of `main` is the exit code. The person who runs the program decides which files it may use: `amu run wc.kotoba --allow-read notes.txt -- notes.txt`, and in the same way for a compiled program. Without an option it may use none, and a refusal is one sentence that says how to allow it. `amu run` stops a program after 5 seconds of processor time, no longer after 5 seconds on the clock; `--time-limit SECONDS` allows more. An action that is not allowed ends with exit code 126. One run can hold 256 MiB of text. See `docs/small-tools.md`.
 - **`amu compile --target` (`KOTOBA-1089`).** `amu compile hello.kotoba --target wasm32-wasi -o hello.wasm` writes a Wasm program for wasmtime and Node; `--target x86_64-linux` writes a Linux program, also on macOS. amu on macOS compiles for `aarch64-macos`, `x86_64-linux` and `wasm32-wasi`, amu on Linux for `x86_64-linux` and `wasm32-wasi`. Both systems write the same bytes, and programs of several files work. A permission that a Wasm program cannot have is refused when compiling (`E2176`). Node 22 needs `--no-turbo-fast-api-calls`. See `docs/native-public-entry.md`.
 
 ## [v0.1.0-preview.3] — Unreleased
