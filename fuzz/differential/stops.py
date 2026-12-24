@@ -3,7 +3,7 @@
   stops.py --compiler AMU [--arm-compiler AMU] [--arm-run qemu-aarch64-static] [--node NODE]      Linux x86-64, arm64, Wasm, JS
   stops.py --macos bin/amu                                                                       macOS, single programs
 """
-import argparse,concurrent.futures as cf,json,os,re,shlex,subprocess,sys,tempfile
+import argparse,concurrent.futures as cf,json,os,re,shlex,subprocess,sys,tempfile,time
 A=argparse.ArgumentParser(); A.add_argument("--compiler"); A.add_argument("--arm-compiler"); A.add_argument("--arm-run"); A.add_argument("--node"); A.add_argument("--macos"); A.add_argument("--only",default="")
 A.add_argument("--fuel",default="4000000000"); A.add_argument("--traps",type=int,default=0); A.add_argument("--seed",type=int,default=0)
 H=os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +64,13 @@ C={ # name: program, sentence after "program stopped: " (None = runs and answers
  "read-set-twice":(M(rd("#{1 1}")),"document-edn-read: the same key or item twice"),
  "read-escape":(M(rd('"a\\q"')),"document-edn-read: unknown escape in a string"),
  "read-big":(M(rd("99999999999999999999")),"document-edn-read: number does not fit in an integer"),
+ "pair-end-first":(M("(first (rest (cons 1 0)))"),"position outside a vector, list or string"),
+ "pair-end-rest":(M("(rest (rest (cons 1 0)))"),"position outside a vector, list or string"),
+ "pair-end-second":(M("(second (cons 1 0))"),"position outside a vector, list or string"),
+ "pair-first-of-0":(M("(pair-first (zero))",V),"position outside a vector, list or string"),
+ "pair-second-of-0":(M("(pair-second (zero))",V),"position outside a vector, list or string"),
+ "pair-first-of-number":(M("(pair-first (+ 77 (zero)))",V),"position outside a vector, list or string"),
+ "hash-of-large-number":(M('(string-length (document-sha256 (document-edn-read "1e400")))'),"a document: a number is outside the range of :f64"),
 }
 # used-up fuel; a macOS program has no limit
 FUEL={"fuel":(M("(loop [i 0] (if (= i 100000000) i (recur (+ i 1))))"),"it used up its fuel of 1000 steps; set KEXE_FUEL to a larger number for more (in a browser: the option fuel)")}
@@ -86,6 +93,16 @@ def main():
     o=A.parse_args(); bad=n=0
     if os.path.exists(H+"/../../seed/02-io.kotoba") and tables("seed/02-io.kotoba",["io-stop-text","io-stop-op","io-stop-why"])!=tables("seed/macos-fs2-runtime-packager.kotoba",["mh-stop-text","mh-stop-op","mh-stop-why"]):
         bad+=1; print("DIFFER the sentences of seed/02-io.kotoba and of the macOS packager")
+    if o.macos and o.only in "outside-signal":   # one signal from outside ends a program, as without the handler
+        with tempfile.TemporaryDirectory(prefix="amu-stops-") as D:
+            D=os.path.realpath(D); open(D+"/spin.kotoba","w").write(M("(loop [i 0] (if (< i 0) i (recur (bit-and (+ i 1) 1023))))"))
+            c=call([os.path.abspath(o.macos),"compile",D+"/spin.kotoba","-o",D+"/spin"],D)
+            for g in (4,5,10,11):
+                p=subprocess.Popen([D+"/spin"],env={"KEXE_ALLOW":"-"},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); time.sleep(0.5); p.send_signal(g)
+                try: e=p.wait(5)
+                except subprocess.TimeoutExpired: p.kill(); e="still running"
+                n+=1
+                if e!=-g: bad+=1; print("DIFFER signal",g,"from outside | got",e,c[1][-200:])
     if o.macos: C.update(MACOS)
     if not o.macos: C.update(FUEL)
     if o.traps:   # programs of gen.py that stop somewhere: any stop needs a sentence, the same one everywhere
