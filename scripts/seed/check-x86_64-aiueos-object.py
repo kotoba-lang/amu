@@ -134,6 +134,9 @@ def main(compiler, output, seccomp_if_available=False):
         "eight-params": ("(ns kernel-eight (:export [kotoba_aiueos_eight]))\n"
                          "(defn kotoba_aiueos_eight [a :i64 b :i64 c :i64 d :i64 e :i64 f :i64 g :i64 h :i64] :i64 (+ a b c d e f g h))\n",
                          "kotoba_aiueos_eight"),
+        # ADR 0421 (KOTOBA-1045) admits string literals and string-length on this route.
+        "string-length": ("(ns kernel-string (:export [kotoba_aiueos_s]))\n"
+                          "(defn kotoba_aiueos_s [] :i64 (string-length \"hello\"))\n", "kotoba_aiueos_s"),
     }
     rows = []
     for name, (source, symbol) in cases.items():
@@ -157,8 +160,11 @@ def main(compiler, output, seccomp_if_available=False):
                        "(defn kotoba_aiueos_nine [a :i64 b :i64 c :i64 d :i64 e :i64 f :i64 g :i64 h :i64 i :i64] :i64 (+ a b c d e f g h i))\n",
         "float": "(ns refused (:export [kotoba_aiueos_f]))\n"
                  "(defn kotoba_aiueos_f [] :i64 (f64-to-i64-truncating (f64-add 1.0 2.0)))\n",
-        "string": "(ns refused (:export [kotoba_aiueos_s]))\n"
-                  "(defn kotoba_aiueos_s [] :i64 (string-length \"hello\"))\n",
+        # Every string operation except string-length stays refused, and :string never crosses an export (ADR 0421).
+        "string-alloc": "(ns refused (:export [kotoba_aiueos_s]))\n"
+                        "(defn kotoba_aiueos_s [] :i64 (string-length (string-concat \"hello\" \"x\")))\n",
+        "string-export": "(ns refused (:export [kotoba_aiueos_s]))\n"
+                         "(defn kotoba_aiueos_s [] :string \"hello\")\n",
         "vector": "(ns refused (:export [kotoba_aiueos_v]))\n"
                   "(defn kotoba_aiueos_v [] :i64 (vector-count [1 2]))\n",
         "capability": "(ns refused (:export [kotoba_aiueos_c]))\n"

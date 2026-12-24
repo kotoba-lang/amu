@@ -1,0 +1,11 @@
+;; expect: 709
+;; amu#2002 case 2: one variable in the second arm stands for two in the first
+(ns t (:export [main]))
+(defn- f [n :i64 a :i64 b :i64] :i64
+  (loop [i 0 x 0 y 0 z 5]
+    (if (>= i 1)
+      (+ (* x 100) y)
+      (if (<= n 0)
+        (recur (+ i 1) a b (+ i 2))
+        (recur (+ i 1) z z (+ i 2))))))
+(defn main [] :i64 (f 0 7 9))

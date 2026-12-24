@@ -1533,6 +1533,8 @@
 ;; where both arms are LGET/CONST/BIN/LSET/FUEL ops that are equal except at LGET u X (THEN) / LGET u D (ELSE): the
 ;; ELSE reads D where THEN reads X. Every LSET follows every read, no X is a D and no equal read reads a D, so ELSE run
 ;; after D = cond ? X : D (a cmov per D) computes THEN's values when cond holds: only ELSE is emitted. Returns L, or 0.
+;; amu#2002: the cmov destroys D, so the arms must LSET every D (else D is still live: a parameter, an outer let), and one
+;; D pairs with one X (else the last cmov decides every read of D).
 (defn- xg-rdia-len [M :vector-i64 ci :i64] :i64
   (let [n (vector-at M MM-SIR-N)
         e (loop [k (inc ci)]
@@ -1550,6 +1552,13 @@
              (= (xg-lrefs M (xg-si M ci IF-B)) 1) (= (xg-lrefs M (xg-si M (inc e) IF-A)) 1)
              (xg-rdia-ok? M ci L))
       L 0)))
+;; an earlier differing read pairs the D of the read at p with another X
+(defn- xg-rdia-other-x? [M :vector-i64 ci :i64 L :i64 p :i64] :bool
+  (let [x (xg-si M (+ ci p) IF-B) d (xg-si M (+ ci L 2 p) IF-B)]
+    (loop [q 1]
+      (if (>= q p) false
+        (if (and (= (xg-si M (+ ci q) IF-OP) OP-LGET) (= (xg-si M (+ ci L 2 q) IF-B) d) (not= (xg-si M (+ ci q) IF-B) x)) true
+          (recur (inc q)))))))
 ;; the D mask of the arms (bit D per differing LGET), -1 when an arm pair does not match the shape
 (defn- xg-rdia-ok? [M :vector-i64 ci :i64 L :i64] :bool
   (let [dm (loop [p 1 dm 0]
@@ -1564,15 +1573,18 @@
                        (recur (inc p) (bit-or dm (i64-shift-left 1 (xg-si M b IF-B))))
                        :else -1))))]
     (and (> dm 0)
-         (loop [p 1 lset false]
-           (if (>= p L) true
-             (let [a (+ ci p) b (+ ci L 2 p) op (xg-si M a IF-OP)]
-               (cond (= op OP-LSET) (recur (inc p) true)
+         ;; live: the D slots no LSET has replaced yet
+         (loop [p 1 lset false live dm]
+           (if (>= p L) (= live 0)
+             (let [a (+ ci p) b (+ ci L 2 p) op (xg-si M a IF-OP) sa (xg-si M a IF-A)]
+               (cond (= op OP-LSET)
+                     (recur (inc p) true (if (and (>= sa 0) (< sa 62)) (bit-and live (bit-not (i64-shift-left 1 sa))) live))
                      (and (= op OP-LGET) lset) false   ; every LSET after every read
-                     (and (= op OP-LGET) (not= (xg-si M a IF-B) (xg-si M b IF-B)))   ; a differing read: X not a D
-                     (if (pos? (bit-and dm (i64-shift-left 1 (xg-si M a IF-B)))) false (recur (inc p) lset))
+                     (and (= op OP-LGET) (not= (xg-si M a IF-B) (xg-si M b IF-B)))   ; a differing read: X not a D, one X per D
+                     (if (or (pos? (bit-and dm (i64-shift-left 1 (xg-si M a IF-B)))) (xg-rdia-other-x? M ci L p)) false
+                       (recur (inc p) lset live))
                      (and (= op OP-LGET) (pos? (bit-and dm (i64-shift-left 1 (bit-and (xg-si M a IF-B) 63))))) false   ; an equal read of a D
-                     :else (recur (inc p) lset))))))))
+                     :else (recur (inc p) lset live))))))))
 ;; the compare at i (operands t, t + 1), then per differing slot D: D = cond ? X : D (cmov), flags kept
 (defn- xg-rdia-emit [M :vector-i64 S :vector-i64 i :i64 ci :i64 L :i64] :vector-i64
   (let [cc (xg-si M i IF-A) t (xg-si M i IF-B)
