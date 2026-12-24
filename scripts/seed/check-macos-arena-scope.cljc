@@ -8,9 +8,8 @@
 ;;
 ;; * native-arena-scope.kotoba main: 600,000 scoped allocations that only fit if every counter is restored on leave,
 ;;   nested scopes, f64 results, outer data untouched (exit 0);
-;; * deep-main: depth 256 (exit 0); overflow-main: depth 257 (exit 70, one line on stderr); unscoped-main: the same
-;;   allocations without scopes must still be refused at the original budget (negative control, any non-zero exit but
-;;   not 0);
+;; * deep-main: depth 256 (exit 0); overflow-main: depth 257 (exit 70, one line on stderr); a program whose
+;;   allocations stay must still be refused at the original budget (negative control, any non-zero exit but not 0);
 ;; * native-zero-watermark.kotoba: released vector items read back as zero;
 ;; * leave without enter (a raw main calling slot 232 first): exit 70;
 ;; * a positive control (a program without scopes) and the smallest scoped program.
@@ -67,12 +66,12 @@
       (when (not= (stderr-of result) message) (mac/fail "leave without enter did not report the scope failure")))
     (println "underflow: exit 70")
     (.flush sys/stdout)
-    ;; Negative control: allocations kept live across a loop (non-scalar state,
-    ;; so automatic scalar arena reclamation cannot release them) must still be
-    ;; refused at the original budget.
+    ;; Negative control: each round's vector of 256 items is older than the vector the round answers, so the
+    ;; automatic release (KOTOBA-1071) cannot give it back; the allocations must still be refused at the original
+    ;; budget.
     (let [live-source (str "(ns live-budget (:export [main]))\n"
                            "(defn- grow [v :vector-i64 i :i64] :vector-i64\n"
-                           "  (let [a (vector-assoc! (vector-alloc 64) 0 41)\n"
+                           "  (let [a (vector-assoc! (vector-alloc 256) 0 41)\n"
                            "        b (vector-conj v (vector-at a 0))]\n"
                            "    (if (= i 0) b (vector-conj b i))))\n"
                            "(defn main [] :i64\n"
