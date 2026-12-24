@@ -42,22 +42,15 @@ bin/amu check examples/foundation-starter/hello.kotoba
 bin/amu run examples/foundation-starter/hello.kotoba
 ```
 
-This prints `ok` and `42`, in about one second each.
-
-On Linux you compile first, and then run the result. The compiler reads and writes only inside the
-folder you name in `KEXE_CAP_RESOURCES_35`:
+On Linux the program is in another folder, and the rest is the same:
 
 ```sh
-mkdir ~/amu-build
-export KEXE_ALLOW=35,37,38,39 KEXE_CAP_RESOURCES_35="$HOME/amu-build" KEXE_STACK_BYTES=8388608
-
-cp examples/foundation-starter/hello.kotoba ~/amu-build/
-bin/x86_64-linux/amu compile ~/amu-build/hello.kotoba --output ~/amu-build/hello --format static
-chmod +x ~/amu-build/hello
-KEXE_ALLOW=- KEXE_FUEL=1000000 KEXE_STRUCTURED_REPORT=1 ~/amu-build/hello
+bin/x86_64-linux/amu check examples/foundation-starter/hello.kotoba
+bin/x86_64-linux/amu run examples/foundation-starter/hello.kotoba
 ```
 
-The last line prints a report with `:result 42`. Give the options in the order shown.
+Both print `ok` and `42`, in about a second. To get a program that runs on its own, use
+`compile FILE -o NEW-FILE`.
 
 ## 4. Make a small change
 
@@ -125,10 +118,13 @@ repository also contains the finished compiler programs, and files that record t
 every source file and every program. **When you change one line in `seed/`, 16 of
 these files are out of date**, and the checks fail until they are made again.
 
-**Try a change (Linux, 3 seconds).** With the settings from step 3, this builds a
-compiler from your sources:
+**Try a change (Linux, 3 seconds).** This builds a compiler from your sources. It reads and writes only
+inside the folder that you name in `KEXE_CAP_RESOURCES_35`:
 
 ```sh
+mkdir ~/amu-build
+export KEXE_ALLOW=35,37,38,39 KEXE_CAP_RESOURCES_35="$HOME/amu-build" KEXE_STACK_BYTES=8388608
+
 grep -v '^#' seed/FULL-MANIFEST | while read -r f; do cat "$f"; echo; done > ~/amu-build/compiler.kotoba
 bin/amu-linux-x86_64 compile ~/amu-build/compiler.kotoba --target x86_64-linux --output ~/amu-build/amu1 --format static
 chmod +x ~/amu-build/amu1
