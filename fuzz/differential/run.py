@@ -1,0 +1,68 @@
+"""Compile random programs, run them, and compare each result with the evaluator in gen.py (amu#2002).
+
+  run.py --compiler AMU --target x86_64-linux|macos [--mode general,vector,trap,diamond] [--seed N] [--count N]
+         [--jobs N] [--seconds N] [--fuel] [--keep DIR] [--cases DIR]
+
+Exit 0 only when every program compiled and agreed. A program that is refused, does not agree or is not reached within
+--seconds is a failure: a short run must not look like a full one. --fuel (x86-64) reruns each program with exactly the
+fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
+DIR/*.kotoba, whose first line is `;; expect: N`.
+"""
+import argparse,collections,concurrent.futures as cf,os,re,subprocess,sys,tempfile,time
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+import gen
+A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",required=True,choices=["x86_64-linux","macos"])
+A.add_argument("--mode",default="general,vector,trap,diamond"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
+A.add_argument("--jobs",type=int,default=4); A.add_argument("--seconds",type=int,default=600); A.add_argument("--fuel",action="store_true"); A.add_argument("--keep"); A.add_argument("--cases")
+def call(a,D,env=None,t=30):
+    try: r=subprocess.run(a,cwd=D,env={"PATH":"/usr/bin:/bin",**(env or {})},capture_output=True,timeout=t)
+    except subprocess.TimeoutExpired: return "timeout",""
+    return r.returncode,(r.stdout+r.stderr).decode("latin1")
+def build(o,D,src,out):
+    x86=o.target!="macos"; c=os.path.abspath(o.compiler)
+    a=[c,"compile",src,"--target","x86_64-linux","--output",out,"--format","static"] if x86 else [c,"compile",src,"-o",out,"--no-cache"]
+    r=call(a,D,{"KEXE_CAP_RESOURCES_35":D} if x86 else {"HOME":D}); 
+    if r[0]==0: os.chmod(f"{D}/{out}",0o755)
+    return r
+def execute(o,D,exe,fuel=None):
+    if o.target=="macos": r=call(["./"+exe],D); return r[0],(r[1].strip() if r[0]==0 else None),None,r[1]
+    r=call(["./"+exe],D,{"KEXE_STRUCTURED_REPORT":"1",**({"KEXE_FUEL":str(fuel)} if fuel else {})})
+    m=re.search(r":status :ok :result (-?\d+)",r[1]); f=re.search(r":initial (\d+) :remaining (\d+)",r[1])
+    return r[0],(m[1] if m else None),(int(f[1])-int(f[2]) if f else None),r[1]
+def one(o,D,mode,seed,end):
+    if time.time()>end: return "not-run",mode,seed,""
+    if mode=="case": src=open(f"{o.cases}/{seed}.kotoba").read(); want=re.match(r";; expect: (\S+)",src)[1]
+    else: src,want=gen.prog(seed,mode)
+    f=f"{mode}-{seed}"; open(f"{D}/{f}.kotoba","w").write(src)
+    try:
+        c=build(o,D,f+".kotoba",f+".out")
+        if c[0]!=0: k,d="refused",c[1][-200:]
+        else:
+            rc,got,used,text=execute(o,D,f+".out"); k,d="ok",""
+            if want=="TRAP":
+                if got is not None or rc==0 or rc=="timeout": k,d="WRONG",f"want a trap, got {text[-120:]}"
+            elif got!=want: k,d="WRONG",f"want {want}, got {got} {'' if got else text[-120:]}"
+            elif o.fuel and used:
+                a=execute(o,D,f+".out",used); b=execute(o,D,f+".out",used-1) if used>1 else None
+                if a[1]!=want: k,d="WRONG",f"fuel {used} was used but is not enough: {a[3][-120:]}"
+                elif b and (b[1] is not None or "budget/fuel" not in b[3]): k,d="WRONG",f"fuel {used-1} must stop: {b[3][-120:]}"
+        if k!="ok" and o.keep: os.makedirs(o.keep,exist_ok=True); open(f"{o.keep}/{f}.kotoba","w").write(src)
+        return k,mode,seed,d
+    finally:
+        for x in (".out",".kotoba"):
+            if os.path.exists(f"{D}/{f}{x}"): os.unlink(f"{D}/{f}{x}")
+def main():
+    o=A.parse_args(); end=time.time()+o.seconds; T=time.time(); C=collections.Counter()
+    with tempfile.TemporaryDirectory(prefix="amu-diff-") as D, cf.ThreadPoolExecutor(o.jobs) as ex:
+        D=os.path.realpath(D); work=[(m,s) for m in o.mode.split(",") for s in range(o.seed,o.seed+o.count)]
+        cases=sorted(f[:-7] for f in os.listdir(o.cases) if f.endswith(".kotoba")) if o.cases else []
+        if o.cases and not cases: sys.exit("no cases")
+        work=[("case",c) for c in cases]+work
+        for k,m,s,d in ex.map(lambda q:one(o,D,q[0],q[1],end),work):
+            C[(m,k)]+=1
+            if k!="ok" and C[(m,k)]<=10 and k!="not-run": print(k,m,s,d,flush=True)
+    if cases: print("cases",len(cases),{k:n for (a,k),n in C.items() if a=="case"})
+    for m in o.mode.split(","): print(m,"seeds",o.seed,"to",o.seed+o.count-1,{k:n for (a,k),n in sorted(C.items()) if a==m})
+    bad=sum(n for (_,k),n in C.items() if k!="ok"); print("PASS" if not bad else "FAIL",sum(C.values())-bad,"agreed,",bad,"did not,",round(time.time()-T),"s")
+    sys.exit(1 if bad else 0)
+main()
