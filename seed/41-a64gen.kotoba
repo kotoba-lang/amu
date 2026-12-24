@@ -20755,6 +20755,22 @@
 ;; for a constant-argument specialization) conditional branches and 66 + n (194 + n) ops of its own (nested inlined
 ;; callees count apart). A refused expansion is dropped completely (buffer, labels, slots, temps, literal tables, size
 ;; credits, failure state) before g is called or refused as before.
+(defn- t2-has-back-to? [M :vector-i64 i :i64 L :i64] :bool
+  (let [op (gn-op M i)]
+    (cond (or (= op OP-END) (= op 0)) false
+          (and (= op OP-BR) (= (gn-sir M i IF-A) L)) true
+          (and (or (= op OP-BRZ) (= op OP-BRNZ)) (= (gn-sir M i IF-B) L)) true
+          :else (t2-has-back-to? M (inc i) L))))
+(defn- t2-in-loop? [M :vector-i64 i :i64 j :i64] :bool
+  (cond (>= i j) false
+        (and (= (gn-op M i) OP-LABEL) (t2-has-back-to? M j (gn-sir M i IF-A))) true
+        :else (t2-in-loop? M (inc i) j)))
+(def t2-s-xloop 123)
+(defn- t2-sir-calls [M :vector-i64 i :i64 g :i64 n :i64] :i64
+  (let [op (gn-op M i)]
+    (cond (or (= op OP-END) (= op 0)) n
+          (and (= op OP-CALL) (= (gn-sir M i IF-A) g)) (t2-sir-calls M (inc i) g (inc n))
+          :else (t2-sir-calls M (inc i) g n))))
 (defn- t2-xcall [M :vector-i64 j :i64 g :i64 t :i64 n :i64 so :i64 d :i64 pub :i64] :vector-i64
   (let [big (t2-callee-big? M t n) sp (t2-g M t2-s-xsp) nd (inc d)
         hit-depth (> nd t2-xdepth-max)
@@ -20780,12 +20796,15 @@
             ;; a callee the existing backend called plainly from F: real calls inside its inlined copy are credited
             cred0 (t2-g M t2-s-xcred)
             cred (if (or (= cred0 1) (> (t2-old-calls M g (t2-g M t2-s-fix0) 0) (t2-new-calls M g (t2-g M t2-s-xb) 0))) 1 0)
-            M1 (-> (t2-xinline (-> M (t2-s t2-s-cvb 0) (t2-s t2-s-cvo 0) (t2-s t2-s-xcred cred)
+            xloop0 (t2-g M t2-s-xloop)
+            xloop (if (or (= xloop0 1) (and (= d 0) (let [fp (inc (gn-fnf M (t2-g M t2-s-f) FF-SIR))]
+                                                      (and (t2-in-loop? M fp j) (<= (t2-sir-calls M fp g 0) 2))))) 1 0)
+            M1 (-> (t2-xinline (-> M (t2-s t2-s-cvb 0) (t2-s t2-s-cvo 0) (t2-s t2-s-xcred cred) (t2-s t2-s-xloop xloop)
                                    (t2-s (+ t2-a-xstk sp) g) (t2-s t2-s-xsp (inc sp))
                                    (t2-s t2-s-xtry (inc (t2-g M t2-s-xtry)))
                                    (t2-s t2-s-xmaxd (gn-max (t2-g M t2-s-xmaxd) nd)))
                                j g t n nd pub)
-                   (t2-s t2-s-xcred cred0) (t2-s t2-s-xsp sp))
+                   (t2-s t2-s-xcred cred0) (t2-s t2-s-xloop xloop0) (t2-s t2-s-xsp sp))
             o1 (t2-g M1 t2-s-xo)
             M2 (if (t2-ok? M1) (t2-cv-region M1 o0 o1 lab0) M1)
             nbr (t2-nbr M2 o0 o1 0) nop (t2-nnop M2 o0 o1 0)
@@ -20812,7 +20831,11 @@
                      ;; expansion without tree tables
                      (and (not= (t2-g M3 t2-s-xlvl) 1) (or (= (t2-g M3 t2-s-weak) 1) (= (t2-g M3 t2-s-weakr) 1))
                           (not (t2-xcred? M3 g)) (<= (- nbr (t2-g M3 t2-s-cvb)) 16) (<= (- nop (t2-g M3 t2-s-cvo)) (+ 256 n))
-                          (not (t2-has-tab? M3 o0 o1)))))
+                          (not (t2-has-tab? M3 o0 o1)))
+                     ;; KOTOBA-1095 slice A: a loop-free callee called <= 2 times inside a caller loop (and small leaf helpers inside it)
+                     (and (not= (t2-g M3 t2-s-xlvl) 1)
+                          (or (and (= xloop 1) (= d 0) (not (t2-xcred? M3 g)) (<= (- nbr (t2-g M3 t2-s-cvb)) 48) (<= (- nop (t2-g M3 t2-s-cvo)) (+ 384 n)))
+                              (and (= xloop0 1) (<= (- nbr (t2-g M3 t2-s-cvb)) 12) (<= (- nop (t2-g M3 t2-s-cvo)) (+ 80 n)))))))
           ;; the size credit of the inlined ops is at most what remains after the conversion
           (-> M3 (t2-s t2-s-cvb (+ cvb0 nbr)) (t2-s t2-s-cvo (+ cvo0 nop))
               (t2-s t2-s-xkept nkept) (t2-s t2-s-xwords nwords)
