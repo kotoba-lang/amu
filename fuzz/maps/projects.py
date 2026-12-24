@@ -49,4 +49,5 @@ for i,(F,want) in enumerate(T):
         if r.returncode==0: open(d+".bin","wb").write(open(d+".kx64","rb").read().split(b"\n\n",1)[1]); r=go([D+"/runner.elf",d+".bin","0","0","x86_64","-"],KEXE_STRUCTURED_REPORT="1",KEXE_ALLOW="-")
         m=re.search(r":result (-?\d+)",r.stdout); got=m[1] if m else None
     if got!=str(want): bad+=1; print("BAD",F["a"][22:].strip()[:150],"want",want,"got",got,(r.stdout+r.stderr)[:160] if bad<4 else "")
+    if bad==10: print("10 wrong results, the rest is left out"); sys.exit(1)
 print(len(T)-bad,"ok",bad,"bad"); sys.exit(1 if bad else 0)
