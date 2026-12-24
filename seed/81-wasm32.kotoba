@@ -334,7 +334,13 @@
 ;; runtime slot call: (context, operands t .. t+n-1)
 (defn- xw-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
   (let [f (xw-slot-fn M slot n)]
-    (if (= f 0) (xg-err M 7101 slot)
+    (cond (= f 0) (xg-err M 7101 slot)
+      ;; KOTOBA-1085: slot 248 only while the mark "items shared" of the handle is set (as xr-own, seed/71)
+      (= slot RT-VECTOR-OWN)
+      (-> M (xw-i32 XW-CTX) (xw-mem 0x28 2 1712) (xw-addr t) (xw-i32 3) (xg-byte 0x74) (xg-byte 0x6a) (xw-i32 4)
+          (xg-byte 0x6b) (xw-mem 0x2d 0 0) (xw-i32 1) (xg-byte 0x71) (xg-byte 0x04) (xg-byte 0x40)
+          (xw-i64 XW-CTX) (xw-args t 0 n) (xw-op 0x10 (xw-idx M f)) (xw-put t) (xg-byte 0x0b))
+      :else
       (-> M (xw-i64 XW-CTX) (xw-args t 0 n) (xw-op 0x10 (xw-idx M f)) (xw-put t)))))
 (defn- xw-rtc [M :vector-i64 slot :i64 n :i64] :vector-i64
   (let [f (xw-slot-fn M slot n)] (if (= f 0) (xg-err M 7101 slot) (xw-op M 0x10 (xw-idx M f)))))

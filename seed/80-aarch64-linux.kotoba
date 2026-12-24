@@ -156,8 +156,14 @@
     (-> M (xa-ctx 0) (xa-w (bit-or 0xF9400010 (i64-shift-left (quot slot 8) 10))) (xa-w 0xD63F0200) (xa-x7))))
 (defn- xa-rt-args [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
   (if (= i n) M (xa-rt-args (xa-lt M (inc i) (+ t i)) t (inc i) n)))
+;; KOTOBA-1085: slot 248 only while the mark "items shared" of the handle x1 is set (as xr-own, seed/71):
+;; mov x0,x1 ; ldr x16,[x7,#1712] ; add x16,x16,x1,lsl #3 ; ldurb w16,[x16,#-4] ; tbz w16,#0,+5 ; the slot call (4 words)
+(defn- xa-own [M :vector-i64 t :i64] :vector-i64
+  (-> M (xa-lt 1 t) (xa-w 0xAA0103E0) (xa-w 0xF94358F0) (xa-w 0x8B010E10) (xa-w 0x385FC210) (xa-w 0x360000B0)
+      (xa-slot RT-VECTOR-OWN) (xa-st 0 t)))
 (defn- xa-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
-  (-> M (xa-rt-args t 0 n) (xa-slot slot) (xa-st 0 t)))
+  (if (= slot RT-VECTOR-OWN) (xa-own M t)
+    (-> M (xa-rt-args t 0 n) (xa-slot slot) (xa-st 0 t))))
 (defn- xa-cap [M :vector-i64 wire :i64 kind :i64 t :i64] :vector-i64
   (-> M (xa-lt 4 t) (xa-mov64 1 wire) (xa-mov64 2 kind) (xa-mov64 3 kind)
       (xa-slot RT-TYPED-CAP-CALL) (xa-st 0 t)))

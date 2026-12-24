@@ -1,0 +1,7 @@
+;; expect: 193401234502386
+;; an older vector is changed inside an arena-scope and keeps the change after it
+(ns u (:export [main]))
+(defn main [] :i64
+  (let [v (conj [1 2 3] 4) w (conj v 5) n (arena-scope (let [d (vector-drop v 1) _ (vector-assoc! v 1 9) y (conj d 6)] (reduce (fn [h x] (+ (* h 10) x)) 0 y)))
+        z (loop [i 0 a (vector-alloc 0)] (if (= i 40) a (recur (+ i 1) (conj a 7))))]
+    (+ (* 100000000000 (reduce (fn [h x] (+ (* h 10) x)) 0 v)) (* 100000 (reduce (fn [h x] (+ (* h 10) x)) 0 w)) n (vector-count z))))

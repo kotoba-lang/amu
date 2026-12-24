@@ -1,0 +1,6 @@
+;; expect: 299999
+;; a marked vector is copied by its first change only (memory: 300000 copies of 1000 items do not fit)
+(ns u (:export [main]))
+(defn main [] :i64
+  (let [a (conj (vector-alloc 999) 0) b (conj a 1)]
+    (loop [i 0] (if (= i 300000) (+ (vector-at a 0) (vector-at b 0)) (let [_ (vector-assoc! a 0 i)] (recur (+ i 1)))))))
