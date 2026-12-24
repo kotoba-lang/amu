@@ -22599,7 +22599,7 @@
         (t2-busy? M (t2-rk k)) (t2-free M (inc k) nolow)
         :else (t2-rk k)))
 (defn- t2-expire [M :vector-i64 r :i64 pos :i64] :vector-i64
-  (if (>= r 29) M
+  (if (or (>= r 29) (= (t2-g M t2-s-busy) 0)) M
     (t2-expire (if (and (t2-busy? M r) (< (t2-g M (+ t2-a-re r)) pos))
                  (t2-s M t2-s-busy (bit-and (t2-g M t2-s-busy) (bit-not (i64-shift-left 1 r)))) M)
                (inc r) pos)))
@@ -22653,13 +22653,14 @@
 ;; keeping a caller-saved register across calls) gets a frame slot
 ;; (pass 0: the values keeping a register across calls, adjacent slots so their saves pair; pass 1: the spilled values)
 (defn- t2-sp-slots [M :vector-i64 v :i64 nv :i64 ps :i64] :vector-i64
+  (if (= (t2-g M t2-s-spill) 0) M
   (let [r (if (<= v nv) (t2-vf M v t2-f-reg) 0)]
     (cond (or (> v nv) (not (t2-ok? M))) (if (and (= ps 0) (t2-ok? M)) (t2-sp-slots M 1 nv 1) M)
           (not (if (= ps 0) (and (>= r 0) (= (t2-g M (+ t2-a-spl v)) 1)) (= r -2))) (t2-sp-slots M (inc v) nv ps)
           (and (= ps 1) (= (t2-op-of M v) t2-param) (>= (t2-vf M v t2-f-a) 7))
           (t2-sp-slots (t2-s M (+ t2-a-spl v) (+ 32 4096 (t2-vf M v t2-f-a))) (inc v) nv ps)
           (>= (t2-g M t2-s-nspl) t2-maxspl) (t2-fail M 40)
-          :else (t2-sp-slots (-> M (t2-s (+ t2-a-spl v) (+ 32 (t2-g M t2-s-nspl))) (t2-s t2-s-nspl (inc (t2-g M t2-s-nspl)))) (inc v) nv ps))))
+          :else (t2-sp-slots (-> M (t2-s (+ t2-a-spl v) (+ 32 (t2-g M t2-s-nspl))) (t2-s t2-s-nspl (inc (t2-g M t2-s-nspl)))) (inc v) nv ps)))))
 (defn- t2-alloc-list [M :vector-i64 v :i64] :vector-i64
   (if (= v 0) M (t2-alloc-list (if (= (t2-vf M v t2-f-reg) -1) (t2-alloc1 M v) M) (t2-xf M v t2-x-next))))
 (defn- t2-scan [M :vector-i64 pos :i64 maxpos :i64] :vector-i64
@@ -22676,6 +22677,7 @@
   (and (>= r 0) (not= r 7) (not= r 8) (< r 16) (not (t2-busy? M r)) (or (not cr) (>= r 19)))
   )
 (defn- t2-hintreg [M :vector-i64 v :i64 cr :bool] :i64
+  (if (<= (t2-g M t2-s-nb) 1) -1
   (if (= (t2-op-of M v) t2-phi)
     (let [a (t2-vf M v t2-f-a) n (t2-vf M v t2-f-b)]
       (loop [k 0]
@@ -22683,7 +22685,7 @@
           (let [x (t2-res M (t2-g M (+ t2-a-phiop a k))) r (if (t2-regval? M x) (t2-vf M x t2-f-reg) -1)]
             (if (or (t2-okreg? M r cr) (and (>= r 19) (<= r 28) (not (t2-busy? M r)))) r (recur (inc k)))))))
     (let [p (t2-g M (+ t2-a-hint v)) r (if (> p 0) (t2-vf M p t2-f-reg) -1)]
-      (if (or (t2-okreg? M r cr) (and (>= r 19) (<= r 28) (not (t2-busy? M r)))) r -1))))
+      (if (or (t2-okreg? M r cr) (and (>= r 19) (<= r 28) (not (t2-busy? M r)))) r -1)))))
 (defn- t2-hints [M :vector-i64 v :i64 nv :i64] :vector-i64
   (if (> v nv) M
     (t2-hints (if (and (= (t2-op-of M v) t2-phi) (= (t2-vf M v t2-f-repl) 0) (> (t2-xf M v t2-x-uses) 0))
@@ -22763,16 +22765,23 @@
   (if (>= k (t2-g M t2-s-ntab)) M (t2-alloc-tabs (t2-alloc-fixed M (+ t2-a-tb (* 2 k) 1) forever) (inc k) forever)))
 (defn- t2-regalloc [M :vector-i64] :vector-i64
   (let [maxpos (t2-g M t2-s-maxpos) forever (+ maxpos 10) nv (t2-g M t2-s-nv)
+        hsd (t2-has-sd? M)
+        has-slot (> (t2-g M t2-s-nslot) 0)
+        has-tab (> (t2-g M t2-s-ntab) 0)
+        sp (= (t2-g M t2-s-spill) 1)
+        nb (t2-g M t2-s-nb)
         M0 (-> M (t2-s t2-s-busy 0) (t2-wzero t2-a-re 0 32) (t2-wzero t2-a-sl 0 (+ maxpos 1)) (t2-wzero t2-a-own 0 32)
-               (t2-wzero t2-a-spl 0 (inc nv)) (t2-s t2-s-nspl 0) (t2-s t2-s-ncalls 0) (t2-collect-calls 1 nv) (t2-vparams-live 1 nv))
+               (cond-> sp (t2-wzero t2-a-spl 0 (inc nv))) (t2-s t2-s-nspl 0) (t2-s t2-s-ncalls 0) (t2-collect-calls 1 nv)
+               (cond-> hsd (t2-vparams-live 1 nv)))
         ;; spill mode: the fixed registers (descriptor, table and string slots) first, then parameters may spill
-        M1 (if (= (t2-g M t2-s-spill) 1)
-             (-> M0 (t2-alloc-descs 0 forever) (t2-alloc-tabs 0 forever) (t2-alloc-sdescs 0 forever) (t2-slen-regs 1 nv)
+        M1 (if sp
+             (-> M0 (cond-> has-slot (t2-alloc-descs 0 forever)) (cond-> has-tab (t2-alloc-tabs 0 forever))
+                 (cond-> hsd (-> (t2-alloc-sdescs 0 forever) (t2-slen-regs 1 nv)))
                  (t2-alloc-params 1 nv))
-             (-> M0 (t2-alloc-params 1 nv) (t2-alloc-descs 0 forever) (t2-alloc-tabs 0 forever) (t2-alloc-sdescs 0 forever)
-                 (t2-slen-regs 1 nv)))]
-    (-> M1 (t2-wzero t2-a-hint 0 (inc nv)) (t2-hints 1 nv)
-        (t2-slists 1 nv) (t2-scan 1 maxpos) (t2-coalesce 0) (t2-sp-slots 1 nv 0))))
+             (-> M0 (t2-alloc-params 1 nv) (cond-> has-slot (t2-alloc-descs 0 forever)) (cond-> has-tab (t2-alloc-tabs 0 forever))
+                 (cond-> hsd (-> (t2-alloc-sdescs 0 forever) (t2-slen-regs 1 nv)))))]
+    (-> M1 (cond-> (> nb 1) (-> (t2-wzero t2-a-hint 0 (inc nv)) (t2-hints 1 nv)))
+        (t2-slists 1 nv) (t2-scan 1 maxpos) (t2-coalesce 0) (cond-> sp (t2-sp-slots 1 nv 0)))))
 ;; ---- latch copy coalescing (after allocation): a block b whose only successor is s (no conditional edge) and phi p of s
 ;; whose operand from b is a value v defined in b, used only there and after b's last call: when p's register d is held or
 ;; read by no other value from v's position to b's end (intervals; p's own may end at v), v takes d and the edge's move
@@ -24136,7 +24145,7 @@
   (let [op (t2-op-of M x)] (or (= op t2-const) (= op t2-undef))))
 (defn- t2-kval [M :vector-i64 x :i64] :i64 (if (= (t2-op-of M x) t2-const) (t2-vf M x t2-f-a) 0))
 ;; ---- spilled values (part4c t2-sp-victim): reg field -2, location t2-a-spl (32 + frame slot, 32 + 4096 + stack param)
-(defn- t2-spilled? [M :vector-i64 x :i64] :bool (and (> x 0) (= (t2-vf M x t2-f-reg) -2)))
+(defn- t2-spilled? [M :vector-i64 x :i64] :bool (and (= (t2-g M t2-s-spill) 1) (> x 0) (= (t2-vf M x t2-f-reg) -2)))
 ;; location of value x: its register (< 32) or its memory location (>= 32)
 (defn- t2-loc [M :vector-i64 x :i64] :i64 (if (t2-spilled? M x) (t2-g M (+ t2-a-spl x)) (t2-vf M x t2-f-reg)))
 ;; byte offset from sp of memory location loc: frame slots above x7's word ([sp, #0] with calls), stack parameters in
@@ -24668,6 +24677,7 @@
         ld (t2-ldloc M r1 l1)
         :else (t2-stloc M r1 l1)))
 (defn- t2-csac [M :vector-i64 v :i64 ld :bool] :vector-i64
+  (if (= (t2-g M t2-s-spill) 0) M
   (let [p (t2-xf M v t2-x-pos) nv (t2-g M t2-s-nv)]
     (loop [w 1 m M pr -1 pl 0]
       (if (> w nv) (t2-csac1 m pr pl -1 ld)
@@ -24677,7 +24687,7 @@
             (if (and (>= pr 0) (= loc (inc pl)) (< loc (+ 32 4096)) (<= (t2-sp-off m pl) 496))
               (recur (inc w) (t2-csac1 m pr pl r ld) -1 0)
               (recur (inc w) (t2-csac1 m pr pl -1 ld) r loc))
-            (recur (inc w) m pr pl)))))))
+            (recur (inc w) m pr pl))))))))
 ;; is call v a tail call: its only use is the RET right after it in block b?
 ;; (a call with stack arguments, more than 7, is a plain call followed by the return)
 (defn- t2-tailcall? [M :vector-i64 v :i64 v1 :i64] :bool
@@ -24815,10 +24825,15 @@
                    (cond-> (> ns 0) (gn-emit (enc-add-i 31 31 ns)))
                    ;; x7 and x8 come back exact from such a callee: no reload through memory
                    (cond-> (not (t2-x8r? Ma g)) (-> (gn-emit (enc-ldr 7 31 0)) (gn-emit (enc-ldr 8 7 CTX-FUEL)))))
+            M2 (if (or (> (t2-g M1 t2-s-nslot) 0) (t2-has-sd? M1))
+                 (let [mcd (t2-mcd? M1 g)]
+                   (-> M1 (t2-csac v true)
+                       (cond-> (> (t2-g M1 t2-s-nslot) 0) (t2-e-redesc v 0 mcd))
+                       (cond-> (and mcd (t2-has-sd? M1)) (t2-e-sredesc 0 (t2-sneed-after M1 v)))))
+                 (t2-csac M1 v true))
             r (t2-vf M v t2-f-reg)]
-        (-> M1 (t2-csac v true) (t2-e-redesc v 0 (t2-mcd? M1 g)) (cond-> (t2-mcd? M1 g) (t2-e-sredesc 0 (t2-sneed-after M1 v)))
-            (cond-> (>= r 0) (gn-mov r 0))
-            (cond-> (t2-spilled? M1 v) (t2-stloc 0 (t2-loc M1 v))))))))
+        (-> M2 (cond-> (>= r 0) (gn-mov r 0))
+            (cond-> (t2-spilled? M2 v) (t2-stloc 0 (t2-loc M2 v))))))))
 (defn- t2-stub-label [M :vector-i64 b :i64 s :i64 target :i64] :vector-i64
   (let [n (t2-g M t2-s-nstub) l (t2-l-estub M n) a (+ t2-a-stub (* 4 n))]
     (if (>= n (* 6 (t2-g M t2-s-nb))) (-> M (t2-fail 16) (t2-s t2-s-last target))
@@ -25295,19 +25310,23 @@
 (def t2-s-bodyend 29)
 (defn- t2-emit1 [M :vector-i64 f :i64] :vector-i64
   (let [nb (t2-g M t2-s-nb) entry (vector-at M MM-CODE-N)
+        fsz (t2-frame-size M) hsd (t2-has-sd? M) nc (t2-g M t2-s-ncalls)
         M1 (-> M (t2-s t2-s-nstub 0) (t2-s t2-s-ndst 0) (t2-s t2-s-selfx8r (if (t2-tails-ok? M 0) 1 2))
-               (t2-s t2-s-frame (t2-frame-size M)) (t2-s t2-s-spadj 0)
-               (cond-> (and (> (t2-g M t2-s-ncalls) 0) (t2-has-sd? M)) (-> (t2-wzero t2-a-sneed 0 nb) (t2-sneed 0)))
+               (t2-s t2-s-frame fsz) (t2-s t2-s-spadj 0)
+               (cond-> (and (> nc 0) hsd) (-> (t2-wzero t2-a-sneed 0 nb) (t2-sneed 0)))
                ;; x5 is a parameter register from the sixth parameter on: the private-entry marker only below that
                ;; (from 4 parameters on the marker is x11, of T2's own handoff to such callees)
                (cond-> (<= (t2-g M t2-s-np) 3) (gn-emit (enc-movz 5 0 0)))
                (cond-> (and (> (t2-g M t2-s-np) 3) (<= (t2-g M t2-s-np) 7)) (gn-emit (enc-movz 11 0 0)))
                (cond-> (= (t2-g M t2-s-fuel) 1) (gn-emit (enc-ldr 8 7 CTX-FUEL)))
-               (cond-> (> (t2-g M t2-s-ncalls) 0) (-> (gn-emit (enc-stp-pre 29 30 31 -16)) (gn-emit (enc-mov-sp 29 31))))
+               (cond-> (> nc 0) (-> (gn-emit (enc-stp-pre 29 30 31 -16)) (gn-emit (enc-mov-sp 29 31))))
                (t2-save 0 (t2-g M t2-s-ncs))
-               (cond-> (> (t2-frame-size M) 0) (gn-emit (enc-sub-i 31 31 (t2-frame-size M))))
-               (cond-> (> (t2-g M t2-s-ncalls) 0) (gn-emit (enc-str 7 31 0)))
-               (t2-e-descs 0) (t2-e-sdescs 0) (t2-e-tabs 0) (t2-param-moves 1)
+               (cond-> (> fsz 0) (gn-emit (enc-sub-i 31 31 fsz)))
+               (cond-> (> nc 0) (gn-emit (enc-str 7 31 0)))
+               (cond-> (> (t2-g M t2-s-nslot) 0) (t2-e-descs 0))
+               (cond-> hsd (t2-e-sdescs 0))
+               (cond-> (> (t2-g M t2-s-ntab) 0) (t2-e-tabs 0))
+               (t2-param-moves 1)
                (t2-s t2-s-bchb 0) (t2-bch-plan 0) (t2-dthread 0) (t2-rgn-plan) (t2-e-blocks 0))
         M2a (-> (t2-s M1 t2-s-bodyend (vector-at M1 MM-CODE-N)) (t2-e-colds 0) (t2-e-rcolds 0) (t2-e-stubs 0) (t2-e-cdesc) (t2-e-dstubs 0))
         M2 (-> M2a (t2-e-sstubs 0 (if (> (t2-g M2a t2-s-nss) 0) (t2-smask M2a) 0)) (t2-e-tstubs 0))
@@ -25466,8 +25485,12 @@
           (let [M2 (-> M1 (t2-clear-defs 0 nvar (t2-g M1 t2-s-nb)) (t2-build 0) (t2-gvn) (t2-reassoc))]
             (if (not (t2-ok? M2)) M
               (let [nv (t2-g M2 t2-s-nv)
-                    factored (if (= (vector-at M2 t2-factor-cell) 1) (t2-factor M2 nv) M2)
-                    M3 (-> factored (t2-clear-x 1 nv) (t2-hcflag 1 nv) (t2-uses 1 nv) (t2-dce nv) (t2-objs nv) (t2-handles nv))]
+                    do-factor (= (vector-at M2 t2-factor-cell) 1)
+                    reuse-uses (and (not do-factor) (= t2-ra-on 1) (= (t2-g M2 t2-s-rach) 0)
+                                    (= (t2-g M2 t2-s-ldch) 0) (= (t2-g M2 t2-s-hasmem) 0))
+                    factored (if do-factor (t2-factor M2 nv) M2)
+                    M3 (-> factored (cond-> (not reuse-uses) (t2-clear-x 1 nv)) (t2-hcflag 1 nv)
+                           (cond-> (not reuse-uses) (t2-uses 1 nv)) (t2-dce nv) (t2-objs nv) (t2-handles nv))]
                 (if (not (t2-ok? M3)) M
                   (let [M4 (-> M3 (t2-thread-snap 0) (t2-tuse 0) (t2-chk) (t2-fuse 0) (t2-tfuse 0) (t2-sfuse 0) (t2-mfuse 1 nv) (t2-positions 0 1))]
                     (if (not (t2-ok? M4)) M
