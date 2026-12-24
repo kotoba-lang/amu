@@ -1100,6 +1100,9 @@ jobs:
       - name: Static runtime spawn, wire 20 (x86_64, native)
         if: steps.gate.outputs.skip != 'true'
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-spawn-runtime.cljc -- --compiler "$RUNNER_TEMP/complete/F2.elf" --target x86_64-linux --output "$RUNNER_TEMP/runtime/spawn"
+      - name: Auto arena reclaim soundness, poison mode, G+ overlap and opcode checks (x86_64, KOTOBA-1071)
+        if: steps.gate.outputs.skip != 'true'
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/seed/check-arena-reclaim-soundness.py --new "$RUNNER_TEMP/complete/F2.elf" --count 100 --seed 1071
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.gate.outputs.skip != 'true'
         with:

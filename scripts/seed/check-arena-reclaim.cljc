@@ -22,6 +22,16 @@
     "941310477"
     (* 16 1024 1024)]])
 
+(def ce2-chain300-src
+  (let [b-cnt 5 s-cnt 60]
+    (str "(ns t (:export [main]))\n(defn main [] :i64 (f" (dec (* b-cnt s-cnt)) " 7))\n"
+         (str/join "\n"
+           (for [b (range (dec b-cnt) -1 -1)
+                 k (range (* b s-cnt) (* (inc b) s-cnt))]
+             (let [call (if (= k 0) "7" (str "(f" (dec k) " n)"))]
+               (str "(defn- f" k " [n :i64] :i64 (+ (string-length (string-concat \"a\" \"bc\")) " call "))"))))
+         "\n")))
+
 (def soundness-cases
   [["a1"
     "(ns t (:export [main]))\n(defn- mk [a :i64 b :i64] :i64 (pair a b))\n(defn main [] :i64\n  (let [h (mk 11 22) k (mk 33 44)]\n    (+ (* 1000 (pair-first h)) (pair-second k))))\n"
@@ -43,7 +53,39 @@
     "999000"]
    ["c5"
     "(ns t (:export [main]))\n(defn- put [v :vector-i64 a :i64] :vector-i64 (vector-conj v (pair a a)))\n(defn- first-pair [n :i64] :i64 (vector-at (put (put [] n) (+ n 1)) 1))\n(defn main [] :i64 (let [x (first-pair 5) y (first-pair 50)] (+ (* 1000 (pair-first x)) (pair-first y))))\n"
-    "6051"]])
+    "6051"]
+   ["ce1_keyword"
+    "(ns t (:export [main]))\n(defn main [] :i64 (string-length (keyword-name (keyword-from-string \"ab\"))))\n"
+    "2"]
+   ["ce2_chain300" ce2-chain300-src "907"]
+   ["ce3_exp_scope_256"
+    "(ns t (:export [main]))\n(defn- leaf [n :i64] :i64 (string-length (string-concat \"ab\" \"cde\")))\n(defn- depth [n :i64] :i64 (if (= n 0) (leaf n) (arena-scope (depth (- n 1)))))\n(defn main [] :i64 (depth 256))\n"
+    "5"]
+   ["ce4_str"
+    "(ns t (:export [main]))\n(defn- digits [s :string] :i64 (loop [i 0 acc 0] (if (= i (string-length s)) acc (recur (+ i 1) (+ (* acc 10) (- (string-code-point-at s i) 48))))))\n(defn- save [a :i64 b :i64] :i64 (digits (str (pair a b))))\n(defn main [] :i64 (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))\n"
+    "11044"]
+   ["ce4_bytes"
+    "(ns t (:export [main]))\n(defn- save [a :i64 b :i64] :i64 (bytes-at (bytes-from-vector-i64 [(pair a b)]) 0))\n(defn main [] :i64 (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))\n"
+    "11044"]
+   ["ce4_bytes_indirect"
+    "(ns t (:export [main]))\n(defn- box [x :i64] :vector-i64 [x])\n(defn- save [a :i64 b :i64] :i64 (bytes-at (bytes-from-vector-i64 (box (pair a b))) 0))\n(defn main [] :i64 (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))\n"
+    "11044"]
+   ["ce4_utf8_indirect"
+    "(ns t (:export [main]))\n(defn- box [x :i64] :vector-i64 [x])\n(defn- save [a :i64 b :i64] :i64 (string-code-point-at (string-from-utf8 (bytes-from-vector-i64 (box (pair a b)))) 0))\n(defn main [] :i64 (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))\n"
+    "11044"]
+   ["ce4_valloc"
+    "(ns t (:export [main]))\n(defn- save [a :i64 b :i64] :i64 (vector-count (vector-alloc (pair a b))))\n(defn main [] :i64 (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))\n"
+    "11044"]
+   ["ce4_same"
+    "(ns t (:export [main]))\n(defn- same [h :i64] :i64 (loop [i 0] (if (= i h) i (recur (+ i 1)))))\n(defn- save [a :i64 b :i64] :i64 (same (pair a b)))\n(defn main [] :i64 (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))\n"
+    "11044"]])
+
+;; Control case that MUST reclaim: 100k nested pairs dropped inside count-pairs.
+(def c4-rss-case
+  ["c4_100k"
+   "(ns t (:export [main]))\n(defn- count-pairs [n :i64] :i64 (let [p (pair n (pair n n))] (+ (pair-first p) (pair-first (pair-second p)))))\n(defn main [] :i64 (loop [i 0 acc 0] (if (= i 100000) acc (recur (+ i 1) (+ acc (count-pairs i))))))\n"
+   "9999900000"
+   (* 16 1024 1024)])
 
 (defn parse-rss [stderr]
   (let [m (re/search "(\\d+)\\s+maximum resident set size" stderr)]
@@ -97,7 +139,32 @@
             (println (str "FAIL output soundness " name ": got=" out " expected=" expected))
             (sys/exit 1))
           (println (str "PASS soundness " name ": out=" out))
-          (.flush sys/stdout)))))
+          (.flush sys/stdout))))
+    (let [[name src expected ceiling] c4-rss-case
+          sp (.joinpath sdir (str name ".kotoba"))
+          out-bin (.joinpath sdir name)]
+      (.write_text sp src ** :encoding "utf-8")
+      (let [comp (subprocess/run (python/list [(str amu) "compile" (str sp) "-o" (str out-bin) "--no-cache"])
+                                 ** :capture_output true :text true)]
+        (when (not= (.-returncode comp) 0)
+          (println (str "FAIL compile " name ": rc=" (.-returncode comp)))
+          (println (.-stderr comp))
+          (sys/exit 1)))
+      (let [r (subprocess/run (python/list ["/usr/bin/time" "-l" (str out-bin)])
+                              ** :capture_output true :text true)
+            out (.strip (.-stdout r))
+            rss (parse-rss (.-stderr r))]
+        (when (not= (.-returncode r) 0)
+          (println (str "FAIL run " name ": rc=" (.-returncode r)))
+          (sys/exit 1))
+        (when (not= out expected)
+          (println (str "FAIL output " name ": got=" out " expected=" expected))
+          (sys/exit 1))
+        (when (or (< rss 0) (> rss ceiling))
+          (println (str "FAIL rss " name ": maxRss=" rss " ceiling=" ceiling))
+          (sys/exit 1))
+        (println (str "PASS " name ": out=" out " maxRssBytes=" rss " ceiling=" ceiling))
+        (.flush sys/stdout))))
   (println "PASS_ARENA_RECLAIM_RSS_GUARD"))
 
 (defn -main [& args]

@@ -41,6 +41,8 @@
 ;; 752 last monotonic nanoseconds (clock/now), 760 absolute vector item highwater,
 ;; 768 private FS2 journal pointer (seed/72-linux-fs2.kotoba), 776 file-lock path length,
 ;; 784 file-lock canonical-path buffer pointer, 792 file-lock fd+1
+;; 800 keyword-intern table pointer, 808 keyword-intern count (seed/73-keyword-intern.kotoba)
+;; 4000 arena-poison flag (KXRT-G-POISON; KOTOBA-1071)
 ;; 8192..12287 reserved canonical lock path (inside the fixed 64KiB RW map)
 ;; 16384..16679 --format launcher only (the launcher text, ADR 0371 step 4): keep clear
 ;; 16704 --format platform-linked only (the platform scratch page): keep clear
@@ -53,6 +55,7 @@
 (def KXRT-ITEMS 268435456)
 (def KXRT-VECTOR-MAX 33554432)
 (def KXRT-VALUE-MAX 8388608)
+(def KXRT-G-POISON 4000)
 
 ;; ---- system calls ----
 (defn- kxrt-exit [code :i64] :i64
@@ -375,7 +378,7 @@
         (if (or (< a 0) (> a (kxrt-gl 8)) (< b 0) (> b (kxrt-gl 32))
                 (< e 0) (> e (kxrt-gl 48)) (< f 0) (> f (kxrt-gl 64))
                 (< g 0) (> g (kxrt-gl 704))) (kxrt-fail)
-          (let [zp (if (= (kxrt-gl 800) 1) (kxrt-arena-poison a b e f g) 0)
+          (let [zp (if (= (kxrt-gl KXRT-G-POISON) 1) (kxrt-arena-poison a b e f g) 0)
                 a1 (kxrt-gs 8 a) b1 (kxrt-gs 32 b) e1 (kxrt-gs 48 e)
                 f1 (kxrt-gs 64 f) g1 (kxrt-gs 704 g) d1 (kxrt-gs 680 (dec d))
                 r (kxrt-gs 728 (inc (kxrt-gl 728)))] 0))))))
@@ -2029,7 +2032,7 @@
         ;; diagnostic: a syscall outside the filter must trap (SIGSYS, exit 120)
         pr (if (= (kxrt-env 0x4e41535f4558454b 0x4f52505f584f4244 0x3d4542 19) 0) 0 (kxrt-syscall 41 2 1 0 0 0 0))
         au (kxrt-gs 296 (if (= (kxrt-env 0x4552415f4558454b 0x3d4553555f414e 0 15) 0) 0 1))
-        ap (kxrt-gs 800 (if (= (kxrt-env 0x4552415f4558454b 0x4f53494f505f414e 0x3d4e 18) 0) 0 1))
+        ap (kxrt-gs KXRT-G-POISON (if (= (kxrt-env 0x4552415f4558454b 0x4f53494f505f414e 0x3d4e 18) 0) 0 1))
         r (cond (= mode 1) (kxrt-call-at (+ pl off) ctx (+ (kxrt-g) 320))
                 (= mode 2) (kxrt-call-at (+ pl (kxrt-load64 (+ ctx 432))) ctx (+ (kxrt-g) 320))
                 :else (kxrt-call-main ctx))
@@ -2735,7 +2738,7 @@
         rp (kxrt-gs 160 (if (= (kxrt-env 0x5254535f4558454b 0x5f44455255544355 0x3d54524f504552 23) 0) 0 1))
         sc (kxrt-scope (kxrt-env 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22))
         au (kxrt-gs 296 (if (= (kxrt-env 0x4552415f4558454b 0x3d4553555f414e 0 15) 0) 0 1))
-        ap (kxrt-gs 800 (if (= (kxrt-env 0x4552415f4558454b 0x4f53494f505f414e 0x3d4e 18) 0) 0 1))
+        ap (kxrt-gs KXRT-G-POISON (if (= (kxrt-env 0x4552415f4558454b 0x4f53494f505f414e 0x3d4e 18) 0) 0 1))
         r (kxrt-call-main ctx)
         e1 (if (= (kxrt-sink-close) 1) 0 (kxrt-fail))
         e2 (if (= (kxrt-flush) 1) 0 (kxrt-fail))

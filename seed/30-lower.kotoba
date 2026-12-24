@@ -2244,13 +2244,14 @@
         (and (< (+ nx 1) e) (= (lw-sir M nx IF-OP) OP-FUEL) (= (lw-sir M (+ nx 1) IF-OP) OP-BR)))))
 
 ;; ---- Value-origin / handle-taint abstract interpretation (KOTOBA-1071 soundness fix) ----
-;; Abstract lattice (16-bit mask, bitwise-OR join, monotone):
-;;   bit 0   (1)      = LOCAL-MAYBE-HANDLE  may be a heap handle created/extracted inside this scope (or derived from one)
-;;   bit k   (1 << k) = PARAM-k (1..15)     derived from caller's k-th parameter (safe to read; flows back to caller precisely)
-;;   0                = PURE-NUM            proven plain i64 / bool / f64 (cannot be or hold a heap handle)
+;; Abstract lattice (two 32-bit masks per slot: cur-lo = value itself, cur-hi = elements inside value):
+;;   bit 0   (1)         = LOCAL-MAYBE-HANDLE  may be a heap handle created/extracted inside this scope
+;;   bit k   (1 << k)    = PARAM-k.lo (1..15)  derived from caller's k-th parameter value
+;;   bit 16+k (1 << 16+k)= PARAM-k.hi (1..15)  derived from elements stored inside caller's k-th parameter
+;;   0                   = PURE-NUM            proven plain i64 / bool / f64 (cannot be or hold a heap handle)
 ;; Fail-closed: any unknown opcode/RT slot, indirect call, closure, capability, global-table write,
-;; OP-RT 208 (vector-assoc-in-place) with non-zero stored value taint, oversized frame/label span,
-;; or non-converging fixed point marks the function unsafe and keeps zero scopes in it.
+;; OP-RT 208 (vector-assoc-in-place) with non-zero stored value taint, numeric escape of a local handle,
+;; oversized frame/label span, or non-converging fixed point marks the function unsafe.
 (def lw-ar-max-w 512)
 (def lw-ar-max-lab 4096)
 (def lw-ar-max-labmem 65536)
@@ -2312,6 +2313,10 @@
       0
       (let [z (vector-assoc! dst k (vector-at src (+ soff k)))] (recur (inc k))))))
 
+(defn- lw-ar-ctrl-op? [op :i64] :bool
+  (or (= op OP-FN) (= op OP-END) (= op OP-FUEL) (= op OP-TRAP)
+      (= op OP-LABEL) (= op OP-BR) (= op OP-BRZ) (= op OP-BRNZ) (= op OP-RET)))
+
 ;; Compute (nloc, ntmp, lmin, lmax) and check direct safety for function f in [s, e).
 ;; Writes results into dims[0..4]: [nloc, ntmp, lmin, lmax, ok].
 (defn- lw-ar-scan-fn [M :vector-i64 f :i64 s :i64 e :i64 nf :i64 dims :vector-i64] :i64
@@ -2350,21 +2355,44 @@
                         (recur (inc i) nloc ntmp (if (< a lmin) a lmin) (lw-max lmax a) ok)
                       (or (= op OP-BRZ) (= op OP-BRNZ))
                         (recur (inc i) nloc (lw-max ntmp (inc a)) (if (< b lmin) b lmin) (lw-max lmax b) ok)
-                      :else
+                      (or (= op OP-CONST) (= op OP-BIN) (= op OP-CMP) (= op OP-UN)
+                          (= op OP-STR) (= op OP-VEC) (= op OP-VECP) (= op OP-TAB)
+                          (= op OP-FUEL) (= op OP-TRAP) (= op OP-RET))
                         (let [hi (lw-hi op a b c)]
                           (recur (inc i) nloc (if (>= hi 0) (lw-max ntmp (inc hi)) ntmp)
-                                 lmin lmax ok))))))]
+                                 lmin lmax ok))
+                      ;; Unknown opcode: fail closed
+                      :else
+                        (recur (inc i) nloc ntmp lmin lmax 0)))))]
     r))
 
+(defn- lw-ar-apply-mask [mask :i64 cur-lo :vector-i64 cur-hi :vector-i64 nloc :i64 b :i64 c :i64] :i64
+  (loop [k 0 acc (bit-or (bit-and mask 1) (bit-and (u64-shift-right mask 16) 1))]
+    (if (>= k c)
+      acc
+      (let [al (vector-at cur-lo (+ nloc (+ b k)))
+            ah (vector-at cur-hi (+ nloc (+ b k)))]
+        (if (>= k 15)
+          (recur (inc k) (if (not= mask 0) (bit-or acc (bit-or al ah)) acc))
+          (let [a1 (if (not= (bit-and mask (i64-shift-left 1 (inc k))) 0)
+                     (bit-or acc al) acc)
+                a2 (if (not= (bit-and mask (i64-shift-left 1 (+ 17 k))) 0)
+                     (bit-or a1 ah) a1)]
+            (recur (inc k) a2)))))))
+
 ;; Forward flow-sensitive taint analysis on function f in [s, e).
-;; Updates ret_st[f] (bit 0 = may return local/unknown handle, bit 1 = may return param).
+;; Updates ret-st[f], eret-st[f], and esc-st[f] (32-bit param/local masks).
 ;; If mark-loops? is true, marks lbad[lh] = 1 for any loop lh where a carried slot at recur-leave
-;; or the exit result temp may hold a local/unknown handle (bit 0).
+;; or the exit result temp may hold a local/unknown handle (bit 0 of cur-lo).
 ;; Returns 1 if safe & converged, 0 if fail-closed (unsafe/overflow/non-converged).
-(defn- lw-ar-taint-fn [M :vector-i64 f :i64 s :i64 e :i64 nf :i64 ret-st :vector-i64
+(defn- lw-ar-taint-fn [M :vector-i64 f :i64 s :i64 e :i64
+                       ret-st :vector-i64 eret-st :vector-i64 esc-st :vector-i64
                        lbad :vector-i64 mark-loops? :i64
-                       dims :vector-i64 cur :vector-i64 lab-in :vector-i64 lab-seen :vector-i64] :i64
-  (let [sok (lw-ar-scan-fn M f s e nf dims)
+                       dims :vector-i64
+                       cur-lo :vector-i64 cur-hi :vector-i64 zcur :vector-i64
+                       lab-in-lo :vector-i64 lab-in-hi :vector-i64 lab-seen :vector-i64] :i64
+  (let [nf (vector-at M MM-FN-N)
+        sok (lw-ar-scan-fn M f s e nf dims)
         nloc (vector-at dims 0)
         ntmp (vector-at dims 1)
         lmin (vector-at dims 2)
@@ -2372,10 +2400,13 @@
         w (+ nloc ntmp)
         lspan (if (>= lmax lmin) (inc (- lmax lmin)) 0)]
     (if (or (zero? sok) (> w lw-ar-max-w) (> lspan lw-ar-max-lab) (> (* lspan w) lw-ar-max-labmem))
-      (let [z (vector-assoc! ret-st f 3)] 0)
+      (let [z1 (vector-assoc! ret-st f 1) z2 (vector-assoc! eret-st f 1) z3 (vector-assoc! esc-st f 1)] 0)
       (let [np (lw-ff M f FF-NPARAMS)
             _ (loop [k 0]
-                (if (>= k (* lspan w)) 0 (let [z (vector-assoc! lab-in k 0)] (recur (inc k)))))
+                (if (>= k (* lspan w)) 0
+                  (let [z1 (vector-assoc! lab-in-lo k 0)
+                        z2 (vector-assoc! lab-in-hi k 0)]
+                    (recur (inc k)))))
             _ (loop [k 0]
                 (if (>= k lspan) 0 (let [z (vector-assoc! lab-seen k 0)] (recur (inc k)))))
             res (loop [it 0]
@@ -2383,15 +2414,27 @@
                     -1
                     (let [_ (loop [k 0]
                               (if (>= k w) 0
-                                (let [v (cond (and (>= k 1) (<= k np))
-                                                (if (<= k 15) (i64-shift-left 1 k) 1)
-                                              (< k nloc) 1
-                                              :else 0)
-                                      z (vector-assoc! cur k v)]
+                                (let [vl (cond (and (>= k 1) (<= k np))
+                                                 (if (<= k 15) (i64-shift-left 1 k) 1)
+                                               (< k nloc) 1
+                                               :else 0)
+                                      vh (cond (and (>= k 1) (<= k np))
+                                                 (if (<= k 15) (i64-shift-left 1 (+ 16 k)) 1)
+                                               (< k nloc) 1
+                                               :else 0)
+                                      z1 (vector-assoc! cur-lo k vl)
+                                      z2 (vector-assoc! cur-hi k vh)
+                                      zz (vector-assoc! zcur k 0)]
                                   (recur (inc k)))))
-                          step (loop [i (inc s) live 1 ch 0 bad 0 retv (vector-at ret-st f)]
+                          step (loop [i (inc s) live 1 ch 0 bad 0
+                                      retv (vector-at ret-st f)
+                                      eretv (vector-at eret-st f)
+                                      escv (vector-at esc-st f)]
                                  (if (>= i e)
-                                   (+ bad (* 2 ch) (* 4 retv))
+                                   (let [z1 (vector-assoc! ret-st f retv)
+                                         z2 (vector-assoc! eret-st f eretv)
+                                         z3 (vector-assoc! esc-st f escv)]
+                                     (+ (if (not= (bit-and escv 1) 0) 1 bad) (* 2 ch)))
                                    (let [op (lw-sir M i IF-OP)
                                          a (lw-sir M i IF-A)
                                          b (lw-sir M i IF-B)
@@ -2400,15 +2443,18 @@
                                              (let [li (- a lmin)
                                                    off (* li w)
                                                    seen (vector-at lab-seen li)
-                                                   jc (if (= live 1) (lw-ar-join-into lab-in off cur w) 0)
+                                                   jc1 (if (= live 1) (lw-ar-join-into lab-in-lo off cur-lo w) 0)
+                                                   jc2 (if (= live 1) (lw-ar-join-into lab-in-hi off cur-hi w) 0)
                                                    z1 (if (= live 1) (vector-assoc! lab-seen li 1) lab-seen)
                                                    nlive (if (or (= live 1) (= seen 1)) 1 0)
-                                                   z2 (if (= nlive 1) (lw-ar-copy-from cur lab-in off w) 0)]
-                                               (recur (inc i) nlive (bit-or ch jc) bad retv))
+                                                   z2 (if (= nlive 1) (lw-ar-copy-from cur-lo lab-in-lo off w) 0)
+                                                   z3 (if (= nlive 1) (lw-ar-copy-from cur-hi lab-in-hi off w) 0)
+                                                   _ (loop [k 0] (if (>= k w) 0 (let [zz (vector-assoc! zcur k 0)] (recur (inc k)))))]
+                                               (recur (inc i) nlive (bit-or ch (bit-or jc1 jc2)) bad retv eretv escv))
                                            (= live 0)
-                                             (recur (inc i) 0 ch bad retv)
+                                             (recur (inc i) 0 ch bad retv eretv escv)
                                            (lw-ar-lenter? op a)
-                                             (recur (inc i) 1 ch bad retv)
+                                             (recur (inc i) 1 ch bad retv eretv escv)
                                            (lw-ar-lleave? op a)
                                              (let [_ (if (= mark-loops? 1)
                                                        (let [lh (- a lw-ar-lleave)]
@@ -2416,97 +2462,223 @@
                                                            (loop [q (dec i)]
                                                              (if (and (> q s) (= (lw-sir M q IF-OP) OP-LSET))
                                                                (let [ls (lw-sir M q IF-A)
-                                                                     z (if (not= (bit-and (vector-at cur ls) 1) 0)
+                                                                     z (if (not= (bit-and (vector-at cur-lo ls) 1) 0)
                                                                          (vector-assoc! lbad lh 1) lbad)]
                                                                  (recur (dec q)))
                                                                0))
                                                            (let [rt (dec b)]
                                                              (if (and (>= rt 0) (< rt ntmp)
-                                                                      (not= (bit-and (vector-at cur (+ nloc rt)) 1) 0))
+                                                                      (not= (bit-and (vector-at cur-lo (+ nloc rt)) 1) 0))
                                                                (let [z (vector-assoc! lbad lh 1)] 0) 0))))
                                                        0)]
-                                               (recur (inc i) 1 ch bad retv))
+                                               (recur (inc i) 1 ch bad retv eretv escv))
                                            (= op OP-BR)
                                              (let [li (- a lmin)
                                                    off (* li w)
                                                    was (vector-at lab-seen li)
-                                                   jc (lw-ar-join-into lab-in off cur w)
+                                                   jc1 (lw-ar-join-into lab-in-lo off cur-lo w)
+                                                   jc2 (lw-ar-join-into lab-in-hi off cur-hi w)
                                                    z1 (vector-assoc! lab-seen li 1)]
-                                               (recur (inc i) 0 (bit-or ch (if (= was 0) 1 jc)) bad retv))
+                                               (recur (inc i) 0 (bit-or ch (if (= was 0) 1 (bit-or jc1 jc2))) bad retv eretv escv))
                                            (or (= op OP-BRZ) (= op OP-BRNZ))
                                              (let [li (- b lmin)
                                                    off (* li w)
                                                    was (vector-at lab-seen li)
-                                                   jc (lw-ar-join-into lab-in off cur w)
+                                                   jc1 (lw-ar-join-into lab-in-lo off cur-lo w)
+                                                   jc2 (lw-ar-join-into lab-in-hi off cur-hi w)
                                                    z1 (vector-assoc! lab-seen li 1)]
-                                               (recur (inc i) 1 (bit-or ch (if (= was 0) 1 jc)) bad retv))
+                                               (recur (inc i) 1 (bit-or ch (if (= was 0) 1 (bit-or jc1 jc2))) bad retv eretv escv))
                                            (= op OP-TRAP)
-                                             (recur (inc i) 0 ch bad retv)
+                                             (recur (inc i) 0 ch bad retv eretv escv)
+                                           (= op OP-FUEL)
+                                             (recur (inc i) 1 ch bad retv eretv escv)
                                            (= op OP-RET)
-                                             (let [nv (bit-or retv (vector-at cur (+ nloc a)))]
-                                               (recur (inc i) 0 ch bad nv))
-                                           (or (= op OP-CONST) (= op OP-TAB))
-                                             (let [z (vector-assoc! cur (+ nloc a) 0)]
-                                               (recur (inc i) 1 ch bad retv))
+                                             (let [nv (bit-or retv (vector-at cur-lo (+ nloc a)))
+                                                   nev (bit-or eretv (vector-at cur-hi (+ nloc a)))]
+                                               (recur (inc i) 0 ch bad nv nev escv))
+                                           (= op OP-CONST)
+                                             (let [z1 (vector-assoc! cur-lo (+ nloc a) 0)
+                                                   z2 (vector-assoc! cur-hi (+ nloc a) 0)
+                                                   zz (vector-assoc! zcur (+ nloc a) (if (= b 0) 1 0))]
+                                               (recur (inc i) 1 ch bad retv eretv escv))
+                                           (= op OP-TAB)
+                                             (let [z1 (vector-assoc! cur-lo (+ nloc a) 0)
+                                                   z2 (vector-assoc! cur-hi (+ nloc a) 0)
+                                                   zz (vector-assoc! zcur (+ nloc a) 0)]
+                                               (recur (inc i) 1 ch bad retv eretv escv))
                                            (= op OP-LGET)
-                                             (let [z (vector-assoc! cur (+ nloc a) (vector-at cur b))]
-                                               (recur (inc i) 1 ch bad retv))
+                                             (let [z1 (vector-assoc! cur-lo (+ nloc a) (vector-at cur-lo b))
+                                                   z2 (vector-assoc! cur-hi (+ nloc a) (vector-at cur-hi b))
+                                                   zz (vector-assoc! zcur (+ nloc a) 0)]
+                                               (recur (inc i) 1 ch bad retv eretv escv))
                                            (= op OP-LSET)
-                                             (let [z (vector-assoc! cur a (vector-at cur (+ nloc b)))]
-                                               (recur (inc i) 1 ch bad retv))
+                                             (let [z1 (vector-assoc! cur-lo a (vector-at cur-lo (+ nloc b)))
+                                                   z2 (vector-assoc! cur-hi a (vector-at cur-hi (+ nloc b)))
+                                                   zz (vector-assoc! zcur a 0)]
+                                               (recur (inc i) 1 ch bad retv eretv escv))
                                            (= op OP-BIN)
-                                             (let [tv (bit-or (vector-at cur (+ nloc b)) (vector-at cur (+ nloc (inc b))))
-                                                   z (vector-assoc! cur (+ nloc b) tv)]
-                                               (recur (inc i) 1 ch bad retv))
+                                             (let [l1 (vector-at cur-lo (+ nloc b))
+                                                   l2 (vector-at cur-lo (+ nloc (inc b)))
+                                                   h1 (vector-at cur-hi (+ nloc b))
+                                                   h2 (vector-at cur-hi (+ nloc (inc b)))
+                                                   tl (bit-or l1 l2)
+                                                   th (bit-or h1 h2)
+                                                   nesc (bit-or escv tl)
+                                                   z1 (vector-assoc! cur-lo (+ nloc b) tl)
+                                                   z2 (vector-assoc! cur-hi (+ nloc b) th)
+                                                   zz (vector-assoc! zcur (+ nloc b) 0)]
+                                               (recur (inc i) 1 ch bad retv eretv nesc))
                                            (= op OP-CMP)
-                                             (let [z (vector-assoc! cur (+ nloc b) 0)]
-                                               (recur (inc i) 1 ch bad retv))
+                                             (let [l1 (vector-at cur-lo (+ nloc b))
+                                                   l2 (vector-at cur-lo (+ nloc (inc b)))
+                                                   z1 (vector-at zcur (+ nloc b))
+                                                   z2 (vector-at zcur (+ nloc (inc b)))
+                                                   safe-zero? (and (= a CC-EQ)
+                                                                   (or (and (zero? l1) (zero? l2))
+                                                                       (and (not= l1 0) (zero? l2) (= z2 1))
+                                                                       (and (not= l2 0) (zero? l1) (= z1 1))))
+                                                   nesc (if safe-zero? escv (bit-or escv (bit-or l1 l2)))
+                                                   zl (vector-assoc! cur-lo (+ nloc b) 0)
+                                                   zh (vector-assoc! cur-hi (+ nloc b) 0)
+                                                   zz (vector-assoc! zcur (+ nloc b) 0)]
+                                               (recur (inc i) 1 ch bad retv eretv nesc))
                                            (= op OP-UN)
-                                             (let [tv (if (= a UOP-NOT) 0 (vector-at cur (+ nloc b)))
-                                                   z (vector-assoc! cur (+ nloc b) tv)]
-                                               (recur (inc i) 1 ch bad retv))
-                                           (or (= op OP-STR) (= op OP-VEC) (= op OP-VECP))
-                                             (let [z (vector-assoc! cur (+ nloc a) 1)]
-                                               (recur (inc i) 1 ch bad retv))
+                                             (let [l1 (vector-at cur-lo (+ nloc b))
+                                                   h1 (vector-at cur-hi (+ nloc b))
+                                                   nesc (if (= a UOP-NOT) escv (bit-or escv l1))
+                                                   tl (if (= a UOP-NOT) 0 l1)
+                                                   th (if (= a UOP-NOT) 0 h1)
+                                                   z1 (vector-assoc! cur-lo (+ nloc b) tl)
+                                                   z2 (vector-assoc! cur-hi (+ nloc b) th)
+                                                   zz (vector-assoc! zcur (+ nloc b) 0)]
+                                               (recur (inc i) 1 ch bad retv eretv nesc))
+                                           (= op OP-VEC)
+                                             (let [ve (loop [k 0 acc 0]
+                                                        (if (>= k b) acc
+                                                          (let [idx (+ nloc (+ a k))]
+                                                            (recur (inc k) (bit-or acc (bit-or (vector-at cur-lo idx) (vector-at cur-hi idx)))))))
+                                                   z1 (vector-assoc! cur-lo (+ nloc a) 1)
+                                                   z2 (vector-assoc! cur-hi (+ nloc a) ve)
+                                                   zz (vector-assoc! zcur (+ nloc a) 0)]
+                                               (recur (inc i) 1 ch bad retv eretv escv))
+                                           (or (= op OP-STR) (= op OP-VECP))
+                                             (let [z1 (vector-assoc! cur-lo (+ nloc a) 1)
+                                                   z2 (vector-assoc! cur-hi (+ nloc a) 0)
+                                                   zz (vector-assoc! zcur (+ nloc a) 0)]
+                                               (recur (inc i) 1 ch bad retv eretv escv))
                                            (= op OP-RT)
                                              (cond (or (= a 224) (= a 232))
-                                                     (recur (inc i) 1 ch bad retv)
+                                                     (recur (inc i) 1 ch bad retv eretv escv)
                                                    (= a 208)
-                                                     (let [nbad (if (not= (vector-at cur (+ nloc (+ b 2))) 0) 1 bad)]
-                                                       (recur (inc i) 1 ch nbad retv))
+                                                     (let [ti (vector-at cur-lo (+ nloc (inc b)))
+                                                           tvl (vector-at cur-lo (+ nloc (+ b 2)))
+                                                           tvh (vector-at cur-hi (+ nloc (+ b 2)))
+                                                           nbad (if (not= tvl 0) 1 bad)
+                                                           nesc (bit-or escv (bit-or ti tvl))
+                                                           z2 (vector-assoc! cur-hi (+ nloc b)
+                                                                             (bit-or (vector-at cur-hi (+ nloc b)) (bit-or tvl tvh)))
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch nbad retv eretv nesc))
+                                                   (= a 200)
+                                                     (let [nesc (bit-or escv (vector-at cur-lo (+ nloc b)))
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) 0)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv nesc))
+                                                   (or (= a 352) (= a 360))
+                                                     (let [nesc (bit-or escv (vector-at cur-hi (+ nloc b)))
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) 0)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv nesc))
+                                                   (= a 192)
+                                                     (let [vh (vector-at cur-hi (+ nloc b))
+                                                           nesc (bit-or escv (vector-at cur-lo (+ nloc (inc b))))
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) vh)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv nesc))
+                                                   (or (= a 56) (= a 160))
+                                                     (let [nh (bit-or (vector-at cur-hi (+ nloc b))
+                                                                      (bit-or (vector-at cur-lo (+ nloc (inc b)))
+                                                                              (vector-at cur-hi (+ nloc (inc b)))))
+                                                           nh2 (if (= a 56) (bit-or nh (vector-at cur-lo (+ nloc b))) nh)
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) nh2)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv escv))
+                                                   (= a 184)
+                                                     (let [nesc (bit-or escv (vector-at cur-lo (+ nloc (inc b))))
+                                                           nh (bit-or (vector-at cur-hi (+ nloc b))
+                                                                      (bit-or (vector-at cur-lo (+ nloc (+ b 2)))
+                                                                              (vector-at cur-hi (+ nloc (+ b 2)))))
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) nh)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv nesc))
+                                                   (or (= a 136) (= a 368))
+                                                     (let [nesc (bit-or escv (bit-or (vector-at cur-lo (+ nloc (inc b))) (vector-at cur-lo (+ nloc (+ b 2)))))
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) 0)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv nesc))
+                                                   (or (= a 144) (= a lw-ar-bytes-at))
+                                                     (let [nesc (bit-or escv (vector-at cur-lo (+ nloc (inc b))))
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) 0)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) 0)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv nesc))
+                                                   (= a 176)
+                                                     (let [nesc (bit-or escv (vector-at cur-lo (+ nloc (inc b))))
+                                                           eh (vector-at cur-hi (+ nloc b))
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) eh)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) eh)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv nesc))
+                                                   (or (= a 64) (= a 72))
+                                                     (let [eh (vector-at cur-hi (+ nloc b))
+                                                           z1 (vector-assoc! cur-lo (+ nloc b) eh)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) eh)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv escv))
+                                                   (or (= a 120) (= a 152) (= a 376) (= a 448) (= a 456) (= a 464) (= a 472))
+                                                     (let [z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) 0)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv escv))
                                                    (lw-ar-rt-pure? a)
-                                                     (let [z (vector-assoc! cur (+ nloc b) 0)]
-                                                       (recur (inc i) 1 ch bad retv))
+                                                     (let [z1 (vector-assoc! cur-lo (+ nloc b) 0)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) 0)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv escv))
                                                    (lw-ar-rt-handle? a)
-                                                     (let [z (vector-assoc! cur (+ nloc b) 1)]
-                                                       (recur (inc i) 1 ch bad retv))
+                                                     (let [z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) 1)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv eretv escv))
                                                    :else
-                                                     (let [z (vector-assoc! cur (+ nloc b) 1)]
-                                                       (recur (inc i) 1 ch 1 retv)))
+                                                     (let [z1 (vector-assoc! cur-lo (+ nloc b) 1)
+                                                           z2 (vector-assoc! cur-hi (+ nloc b) 1)
+                                                           zz (vector-assoc! zcur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch 1 retv eretv (bit-or escv 1))))
                                            (= op OP-CALL)
-                                             (let [gs (vector-at ret-st a)
-                                                   rv (loop [k 0 acc (bit-and gs 1)]
-                                                        (if (>= k c)
-                                                          acc
-                                                          (let [av (vector-at cur (+ nloc (+ b k)))]
-                                                            (cond (>= k 15)
-                                                                    (recur (inc k) (if (not= gs 0) (bit-or acc av) acc))
-                                                                  (not= (bit-and gs (i64-shift-left 1 (inc k))) 0)
-                                                                    (recur (inc k) (bit-or acc av))
-                                                                  :else (recur (inc k) acc)))))
-                                                   z (vector-assoc! cur (+ nloc b) rv)]
-                                               (recur (inc i) 1 ch bad retv))
+                                             (let [rv (lw-ar-apply-mask (vector-at ret-st a) cur-lo cur-hi nloc b c)
+                                                   er (lw-ar-apply-mask (vector-at eret-st a) cur-lo cur-hi nloc b c)
+                                                   ce (lw-ar-apply-mask (vector-at esc-st a) cur-lo cur-hi nloc b c)
+                                                   nesc (bit-or escv ce)
+                                                   z1 (vector-assoc! cur-lo (+ nloc b) rv)
+                                                   z2 (vector-assoc! cur-hi (+ nloc b) er)
+                                                   zz (vector-assoc! zcur (+ nloc b) 0)]
+                                               (recur (inc i) 1 ch bad retv eretv nesc))
+                                           ;; Unknown opcode: fail closed
                                            :else
-                                             (recur (inc i) 1 ch bad retv)))))
+                                             (recur (inc i) 1 ch 1 retv eretv (bit-or escv 1))))))
                           bad (bit-and step 1)
-                          ch (bit-and (u64-shift-right step 1) 1)
-                          retv (u64-shift-right step 2)
-                          z (vector-assoc! ret-st f retv)]
+                          ch (bit-and (u64-shift-right step 1) 1)]
                       (if (= bad 1)
                         0
-                        (if (= ch 0) 1 (recur (inc it)))))))
-            ]
-        (if (= res 1) 1 (let [z (vector-assoc! ret-st f 3)] 0))))))
+                        (if (= ch 0) 1 (recur (inc it)))))))]
+        (if (= res 1) 1 (let [z1 (vector-assoc! ret-st f 1) z2 (vector-assoc! eret-st f 1) z3 (vector-assoc! esc-st f 1)] 0))))))
 
 (defn- lw-ar-run [M :vector-i64] :vector-i64
   (let [n0 (vector-at M MM-SIR-N)
@@ -2519,14 +2691,21 @@
             safe (vector-alloc nf)
             alloc (vector-alloc nf)
             acyc (vector-alloc nf)
+            done (vector-alloc nf)
+            under-exp (vector-alloc nf)
             fdepth (vector-alloc nf)
             kfn (vector-alloc nf)
             lkeep (vector-alloc (inc nl))
             lbad (vector-alloc (inc nl))
             ret-st (vector-alloc nf)
+            eret-st (vector-alloc nf)
+            esc-st (vector-alloc nf)
             dims (vector-alloc 6)
-            cur (vector-alloc lw-ar-max-w)
-            lab-in (vector-alloc lw-ar-max-labmem)
+            cur-lo (vector-alloc lw-ar-max-w)
+            cur-hi (vector-alloc lw-ar-max-w)
+            zcur (vector-alloc lw-ar-max-w)
+            lab-in-lo (vector-alloc lw-ar-max-labmem)
+            lab-in-hi (vector-alloc lw-ar-max-labmem)
             lab-seen (vector-alloc lw-ar-max-lab)
             ;; Pass 0: map [fstart[f], fend[f]) for every OP-FN .. OP-END
             _ (loop [i 1 curf 0]
@@ -2551,48 +2730,102 @@
                                  (not (lw-aborts? M f))
                                  (not (lw-spec? M f)))]
                     (if (not ok0)
-                      (let [zr (vector-assoc! ret-st f 3)] (recur (inc f)))
-                      (let [res (loop [i (inc s) ok 1 al 0]
+                      (let [zr (vector-assoc! ret-st f 1) zer (vector-assoc! eret-st f 1) ze (vector-assoc! esc-st f 1)] (recur (inc f)))
+                      (let [res (loop [i (inc s) ok 1 al 0 exp 0]
                                   (if (>= i e)
-                                    (+ ok (* 2 al))
+                                    (+ ok (* 2 al) (* 4 exp))
                                     (let [op (lw-sir M i IF-OP)
                                           a (lw-sir M i IF-A)]
                                       (cond (or (lw-ar-lenter? op a) (lw-ar-lleave? op a))
-                                              (recur (inc i) ok al)
+                                              (recur (inc i) ok al exp)
                                             (or (= op OP-CAP) (= op OP-CALLI) (= op OP-FADDR)
                                                 (= op OP-RET2) (= op OP-RES2))
-                                              (recur (inc i) 0 al)
+                                              (recur (inc i) 0 al exp)
                                             (= op OP-RT)
                                               (recur (inc i)
                                                      (if (lw-ar-safe-rt? a) ok 0)
-                                                     (if (lw-ar-alloc-rt? a) 1 al))
+                                                     (if (lw-ar-alloc-rt? a) 1 al)
+                                                     (if (= a 224) 1 exp))
                                             (or (= op OP-STR) (= op OP-VEC) (= op OP-VECP))
-                                              (recur (inc i) ok 1)
+                                              (recur (inc i) ok 1 exp)
                                             (= op OP-CALL)
                                               (let [ok2 (if (and (> a 0) (< a nf)) ok 0)]
-                                                (recur (inc i) ok2 al))
-                                            :else (recur (inc i) ok al)))))
+                                                (recur (inc i) ok2 al exp))
+                                            (or (= op OP-CONST) (= op OP-LGET) (= op OP-LSET)
+                                                (= op OP-BIN) (= op OP-CMP) (= op OP-UN)
+                                                (= op OP-TAB) (lw-ar-ctrl-op? op))
+                                              (recur (inc i) ok al exp)
+                                            ;; Unknown opcode: fail closed
+                                            :else (recur (inc i) 0 al exp)))))
                             z1 (vector-assoc! safe f (bit-and res 1))
-                            z2 (vector-assoc! alloc f (u64-shift-right res 1))]
+                            z2 (vector-assoc! alloc f (bit-and (u64-shift-right res 1) 1))
+                            z3 (vector-assoc! under-exp f (bit-and (u64-shift-right res 2) 1))]
                         (recur (inc f)))))))
-            ;; Interprocedural value-origin / handle-taint fixed point (monotone increasing on ret-st)
+            ;; Forward propagation of explicit arena-scope reachability (also mark any unsafe fn with OP-RT 224)
+            _ (loop [f 1]
+                (if (>= f nf)
+                  0
+                  (let [s (vector-at fstart f)
+                        e (vector-at fend f)]
+                    (if (and (> s 0) (> e s) (= (vector-at under-exp f) 0))
+                      (let [hit (loop [i (inc s)]
+                                  (cond (>= i e) 0
+                                        (and (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) 224)) 1
+                                        :else (recur (inc i))))
+                            z (if (= hit 1) (vector-assoc! under-exp f 1) under-exp)]
+                        (recur (inc f)))
+                      (recur (inc f))))))
+            _ (loop [r 0]
+                (if (>= r nf)
+                  0
+                  (let [ch (loop [f 1 c 0]
+                             (if (>= f nf)
+                               c
+                               (if (zero? (vector-at under-exp f))
+                                 (recur (inc f) c)
+                                 (let [s (vector-at fstart f)
+                                       e (vector-at fend f)
+                                       mc (if (or (<= s 0) (<= e s)) 0
+                                            (loop [i (inc s) mc0 0]
+                                              (if (>= i e)
+                                                mc0
+                                                (if (= (lw-sir M i IF-OP) OP-CALL)
+                                                  (let [g (lw-sir M i IF-A)]
+                                                    (if (and (> g 0) (< g nf) (zero? (vector-at under-exp g)))
+                                                      (let [z (vector-assoc! under-exp g 1)] (recur (inc i) 1))
+                                                      (recur (inc i) mc0)))
+                                                  (recur (inc i) mc0)))))]
+                                   (recur (inc f) (bit-or c mc))))))]
+                    (if (= ch 1) (recur (inc r)) 0))))
+            ;; Interprocedural value-origin / numeric-escape fixed point (monotone increasing)
             _ (loop [r 0]
                 (if (>= r lw-ar-max-iter)
                   (loop [f 1]
                     (if (>= f nf) 0
-                      (let [z1 (vector-assoc! ret-st f 3) z2 (vector-assoc! safe f 0)] (recur (inc f)))))
+                      (let [z1 (vector-assoc! ret-st f 1)
+                            z2 (vector-assoc! eret-st f 1)
+                            z3 (vector-assoc! esc-st f 1)
+                            z4 (vector-assoc! safe f 0)]
+                        (recur (inc f)))))
                   (let [ch (loop [f 1 c 0]
                              (if (>= f nf)
                                c
                                (let [s (vector-at fstart f)
                                      e (vector-at fend f)]
                                  (if (or (<= s 0) (<= e s) (zero? (vector-at safe f)))
-                                   (let [zr (vector-assoc! ret-st f 3)] (recur (inc f) c))
-                                   (let [old (vector-at ret-st f)
-                                         ok (lw-ar-taint-fn M f s e nf ret-st lbad 0 dims cur lab-in lab-seen)
-                                         nv (vector-at ret-st f)
+                                   (let [zr (vector-assoc! ret-st f 1)
+                                         zer (vector-assoc! eret-st f 1)
+                                         ze (vector-assoc! esc-st f 1)]
+                                     (recur (inc f) c))
+                                   (let [oldr (vector-at ret-st f)
+                                         older (vector-at eret-st f)
+                                         olde (vector-at esc-st f)
+                                         ok (lw-ar-taint-fn M f s e ret-st eret-st esc-st lbad 0 dims cur-lo cur-hi zcur lab-in-lo lab-in-hi lab-seen)
+                                         nvr (vector-at ret-st f)
+                                         nver (vector-at eret-st f)
+                                         nve (vector-at esc-st f)
                                          z (if (= ok 0) (vector-assoc! safe f 0) safe)]
-                                     (recur (inc f) (if (or (not= nv old) (= ok 0)) 1 c)))))))]
+                                     (recur (inc f) (if (or (not= nvr oldr) (not= nver older) (not= nve olde) (= ok 0)) 1 c)))))))]
                     (if (= ch 1) (recur (inc r)) 0))))
             ;; Final taint pass marking lbad[lh] for every safe function
             _ (loop [f 1]
@@ -2601,7 +2834,7 @@
                   (let [s (vector-at fstart f)
                         e (vector-at fend f)]
                     (if (and (> s 0) (> e s) (= (vector-at safe f) 1))
-                      (let [ok (lw-ar-taint-fn M f s e nf ret-st lbad 1 dims cur lab-in lab-seen)
+                      (let [ok (lw-ar-taint-fn M f s e ret-st eret-st esc-st lbad 1 dims cur-lo cur-hi zcur lab-in-lo lab-in-hi lab-seen)
                             z (if (= ok 0) (vector-assoc! safe f 0) safe)]
                         (recur (inc f)))
                       (recur (inc f))))))
@@ -2650,7 +2883,7 @@
                     (if (= ch 1) (recur (inc r)) 0))))
             ;; Kahn topological order: mark functions that cannot reach any recursion cycle (acyc = 1)
             _ (loop [r 0]
-                (if (>= r lw-ar-max-depth)
+                (if (>= r nf)
                   0
                   (let [ch (loop [f 1 c 0]
                              (if (>= f nf)
@@ -2671,19 +2904,31 @@
                                        (let [z (vector-assoc! acyc f 1)] (recur (inc f) 1))
                                        (recur (inc f) c)))))))]
                     (if (= ch 1) (recur (inc r)) 0))))
-            ;; Bottom-up decisions for acyclic functions (keep loops + keep functions, bound depth <= 64)
+            ;; Bottom-up decisions for acyclic functions (strict callee-first via done[], bound depth <= 64,
+            ;; skip any function reachable from an explicit arena-scope)
             _ (loop [r 0]
-                (if (>= r lw-ar-max-depth)
+                (if (>= r nf)
                   0
                   (let [ch (loop [f 1 c 0]
                              (if (>= f nf)
                                c
-                               (if (or (zero? (vector-at acyc f)) (= (vector-at safe f) 0) (> (vector-at fdepth f) 0))
+                               (if (or (zero? (vector-at acyc f)) (= (vector-at done f) 1))
                                  (recur (inc f) c)
                                  (let [s (vector-at fstart f)
                                        e (vector-at fend f)
-                                       ;; Keep candidate loops whose body allocates, is safe, and fits depth
-                                       info (loop [i (inc s) d 0 maxd 0]
+                                       ready (loop [i (inc s)]
+                                               (cond (>= i e) 1
+                                                     (= (lw-sir M i IF-OP) OP-CALL)
+                                                       (if (= (vector-at done (lw-sir M i IF-A)) 1)
+                                                         (recur (inc i))
+                                                         0)
+                                                     :else (recur (inc i))))]
+                                   (if (zero? ready)
+                                     (recur (inc f) c)
+                                     (let [_ (vector-assoc! done f 1)]
+                                       (if (or (= (vector-at safe f) 0) (= (vector-at under-exp f) 1))
+                                         (recur (inc f) 1)
+                                         (let [info (loop [i (inc s) d 0 maxd 0]
                                               (if (>= i e)
                                                 maxd
                                                 (let [op (lw-sir M i IF-OP)
@@ -2740,7 +2985,11 @@
                                        has-lbl (or (and (< (+ s 1) e) (= (lw-sir M (+ s 1) IF-OP) OP-LABEL))
                                                    (and (< (+ s 2) e) (= (lw-sir M (+ s 1) IF-OP) OP-FUEL)
                                                         (= (lw-sir M (+ s 2) IF-OP) OP-LABEL)))
-                                       has-ret (and (> e (+ s 1)) (= (lw-sir M (dec e) IF-OP) OP-RET)
+                                       ret-n (loop [i (inc s) cnt 0]
+                                               (if (>= i e) cnt
+                                                 (recur (inc i) (if (= (lw-sir M i IF-OP) OP-RET) (inc cnt) cnt))))
+                                       has-ret (and (= ret-n 1)
+                                                    (> e (+ s 1)) (= (lw-sir M (dec e) IF-OP) OP-RET)
                                                     (= (lw-sir M (dec e) IF-A) 0))
                                        fn-ok (and (= (vector-at alloc f) 1)
                                                   (zero? (vector-at ret-st f))
@@ -2750,9 +2999,7 @@
                                        z1 (if fn-ok (vector-assoc! kfn f 1) kfn)
                                        fd (if fn-ok (inc info) info)
                                        z2 (vector-assoc! fdepth f (if (> fd 0) fd 0))]
-                                   (if (or fn-ok (> info 0))
-                                     (recur (inc f) 1)
-                                     (recur (inc f) c))))))]
+                                   (recur (inc f) 1)))))))))]
                     (if (= ch 1) (recur (inc r)) 0))))
             ;; Pass 1 (forward in-place): rewrite kept loop markers to OP-RT 224/232, drop unkept markers
             M1 (loop [i 1 j 1 m M]

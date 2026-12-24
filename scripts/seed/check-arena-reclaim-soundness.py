@@ -10,9 +10,20 @@ both normally and with KEXE_ARENA_POISON=1, and asserts identical (rc, stdout).
 import argparse
 import os
 import random
+import re
 import subprocess
 import tempfile
 from pathlib import Path
+
+def gen_ce2_chain300() -> str:
+    b_cnt, s_cnt = 5, 60
+    lines = ["(ns t (:export [main]))", f"(defn main [] :i64 (f{b_cnt * s_cnt - 1} 7))"]
+    for b in reversed(range(b_cnt)):
+        for k in range(b * s_cnt, b * s_cnt + s_cnt):
+            call = "7" if k == 0 else f"(f{k - 1} n)"
+            lines.append(f'(defn- f{k} [n :i64] :i64 (+ (string-length (string-concat "a" "bc")) {call}))')
+    return "\n".join(lines) + "\n"
+
 
 BASE_CASES = {
     "a1": """(ns t (:export [main]))
@@ -158,7 +169,163 @@ BASE_CASES = {
       (let [v (vector-conj (vector-conj [] i) (+ i 1))]
         (recur (+ i 1) (+ acc (vector-count v)))))))
 """,
+    "ce1_keyword": """(ns t (:export [main]))
+(defn main [] :i64 (string-length (keyword-name (keyword-from-string "ab"))))
+""",
+    "ce2_chain300": gen_ce2_chain300(),
+    "ce3_exp_scope_256": """(ns t (:export [main]))
+(defn- leaf [n :i64] :i64 (string-length (string-concat "ab" "cde")))
+(defn- depth [n :i64] :i64 (if (= n 0) (leaf n) (arena-scope (depth (- n 1)))))
+(defn main [] :i64 (depth 256))
+""",
+    "ce4_str": """(ns t (:export [main]))
+(defn- digits [s :string] :i64
+  (loop [i 0 acc 0] (if (= i (string-length s)) acc
+    (recur (+ i 1) (+ (* acc 10) (- (string-code-point-at s i) 48))))))
+(defn- save [a :i64 b :i64] :i64 (digits (str (pair a b))))
+(defn main [] :i64
+  (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))
+""",
+    "ce4_bytes": """(ns t (:export [main]))
+(defn- save [a :i64 b :i64] :i64 (bytes-at (bytes-from-vector-i64 [(pair a b)]) 0))
+(defn main [] :i64
+  (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))
+""",
+    "ce4_bytes_indirect": """(ns t (:export [main]))
+(defn- box [x :i64] :vector-i64 [x])
+(defn- save [a :i64 b :i64] :i64 (bytes-at (bytes-from-vector-i64 (box (pair a b))) 0))
+(defn main [] :i64
+  (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))
+""",
+    "ce4_utf8_indirect": """(ns t (:export [main]))
+(defn- box [x :i64] :vector-i64 [x])
+(defn- save [a :i64 b :i64] :i64 (string-code-point-at (string-from-utf8 (bytes-from-vector-i64 (box (pair a b)))) 0))
+(defn main [] :i64
+  (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))
+""",
+    "ce4_valloc": """(ns t (:export [main]))
+(defn- save [a :i64 b :i64] :i64 (vector-count (vector-alloc (pair a b))))
+(defn main [] :i64
+  (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))
+""",
+    "ce4_same": """(ns t (:export [main]))
+(defn- same [h :i64] :i64 (loop [i 0] (if (= i h) i (recur (+ i 1)))))
+(defn- save [a :i64 b :i64] :i64 (same (pair a b)))
+(defn main [] :i64
+  (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))
+""",
+    "ce_handle_num": """(ns t (:export [main]))
+(defn- tmp [n :i64] :i64 (pair-second (pair n n)))
+(defn- noise [n :i64] :i64 (string-length (string-concat "ab" "cde")))
+(defn main [] :i64 (let [x (noise 5)] (pair 1 2)))
+""",
 }
+
+# Expected stdout for named regression cases (used in both --base and self-poison CI mode).
+EXPECTED_OUT = {
+    "a1": "11044",
+    "a2": "11044",
+    "c1": "1009",
+    "c2": "4950",
+    "c3": "506",
+    "c4": "999000",
+    "c5": "6051",
+    "ce1_keyword": "2",
+    "ce2_chain300": "907",
+    "ce3_exp_scope_256": "5",
+    "ce4_str": "11044",
+    "ce4_bytes": "11044",
+    "ce4_bytes_indirect": "11044",
+    "ce4_utf8_indirect": "11044",
+    "ce4_valloc": "11044",
+    "ce4_same": "11044",
+    # Handle integer IDs are unspecified/opaque; with reclamation enabled the slot is reused.
+}
+
+OPAQUE_HANDLE_CASES = {"ce_handle_num"}
+
+def check_g_slots(repo_root: Path) -> None:
+    rt_files = [
+        repo_root / "seed/72-linux-fs2.kotoba",
+        repo_root / "seed/73-keyword-intern.kotoba",
+        repo_root / "seed/76-x86_64-static-rt.kotoba",
+        repo_root / "seed/77-aarch64-static-rt.kotoba",
+        repo_root / "seed/82-wasm32-rt.kotoba",
+    ]
+    poison_vals = {}
+    used_slots: dict[int, set[str]] = {}
+    for p in rt_files:
+        text = p.read_text()
+        m = re.search(r"\(def\s+KXRT-G-POISON\s+(\d+)\)", text)
+        if m:
+            poison_vals[p.name] = int(m.group(1))
+        for m2 in re.finditer(r"\(kxrt-g[ls]\s+(\d+)\b", text):
+            slot = int(m2.group(1))
+            used_slots.setdefault(slot, set()).add(p.name)
+    if not poison_vals:
+        raise AssertionError("KXRT-G-POISON definition not found")
+    vals = set(poison_vals.values())
+    if len(vals) != 1:
+        raise AssertionError(f"KXRT-G-POISON mismatch across files: {poison_vals}")
+    pslot = next(iter(vals))
+    if not (0 <= pslot < 8192) or (pslot % 8 != 0):
+        raise AssertionError(f"KXRT-G-POISON={pslot} must be 8-byte aligned and in [0, 8192)")
+    conflicts = {s: sorted(fs) for s, fs in used_slots.items() if abs(s - pslot) < 8}
+    if conflicts:
+        raise AssertionError(f"KXRT-G-POISON={pslot} overlaps existing G+ slot(s): {conflicts}")
+    print(f"PASS static G+ slot check: KXRT-G-POISON={pslot} disjoint from {len(used_slots)} slots", flush=True)
+
+
+def extract_defn(text: str, name: str) -> str:
+    m = re.search(rf"\(defn-\s+{re.escape(name)}(?=\s|\[)", text)
+    if not m:
+        raise AssertionError(f"function {name} not found in seed/30-lower.kotoba")
+    start = m.start()
+    depth = 0
+    i = start
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c == ";":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\":
+                    i += 1
+                i += 1
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+        i += 1
+    raise AssertionError(f"unclosed defn {name}")
+
+
+def check_opcode_coverage(repo_root: Path) -> None:
+    ns_text = (repo_root / "seed/00-ns-static.kotoba").read_text()
+    ops = sorted({m.group(1) for m in re.finditer(r"\(def\s+(OP-[A-Z0-9]+)\s+\d+\)", ns_text)} - {"OP-COUNT"})
+    if len(ops) < 20:
+        raise AssertionError(f"unexpectedly few OP-* definitions: {ops}")
+    lower_text = (repo_root / "seed/30-lower.kotoba").read_text()
+    ctrl_body = extract_defn(lower_text, "lw-ar-ctrl-op?")
+    boundary_ops = {"OP-FN", "OP-END"}
+    forbidden_ops = {"OP-CAP", "OP-CALLI", "OP-FADDR", "OP-RES2", "OP-RET2"}
+    for fn_name, include_ctrl, allow_missing in [
+        ("lw-ar-scan-fn", False, boundary_ops),
+        ("lw-ar-taint-fn", False, boundary_ops | forbidden_ops),
+        ("lw-ar-run", True, set()),
+    ]:
+        body = extract_defn(lower_text, fn_name)
+        hay = body + ("\n" + ctrl_body if include_ctrl else "")
+        missing = [op for op in ops if op not in allow_missing and not re.search(rf"\b{re.escape(op)}\b", hay)]
+        if missing:
+            raise AssertionError(f"{fn_name} missing explicit classification for opcode(s): {missing}")
+    print(f"PASS static opcode coverage: {len(ops)} OP-* ops classified in scan/taint/run", flush=True)
 
 
 def gen_random_program(rng: random.Random, idx: int) -> str:
@@ -310,12 +477,27 @@ def gen_random_program(rng: random.Random, idx: int) -> str:
 def run_one(name, src, base_amu, new_amu, td: Path):
     sp = td / f"{name}.kotoba"
     sp.write_text(src)
-    b_elf = td / f"{name}.base.elf"
     n_elf = td / f"{name}.new.elf"
     env = {**os.environ, "KEXE_CAP_RESOURCES_35": str(td)}
-    cb = subprocess.run([str(base_amu), "compile", str(sp), "--target", "x86_64-linux", "--output", str(b_elf), "--format", "static"],
-                        env=env, capture_output=True, text=True)
     cn = subprocess.run([str(new_amu), "compile", str(sp), "--target", "x86_64-linux", "--output", str(n_elf), "--format", "static"],
+                        env=env, capture_output=True, text=True)
+    if base_amu is None:
+        if cn.returncode != 0:
+            if name in EXPECTED_OUT:
+                return "fail", f"new compile failed ({cn.returncode}): {cn.stderr}"
+            return "skip", f"compile failed ({cn.returncode})"
+        n_elf.chmod(0o755)
+        rn = subprocess.run([str(n_elf)], capture_output=True, text=True, timeout=15)
+        rp = subprocess.run([str(n_elf)], env={**os.environ, "KEXE_ARENA_POISON": "1"}, capture_output=True, text=True, timeout=15)
+        if name in EXPECTED_OUT:
+            exp = EXPECTED_OUT[name]
+            if rn.returncode != 0 or rn.stdout.strip() != exp:
+                return "fail", f"expected rc=0 out={exp!r}, got rc={rn.returncode} out={rn.stdout!r} err={rn.stderr.strip()!r}"
+        if (rn.returncode, rn.stdout) != (rp.returncode, rp.stdout):
+            return "fail", f"POISON mismatch: normal=({rn.returncode}, {rn.stdout!r}) poison=({rp.returncode}, {rp.stdout!r}, {rp.stderr.strip()!r})"
+        return "pass", f"rc={rn.returncode}"
+    b_elf = td / f"{name}.base.elf"
+    cb = subprocess.run([str(base_amu), "compile", str(sp), "--target", "x86_64-linux", "--output", str(b_elf), "--format", "static"],
                         env=env, capture_output=True, text=True)
     if cb.returncode != 0 or cn.returncode != 0:
         if cb.returncode != 0 and cn.returncode != 0:
@@ -326,6 +508,10 @@ def run_one(name, src, base_amu, new_amu, td: Path):
     rb = subprocess.run([str(b_elf)], capture_output=True, text=True, timeout=15)
     rn = subprocess.run([str(n_elf)], capture_output=True, text=True, timeout=15)
     rp = subprocess.run([str(n_elf)], env={**os.environ, "KEXE_ARENA_POISON": "1"}, capture_output=True, text=True, timeout=15)
+    if name in OPAQUE_HANDLE_CASES:
+        if rn.returncode != 0 or (rn.returncode, rn.stdout) != (rp.returncode, rp.stdout):
+            return "fail", f"opaque handle case failed: new=({rn.returncode}, {rn.stdout!r}) poison=({rp.returncode}, {rp.stdout!r})"
+        return "pass", f"opaque base={rb.stdout.strip()} new={rn.stdout.strip()}"
     if (rb.returncode, rb.stdout) != (rn.returncode, rn.stdout):
         return "fail", f"runtime mismatch: base=({rb.returncode}, {rb.stdout!r}) new=({rn.returncode}, {rn.stdout!r}, {rn.stderr.strip()!r})"
     if (rb.returncode, rb.stdout) != (rp.returncode, rp.stdout):
@@ -335,11 +521,17 @@ def run_one(name, src, base_amu, new_amu, td: Path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", type=Path, required=True)
+    ap.add_argument("--base", type=Path, default=None)
     ap.add_argument("--new", type=Path, required=True)
+    ap.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     ap.add_argument("--count", type=int, default=600)
     ap.add_argument("--seed", type=int, default=1071)
+    ap.add_argument("--skip-static", action="store_true")
     args = ap.parse_args()
+
+    if not args.skip_static:
+        check_g_slots(args.repo_root)
+        check_opcode_coverage(args.repo_root)
 
     rng = random.Random(args.seed)
     passed = failed = skipped = 0
