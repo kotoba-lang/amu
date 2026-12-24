@@ -20,10 +20,10 @@ OLD=[("","",""),("pow2","(= (bit-and k (- k 1)) 0)","(> k 1)"),("fold-arm64","(*
  ("immediate-arms-4-6","(gn-pow2 k)","(inc (gn-pow2 k))"),("immediate-arms-4-6","(gn-pow2 (dec k))","(gn-pow2 (inc k))"),
  *[("compare-old-arm64",a,b) for a,b in [("(= x y)","(<= x y)"),("(< x y)","(<= x y)"),("(> x y)","(>= x y)"),("(<= x y)","(< x y)"),("(>= x y)","(> x y)")]],
  ("unary-old-arm64","(bit-xor v 1)","(bit-or v 1)"),("unary-old-arm64","(bit-not v)","v")]
-MAIN=[q for q in OLD if q[0].endswith("-old-arm64")]   # also with T2 on: main is compiled by the older writer
+MAIN=[q for q in OLD if q[0].endswith("-old-arm64")]   # also with T2 on: the older writer compiles a main that is only one operation
 C=lambda a,b:("compare-arm64",a,b)
 I=lambda a,b:("identity-arm64",a,b)
-T2=[("pow2","(= (bit-and k (- k 1)) 0)","(> k 1)"),("fold-arm64","(* x y)","(+ x y)"),("fold-arm64",SH,SH.replace("63","31")),("fold-arm64","(bit-and x y)","(bit-or x y)"),("fold-arm64","(bit-or x y)","(bit-xor x y)"),("fold-arm64","(bit-xor x y)","(bit-or x y)"),
+T2=[("fold-arm64","(gn-fl-bop? bop) false","(gn-fl-bop? bop) (not= bop BOP-QUOT)"),("late-add-sub","(* x t2-vw)","(* v t2-vw)"),("pow2","(= (bit-and k (- k 1)) 0)","(> k 1)"),("fold-arm64","(* x y)","(+ x y)"),("fold-arm64",SH,SH.replace("63","31")),("fold-arm64","(bit-and x y)","(bit-or x y)"),("fold-arm64","(bit-or x y)","(bit-xor x y)"),("fold-arm64","(bit-xor x y)","(bit-or x y)"),
  ("fold-arm64","(quot x y)","(* x y)"),("fold-arm64","(i64-shift-right x (bit-and y 63))","(u64-shift-right x (bit-and y 63))"),("fold-arm64","(not (and (= y -1) (= x -9223372036854775808)))","true"),
  C("(= x y)","(<= x y)"),C("(< x y)","(<= x y)"),C("(> x y)","(>= x y)"),C("(not= x y)","(< x y)"),C("(>= x y)","(> x y)"),("unary-arm64","(bit-not x)","(- 0 x)"),
  I("(= ky 0) (or ","(= ky 0) (or (= bop BOP-AND) "),I("(= kx 0) (or ","(= kx 0) (or (= bop BOP-SUB) "),I("(bit-and ky 63)","(bit-and ky 31)"),I("(= ky 1)","(= ky 2)"),I("(= kx 1)","(= kx 2)"),I("(= ky -1)","(= ky 1)"),I("(= kx -1)","(= kx 1)"),

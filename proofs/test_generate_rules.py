@@ -91,6 +91,7 @@ GENERATOR = [
     ("the older writer compares the other way round", 'k = Kotoba({"x": "x", "y": "y"})\n    rows =', 'k = Kotoba({"x": "y", "y": "x"})\n    rows ='),
     ("the older writer swaps not and bit-not", "{k(parse(first['value']))} {k(parse(last['value']))}))\"]\n\n\ndef k_unary(", "{k(parse(last['value']))} {k(parse(first['value']))}))\"]\n\n\ndef k_unary("),
     ("a scaled product takes the constant of the wrong operand", 'k = Kotoba({"k": f"(t2-kval M {constant})"})', 'k = Kotoba({"k": f"(t2-kval M {other})"})'),
+    ("operations on floats are folded", '(gn-fl-bop? bop) false ', '(gn-fl-bop? bop) (not= bop BOP-QUOT) '),
     ("a late constant is used without knowing that it is one", '" ".join(["yc", k.any_op(r["ops"])]', '" ".join([k.any_op(r["ops"])]'),
 ]
 # Every test that the sir-i64-add window makes before it replaces the three records
@@ -210,6 +211,8 @@ def main() -> int:
         ("compiler: a block is there twice", X64, lambda t: t + ";; BEGIN GENERATED fold-x86-64\n;; END GENERATED fold-x86-64\n", "marks are not exactly"),
         ("Lean: a definition is changed by hand", g.LEAN, once("op == BOP_SUB then (x - y)", "op == BOP_SUB then (y - x)"), f"RULES_DIFFER {g.LEAN}"),
         ("Lean: a theorem is renamed", g.LEAN, once("theorem identity_sound", "theorem identity_ok"), "no theorem identity_sound"),
+        ("Lean: the statement of sub_as_add is no longer fixed", g.LEAN, once("#check sub_as_add\n", ""), "does not fix the statement of sub_as_add"),
+        ("generator: the quick path reads the register of the result", "proofs/generate_rules.py", once('OPERAND_REGISTER = "base (vector-at M t2-cell) rreg (vector-at M (+ base t2-a-v (* x ', 'OPERAND_REGISTER = "base (vector-at M t2-cell) rreg (vector-at M (+ base t2-a-v (* v '), "rreg is not the register of the operand x"),
         ("coverage.edn: changed by hand", g.COVERAGE, lambda t: t.replace("fold_sound", "fold_proved", 1), f"RULES_DIFFER {g.COVERAGE}"),
     ]
     cases.append(("compiler: the code next to a block is changed", X64, once("(let [lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))]\n;; BEGIN", "(let [lk (xg-tkind S t) lv (xg-tval S t) rk 1 rv (xg-tval S (inc t))]\n;; BEGIN"), "the code next to the block fold-x86-64"))

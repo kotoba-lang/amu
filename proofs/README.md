@@ -35,13 +35,15 @@ Most of these rules are used only for macOS. Linux x86-64 uses the first rule an
 
 ## Folding that is not proved
 
-This code also replaces or simplifies operations on constants. It is written by hand, no theorem is about it, and only tests check it.
+This code also replaces or simplifies operations on constants. It is written by hand, no theorem is about it, and only tests check it. The list names what we know.
 
 | Code | What it does |
 |---|---|
 | `seed/41`, `sm-fold`, `sm-cc-true?` | folds operations and comparisons inside the state-machine loops |
 | `seed/41`, `gn-call-sign`, `gn-call-range` | computes the sign-extension and the 32-bit range check of a constant |
-| `seed/41`, `gn-op-brz` | takes or removes a branch on a constant |
+| `seed/41`, `gn-op-brz`, `t2-u-constbrz?` | takes or removes a branch on a constant |
+| `seed/41`, `gn-cmp-emit-i`, `t2-e-cmpflags` | compares with a small constant, also a negative one, in one instruction |
+| `seed/41`, `t2-aff`, `t2-step-of` | finds constant factors and steps of loop indexes |
 | `seed/41`, `t2-tr-node`, `t2-tr-eval` | decides a comparison with a constant when the path already tells the answer |
 | `seed/41`, `t2-sel-identity` | `if` with a constant condition or equal results |
 | `seed/41`, `t2-ra-val` | moves constants together: `x-k`, `(y+j)+k`, `(y+k)*m`, `(y+k)<<s`. The three equations are proved (`sub_as_add`, `add_together`, `scale_sum`); that the code follows them is not |
@@ -50,9 +52,12 @@ This code also replaces or simplifies operations on constants. It is written by 
 | `seed/41`, unused operations (`t2-dce`, `t2-e-bin`) | removes an operation whose result is not used, but keeps a division that may stop |
 | `seed/70`, `xg-bin-opt` below the block | one operand is constant: shift by a multiple of 64, small constants in the instruction, add or subtract 1, `and` with `0xffffffff` |
 
+Operations on floating-point numbers are not covered. For macOS, `float_never_folded` proves that the rule for two constants leaves them alone.
+
 ## What you have to trust
 
-- [`generate_rules.py`](generate_rules.py). It writes each rule once, as compiler code, and translates the finished code to Lean: a wrong operand, order or missing test in the compiler code makes a theorem fail. What stays an assumption is the table `OPERATORS` (that `bit-and` in Kotoba is `&&&` in Lean, and so on), and how the script completes a block that is only a part of a function (`FRAMES` and `l_rules`). `--check` compares the lines next to such a block, not the whole function.
+- [`generate_rules.py`](generate_rules.py). It writes each rule once, as compiler code, and translates the finished code to Lean: so a mistake in the compiler code reaches the theorems. Of the wrong edits that were tried, every one that gives wrong programs is refused, by Lean or by the script ([record](../docs/evidence/constant-folding-rules-20261225/)). What stays an assumption is the table `OPERATORS` (that `bit-and` in Kotoba is `&&&` in Lean, and so on), and how the script completes a block that is only a part of a function (`FRAMES` and `l_rules`). `--check` compares the lines next to such a block, not the whole function.
+- That `t2-src`, and the register field that `t2-e-bin` reads directly, give the operand `x`. The script only checks that the text is the expected one.
 - What the program must compute, and what each ARM64 instruction does. Both are written by hand in the Lean files.
 - Lean, and the compiler that compiles this code.
 

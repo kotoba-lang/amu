@@ -341,6 +341,9 @@ theorem foldable_never_hides_a_stop (isFloat : Bool) (op x y : Word) (stops : bi
   · rfl
   · exact absurd (fold_sound isFloat op x y .stop stops h) (by simp)
 
+/-- ARM64: an operation on floating-point numbers is never folded. -/
+theorem float_never_folded (op x y : Word) : foldable true op x y = false := rfl
+
 /-- x86-64: the rule is used only when both operands are constants (kind 1), and then the operation has a value, which
     is the folded one. -/
 theorem x64Fold_sound (lk rk op x y v : Word) (r : Result) (meaning : binary op x y = some r)
@@ -875,6 +878,13 @@ ones: no gap, no new axiom, no compiled checker. -/
 /-- info: 'ConstantFolding.foldable_never_hides_a_stop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms foldable_never_hides_a_stop
+
+/-- info: ConstantFolding.float_never_folded (op x y : Word) : foldable true op x y = false -/
+#guard_msgs in
+#check float_never_folded
+/-- info: 'ConstantFolding.float_never_folded' does not depend on any axioms -/
+#guard_msgs in
+#print axioms float_never_folded
 
 /-- info: ConstantFolding.x64Fold_sound (lk rk op x y v : Word) (r : Result) (meaning : binary op x y = some r)
   (rule : x64Fold lk rk op x y = some v) : lk = 1#64 ∧ rk = 1#64 ∧ r = Result.value v -/

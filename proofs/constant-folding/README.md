@@ -8,6 +8,7 @@ What the theorems compare with is written by hand, at the top of the Lean file: 
 |---|---|
 | `fold_sound`, `x64Fold_sound` | the folded value is the value of the operation |
 | `foldable_never_hides_a_stop` | an operation that stops is not folded |
+| `float_never_folded` | an operation on floating-point numbers is not folded |
 | `compareFold_sound`, `unaryFold_sound` | the same for comparisons, `not` and `bit-not` |
 | `compareFoldOld_sound`, `unaryFoldOld_sound` | the same in the older ARM64 code writer (`gn-*`), which compiles the functions that the late stage (`t2-*`) leaves to it |
 | `identity_sound` | the operand that is kept is the value of the operation, and the operation does not stop |
@@ -38,7 +39,7 @@ Edit `rules.json`, run `python3 proofs/generate_rules.py`, and repair the proof 
 
 - Lean, and its three standard axioms `propext`, `Classical.choice` and `Quot.sound`. The file uses no others and no `sorry`.
 - The translation from Kotoba to Lean: the table `OPERATORS` in the script (that `bit-and` in Kotoba is `&&&` in Lean, and so on), and how it completes a block that is only a part of a function (`FRAMES`, `l_rules`). The shape of a rule is written once, so it is not on this list.
-- That `t2-src`, or the register field that the quick path reads, gives the operand `x`.
+- That `t2-src`, or the register field that the quick path reads, gives the operand `x`. The script only checks that the text is the expected one.
 - The meaning of the operations and instructions that is written by hand.
 - The compiler that compiles these lines.
 
@@ -47,7 +48,7 @@ Edit `rules.json`, run `python3 proofs/generate_rules.py`, and repair the proof 
 - Finding out that an operand is a constant, and replacing the uses of a result.
 - The bits of the instructions and the choice of registers.
 - `and`, `or`, `xor` with a constant in one ARM64 instruction (kind 3), and division by a constant (kind 5). These are still written by hand and have no proof.
-- All other folding that is written by hand; the [list](../README.md#folding-that-is-not-proved) names it.
-- Floating point. Linux ARM64 output, which has its own code writer without these rules.
+- All other folding that is written by hand. The [list](../README.md#folding-that-is-not-proved) names what we know.
+- Floating point, except that it is never folded by `gn-fold`. Linux ARM64 output, which has its own code writer without these rules.
 
 [Differential tests](../../fuzz/differential/) run whole programs against these parts. They can find errors there; they do not prove that there are none.
