@@ -7,6 +7,10 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import evidence
 
 
 ROOTS = ("docs/evidence", "docs/qualification")
@@ -175,8 +179,17 @@ def verify_custody(paths, originals):
                 or not re.fullmatch("[0-9a-f]{40}", revision) or not copies):
             raise ValueError
         tracked = set(paths)
+        removed = evidence.manifests()
+        gone = 0
         for name, receipt in copies.items():
             path = Path(name)
+            if name in removed and path not in tracked:
+                # Moved out of the tree: its REMOVED.tsv line must name the same published bytes.
+                size, digest, _ = removed[name]
+                if {"sha256": digest, "bytes": size} != receipt["published"]:
+                    raise ReceiptPrivacyError("published custody pin differs")
+                gone += 1
+                continue
             if path not in tracked or name != path.as_posix():
                 raise ValueError
             published = path.read_bytes()
@@ -193,10 +206,11 @@ def verify_custody(paths, originals):
     except ReceiptPrivacyError as error:
         print(error)
         return True
-    except (KeyError, ValueError, TypeError, AttributeError, OSError, subprocess.CalledProcessError):
+    except (KeyError, ValueError, TypeError, AttributeError, OSError, evidence.EvidenceError, subprocess.CalledProcessError):
         print("Cannot verify receipt custody manifest or original revision")
         return True
-    print(f"Verified {len(copies)} published custody pins" + (" and their originals" if originals else ""))
+    print(f"Verified {len(copies)} published custody pins" + (" and their originals" if originals else "")
+          + (f" ({gone} of them moved out of the tree, checked against REMOVED.tsv)" if gone else ""))
     return False
 
 
