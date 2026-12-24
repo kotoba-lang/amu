@@ -1,18 +1,18 @@
 ;; f32 -> i64 (JUN-633, ADR 0398) and f64 -> i64 (JUN-846) truncation on the aarch64 route (seed/41).
 ;;
 ;; seed/41's gn-fl-un emits `f32-to-i64-truncating` (SIR UOP 37) with ADR 0395's semantics, as the x86 object route
-;; does: truncation toward zero; a NaN, +-Inf or any operand outside [-2^63, 2^63) reaches brk #0 instead of fcvtzs's
+;; does: truncation toward zero; a NaN, +-Inf or any operand outside [-2^63, 2^63) reaches brk #261 (256 + stop number 5, ADR 0430) instead of fcvtzs's
 ;; saturated answer. Compiles with a native Amu compiler for --target aarch64-macos, packages with the pinned Mac
 ;; packager and runs natively (this script stages and observes; it emits nothing):
 ;;
 ;; * guard: the payload exporting the conversion carries, exactly once,
 ;;     fmov s0,wX ; movz xD,#0xdf00,lsl #16 ; fmov s1,wD ; fcmp s0,s1 ; b.lt +4 ; fneg s1,s1 ; fcmp s1,s0 ; b.gt +2 ;
-;;     brk #0 ; fcvtzs xD,s0
+;;     brk #261 ; fcvtzs xD,s0
 ;;   with one D, and no single-precision fcvtzs anywhere else; a function with two conversions carries two guards;
 ;; * f64 -> i64 (UOP 32, JUN-846) is the same guard at double precision, once per use (the reference traps NaN, +-Inf
 ;;   and every |x| >= 2^63; fcvtzs would saturate):
 ;;     fmov d0,xX ; movz xD,#0xc3e0,lsl #48 ; fmov d1,xD ; fcmp d0,d1 ; b.lt +4 ; fneg d1,d1 ; fcmp d1,d0 ; b.gt +2 ;
-;;     brk #0 ; fcvtzs xD,d0
+;;     brk #261 ; fcvtzs xD,d0
 ;; * opt-in: payloads that do not name the conversion keep the SHA-256 they have under the main 26833b16 root;
 ;; * execution, packaged and signed on this Mac: in-range operands return the truncated integer (including -2^63 ->
 ;;   INT64_MIN, 2^63 - 2^39, +-0, denormals, +-0.99999994, +-2.5); NaNs (quiet, signalling, negative), +-Inf, 2^63,
@@ -120,10 +120,10 @@
          i)))
 
 (def shape32 {:w0 0x1E270000 :movz 0xD2BBE000 :fmov1 0x1E270001
-              :tail [(bit-or 0x1E202000 (bit-shift-left 1 16)) 0x5400008B 0x1E214021 0x1E202020 0x5400004C 0xD4200000]
+              :tail [(bit-or 0x1E202000 (bit-shift-left 1 16)) 0x5400008B 0x1E214021 0x1E202020 0x5400004C 0xD42020A0]
               :fcvt 0x9E380000})
 (def shape64 {:w0 0x9E670000 :movz 0xD2F87C00 :fmov1 0x9E670001
-              :tail [(bit-or 0x1E602000 (bit-shift-left 1 16)) 0x5400008B 0x1E614021 0x1E602020 0x5400004C 0xD4200000]
+              :tail [(bit-or 0x1E602000 (bit-shift-left 1 16)) 0x5400008B 0x1E614021 0x1E602020 0x5400004C 0xD42020A0]
               :fcvt 0x9E780000})
 (defn guards [ws] (find-guards ws shape32))
 (defn guards64 [ws] (find-guards ws shape64))
