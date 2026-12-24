@@ -79,8 +79,48 @@
           }
         },
         {
-          "id": "observer-tests",
-          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_content_reuse_trust.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_iteration.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_preflight_projects.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_macos_cli_build.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_gate_shard.cljc",
+          "id": "content-reuse-trust-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_content_reuse_trust.cljc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "native-iteration-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_iteration.cljc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "native-preflight-projects-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_preflight_projects.cljc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "macos-cli-build-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_macos_cli_build.cljc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "native-gate-shard-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_gate_shard.cljc",
           "env": {
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPATH": "scripts/seed",
@@ -143,7 +183,8 @@
           "env": {
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPATH": "scripts/seed",
-            "RUNNER_TEMP": "/tmp"
+            "RUNNER_TEMP": "/tmp",
+            "KOTOBA_NATIVE_SLOT_CAPACITY": "4"
           }
         }
       ],
