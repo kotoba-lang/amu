@@ -14,7 +14,7 @@ REFERENCE = 'seed/tests/native-source-loop-reference.kotoba'
 DESCRIPTOR = 'seed/tests/native-source-loop-reference.json'
 ENTRY = r'''
 (defn- dns-plan [source :string] :i64
-  (let [S (string-concat source (ck-r6b-lib source)) front (dsb-front-h S (ck-hint-new))
+  (let [S (string-concat source (ck-r6b-lib-ids source)) front (dsb-front-h S (ck-hint-new))
         M (if (= (vector-at front MM-ERR) 0) (dsb-effects front) front)
         C (dsl-new-resource M 1)]
     (if (not= (vector-at M MM-ERR) 0) 2

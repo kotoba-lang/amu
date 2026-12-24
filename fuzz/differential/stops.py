@@ -45,7 +45,11 @@ C={ # name: program, sentence after "program stopped: " (None = runs and answers
  "assoc!-outside":(M("(vector-count (vector-assoc! [1 2] (+ 2 (zero)) 5))",V),"position outside a vector, list or string"),
  "loop-one-too-far":("(ns t (:export [main]))\n(defn- sum [v :vector-i64] :i64 (loop [i 0 t 0] (if (> i (vector-count v)) t (recur (+ i 1) (+ t (vector-at v i))))))\n(defn main [] :i64 (sum [1 2 3]))\n","position outside a vector, list or string"),
  "alloc-huge":(M("(vector-count (vector-alloc (+ 999999999999 (zero))))",V),"out of memory"),
- "map-32":(M("(loop [m {0 0} i 1] (if (= i 40) (count m) (recur (assoc m i i) (+ i 1))))"),"a map can hold at most 31 entries"),
+ "map-40":(M("(loop [m {0 0} i 1] (if (= i 40) (count m) (recur (assoc m i i) (+ i 1))))"),None,40),
+ "set-40":(M("(loop [s (typed-set-new [:set :i64]) i 0] (if (= i 40) (count s) (recur (conj s i) (+ i 1))))"),None,40),
+ "large-maps-used-up":(M("(loop [m {1 1} n 0] (if (= n 9000000) (count m) (recur (assoc m (rem n 40) n) (+ n 1))))"),"out of memory"),
+ "large-map-twice":(M("(count (typed-map-new [:map :i64 :i64] 1 1 (+ 1 (zero)) 2))",V),"the same key twice in a map"),
+ "large-map-nth":(M("(nth (loop [s (typed-set-new [:set :i64]) i 0] (if (= i 40) s (recur (conj s i) (+ i 1)))) (+ 40 (zero)))",V),"position outside a vector, list or string"),
  "string-memory":(M('(loop [s "abcdefgh" n 0] (if (= n 60) (string-length s) (recur (string-concat s s) (+ n 1))))'),"out of memory"),
  "doc-contains-set":(M('(if (document-contains (document-set (document-i64 1) (document-i64 2)) (document-i64 2)) 1 0)'),None,1),
  "doc-count-nil":(M("(document-count (document-null))"),None,0),
@@ -133,7 +137,7 @@ def main():
                 if c[0]:
                     if not (t=="js-browser" and "E7101" in c[1]): out[t]="refused "+c[1][-200:]
                     continue
-                if "linux" in t: os.chmod(p,0o755); r=call([*(shlex.split(o.arm_run) if t[0]=="a" else []),p],D,{"KEXE_STRUCTURED_REPORT":"1","KEXE_FUEL":"1000" if k=="fuel" else o.fuel})
+                if "linux" in t: os.chmod(p,0o755); r=call([*(shlex.split(o.arm_run) if t[0]=="a" else []),p],D,{"KEXE_STRUCTURED_REPORT":"1","KEXE_FUEL":"1000" if k=="fuel" else o.fuel},300 if t[0]=="a" else 60)   # an emulator is slow
                 else: r=call([o.node,"--no-warnings",H+"/web.mts","1000" if k=="fuel" else o.fuel,p],D); w=[json.loads(l) for l in r[1].splitlines() if l.startswith('{"file')]; r=(w[0]["exit"],w[0]["text"]) if w else r
                 out[t]=said(r[1],r[0])
             return k,(want if want is not None else (num or [None])[0]),out

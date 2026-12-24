@@ -30,9 +30,10 @@
   [:c TY-COMP-BASE 1048576 "composite types: TY-COMP-BASE + the CT index of [:option T] [:result T E] [:list T] [:map K V]
                             [:set T] (TC-* constructors below). Runtime values (seed/SIR :r3-values): option = 0 (none) or
                             pair(x, 0); result = pair(payload, tag) tag 0 ok / 1 err; list = vector handle of the items; set =
-                            vector handle of the items sorted by key (no duplicates, at most 32); map = vector handle of
-                            k0 v0 k1 v1 .. sorted by key (no duplicate keys, at most 31 entries), the reference's order
-                            (lang/guest-grammar.edn :map-literal :order). Keys/items: i64 bool keyword string (E2105 otherwise);
+                            vector handle of the items sorted by key (no duplicates); map = vector handle of
+                            k0 v0 k1 v1 .. sorted by key (no duplicate keys), the reference's order
+                            (lang/guest-grammar.edn :map-literal :order). Above 32 items / 31 entries the vector holds a tree
+                            (seed/SIR :r3-large). Keys/items: i64 bool keyword string (E2105 otherwise);
                             keyword items/keys are kept in interning order, so typed-set-nth, (nth set i), keys and vals refuse
                             them (E2105 / E2104)"]
   ;; -- R6B (2026-10-03, agent R6B): the bounded EDN document of the reference. Its run-time value is the :string of its
@@ -334,19 +335,19 @@
   [:c HD-LIST-NEW 91 "(typed-list-new [:list T] x ..) 0..64 items -> L (VEC)"]
   [:c HD-LIST-NTH 92 "(typed-list-nth L l i) -> T; out of range traps"]
   [:c HD-LIST-CONJ 93 "(typed-list-conj L l x) -> L"]
-  [:c HD-SET-NEW 94 "(typed-set-new [:set T] x ..) -> S; duplicates are dropped, a 33rd item traps (7 hidden slots)"]
+  [:c HD-SET-NEW 94 "(typed-set-new [:set T] x ..) -> S; duplicates are dropped, at most 32 items written out (E2188) (7 hidden slots)"]
   [:c HD-SET-COUNT 95 "(typed-set-count S s) -> i"]
   [:c HD-SET-CONTAINS 96 "(typed-set-contains S s x) -> b (4 hidden slots)"]
-  [:c HD-SET-CONJ 97 "(typed-set-conj S s x) -> S; unchanged when present, inserted in order else (33rd item traps) (7 slots)"]
+  [:c HD-SET-CONJ 97 "(typed-set-conj S s x) -> S; unchanged when present, inserted in order else (7 slots)"]
   [:c HD-SET-DISJ 98 "(typed-set-disj S s x) -> S (7 hidden slots)"]
   [:c HD-SET-EQUAL 99 "(typed-set-equal S a b) -> b; the same items (7 hidden slots)"]
   [:c HD-SET-NTH 100 "(typed-set-nth S s i) -> T; out of range traps"]
-  [:c HD-MAP-NEW 101 "(typed-map-new [:map K V] k v ..) -> Mt; a duplicate key or a 32nd entry traps (7 slots)"]
+  [:c HD-MAP-NEW 101 "(typed-map-new [:map K V] k v ..) -> Mt; a duplicate key traps, at most 31 entries written out (E2187) (7 slots)"]
   [:c HD-MAP-COUNT 102 "(typed-map-count Mt m) -> i"]
   [:c HD-MAP-CONTAINS 103 "(typed-map-contains Mt m k) -> b (4 hidden slots)"]
   [:c HD-MAP-GET 104 "(typed-map-get Mt m k) -> [:option V] (4 hidden slots)"]
   [:c HD-MAP-ASSOC 105 "(typed-map-assoc Mt m k v) -> Mt: the value of a present k is replaced, else (k v) inserted in
-                                key order (a 32nd entry traps) (7 slots)"]
+                                key order (7 slots)"]
   [:c HD-MAP-DISSOC 106 "(typed-map-dissoc Mt m k) -> Mt (7 hidden slots)"]
   [:c HD-MAP-EQUAL 107 "(typed-map-equal Mt a b) -> b; the same entries; V must be i64 bool keyword string (E2105) (7 slots)"]
   [:c HD-MAP-KEYS 108 "(typed-map-keys Mt m) -> [:list K] in key order (4 hidden slots)"]
@@ -675,6 +676,9 @@
   [:c E-CHECK-ROW-EXPORT 2183 "a function with a row parameter has no single interface and cannot be exported: '{name}'"]
   ;; JUN-950: lam's shape (kotoba-lang lang/pure-form.edn); seed/20-names refuses it before any name is registered
   [:c E-CHECK-PURE-LAM 2184 "lam takes one body, and at the top level every parameter and its result are annotated: '{name}'"]
+  ;; KOTOBA-1086: limits of a map or set WRITTEN OUT in the source; a value that grows has no such limit
+  [:c E-CHECK-MAPBIG 2187 "a map written out in the source has at most 31 entries; this one has {n} (add more with assoc: a map that grows has no such limit)"]
+  [:c E-CHECK-SETBIG 2188 "a set written out in the source has at most 32 items; this one has {n} (add more with conj: a set that grows has no such limit)"]
   ;; -- R5B (agent R5B, 2026-10-03): effects. Texts = the reference's (lang/local-state.edn :refusals, lang/state-ability.edn
   ;;    :refusals, the capability texts of stage-0) where it has one, so the pinned negatives compare with =. Placeholders beyond
   ;;    {name} {n} {t} (90-drv drv-r5b-text, a template filled at print time): {op} = get/put (MM-ERR-N bits 48..49), {ty1} / {ty2} =

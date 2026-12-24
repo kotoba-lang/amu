@@ -1,0 +1,11 @@
+;; expect: 40034
+;; KOTOBA-1086 / amu#1991: a value read from a large map stays valid after the map itself is dropped
+(ns large-map-pair-value (:export [main]))
+(defn- build [n :i64] [:map :i64 [:option :string]]
+  (loop [i 0 m (typed-map-new [:map :i64 [:option :string]])]
+    (if (= i n) m (recur (+ i 1) (assoc m i (option-some-of [:option :string] (string-from-i64 (* i 1000))))))))
+(defn- pick [k :i64] [:option :string] (get (build 40) k (option-none-of [:option :string])))
+(defn main [] :i64
+  (let [a (pick 34)
+        noise (loop [i 0 s 0] (if (= i 200) s (recur (+ i 1) (+ s (count (build 2))))))]
+    (+ (* 100 noise) (string-byte-length (option-value-of [:option :string] a "")) 29)))
