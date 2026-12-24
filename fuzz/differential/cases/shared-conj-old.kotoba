@@ -1,0 +1,4 @@
+;; expect: 92301234
+;; the vector conj was applied to is changed, the new one is not
+(ns u (:export [main]))
+(defn main [] :i64 (let [v [1 2 3] w (conj v 4) _ (vector-assoc! v 0 9)] (+ (* 100000 (reduce (fn [h x] (+ (* h 10) x)) 0 v)) (reduce (fn [h x] (+ (* h 10) x)) 0 w))))

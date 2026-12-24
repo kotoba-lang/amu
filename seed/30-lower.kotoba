@@ -903,7 +903,7 @@
         (lw-emit OP-LABEL (inc l))))))
 
 (defn- lw-run-raw [M :vector-i64] :vector-i64
-  (let [M1 (lw-mt-fns (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1))   ; SEEDFIX: late exports of the KIR route
+  (let [M1 (lw-ow-run (lw-mt-fns (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1)))   ; SEEDFIX: late exports of the KIR route
         nl (vector-at M1 MM-LABEL-N)
         ns (vector-at M1 MM-SIR-N)]
     (-> M1
@@ -1599,6 +1599,10 @@
       (lw-ix-trap H0 2)
       (lw-put (lw-put H0 (+ b (+ 2 i)) x) 1 v))))
 
+;; memory of its own for v: conj here shares blocks too, but keeps no mark, so this always copies
+(defn- lw-ix-own [H0 :vector-i64 v :i64] :vector-i64
+  (let [cnt (vector-at H0 (+ v 1)) H1 (lw-ix-vnew H0 cnt cnt (+ (vector-at H0 v) 2) cnt)]
+    (if (> (vector-at H1 0) 0) H1 (lw-put (lw-put H1 v (vector-at H1 (vector-at H1 1))) 1 v))))
 (defn- lw-ix-valloc [H0 :vector-i64 n :i64] :vector-i64
   (if (< n 0) (lw-ix-trap H0 2) (lw-ix-vnew H0 n n 0 0)))
 
@@ -1642,6 +1646,7 @@
       RT-VECTOR-ASSOC-IN-PLACE (lw-ix-vassoc! H x y z)
       RT-STRING-CODE-POINT-AT (lw-ix-cpa H x y)
       RT-VECTOR-CONJ (lw-ix-conj H x y)
+      RT-VECTOR-OWN (lw-ix-own H x)
       RT-VECTOR-ASSOC (lw-ix-vassoc H x y z)
       RT-VECTOR-ALLOC (lw-ix-valloc H x)
       RT-STRING-LENGTH-VIA (lw-put H 1 (vector-at H x))
@@ -2275,3 +2280,642 @@
       M1
       (lw-fail M1 E-LOWER-NODE -1 0))))
 ;; ==== END KOTOBA-964 ================================================================================================
+
+;; ==== BEGIN KOTOBA-1085: memory of its own before vector-assoc! (prefix lw-ow-) =====================================
+;; conj and drop may give two vectors the same memory; the runtime marks both records then. vector-assoc! changes one vector
+;; and no other one, so before it RT-VECTOR-OWN gives a marked vector memory of its own. The backends test the mark in line
+;; and call the runtime only when it is set; the call removes the mark, so a vector is copied at most once.
+;; It is not needed in a module without conj and drop, for a vector that never meets them (lw-ow-classes), for a vector made with
+;; conj when nobody uses the old one again (lw-ow-single), nor for a value nobody else can have yet: a new vector, a copy
+;; (vector-assoc), or the answer of another vector-assoc!.
+;; a project module: the trailer (60-proj) follows the module's own text, so its ns form comes after the first definition
+(defn- lw-ow-proj? [M :vector-i64] :bool
+  (and (> (vector-at M MM-FN-N) 1) (< (lw-pos M (lw-ff M 1 FF-NODE)) (lw-pos M (vector-at M MM-NS-NODE)))))
+(defn- lw-ow-shares? [M :vector-i64 i :i64] :bool
+  (cond (>= i (vector-at M MM-SIR-N)) false
+        (and (= (lw-sir M i IF-OP) OP-RT) (or (= (lw-sir M i IF-A) RT-VECTOR-CONJ) (= (lw-sir M i IF-A) RT-VECTOR-DROP))) true
+        :else (lw-ow-shares? M (inc i))))
+;; Which vectors can have the mark: one pass over the SIR puts everything that may hold the same vector into one class (A = a
+;; union-find forest): the value of an instruction (its index i), a parameter, the result of a function, the value a forward
+;; jump brings to a label; conj puts the old and the new vector into one class. A frame slot is not one node, because one slot
+;; serves several lets: the pass knows the value each slot has now and writes every change down. Where two ways meet (a label, a
+;; jump back) and only one of them went through a change, the old and the new value are joined if somebody reads the slot later.
+;; A class has fields: what its values hold (the items of a record or a vector, the two halves of a pair, and for a function
+;; value its arguments and its answer). A field is a class again. An item read with an index that is no constant makes all
+;; fields of the class one field.
+;; Class 0 = may be marked, or not known: what goes to or comes from code this pass does not understand, with all its fields. Only a vector-assoc! of a vector in class 0 needs the step.
+(def lw-ow-f 0) (def lw-ow-top 1) (def lw-ow-end 2)    ; words before the forest: function, highest temp, 1 after a jump
+(def lw-ow-sl 3) (def lw-ow-la 4) (def lw-ow-fn 5)     ; the first node of the current function's slots, of the labels, of the functions
+(def lw-ow-odd 6)                                      ; 1 = jumps this pass does not understand (one label, values in different temps): nothing is known
+(def lw-ow-m 7) (def lw-ow-ln 8) (def lw-ow-i 9)         ; the first word of the slots' values; the end of the list of changes, which starts after them; the instruction
+(def lw-ow-lv 10) (def lw-ow-kf 11) (def lw-ow-sz 12)    ; the first word of the live slots after each instruction, of the notes about nodes; how many nodes
+(def lw-ow-ed 14) (def lw-ow-en 15)                      ; the first word and the end of the list of parameters passed on
+(def lw-ow-again 13) (def lw-ow-news 16)                 ; 1 = the function has a jump back; 1 = a label got other live slots in this round
+(def lw-ow-k0 17)                                        ; the second answer of lw-ow-use: 1 + the field the vector came out of, 0 none
+(def lw-ow-bl 18) (def lw-ow-be 19) (def lw-ow-bx 20)    ; the first word of the lists of fields, the next free one, the end
+(def lw-ow-ct 21)                                        ; the first word of the nodes' lists of fields
+(def lw-ow-fi 22) (def lw-ow-left 23)                    ; the first word of the constant indexes of the instructions; how many steps lw-ow-later may still take
+(def lw-ow-fr 24)                                        ; the first list of fields that is free again, linked by word 0
+(def lw-ow-wa 25) (def lw-ow-nw 26)                      ; the first word of what becomes of the instructions' values (lw-ow-out), 0 = no other module; the next spare node
+(def lw-ow-ld 27)                                        ; the third answer of lw-ow-use: the instruction that gave the temp its last value
+(def lw-ow-d 28) (def lw-ow-dcap 4096)                 ; the node of each temp's value
+(def lw-ow-tc (+ 28 4096))                               ; for each temp 1 + its value when that is a constant below 15, else 0
+(def lw-ow-df (+ 28 8192))                              ; the instruction that gave each temp its value
+(def lw-ow-spare 4096)
+(def lw-ow-n (+ 28 12288))                              ; the forest: word lw-ow-n + x = the parent of x
+(defn- lw-ow-p [A :vector-i64 i :i64 x :i64] :vector-i64 (vector-assoc! A i x))
+(defn- lw-ow-root [A :vector-i64 x0 :i64] :i64
+  (loop [x x0] (let [p (vector-at A (+ lw-ow-n x))] (if (= p x) x (let [q (vector-at A (+ lw-ow-n p)) z (lw-ow-p A (+ lw-ow-n x) q)] (recur q))))))
+(defn- lw-ow-many [A :vector-i64] :i64 (- (vector-at A lw-ow-fn) lw-ow-n))   ; how many instructions there were
+(def lw-ow-bw 18)    ; a list of fields: 15 fields and the answer of a function value (1 + a node, 0 nothing yet), 1 when all is in the first one, the node it belongs to
+;; the smaller node is the root, so class 0 keeps the root 0; the fields are joined as well
+(defn- lw-ow-join [A :vector-i64 x :i64 y :i64] :vector-i64
+  (let [a (lw-ow-root A x) b (lw-ow-root A y)]
+    (if (= a b) A
+      (let [lo (if (< a b) a b) hi (if (< a b) b a) ct (vector-at A lw-ow-ct) p (vector-at A (+ ct hi)) q (vector-at A (+ ct lo))
+            A1 (lw-ow-p (lw-ow-p A (+ lw-ow-n hi) lo) (+ ct hi) 0)]
+        (cond (= p 0) A1
+              (and (= q 0) (not= lo 0)) (lw-ow-p A1 (+ ct lo) p)
+              :else (lw-ow-spill (if (= (vector-at A1 (+ p 16)) 1) (lw-ow-flat A1 lo) A1) p lo 0))))))
+(defn- lw-ow-spill [A :vector-i64 p :i64 x :i64 k :i64] :vector-i64   ; the fields from k on of the list p go to the node x
+  (if (= k 16) (-> A (lw-ow-p p (vector-at A lw-ow-fr)) (lw-ow-p (+ p 17) 0) (lw-ow-p lw-ow-fr p))
+    (let [c (vector-at A (+ p k))] (lw-ow-spill (if (= c 0) A (lw-ow-put A x k (dec c))) p x (inc k)))))
+;; field k of the values of node x may be the value y
+(defn- lw-ow-put [A0 :vector-i64 x :i64 k0 :i64 y :i64] :vector-i64
+  (let [r (lw-ow-root A0 x) A (lw-ow-list A0 r)]
+    (if (= (lw-ow-root A r) 0) (lw-ow-join A y 0)
+      (let [b (vector-at A (+ (vector-at A lw-ow-ct) r)) q (+ b (if (= (vector-at A (+ b 16)) 1) 0 k0)) w (vector-at A q)]
+        (if (= w 0) (lw-ow-p A q (inc y)) (lw-ow-join A (dec w) y))))))
+(defn- lw-ow-list [A :vector-i64 r :i64] :vector-i64   ; the root r has a list of fields; no room for one: class 0
+  (let [q (+ (vector-at A lw-ow-ct) r) b (vector-at A lw-ow-be) g (vector-at A lw-ow-fr)]
+    (cond (or (= r 0) (not= (vector-at A q) 0)) A
+          (> g 0) (loop [A (-> A (lw-ow-p lw-ow-fr (vector-at A g)) (lw-ow-p q g) (lw-ow-p (+ g 17) r)) k 0] (if (> k 16) A (recur (lw-ow-p A (+ g k) 0) (inc k))))
+          (>= (+ b lw-ow-bw) (vector-at A lw-ow-bx)) (lw-ow-join A r 0)
+          :else (-> A (lw-ow-p q b) (lw-ow-p (+ b 17) r) (lw-ow-p lw-ow-be (+ b lw-ow-bw))))))
+(defn- lw-ow-flat [A0 :vector-i64 x :i64] :vector-i64   ; all fields of x become one
+  (let [r (lw-ow-root A0 x) A (lw-ow-list A0 r) b (vector-at A (+ (vector-at A lw-ow-ct) r))]
+    (if (or (= (lw-ow-root A r) 0) (= (vector-at A (+ b 16)) 1)) A
+      (loop [A (lw-ow-p A (+ b 16) 1) k 1]
+        (if (or (= k 16) (not= (vector-at A (+ (vector-at A lw-ow-ct) (lw-ow-root A x))) b)) A   ; the list went to another class with what is left
+          (let [c (vector-at A (+ b k))] (recur (if (= c 0) A (lw-ow-put (lw-ow-p A (+ b k) 0) x 0 (dec c))) (inc k))))))))
+;; field k of x, -1 an index that is not known
+(defn- lw-ow-item [A :vector-i64 x :i64 k :i64 y :i64] :vector-i64 (if (< k 0) (lw-ow-put (lw-ow-flat A x) x 0 y) (lw-ow-put A x k y)))
+(defn- lw-ow-t [A :vector-i64 t :i64] :i64 (if (>= t lw-ow-dcap) 0 (vector-at A (+ lw-ow-d t))))
+(defn- lw-ow-def [A :vector-i64 t :i64 x :i64] :vector-i64   ; temp t := the value x
+  (let [A1 (if (>= t lw-ow-dcap) (lw-ow-join A x 0) (lw-ow-p (lw-ow-p (lw-ow-p A (+ lw-ow-d t) x) (+ lw-ow-tc t) 0) (+ lw-ow-df t) (vector-at A lw-ow-i)))] (lw-ow-p A1 lw-ow-top t)))
+(defn- lw-ow-lost [A :vector-i64 t :i64 n :i64] :vector-i64   ; the temps t .. t+n-1 go somewhere else
+  (if (<= n 0) A (lw-ow-lost (lw-ow-join A (lw-ow-t A t) 0) (inc t) (dec n))))
+;; slot s := the value x; a change is 4 words: the instruction, the slot, the old and the new value
+(defn- lw-ow-sset [A :vector-i64 s :i64 x :i64] :vector-i64
+  (let [q (+ (vector-at A lw-ow-m) s) e (vector-at A lw-ow-ln) old (vector-at A q)]
+    (if (= old x) A
+      (-> A (lw-ow-p q x) (lw-ow-p e (vector-at A lw-ow-i)) (lw-ow-p (inc e) s) (lw-ow-p (+ e 2) old) (lw-ow-p (+ e 3) x) (lw-ow-p lw-ow-ln (+ e 4))))))
+;; is slot s read before it is written again, where the live slots are w? A slot from 62 on always counts as read
+(defn- lw-ow-in? [w :i64 s :i64] :bool (or (>= s 62) (= (bit-and (u64-shift-right w s) 1) 1)))
+(defn- lw-ow-bit [s :i64] :i64 (if (>= s 62) 0 (i64-shift-left 1 s)))
+;; two ways meet at the label with the words from q, that were one at instruction word q+1: the changes since then happened on
+;; one of them only
+(defn- lw-ow-meet [A0 :vector-i64 q :i64] :vector-i64
+  (let [j (vector-at A0 (inc q)) w (vector-at A0 (+ q 2))]
+    (loop [A A0 e (- (vector-at A0 lw-ow-ln) 4)]
+      (if (<= (vector-at A e) j) A
+        (recur (if (lw-ow-in? w (vector-at A (inc e))) (lw-ow-join A (vector-at A (+ e 2)) (vector-at A (+ e 3))) A) (- e 4))))))
+;; a label node is x = its first node + 4 l: x the value, the other three not in the forest: 1 + the temp of the value; the
+;; first jump forward to it, later the label itself; the slots that are live there (-1: not known yet)
+(defn- lw-ow-lq [A :vector-i64 l :i64] :i64 (+ lw-ow-n (vector-at A lw-ow-la) (* 4 l) 1))
+;; the live slots after every instruction of the function s .. e, from the last one to the first: a slot is live when a way
+;; leads to an instruction that reads it before one writes it. A jump back meets a label the round has not reached yet: the
+;; first round takes no slot there, and the rounds go on until no label learns anything, so the last one is right
+(defn- lw-ow-live [M :vector-i64 A0 :vector-i64 s :i64 e :i64] :vector-i64
+  (loop [A A0 i e w 0]
+    (if (<= i s) A
+      (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B) z (lw-ow-p A (+ (vector-at A lw-ow-lv) i) w)]
+        (case op
+          OP-LGET (recur A (dec i) (bit-or w (lw-ow-bit b)))
+          OP-LSET (recur A (dec i) (bit-and w (bit-not (lw-ow-bit a))))
+          OP-LABEL (let [q (+ (lw-ow-lq A a) 2)] (recur (if (= (vector-at A q) w) A (lw-ow-p (lw-ow-p A q w) lw-ow-news 1)) (dec i) w))
+          (OP-RET OP-RET2 OP-TRAP OP-END) (recur A (dec i) 0)
+          (OP-BR OP-BRZ OP-BRNZ)
+            (let [r (vector-at A (+ (lw-ow-lq A (if (= op OP-BR) a b)) 2)) k (if (= r -1) 0 r) w1 (if (= op OP-BR) k (bit-or k w))]
+              (recur (lw-ow-p (if (= r -1) (lw-ow-p A lw-ow-again 1) A) (+ (vector-at A lw-ow-lv) i) w1) (dec i) w1))
+          (recur A (dec i) w))))))
+(defn- lw-ow-fend [M :vector-i64 i :i64] :i64 (if (= (lw-sir M i IF-OP) OP-END) i (lw-ow-fend M (inc i))))
+(defn- lw-ow-lives [M :vector-i64 A :vector-i64 s :i64] :vector-i64
+  (let [e (lw-ow-fend M s)]
+    (loop [A (lw-ow-live M (lw-ow-p A lw-ow-again 0) s e)]
+      (if (= (vector-at A lw-ow-again) 0) A
+        (let [A1 (lw-ow-live M (lw-ow-p A lw-ow-news 0) s e)] (if (= (vector-at A1 lw-ow-news) 0) A1 (recur A1)))))))
+(defn- lw-ow-jump [A :vector-i64 l :i64 t :i64] :vector-i64
+  (let [x (+ (vector-at A lw-ow-la) (* 4 l)) q (+ lw-ow-n x 1) o (vector-at A q)]
+    (cond (= o -1) (lw-ow-meet A q)                                      ; a jump back: loop values are in slots
+          (= o 0) (lw-ow-join (lw-ow-p (lw-ow-p A q (inc t)) (inc q) (vector-at A lw-ow-i)) (lw-ow-t A t) x)
+          (= o (inc t)) (lw-ow-join A (lw-ow-t A t) x)
+          :else (lw-ow-p A lw-ow-odd 1))))
+(defn- lw-ow-label [A :vector-i64 l :i64] :vector-i64
+  (let [x (+ (vector-at A lw-ow-la) (* 4 l)) q (+ lw-ow-n x 1) o (vector-at A q)
+        dead (and (= o 0) (= (vector-at A lw-ow-end) 1))                 ; no jump forward to it and nothing before it
+        A0 (if (and (> o 0) (= (vector-at A lw-ow-end) 0)) (lw-ow-jump A l (vector-at A lw-ow-top)) A)
+        A1 (-> (if (> o 0) (lw-ow-meet A0 q) A0) (lw-ow-p q (if dead -2 -1)) (lw-ow-p (inc q) (vector-at A lw-ow-i)))]
+    (lw-ow-p (if (> o 0) (lw-ow-def A1 (dec o) x) A1) lw-ow-end (if dead 1 0))))
+(defn- lw-ow-args [M :vector-i64 A :vector-i64 f :i64 t :i64 n :i64] :vector-i64   ; the slots of f are at its node + 1 ..
+  (loop [A A k 0] (if (>= k n) A (recur (lw-ow-join A (lw-ow-t A (+ t k)) (+ (vector-at A (+ (vector-at A lw-ow-fn) f)) (inc k))) (inc k)))))
+(defn- lw-ow-seen [M :vector-i64 A :vector-i64 f :i64] :vector-i64   ; f is called by code this pass does not see
+  (loop [A (lw-ow-join A (lw-ow-2nd M A f) 0) k 0]
+    (if (> k (+ (lw-ff M f FF-NPARAMS) (if (lw-spec? M f) 1 0))) A (recur (lw-ow-join A (+ (vector-at A (+ (vector-at A lw-ow-fn) f)) k) 0) (inc k)))))
+;; the node of the second answer of f (a state, or whether it threw): after its slots
+(defn- lw-ow-2nd [M :vector-i64 A :vector-i64 f :i64] :i64 (+ (vector-at A (+ (vector-at A lw-ow-fn) f)) (lw-ff M f FF-NSLOTS) 1))
+;; ---- between modules ----
+;; A module is compiled alone, so what the other side does with a vector is not known; the runtime carries it (kxrt-hand, seed/76).
+;; A vector that goes to a function of another module is given (nobody here uses it again) or borrowed. In a function that another
+;; module calls, conj trusts that note: when the old vector was given, it needs no mark. This is done for a vector and for a record
+;; whose fields are vectors, numbers and texts (lw-ow-kind 1); all other types that can hold a vector are class 0, as before.
+;; 0 = a value of type ty holds no vector, 1 = see above, 2 = it may hold one in another way
+(defn- lw-ow-kind [M :vector-i64 ty :i64 d :i64] :i64
+  (cond (= ty TY-VEC) 1
+        (< ty TY-REC-BASE) (if (or (<= ty 0) (= ty 7)) 2 0)
+        (= d 0) 2
+        (lw-rec? ty)
+          (let [b (if (< (- ty TY-REC-BASE) (vector-at M MM-SYM-N)) (lw-blk-of M ty) 0) n (if (> b 0) (vector-at M (+ b RB-N)) 0)]
+            (if (or (<= n 0) (> n 32)) 2
+              (loop [j 0 k 0 vs 0]
+                (if (= j n) (if (> vs 8) 2 k)
+                  (let [x (lw-ow-kind M (lw-fty M ty j) (dec d))]
+                    (cond (= (lw-fty M ty j) TY-VEC) (recur (inc j) 1 (inc vs)) (= x 0) (recur (inc j) k vs) :else 2))))))
+        :else (let [c (lw-ct M ty CT-CTOR) b (lw-ct M ty CT-B)]
+                (if (and (> c 0) (< c TC-FN) (= (lw-ow-kind M (lw-ct M ty CT-A) (dec d)) 0) (or (= b 0) (= (lw-ow-kind M b (dec d)) 0))) 0 2))))
+(defn- lw-ow-ptype [M :vector-i64 f :i64 k :i64] :i64 (if (< k 5) (lw-ff M f (+ FF-PT0 k)) 0))   ; the type of parameter k, 0 not known here
+;; the answer of f; one that can throw gives it in a pair with the error, which this pass does not follow
+(defn- lw-ow-rkind [M :vector-i64 f :i64] :i64
+  (let [k (lw-ow-kind M (lw-ff M f FF-RTYPE) 3) e (vector-at M (+ MM-SYM-BASE (* (lw-ff M f FF-SYM) MM-SYM-W) SF-ABORT))]
+    (if (= e 0) k (if (and (= k 0) (= (lw-ow-kind M e 3) 0)) 0 2))))
+(defn- lw-ow-pair [A :vector-i64 x :i64 y :i64] :vector-i64
+  (let [e (vector-at A lw-ow-en)] (-> A (lw-ow-p e x) (lw-ow-p (inc e) y) (lw-ow-p lw-ow-en (+ e 2)))))
+;; the next vector field of ty from j on, 32 none; a vector itself is its field 0
+(defn- lw-ow-next [M :vector-i64 ty :i64 j :i64] :i64
+  (cond (= ty TY-VEC) (if (= j 0) 0 32) (>= j (lw-nfields M ty)) 32 (= (lw-fty M ty j) TY-VEC) j :else (lw-ow-next M ty (inc j))))
+(defn- lw-ow-sub [A :vector-i64 x :i64 k :i64] :vector-i64   ; x has a node for its field k
+  (let [n (vector-at A lw-ow-nw)]
+    (cond (> (lw-ow-get A x k) 0) A
+          (>= n (vector-at A lw-ow-sz)) (lw-ow-join A x 0)
+          :else (lw-ow-p (lw-ow-put A x k n) lw-ow-nw (inc n)))))
+;; the node of field j of a value x of type ty: a record is a chain of pairs. The first makes it, the second finds it
+(defn- lw-ow-mk [A0 :vector-i64 x0 :i64 ty :i64 j0 :i64] :vector-i64
+  (if (= ty TY-VEC) A0
+    (loop [A A0 x x0 j j0] (if (= j 0) (lw-ow-sub A x 0) (let [B (lw-ow-sub A x 1)] (recur B (lw-ow-get B x 1) (dec j)))))))
+(defn- lw-ow-leaf [A :vector-i64 x0 :i64 ty :i64 j0 :i64] :i64
+  (if (= ty TY-VEC) x0 (loop [x x0 j j0] (if (= j 0) (lw-ow-get A x 0) (recur (lw-ow-get A x 1) (dec j))))))
+;; the vectors in the value x of type ty get the notes v (put on their classes by lw-ow-single) and join the class of y, -1 none
+(defn- lw-ow-leaves [M :vector-i64 A0 :vector-i64 x :i64 ty :i64 v :i64 y :i64] :vector-i64
+  (loop [A A0 j (lw-ow-next M ty 0)]
+    (if (= j 32) A
+      (let [B (lw-ow-mk A x ty j) z (lw-ow-leaf B x ty j) C (if (< y 0) B (lw-ow-join B z y))]
+        (recur (if (>= (+ (vector-at C lw-ow-en) 2) (vector-at C lw-ow-m)) (lw-ow-join C z 0) (lw-ow-pair C z v)) (lw-ow-next M ty (inc j)))))))
+(defn- lw-ow-open [M :vector-i64 A0 :vector-i64 f :i64] :vector-i64   ; another module calls f
+  (let [np (lw-ff M f FF-NPARAMS)]
+    (loop [A A0 k 0]
+      (if (>= k np) A
+        (let [ty (lw-ow-ptype M f k) x (+ (vector-at A (+ (vector-at A lw-ow-fn) f)) (inc k)) c (lw-ow-kind M ty 3)]
+          (recur (cond (= c 0) A (= c 1) (lw-ow-leaves M A x ty 73 -1) :else (lw-ow-join A x 0)) (inc k)))))))
+;; what becomes of the value of instruction d (it is x, in temp t): word wa + d = 1 + its type + 2^22 t when it goes to another module (+ 2^40
+;; when somebody here uses it after that), or - the conj that takes it; word wa + n + d = its node; word wa + 2 n + d = 1 + the
+;; value of the argument before it, for the call the one of its last argument; word wa + 3 n + d = the parameter it is, for a conj the temp
+(defn- lw-ow-out [A :vector-i64 d :i64 x :i64 w :i64 n :i64] :vector-i64
+  (let [q (+ (vector-at A lw-ow-wa) d)] (lw-ow-p (lw-ow-p A q w) (+ q n) x)))
+(defn- lw-ow-else [M :vector-i64 A0 :vector-i64 i :i64 g :i64 t :i64 c :i64] :vector-i64   ; instruction i calls g, a function of another module
+  (let [n (vector-at M MM-SIR-N) rt (lw-ff M g FF-RTYPE) rk (lw-ow-rkind M g) link (+ (vector-at A0 lw-ow-wa) (* 2 n)) j (if (= rk 1) (lw-ow-next M rt 0) 0)
+        B0 (if (= rk 1) (lw-ow-mk A0 i rt j) A0) y (cond (= rk 0) -1 (= rk 1) (lw-ow-leaf B0 i rt j) :else 0)   ; the vectors of the answer and of the arguments: one class
+        A1 (loop [A (if (= rk 1) (lw-ow-leaves M B0 i rt 73 y) B0) k 0 last 0]
+             (if (= k c) (lw-ow-p A (+ link i) last)
+               (let [ty (lw-ow-ptype M g k) x (lw-ow-t A (+ t k)) d (if (>= (+ t k) lw-ow-dcap) 0 (vector-at A (+ lw-ow-df t k))) kd (lw-ow-kind M ty 3)]
+                 (cond (= kd 0) (recur A (inc k) last)
+                       (= kd 1) (recur (lw-ow-p (lw-ow-leaves M (lw-ow-out A d x (+ 1 ty (* 4194304 (+ t k))) n) x ty 9 y) (+ link d) last) (inc k) (inc d))
+                       :else (recur (let [B (lw-ow-join A x 0)] (if (< y 0) B (lw-ow-join B y 0))) (inc k) last)))))]
+    (lw-ow-def A1 t (if (= rk 2) 0 i))))
+(defn- lw-ow-rt [A0 :vector-i64 i :i64 rt :i64 t :i64 n :i64] :vector-i64
+  (let [k (if (>= (inc t) lw-ow-dcap) -1 (dec (vector-at A0 (+ lw-ow-tc t 1)))) x (lw-ow-t A0 t) A (lw-ow-p A0 (+ (vector-at A0 lw-ow-fi) i) (inc k))]
+    (cond (= rt RT-VECTOR-AT) (lw-ow-def (lw-ow-item A x k i) t i)
+          (= rt RT-PAIR-FIRST) (lw-ow-def (lw-ow-put A x 0 i) t i)
+          (= rt RT-PAIR-SECOND) (lw-ow-def (lw-ow-put A x 1 i) t i)
+          (= rt RT-PAIR-NEW) (lw-ow-def (lw-ow-put (lw-ow-put A i 0 x) i 1 (lw-ow-t A (inc t))) t i)
+          (or (= rt RT-VECTOR-ASSOC-IN-PLACE) (= rt RT-VECTOR-ASSOC)) (lw-ow-def (lw-ow-item (lw-ow-join A i x) i k (lw-ow-t A (+ t 2))) t i)
+          (= rt RT-VECTOR-CONJ)
+            (let [w (vector-at A lw-ow-wa) B (if (or (= w 0) (>= t lw-ow-dcap)) A (let [q (+ w (vector-at A (+ lw-ow-df t)))] (lw-ow-p (lw-ow-p A q (- 0 i)) (+ q (* 3 (lw-ow-many A))) t)))]
+              (lw-ow-def (lw-ow-item (lw-ow-join B i x) i -1 (lw-ow-t B (inc t))) t i))   ; the class of the old vector
+          (or (= rt 224) (= rt 232)) A   ; the ends of an arena-scope have no answer: its value stays the value
+          ;; these read their operands, or copy them, and keep none of them
+          (or (= rt RT-VECTOR-COUNT) (= rt RT-VECTOR-ALLOC) (= rt RT-VECTOR-NEW-EMPTY) (= rt RT-BYTES-FROM-VECTOR) (= rt RT-STRING-FROM-UTF8)
+              (= rt RT-STRING-CONCAT) (= rt RT-STRING-EQUAL) (= rt RT-STRING-SUBSTRING) (= rt RT-STRING-INDEX-OF) (= rt RT-STRING-COMPARE)
+              (= rt RT-STRING-CODE-POINT-AT) (= rt 48) (>= rt 368)) (lw-ow-def A t i)   ; 48: a host call with a number; 368 and up: bytes
+          :else (lw-ow-def (lw-ow-lost A t n) t 0))))
+;; the items of a literal; the arguments of a function value and its answer
+(defn- lw-ow-items [A :vector-i64 i :i64 t :i64 n :i64 k :i64] :vector-i64
+  (if (= k n) A (lw-ow-items (lw-ow-item A i (if (< k 15) k -1) (lw-ow-t A (+ t k))) i t n (inc k))))
+(defn- lw-ow-faddr [M :vector-i64 A :vector-i64 i :i64 f :i64] :vector-i64
+  (let [np (+ (lw-ff M f FF-NPARAMS) (if (lw-spec? M f) 1 0)) x (vector-at A (+ (vector-at A lw-ow-fn) f))]
+    (if (> np 15) (lw-ow-seen M (lw-ow-join A i 0) f)
+      (loop [A (lw-ow-put (lw-ow-join A (lw-ow-2nd M A f) 0) i 15 x) k 1] (if (> k np) A (recur (lw-ow-put A i (dec k) (+ x k)) (inc k)))))))
+(defn- lw-ow-slots [A :vector-i64 n :i64] :vector-i64   ; a function begins: slot k has its node k, and there is no change
+  (loop [A (-> A (lw-ow-p lw-ow-ln (+ (vector-at A lw-ow-m) n 5)) (lw-ow-p (+ (vector-at A lw-ow-m) n 1) -1)) k 0]
+    (if (> k n) A (recur (lw-ow-p A (+ (vector-at A lw-ow-m) k) (+ (vector-at A lw-ow-sl) k)) (inc k)))))
+(defn- lw-ow-step [M :vector-i64 A :vector-i64 i :i64] :vector-i64
+  (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B) c (lw-sir M i IF-C) A (lw-ow-p A lw-ow-i i)]
+    (case (if (or (= (vector-at A lw-ow-end) 0) (= op OP-LABEL) (= op OP-FN)) op 0)   ; nothing runs between a jump and the next label
+      OP-FN (-> (lw-ow-lives M A i) (lw-ow-p lw-ow-f a) (lw-ow-p lw-ow-end 0) (lw-ow-p lw-ow-top 0) (lw-ow-p lw-ow-sl (vector-at A (+ (vector-at A lw-ow-fn) a))) (lw-ow-slots c))
+      OP-LGET (let [x (vector-at A (+ (vector-at A lw-ow-m) b))] (lw-ow-def (lw-ow-p A (+ lw-ow-n i) x) a x))
+      OP-LSET (lw-ow-sset A a (lw-ow-t A b))
+      OP-CONST (let [A1 (lw-ow-def A a i)] (if (and (>= b 0) (< b 15) (< a lw-ow-dcap)) (lw-ow-p A1 (+ lw-ow-tc a) (inc b)) A1))
+      (OP-STR OP-VECP OP-TAB) (lw-ow-def A a i)
+      (OP-BIN OP-CMP OP-UN) (lw-ow-def A b i)
+      OP-VEC (lw-ow-def (lw-ow-items A i a b 0) a i)
+      OP-RT (lw-ow-rt A i a b c)
+      OP-CALL (if (= (bit-and (vector-at A (+ (vector-at A lw-ow-kf) (vector-at M MM-SIR-N) a)) 128) 128) (lw-ow-else M A i a b c) (if (pos? (lw-ff M a FF-SIR)) (lw-ow-def (lw-ow-args M A a b c) b (vector-at A (+ (vector-at A lw-ow-fn) a))) (lw-ow-def (lw-ow-lost A b c) b 0)))
+      OP-CALLI (let [x (lw-ow-t A (+ b c))] (lw-ow-def (lw-ow-put (lw-ow-items (if (> c 15) (lw-ow-join A x 0) A) x b c 0) x 15 i) b i))
+      OP-CAP (lw-ow-def A c i)   ; the host gets a string or bytes and gives new ones
+      OP-FADDR (lw-ow-def (lw-ow-faddr M A i b) a i)
+      OP-RES2 (lw-ow-p (lw-ow-def A a (if (= (lw-sir M (dec i) IF-OP) OP-CALL) (lw-ow-2nd M A (lw-sir M (dec i) IF-A)) 0)) lw-ow-top (dec a))   ; the next LSET takes it: the call's first answer stays the value
+      OP-RET (lw-ow-p (lw-ow-join A (lw-ow-t A a) (vector-at A lw-ow-sl)) lw-ow-end 1)
+      OP-RET2 (lw-ow-p (lw-ow-join (lw-ow-join A (lw-ow-t A a) (vector-at A lw-ow-sl)) (lw-ow-t A (inc a)) (lw-ow-2nd M A (vector-at A lw-ow-f))) lw-ow-end 1)
+      OP-BR (lw-ow-p (lw-ow-jump A a (vector-at A lw-ow-top)) lw-ow-end 1)
+      (OP-BRZ OP-BRNZ) (lw-ow-p (lw-ow-jump A b a) lw-ow-top a)
+      OP-LABEL (lw-ow-label A a)
+      OP-TRAP (lw-ow-p A lw-ow-end 1)
+      A)))
+;; ---- has a vector one user only? ----
+;; conj may leave two vectors with the same items: the old and the new one. That does no harm when nobody uses the old one again.
+;; So a class with a conj and a vector-assoc! stays out of class 0 when its vectors have one user at a time. The users are the
+;; slots, the temps and the fields of other values. Whenever a slot's vector goes somewhere else (another slot, conj, the answer
+;; of a function, the value of a branch, a field), nobody may read the slot after that; it does no harm as long as nothing
+;; has changed a vector yet (lw-ow-later). Reading an item or the count, and vector-assoc! itself, need no second user. A call
+;; takes the vector away when the caller does not read its slot again, otherwise the caller lends it, and a function may read a
+;; vector it was lent but not pass it on (notes 2 and 4). A value with such a vector in a field (a hot value) follows the same rule,
+;; and a vector that comes out of a field is taken away from the field: nobody may read that field again.
+(defn- lw-ow-bits [A :vector-i64 x :i64] :i64 (let [r (lw-ow-root A x)] (if (= r 0) 0 (vector-at A (+ (vector-at A lw-ow-kf) r)))))
+;; notes about a node: 1 conj, 8 vector-assoc!, 16 a hot field in its class (at the root); about a parameter: 2 a caller still uses
+;; the vector, 4 it goes somewhere else; about a function (node n + f): 32 it may change a
+;; vector, 128 it is a function of another module, 256 its answer can hold a vector; at the root 64: some of the vectors come from another module
+(defn- lw-ow-hot? [A :vector-i64 x :i64] :bool (let [b (lw-ow-bits A x)] (or (= (bit-and b 9) 9) (= (bit-and b 16) 16))))
+(defn- lw-ow-note [A :vector-i64 x :i64 v :i64] :vector-i64
+  (let [q (+ (vector-at A lw-ow-kf) x)] (lw-ow-p A q (bit-or (vector-at A q) v))))
+;; the node in field k (-1: any) of x, 0 when there is none; is there only one field?
+(defn- lw-ow-one? [A :vector-i64 x :i64] :bool
+  (let [b (vector-at A (+ (vector-at A lw-ow-ct) (lw-ow-root A x)))] (and (not= b 0) (= (vector-at A (+ b 16)) 1))))
+(defn- lw-ow-get [A :vector-i64 x :i64 k :i64] :i64
+  (let [b (vector-at A (+ (vector-at A lw-ow-ct) (lw-ow-root A x)))]
+    (if (= b 0) 0 (lw-max 0 (dec (vector-at A (+ b (if (or (< k 0) (= (vector-at A (+ b 16)) 1)) 0 k))))))))
+;; the field an RT instruction reads: the constant index, a half of a pair, else -1
+(defn- lw-ow-field [M :vector-i64 A :vector-i64 j :i64] :i64
+  (let [a (lw-sir M j IF-A)] (cond (= a RT-PAIR-FIRST) 0 (= a RT-PAIR-SECOND) 1 :else (dec (vector-at A (+ (vector-at A lw-ow-fi) j))))))
+;; What happens to the vector that LGET q loads (temp t)? 4 * the instruction + 0 it is read or thrown away, 1 it goes somewhere
+;; else, 2 it is an argument. The code of an expression follows its temps, so the next instruction on temp t in the text decides.
+;; When a hot field is read, the question goes on with the field's vector (cell lw-ow-k0: 1 + the first field, 17 = any)
+(defn- lw-ow-use [M :vector-i64 A :vector-i64 q :i64] :i64
+  (let [t (lw-sir M q IF-A)]
+    (loop [j (inc q) top t x q k0 0 ld q]
+      (let [op (lw-sir M j IF-OP) a (lw-sir M j IF-A) b (lw-sir M j IF-B) c (lw-sir M j IF-C) z (lw-ow-p (lw-ow-p A lw-ow-k0 k0) lw-ow-ld ld)]
+        (case op
+          (OP-LABEL OP-BR) (if (or (= top t) (= top -1)) (inc (* 4 j)) (recur (inc j) top x k0 ld))
+          (OP-BRZ OP-BRNZ) (if (<= a t) (* 4 j) (recur (inc j) a x k0 ld))
+          OP-LSET (if (and (= b t) (or (> k0 0) (not= a (lw-sir M q IF-B))) (lw-ow-in? (vector-at A (+ (vector-at A lw-ow-lv) j)) a)) (inc (* 4 j))
+                    (recur (inc j) (if (and (= b t) (= k0 0) (= a (lw-sir M q IF-B))) -1 top) x k0 ld))   ; -1: back in its own slot; when a recur follows, that is all
+          (OP-CONST OP-LGET OP-STR OP-VECP OP-TAB OP-FADDR) (if (<= a t) (* 4 j) (recur (inc j) a x k0 ld))
+          (OP-BIN OP-CMP OP-UN) (if (<= b t) (* 4 j) (recur (inc j) b x k0 ld))
+          OP-RT (cond (or (= a 224) (= a 232)) (recur (inc j) top x k0 ld)
+                      (> b t) (recur (inc j) b x k0 ld)
+                      (>= t (+ b c)) (* 4 j)
+                      (< b t) (inc (* 4 j))
+                      (= a RT-VECTOR-ASSOC-IN-PLACE) (recur (inc j) t x k0 j)
+                      (or (= a RT-VECTOR-AT) (= a RT-PAIR-FIRST) (= a RT-PAIR-SECOND))
+                        (let [k (lw-ow-field M A j) y (lw-ow-get A x k)]
+                          (if (lw-ow-hot? A y) (recur (inc j) t y (cond (> k0 0) k0 (or (< k 0) (lw-ow-one? A x)) 17 :else (inc k)) j) (* 4 j)))
+                      (= a RT-VECTOR-ASSOC) (if (= (bit-and (lw-ow-bits A x) 16) 16) (inc (* 4 j)) (* 4 j))   ; the copy has the same fields
+                      (or (= a RT-VECTOR-COUNT) (= a RT-BYTES-FROM-VECTOR) (= a RT-STRING-FROM-UTF8)) (* 4 j)
+                      :else (inc (* 4 j)))
+          OP-CALL (cond (> b t) (recur (inc j) b x k0 ld) (>= t (+ b c)) (* 4 j) (= (bit-and (vector-at A (+ (vector-at A lw-ow-kf) (vector-at M MM-SIR-N) a)) 256) 256) (inc (* 4 j)) :else (+ (* 4 j) 2))
+          OP-RET (if (= a t) (inc (* 4 j)) (* 4 j))
+          OP-VEC (if (> a t) (recur (inc j) a x k0 ld) (inc (* 4 j)))
+          OP-CALLI (if (> b t) (recur (inc j) b x k0 ld) (inc (* 4 j)))
+          OP-CAP (if (> c t) (recur (inc j) c x k0 ld) (* 4 j))
+          OP-FUEL (if (= top -1) (* 4 j) (recur (inc j) top x k0 ld))
+          (OP-RES2 OP-TRAP) (recur (inc j) top x k0 ld)
+          (inc (* 4 j)))))))
+(defn- lw-ow-param [A :vector-i64 f :i64 k :i64] :i64 (+ (vector-at A (+ (vector-at A lw-ow-fn) f)) k))   ; the node of slot k of f
+(defn- lw-ow-to [M :vector-i64 A :vector-i64 j :i64 t :i64] :i64 (lw-ow-param A (lw-sir M j IF-A) (inc (- t (lw-sir M j IF-B)))))   ; the parameter that gets temp t at the call j
+;; may instruction j change a vector? A function does with a vector-assoc!, a call of a function value, or a call of one that does
+(defn- lw-ow-quiet? [M :vector-i64 A :vector-i64 j :i64] :bool
+  (let [op (lw-sir M j IF-OP) a (lw-sir M j IF-A)]
+    (cond (= op OP-RT) (not= a RT-VECTOR-ASSOC-IN-PLACE)
+          (= op OP-CALL) (= (bit-and (vector-at A (+ (vector-at A lw-ow-kf) (vector-at M MM-SIR-N) a)) 32) 0)
+          :else (not= op OP-CALLI))))
+;; a change in y is one in x, for all pairs x y in the list; the list is empty after that
+(defn- lw-ow-spread [A0 :vector-i64 v :i64] :vector-i64
+  (let [e (vector-at A0 lw-ow-en) kf (vector-at A0 lw-ow-kf)]
+    (loop [A A0 k (vector-at A0 lw-ow-ed) again 0]
+      (cond (< k e) (let [x (vector-at A k)]
+                      (if (and (= (bit-and (vector-at A (+ kf (vector-at A (inc k)))) v) v) (= (bit-and (vector-at A (+ kf x)) v) 0))
+                        (recur (lw-ow-note A x v) (+ k 2) 1) (recur A (+ k 2) again)))
+            (= again 1) (recur A (vector-at A lw-ow-ed) 0)
+            :else (lw-ow-p A lw-ow-en (vector-at A lw-ow-ed))))))
+(defn- lw-ow-still? [M :vector-i64 A :vector-i64 i :i64 e :i64] :bool (cond (>= i e) true (lw-ow-quiet? M A i) (lw-ow-still? M A (inc i) e) :else false))
+;; LGET i loads a value with several fields and reads one that is not hot (k0 = 0), or not field k0 - 1
+(defn- lw-ow-apart? [M :vector-i64 A :vector-i64 i :i64 k0 :i64] :bool
+  (let [t (lw-sir M i IF-A) j (if (= (lw-sir M (inc i) IF-OP) OP-CONST) (+ i 2) (inc i)) a (lw-sir M j IF-A)
+        rd (and (= (lw-sir M j IF-OP) OP-RT) (= (lw-sir M j IF-B) t) (or (= a RT-VECTOR-AT) (= a RT-PAIR-FIRST) (= a RT-PAIR-SECOND)))
+        k (if rd (lw-ow-field M A j) -1)]
+    (cond (or (< k 0) (= (lw-ow-root A i) 0) (= (bit-and (lw-ow-bits A i) 9) 9) (lw-ow-one? A i)) false
+          (= k0 0) (not (lw-ow-hot? A (lw-ow-get A i k)))
+          :else (not= (inc k) k0))))
+(defn- lw-ow-else? [M :vector-i64 A :vector-i64 j :i64] :bool   ; is instruction j a call of a function of another module?
+  (and (= (lw-sir M j IF-OP) OP-CALL) (= (bit-and (vector-at A (+ (vector-at A lw-ow-kf) (lw-ow-many A) (lw-sir M j IF-A))) 128) 128)))
+(defn- lw-ow-hold [A :vector-i64 d :i64 v :i64] :vector-i64   ; the value of d goes to another module. v = 2^40: somebody here uses it after that
+                                                                  ; 3 * 2^40: and the vector has gone somewhere else already, so the call must not change its items
+  (let [q (+ (vector-at A lw-ow-wa) d) w (vector-at A q)] (if (> w 0) (lw-ow-p A q (bit-or w v)) A)))
+;; has the call j of another module one argument with vectors only? Then it can change no other vector
+(defn- lw-ow-alone? [M :vector-i64 A :vector-i64 j :i64] :bool
+  (let [g (lw-sir M j IF-A) n (lw-sir M j IF-C)]
+    (loop [k 0 c 0] (if (= k n) (= c 1) (recur (inc k) (+ c (lw-ow-kind M (lw-ow-ptype M g k) 3)))))))
+;; The vector of slot s (or of its field k0 - 1) has gone somewhere else before instruction i0. Does a way from there read it in
+;; the slot after a vector has changed, or pass it on? md 1 = a vector may have changed on the way. A label is looked at once per question (st)
+;; and md; the word of its temp keeps the mark
+(defn- lw-ow-later [M :vector-i64 A :vector-i64 s :i64 i0 :i64 k0 :i64 st :i64 md0 :i64] :bool
+  (loop [i i0 md md0]
+    (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B) left (vector-at A lw-ow-left) z (lw-ow-p A lw-ow-left (dec left))
+          l (cond (or (= op OP-LABEL) (= op OP-BR)) a (or (= op OP-BRZ) (= op OP-BRNZ)) b :else -1)
+          q (if (< l 0) 0 (lw-ow-lq A l)) m (+ (* 2 st) md) seen (and (>= l 0) (>= (vector-at A q) m))]
+      (cond (<= left 0) true
+            (= op OP-LGET)
+              (if (or (not= b s) (lw-ow-apart? M A i k0)) (recur (inc i) md)
+                (let [u (lw-ow-use M A i) j (quot u 4) k (bit-and u 3)]
+                  (cond (or (= md 1) (= k 1) (not (lw-ow-still? M A i j))) true
+                        (= k 0) (recur (inc i) md)
+                        (lw-ow-else? M A j) (if (lw-ow-alone? M A j) (let [y (lw-ow-hold A (vector-at A lw-ow-ld) 3298534883328)] (recur (inc j) md)) true)
+                        (not (lw-ow-quiet? M A j)) true
+                        :else (let [y (lw-ow-note A (lw-ow-to M A j a) 2)] (recur (inc i) md)))))
+            (and (= op OP-LSET) (= a s)) false
+            (or (= op OP-RET) (= op OP-RET2) (= op OP-TRAP) (= op OP-END)) false
+            (= op OP-LABEL) (if seen false (let [y (lw-ow-p A q m)] (recur (inc i) md)))
+            (= op OP-BR) (if seen false (recur (vector-at A (inc q)) md))
+            (>= l 0) (if (and (not seen) (lw-ow-later M A s (vector-at A (inc q)) k0 st md)) true (recur (inc i) md))
+            :else (recur (inc i) (if (lw-ow-quiet? M A i) md 1))))))
+;; the vector that LGET q loaded goes somewhere else at instruction j: does somebody use it in the slot after that?
+(defn- lw-ow-kept? [M :vector-i64 A :vector-i64 q :i64 j :i64 k0 :i64] :bool
+  (let [s (lw-sir M q IF-B)]
+    (and (lw-ow-in? (vector-at A (+ (vector-at A lw-ow-lv) j)) s)
+         (or (>= s 62) (lw-ow-later M A s (if (= (lw-sir M j IF-OP) OP-BR) j (inc j)) k0 (+ lw-ow-dcap q) (if (lw-ow-quiet? M A j) 0 1))))))
+;; the vector of LGET q waits in its temp until instruction e: what happens to its slot meanwhile? Another field may go away, and
+;; so may the field that the assoc at e writes
+(defn- lw-ow-wait [M :vector-i64 A0 :vector-i64 q :i64 e :i64 k0 :i64 ld :i64] :vector-i64
+  (let [wr (if (and (= k0 0) (= (lw-sir M e IF-OP) OP-RT) (= (lw-sir M e IF-A) RT-VECTOR-ASSOC) (= (lw-sir M e IF-B) (lw-sir M q IF-A))) (vector-at A0 (+ (vector-at A0 lw-ow-fi) e)) 0)]
+    (loop [A A0 j (inc q)]
+      (if (>= j e) A
+        (if (and (= (lw-sir M j IF-OP) OP-LGET) (= (lw-sir M j IF-B) (lw-sir M q IF-B)))
+          (let [u (lw-ow-use M A j) k (bit-and u 3) k1 (vector-at A lw-ow-k0) l1 (vector-at A lw-ow-ld) apart (and (> k1 0) (< k1 17) (or (= k1 wr) (and (> k0 0) (< k0 17) (not= k1 k0))))]
+            (recur (cond apart A (= k 1) (lw-ow-join A q 0) (= k 2) (if (lw-ow-else? M A (quot u 4)) (let [B (lw-ow-hold A l1 1099511627776)] (if (= (quot u 4) e) (lw-ow-hold B ld 1099511627776) B)) (lw-ow-note A (lw-ow-to M A (quot u 4) (lw-sir M j IF-A)) 2)) :else A) (inc j)))
+          (recur A (inc j)))))))
+;; does another parameter of g get a vector of the class of parameter k, or a value that may have it in a field?
+(defn- lw-ow-both? [A :vector-i64 g :i64 k :i64 n :i64] :bool
+  (let [x (lw-ow-root A (lw-ow-param A g k))]
+    (loop [i 1]
+      (let [y (if (> i n) 0 (lw-ow-param A g i))]
+        (cond (> i n) false
+              (= i k) (recur (inc i))
+              (or (= (lw-ow-root A y) x) (and (lw-ow-hot? A y) (= (bit-and (bit-or (lw-ow-bits A y) (lw-ow-bits A x)) 16) 16))) true
+              :else (recur (inc i)))))))
+(defn- lw-ow-load [M :vector-i64 A0 :vector-i64 f :i64 q :i64] :vector-i64
+  (let [t (lw-sir M q IF-A) s (lw-sir M q IF-B) u (lw-ow-use M A0 q) k0 (vector-at A0 lw-ow-k0) ld (vector-at A0 lw-ow-ld) j (quot u 4) k (bit-and u 3) A (lw-ow-wait M A0 q j k0 ld)
+        kept (and (> k 0) (lw-ow-kept? M A q j k0)) me (lw-ow-param A f s)
+        par (<= s (+ (lw-ff M f FF-NPARAMS) (if (lw-spec? M f) 1 0)))]
+    (cond (= k 0) A
+          (= k 1) (cond (or kept (= (lw-sir M j IF-OP) OP-CALLI)) (lw-ow-join A q 0) par (lw-ow-note A me 4) :else A)
+          (lw-ow-else? M A j) (if kept (lw-ow-hold A ld 1099511627776) (if par (lw-ow-p A (+ (vector-at A lw-ow-wa) (* 3 (vector-at M MM-SIR-N)) ld) me) A))
+          (lw-ow-both? A (lw-sir M j IF-A) (inc (- t (lw-sir M j IF-B))) (lw-sir M j IF-C)) (lw-ow-join A q 0)
+          kept (lw-ow-note A (lw-ow-to M A j t) 2)
+          par (lw-ow-pair A (lw-ow-to M A j t) me)   ; a function that passes its parameter on lends it as well when its own caller still uses the vector
+          :else A)))
+;; notes 16: every list of fields that is in use, until nothing is new
+(defn- lw-ow-hots [A0 :vector-i64] :vector-i64
+  (loop [A A0 b (vector-at A0 lw-ow-bl) again 0]
+    (if (>= b (vector-at A lw-ow-be)) (if (= again 1) (recur A (vector-at A lw-ow-bl) 0) A)
+      (let [r (lw-ow-root A (vector-at A (+ b 17)))]
+        (if (and (not= r 0) (= (vector-at A (+ (vector-at A lw-ow-ct) r)) b) (= (bit-and (lw-ow-bits A r) 16) 0)
+                 (loop [k 0] (cond (= k 16) false (and (> (vector-at A (+ b k)) 0) (lw-ow-hot? A (dec (vector-at A (+ b k))))) true :else (recur (inc k)))))
+          (recur (lw-ow-note A r 16) (+ b lw-ow-bw) 1)
+          (recur A (+ b lw-ow-bw) again))))))
+(defn- lw-ow-single [M :vector-i64 A0 :vector-i64] :vector-i64
+  (let [n (vector-at M MM-SIR-N) sz (vector-at A0 lw-ow-sz) sl (lw-ow-param A0 1 0)
+        e (vector-at A0 lw-ow-en) B0 (loop [A A0 k (vector-at A0 lw-ow-ed)] (if (>= k e) (lw-ow-p A lw-ow-en (vector-at A lw-ow-ed)) (recur (lw-ow-note A (lw-ow-root A (vector-at A k)) (vector-at A (inc k))) (+ k 2))))
+        A1 (loop [A B0 i 1 f 0 hot (if (> e (vector-at A0 lw-ow-ed)) 1 0)]
+             (if (>= i n) (if (= hot 0) (lw-ow-p A lw-ow-left 0) (lw-ow-p A lw-ow-left 16777216))
+               (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A)]
+                 (case op
+                   OP-FN (recur A (inc i) a hot)
+                   OP-RT (if (or (= a RT-VECTOR-CONJ) (= a RT-VECTOR-ASSOC-IN-PLACE))
+                           (let [B (lw-ow-note A (lw-ow-root A i) (if (= a RT-VECTOR-CONJ) 1 8))]
+                             (recur (if (= a RT-VECTOR-CONJ) B (lw-ow-note B (+ n f) 32)) (inc i) f (if (lw-ow-hot? B i) 1 hot)))
+                           (recur A (inc i) f hot))
+                   OP-CALL (recur (lw-ow-pair (if (pos? (lw-ff M a FF-SIR)) A (lw-ow-note A (+ n a) 32)) (+ n f) (+ n a)) (inc i) f hot)
+                   OP-CALLI (recur (lw-ow-note A (+ n f) 32) (inc i) f hot)
+                   (recur A (inc i) f hot)))))]
+    (if (= (vector-at A1 lw-ow-left) 0) A1
+      (let [A2 (loop [A (lw-ow-hots (lw-ow-spread A1 32)) i 1 f 0]
+                 (if (>= i n) A
+                   (let [op (lw-sir M i IF-OP)]
+                     (cond (= op OP-FN) (recur A (inc i) (lw-sir M i IF-A))
+                           (and (= op OP-LGET) (lw-ow-hot? A i)) (recur (lw-ow-load M A f i) (inc i) f)
+                           :else (recur A (inc i) f)))))
+            A3 (lw-ow-spread A2 2)]
+        (loop [A A3 x sl]
+          (if (>= x sz) A (recur (if (= (bit-and (vector-at A (+ (vector-at A lw-ow-kf) x)) 6) 6) (lw-ow-join A x 0) A) (inc x))))))))
+(defn- lw-ow-stub? [M :vector-i64 f :i64] :bool (> (lw-pos M (lw-ff M f FF-NODE)) (lw-pos M (vector-at M MM-NS-NODE))))
+;; may another module or the host call f, or is f only the stub of an imported function (in the trailer, after the ns form)?
+(defn- lw-ow-open? [M :vector-i64 f :i64 proj :bool] :bool
+  (or (not= (lw-ff M f FF-EXPORT) 0)
+      (and proj (or (= (lw-ff M f FF-KIND) FK-DEFN) (lw-ow-stub? M f)))))
+;; the nodes of function f: its result, then its slots, then its second answer. A function without code of its own (an unused one,
+;; a template) has no slots, but its parameters are counted (lw-ow-seen)
+(defn- lw-ow-width [M :vector-i64 f :i64] :i64 (+ 2 (lw-max (lw-ff M f FF-NSLOTS) (+ (lw-ff M f FF-NPARAMS) (if (lw-spec? M f) 1 0)))))
+(defn- lw-ow-classes [M :vector-i64] :vector-i64
+  (let [proj (lw-ow-proj? M) n (vector-at M MM-SIR-N) nf (vector-at M MM-FN-N) la (+ n nf) sl (+ la (* 4 (vector-at M MM-LABEL-N)))
+        used (loop [f 1 x sl] (if (>= f nf) x (recur (inc f) (+ x (lw-ow-width M f))))) size (if proj (+ used lw-ow-spare) used)
+        all (+ lw-ow-n (* 4 size) (* 8 n) 16 (* lw-ow-bw (if (< n 8192) n 8192)))
+        A0 (-> (vector-alloc (if proj (+ all (* 4 n)) all)) (lw-ow-p lw-ow-sz size) (lw-ow-p lw-ow-nw used) (lw-ow-p lw-ow-wa (if proj all 0)) (lw-ow-p lw-ow-kf (+ lw-ow-n size)) (lw-ow-p lw-ow-lv (+ lw-ow-n (* 2 size)))
+               (lw-ow-p lw-ow-ed (+ lw-ow-n (* 2 size) n)) (lw-ow-p lw-ow-en (+ lw-ow-n (* 2 size) n)) (lw-ow-p lw-ow-m (+ lw-ow-n (* 2 size) (* 3 n)))
+               (lw-ow-p lw-ow-ct (+ lw-ow-n (* 3 size) (* 7 n) 16)) (lw-ow-p lw-ow-fi (+ lw-ow-n (* 4 size) (* 7 n) 16)) (lw-ow-p lw-ow-bl (+ lw-ow-n (* 4 size) (* 8 n) 16))
+               (lw-ow-p lw-ow-be (+ lw-ow-n (* 4 size) (* 8 n) 16)) (lw-ow-p lw-ow-bx all) (lw-ow-p lw-ow-la la) (lw-ow-p lw-ow-fn (+ lw-ow-n n)))
+        A1 (loop [A A0 x 0] (if (>= x size) A (recur (cond (< x n) (lw-ow-p A (+ lw-ow-n x) x) (< x sl) A :else (lw-ow-p A (+ lw-ow-n x) x)) (inc x))))
+        A2 (loop [A A1 l 0] (if (>= l (vector-at M MM-LABEL-N)) A (recur (lw-ow-p (lw-ow-p A (+ lw-ow-n la (* 4 l)) (+ la (* 4 l))) (+ lw-ow-n la (* 4 l) 3) -1) (inc l))))
+        A3 (loop [A A2 f 1 x sl] (if (>= f nf) A (recur (lw-ow-p A (+ lw-ow-n n f) x) (inc f) (+ x (lw-ow-width M f)))))
+        A4 (loop [A A3 f 1] (if (>= f nf) A (recur (cond (not (lw-ow-open? M f proj)) A
+                                                               (not proj) (lw-ow-seen M A f)
+                                                               (lw-ow-stub? M f) (lw-ow-note A (+ n f) (if (= (lw-ow-rkind M f) 0) 160 416))
+                                                               :else (let [B (lw-ow-open M A f)] (if (= (lw-ow-rkind M f) 1) (lw-ow-leaves M B (vector-at B (+ (vector-at B lw-ow-fn) f)) (lw-ff M f FF-RTYPE) 9 -1) B)))
+                                                         (inc f))))]
+    (loop [A A4 i 1] (if (>= i n) (if (= (vector-at A lw-ow-odd) 1) A (lw-ow-single M A)) (recur (lw-ow-step M A i) (inc i))))))
+;; does the vector-assoc! at i change a vector of class 0, or one that may come from another module?
+;; Not in the library of large maps (seed/21 ck-mt-lib): it writes only to vectors it has just made with vector-alloc
+(defn- lw-ow-set? [M :vector-i64 A :vector-i64 i :i64 f :i64] :bool
+  (and (not (lw-mt? M f)) (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) RT-VECTOR-ASSOC-IN-PLACE) (or (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A i) 0) (= (bit-and (lw-ow-bits A i) 64) 64))))
+;; where the step for the vector-assoc! at i belongs: before the returned instruction. The place is right after the vector is
+;; in its temp t, when only plain reads and arithmetic for the index and the value follow (none of them can share the vector).
+;; 0 = not needed, -1 = directly before i, with the index and the value kept in two slots meanwhile
+(defn- lw-ow-at [M :vector-i64 i :i64] :i64
+  (let [t (lw-sir M i IF-B)]
+    (loop [q (dec i)]
+      (let [op (lw-sir M q IF-OP) a (lw-sir M q IF-A) b (lw-sir M q IF-B)]
+        (case op
+          OP-LGET (cond (= a t) (inc q) (> a t) (recur (dec q)) :else -1)
+          OP-CONST (if (> a t) (recur (dec q)) -1)
+          (OP-BIN OP-CMP OP-UN) (if (> b t) (recur (dec q)) -1)
+          (OP-VEC OP-VECP) (if (= a t) 0 -1)
+          (OP-CALL OP-CALLI) (if (= b t) (inc q) -1)
+          OP-RT (cond (= b t) (if (or (= a RT-VECTOR-ASSOC-IN-PLACE) (= a RT-VECTOR-ASSOC) (= a RT-VECTOR-ALLOC)) 0 (inc q))
+                      (and (> b t) (or (= a RT-VECTOR-AT) (= a RT-VECTOR-COUNT))) (recur (dec q))
+                      :else -1)
+          -1)))))
+(defn- lw-ow-w [M :vector-i64 j :i64 op :i64 a :i64 b :i64 c :i64] :vector-i64
+  (let [p (+ MM-SIR-BASE (* j MM-SIR-W))]
+    (-> M (lw-put (+ p IF-OP) op) (lw-put (+ p IF-A) a) (lw-put (+ p IF-B) b) (lw-put (+ p IF-C) c))))
+;; two more slots for a function with a place -1 (M[95] = the FN instruction of the function that has them already), and in a module
+;; of several one for each temp (lw-ow-slot)
+(defn- lw-ow-widen [M :vector-i64 A :vector-i64 s :i64] :vector-i64
+  (if (= (vector-at M 95) s) M
+    (let [f (lw-sir M s IF-A) ns (+ 2 (lw-sir M s IF-C) (if (= (vector-at A lw-ow-wa) 0) 0 (lw-ff M f FF-DEPTH)))]
+      (-> M (lw-put 95 s) (lw-put (+ MM-SIR-BASE (* s MM-SIR-W) IF-C) ns) (lw-set-ff f FF-NSLOTS ns)))))
+(defn- lw-ow-slot [M :vector-i64 f :i64 t :i64] :i64 (- (lw-ff M f FF-NSLOTS) 2 t))
+;; Steps for the other module, collected in Q: how many, the highest temp, then the instructions
+(defn- lw-ow-q [Q :vector-i64 op :i64 a :i64 b :i64 c :i64] :vector-i64
+  (let [k (+ 2 (* 4 (vector-at Q 0)))] (-> Q (lw-ow-p k op) (lw-ow-p (+ k 1) a) (lw-ow-p (+ k 2) b) (lw-ow-p (+ k 3) c) (lw-ow-p 0 (inc (vector-at Q 0))))))
+(defn- lw-ow-hand [Q :vector-i64 t :i64 v :i64] :vector-i64   ; the vector in temp t gets the note k = - v (kxrt-hand); it stays in t
+  (-> Q (lw-ow-p 1 (lw-max (vector-at Q 1) (inc t))) (lw-ow-q OP-CONST (inc t) (* v -4294967296) 0) (lw-ow-q OP-BIN BOP-ADD t 0) (lw-ow-q OP-RT RT-VECTOR-DROP t 2)))
+(defn- lw-ow-handf [Q0 :vector-i64 s :i64 j0 :i64 t :i64 v :i64] :vector-i64   ; the same for field j of the record in slot s
+  (loop [Q (lw-ow-q Q0 OP-LGET t s 0) j j0]
+    (if (= j 0) (lw-ow-hand (lw-ow-q Q OP-RT RT-PAIR-FIRST t 1) t v) (recur (lw-ow-q Q OP-RT RT-PAIR-SECOND t 1) (dec j)))))
+(defn- lw-ow-held? [A :vector-i64 d :i64] :bool   ; does somebody here, or the caller, use the value of d after its call?
+  (let [q (+ (vector-at A lw-ow-wa) d) me (vector-at A (+ q (* 3 (lw-ow-many A))))]
+    (or (>= (vector-at A q) 1099511627776) (and (> me 0) (= (bit-and (vector-at A (+ (vector-at A lw-ow-kf) me)) 2) 2)))))
+;; the note for field j of the value of d on its way to another module, 0 none: borrowed when somebody here still uses it, or when
+;; that is not known (-7, for good); given when it is a vector of this module alone. One that came from another module keeps the note it has
+(defn- lw-ow-way [M :vector-i64 A :vector-i64 d :i64 j :i64] :i64
+  (let [n (lw-ow-many A) q (+ (vector-at A lw-ow-wa) d) w (vector-at A q) y (lw-ow-leaf A (vector-at A (+ q n)) (dec (bit-and w 4194303)) j)
+        held (lw-ow-held? A d) z (lw-ow-bits A y)]
+    (cond (or (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A y) 0)) -7
+          (>= w 3298534883328) -5
+          (= (bit-and z 64) 64) (if (and held (= (bit-and z 1024) 1024)) -2 0)
+          :else (if held 0 -1))))
+(defn- lw-ow-lent? [v :i64] :bool (or (= v -2) (= v -5)))   ; the call only borrows it, so there is a step after the call too
+(defn- lw-ow-lends? [M :vector-i64 A :vector-i64 d :i64 ty :i64] :bool
+  (loop [j (lw-ow-next M ty 0)] (cond (= j 32) false (lw-ow-lent? (lw-ow-way M A d j)) true :else (recur (lw-ow-next M ty (inc j))))))
+;; Two notes for the class of a vector that may come from another module: 1024 = it matters here whether it was given (it meets a
+;; conj, goes on to another module or to the caller, or is the answer of another module), 2048 = another module borrows it. With 2048
+;; alone one step at the start of the function is enough (lw-ow-starts), and a loop that only reads has no step in every round
+(defn- lw-ow-notel [M :vector-i64 A0 :vector-i64 x :i64 ty :i64 v :i64] :vector-i64
+  (loop [A A0 j (lw-ow-next M ty 0)]
+    (if (= j 32) A (recur (lw-ow-note A (lw-ow-root A (lw-ow-leaf A x ty j)) v) (lw-ow-next M ty (inc j))))))
+(defn- lw-ow-matters [M :vector-i64 A0 :vector-i64] :vector-i64
+  (if (= (vector-at A0 lw-ow-wa) 0) A0
+    (let [n (lw-ow-many A0) wa (vector-at A0 lw-ow-wa)]
+      (loop [A A0 i 1 f 0]
+        (if (>= i n) A
+          (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) w (vector-at A (+ wa i))
+                B (if (> w 0) (lw-ow-notel M A (vector-at A (+ wa n i)) (dec (bit-and w 4194303)) (if (lw-ow-held? A i) 2048 1024)) A)]
+            (recur (cond (and (= op OP-RT) (= a RT-VECTOR-CONJ)) (lw-ow-note B (lw-ow-root B i) 1024)
+                         (and (lw-ow-else? M B i) (= (lw-ow-rkind M a) 1)) (lw-ow-notel M B i (lw-ff M a FF-RTYPE) 1024)
+                         (and (= op OP-FN) (= (lw-ow-rkind M a) 1) (not (lw-ow-stub? M a))) (lw-ow-notel M B (vector-at B (+ (vector-at B lw-ow-fn) a)) (lw-ff M a FF-RTYPE) 1024)
+                         :else B)
+                   (inc i) (if (= op OP-FN) a f))))))))
+(defn- lw-ow-starts [M :vector-i64 A :vector-i64 Q0 :vector-i64 f :i64] :vector-i64
+  (if (or (lw-ow-stub? M f) (= (vector-at A lw-ow-odd) 1)) Q0
+    (loop [Q Q0 k 0]
+      (if (>= k (lw-ff M f FF-NPARAMS)) Q
+        (let [ty (lw-ow-ptype M f k)]
+          (recur (if (= (lw-ow-kind M ty 3) 1)
+                   (loop [Q Q j (lw-ow-next M ty 0)]
+                     (if (= j 32) Q
+                       (let [y (lw-ow-leaf A (lw-ow-param A f (inc k)) ty j)]
+                         (recur (cond (or (= (lw-ow-root A y) 0) (not= (bit-and (lw-ow-bits A y) 3136) 2112)) Q
+                                      (= ty TY-VEC) (lw-ow-hand (lw-ow-q Q OP-LGET 0 (inc k) 0) 0 -7)
+                                      :else (lw-ow-handf Q (inc k) j 0 -7))
+                                (lw-ow-next M ty (inc j)))))) Q)
+                 (inc k)))))))
+;; after the call at i: what it borrowed is ours again
+(defn- lw-ow-back [M :vector-i64 A :vector-i64 Q0 :vector-i64 i :i64 f :i64] :vector-i64
+  (let [wa (vector-at A lw-ow-wa) n2 (* 2 (lw-ow-many A)) u (inc (lw-sir M i IF-B))]
+    (loop [Q Q0 l (vector-at A (+ wa n2 i))]
+      (if (= l 0) Q
+        (let [d (dec l) w (vector-at A (+ wa d)) ty (dec (bit-and w 4194303)) s (lw-ow-slot M f (bit-and (quot w 4194304) 4095))]
+          (recur (loop [Q Q j (lw-ow-next M ty 0)]
+                   (let [v (if (= j 32) 0 (lw-ow-way M A d j))]
+                     (cond (= j 32) Q
+                           (not (lw-ow-lent? v)) (recur Q (lw-ow-next M ty (inc j)))
+                           (= ty TY-VEC) (recur (lw-ow-hand (lw-ow-q Q OP-LGET u s 0) u (dec v)) 32)
+                           :else (recur (lw-ow-handf Q s j u (dec v)) (lw-ow-next M ty (inc j))))))
+                 (vector-at A (+ wa n2 d))))))))
+;; right after instruction d: the note for a conj, or for another module. Slot s keeps a borrowed vector for lw-ow-back
+(defn- lw-ow-notes [M :vector-i64 A :vector-i64 Q :vector-i64 d :i64 f :i64] :vector-i64
+  (let [w (vector-at A (+ (vector-at A lw-ow-wa) d))]
+    (cond (= w 0) Q
+          (< w 0) (let [i (- 0 w) t (vector-at A (+ (vector-at A lw-ow-wa) (* 3 (lw-ow-many A)) d))]   ; the conj itself may have moved already
+                    (if (or (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A i) 0)) Q
+                      (-> Q (lw-ow-p 1 (lw-max (vector-at Q 1) (inc t))) (lw-ow-q OP-CONST (inc t) (if (= (bit-and (lw-ow-bits A i) 64) 64) 8589934592 4294967296) 0) (lw-ow-q OP-BIN BOP-ADD t 0))))
+          :else (let [ty (dec (bit-and w 4194303)) t (bit-and (quot w 4194304) 4095) s (lw-ow-slot M f t)]
+                  (if (= ty TY-VEC)
+                    (let [v (lw-ow-way M A d 0)] (cond (= v 0) Q (lw-ow-lent? v) (lw-ow-q (lw-ow-hand Q t v) OP-LSET s t 0) :else (lw-ow-hand Q t v)))
+                    (loop [Q1 Q j (lw-ow-next M ty 0) kept (lw-ow-lends? M A d ty)]
+                      (if (= j 32) Q1
+                        (let [v (lw-ow-way M A d j) Q2 (if (or kept (and (not= v 0) (= (vector-at Q1 0) (vector-at Q 0)))) (lw-ow-q Q1 OP-LSET s t 0) Q1)]
+                          (recur (if (= v 0) Q2 (lw-ow-handf Q2 s j (inc t) v)) (lw-ow-next M ty (inc j)) false)))))))))
+;; before the return at i of a function another module calls: a vector only the answer has is given; one that others may have is not
+(defn- lw-ow-gives [M :vector-i64 A :vector-i64 Q0 :vector-i64 i :i64 f :i64] :vector-i64
+  (if (or (lw-ow-stub? M f) (not (lw-ow-open? M f true)) (not= (lw-ow-rkind M f) 1)) Q0
+    (let [ty (lw-ff M f FF-RTYPE) x (vector-at A (+ (vector-at A lw-ow-fn) f)) t (lw-sir M i IF-A) s (lw-ow-slot M f t)]
+      (loop [Q Q0 j (lw-ow-next M ty 0)]
+        (if (= j 32) Q
+          (let [y (lw-ow-leaf A x ty j) v (cond (or (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A y) 0)) -4 (= (bit-and (lw-ow-bits A y) 64) 64) 0 :else -1)]
+            (recur (cond (= v 0) Q (= ty TY-VEC) (lw-ow-hand Q t v)
+                         :else (lw-ow-handf (if (= (vector-at Q 0) (vector-at Q0 0)) (lw-ow-q Q OP-LSET s t 0) Q) s j (inc t) v))
+                   (lw-ow-next M ty (inc j)))))))))
+;; the steps before instruction p of function f. A second answer (RES2, LSET) comes right after its call, so nothing stands between
+(defn- lw-ow-before [M :vector-i64 A :vector-i64 Q0 :vector-i64 p :i64 f :i64] :vector-i64
+  (let [Q (lw-ow-p (lw-ow-p Q0 0 0) 1 0) op (lw-sir M p IF-OP) d (if (and (> p 3) (= (lw-sir M (dec p) IF-OP) OP-LSET) (= (lw-sir M (- p 2) IF-OP) OP-RES2)) (- p 3) (dec p))]
+    (if (or (= (vector-at A lw-ow-wa) 0) (< d 1) (= op OP-RES2) (= op OP-FN)) Q
+      (let [Q1 (if (= (lw-sir M d IF-OP) OP-FN) (lw-ow-starts M A Q (lw-sir M d IF-A)) (lw-ow-notes M A (if (lw-ow-else? M A d) (lw-ow-back M A Q d f) Q) d f))]
+        (if (= op OP-RET) (lw-ow-gives M A Q1 p f) Q1)))))
+(defn- lw-ow-slots? [Q :vector-i64 k :i64] :bool (cond (= k (vector-at Q 0)) false (= (vector-at Q (+ 2 (* 4 k))) OP-LSET) true :else (lw-ow-slots? Q (inc k))))
+(defn- lw-ow-deep [M :vector-i64 f :i64 t :i64] :vector-i64   ; f uses temp t
+  (if (< t (lw-ff M f FF-DEPTH)) M (lw-put (lw-set-ff M f FF-DEPTH (inc t)) MM-MAX-DEPTH (lw-max t (vector-at M MM-MAX-DEPTH)))))
+;; M[MM-R0] := how many instructions are added
+(defn- lw-ow-count [M0 :vector-i64 A :vector-i64 Q0 :vector-i64] :vector-i64
+  (loop [M (-> M0 (lw-put 95 0) (lw-put MM-R0 0)) i 1 s 0]
+    (cond (>= i (vector-at M MM-SIR-N)) M
+          (= (lw-sir M i IF-OP) OP-FN) (recur M (inc i) i)
+          :else
+            (let [Q (if (= (vector-at A lw-ow-wa) 0) Q0 (lw-ow-before M A Q0 i (lw-sir M s IF-A))) k (vector-at Q 0)
+                  M1 (if (= k 0) M (let [f (lw-sir M s IF-A) W (if (lw-ow-slots? Q 0) (lw-ow-widen M A s) M)] (lw-put (lw-ow-deep W f (vector-at Q 1)) MM-R0 (+ k (vector-at W MM-R0)))))
+                  w (if (lw-ow-set? M A i (lw-sir M s IF-A)) (lw-ow-at M i) 0)]
+              (recur (cond (= w 0) M1
+                           (> w 0) (lw-put M1 MM-R0 (inc (vector-at M1 MM-R0)))
+                           :else (let [W (lw-ow-widen M1 A s)] (lw-put W MM-R0 (+ 5 (vector-at W MM-R0)))))
+                     (inc i) s)))))
+;; every instruction moves to its new place, from the last one to the first; at = the instruction a step stands before, t its temp
+(defn- lw-ow-move [M0 :vector-i64 A :vector-i64 Q0 :vector-i64 n :i64 x :i64] :vector-i64
+  (loop [M (lw-put M0 MM-SIR-N (+ n x)) i (dec n) j (dec (+ n x)) at 0 t 0 f0 0]
+    (if (or (< i 1) (= i j)) M
+      (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B) f (if (= op OP-END) a f0)
+            w (if (lw-ow-set? M A i f) (lw-ow-at M i) 0) at1 (if (> w 0) w at) t1 (if (> w 0) b t)
+            Q (if (= (vector-at A lw-ow-wa) 0) Q0 (lw-ow-before M A Q0 i f)) k (vector-at Q 0)
+            M1 (cond-> (lw-ow-w M j op a b (lw-sir M i IF-C)) (= op OP-FN) (lw-set-ff a FF-SIR j))
+            M2 (cond (= w -1)
+                       (let [s (dec (lw-ff M1 f FF-NSLOTS))]
+                         (-> M1 (lw-ow-w (- j 5) OP-LSET s (inc b) 0) (lw-ow-w (- j 4) OP-LSET (inc s) (+ b 2) 0) (lw-ow-w (- j 3) OP-RT RT-VECTOR-OWN b 1)
+                             (lw-ow-w (- j 2) OP-LGET (inc b) s 0) (lw-ow-w (dec j) OP-LGET (+ b 2) (inc s) 0)))
+                     (= at1 i) (lw-ow-w M1 (dec j) OP-RT RT-VECTOR-OWN t1 1)
+                     :else M1)
+            e (- j (cond (= w -1) 6 (= at1 i) 2 :else 1))]
+        (recur (if (= k 0) M2 (loop [N M2 c 0] (if (= c k) N (let [q (+ 2 (* 4 c))] (recur (lw-ow-w N (+ (- e k) c 1) (vector-at Q q) (vector-at Q (+ q 1)) (vector-at Q (+ q 2)) (vector-at Q (+ q 3))) (inc c))))))
+               (dec i) (- e k) (if (or (= w -1) (= at1 i)) 0 at1) (if (or (= w -1) (= at1 i)) 0 t1) f)))))
+(defn- lw-ow-run [M :vector-i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (not (or (lw-ow-proj? M) (lw-ow-shares? M 1)))) M
+    (let [A (lw-ow-matters M (lw-ow-classes M)) Q (vector-alloc (if (lw-ow-proj? M) 65536 2)) M1 (lw-ow-count M A Q) n (vector-at M1 MM-SIR-N) x (vector-at M1 MM-R0)]
+      (cond (= x 0) M1
+            (>= (+ n x) MM-SIR-CAP) (lw-fail M1 E-LOWER-FULL -1 0)
+            :else (lw-ow-move M1 A Q n x)))))
+;; ==== END KOTOBA-1085 ================================================================================================
