@@ -147,3 +147,18 @@
     (if (and (> (vector-count answer) 0) (= (vector-at answer 0) 1))
       (io-lock-copy answer (vector-alloc (- (vector-count answer) 1)))
       (vector-alloc 0))))
+
+;; KOTOBA-1076 / KOTOBA-1080: the one table of sentences for a program that stops while it runs. The number n is what the
+;; stop site carries; the runtimes print "program stopped: " and this sentence. 16 and up: documents. "" = no such number.
+(defn- io-stop-text [n :i64] :string
+  (case n
+    1 "position outside a vector, list or string"
+    2 "division by zero"
+    3 "assert was false"
+    4 "out of memory"
+    5 "number does not fit in an integer"
+    6 "recursion too deep"
+    7 "first of an empty vector or list"
+    8 "second of a vector or list with fewer than two items"
+    9 "last of an empty vector or list"
+    ""))

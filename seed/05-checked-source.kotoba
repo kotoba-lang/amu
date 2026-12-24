@@ -21,12 +21,15 @@
 (defn- dsb-bad [C :vector-i64 code :i64 node :i64] :string
   (let [a (vector-assoc! C 1 (if (= (vector-at C 0) 0) node (vector-at C 1)))
         b (vector-assoc! C 0 (if (= (vector-at C 0) 0) code (vector-at C 0)))] ""))
-(defn- dsb-front-h [S :string H :vector-i64] :vector-i64
-  (let [a (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
+;; KOTOBA-1076: a round of parameter inference reads S again into the same table (as xg-front, seed/70)
+(defn- dsb-front-c [M :vector-i64 S :string H :vector-i64] :vector-i64
+  (let [a (lx-run (mem-set M MM-SRC-LEN (string-length S)) S)
         b (if (= (vector-at a MM-ERR) 0) (rd-run a S) a)
-        c (if (= (vector-at b MM-ERR) 0) (nm-run b S) b)
-        d (if (= (vector-at c MM-ERR) 0) (ck-run-h c S H) c)]
-    (if (ck-hint-again? H d) (dsb-front-h S H) d)))
+        c (if (= (vector-at b MM-ERR) 0) (nm-run b S) b)]
+    (if (= (vector-at c MM-ERR) 0) (ck-run-h c S H) c)))
+(defn- dsb-front-h [S :string H :vector-i64] :vector-i64
+  (loop [d (dsb-front-c (mem-new) S H)]
+    (if (ck-hint-again? H d) (recur (dsb-front-c (mem-reset d) S H)) d)))
 (defn- dsb-effects [M :vector-i64] :vector-i64
   (let [direct (loop [f 1]
       (if (= f (vector-at M MM-FN-N)) M

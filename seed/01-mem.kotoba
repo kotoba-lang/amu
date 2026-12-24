@@ -89,6 +89,40 @@
         M4 (mem-set M3 MM-HEAP-TOP MM-HEAP-BASE)]
     (mem-set M4 MM-ERR-POS -1)))
 
+(defn- mem-zero [M :vector-i64 a :i64 e :i64] :vector-i64
+  (loop [i a]
+    (if (>= i e) M (let [w (vector-assoc! M i 0)] (recur (+ i 1))))))
+
+;; zero exactly what a compile filled (every region's prefix up to its fill, the whole HASH and SCOPE regions, the HEAP up to
+;; its top, the header and statistics cells), then the state of mem-new: "fresh words are zero" holds for the next module
+(defn- mem-reset [M :vector-i64] :vector-i64
+  (let [ntok (vector-at M MM-TOK-N) nnode (vector-at M MM-NODE-N) nsym (vector-at M MM-SYM-N) nfn (vector-at M MM-FN-N)
+        nsir (vector-at M MM-SIR-N) nlab (vector-at M MM-LABEL-N) ncode (vector-at M MM-CODE-N) nfix (vector-at M MM-FIX-N)
+        nlit (vector-at M MM-LIT-N) nlitb (vector-at M MM-LITB-N) nexp (vector-at M MM-EXP-N) nout (vector-at M MM-OUT-N)
+        top (vector-at M MM-HEAP-TOP)]
+    (-> M
+        (mem-zero MM-TOK-BASE (+ MM-TOK-BASE (* ntok MM-TOK-W)))
+        (mem-zero MM-NODE-BASE (+ MM-NODE-BASE (* nnode MM-NODE-W)))
+        (mem-zero MM-SYM-BASE (+ MM-SYM-BASE (* nsym MM-SYM-W)))
+        (mem-zero MM-HASH-BASE (+ MM-HASH-BASE (* MM-HASH-CAP MM-HASH-W)))
+        (mem-zero MM-FN-BASE (+ MM-FN-BASE (* nfn MM-FN-W)))
+        (mem-zero MM-SCOPE-BASE (+ MM-SCOPE-BASE (* MM-SCOPE-CAP MM-SCOPE-W)))
+        (mem-zero MM-SIR-BASE (+ MM-SIR-BASE (* nsir MM-SIR-W)))
+        (mem-zero MM-LABEL-BASE (let [e (+ MM-LABEL-BASE nlab 1) most (+ MM-LABEL-BASE MM-LABEL-CAP)] (if (< e most) e most)))
+        (mem-zero MM-CODE-BASE (+ MM-CODE-BASE ncode))
+        (mem-zero MM-FIX-BASE (+ MM-FIX-BASE (* nfix MM-FIX-W)))
+        (mem-zero MM-LIT-BASE (+ MM-LIT-BASE (* nlit MM-LIT-W)))
+        (mem-zero MM-LITB-BASE (+ MM-LITB-BASE nlitb))
+        (mem-zero MM-EXP-BASE (+ MM-EXP-BASE (* nexp MM-EXP-W)))
+        (mem-zero MM-OUT-BASE (+ MM-OUT-BASE nout))
+        (mem-zero MM-HEAP-BASE (if (> top MM-HEAP-BASE) top MM-HEAP-BASE))
+        (mem-zero 0 256)
+        (vector-assoc! MM-VERSION MM-LAYOUT-VERSION)
+        (mem-init-fills MM-TOK-N)
+        (mem-set MM-HASH-N 0)
+        (mem-set MM-HEAP-TOP MM-HEAP-BASE)
+        (mem-set MM-ERR-POS -1))))
+
 ;; 1 when a block of `words` words fits at top (end = top + words), else 0
 (defn- mem-fits [top :i64 end :i64 words :i64] :i64
   (cond (< words 0) 0
