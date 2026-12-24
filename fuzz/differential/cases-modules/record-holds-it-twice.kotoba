@@ -1,0 +1,12 @@
+;; expect: 19
+;; library records that hold one vector twice: one field gets an item and is changed, the other is read
+(ns lib (:export [mkr app twice hold]))
+(defrecord R [a :vector-i64 b :vector-i64])
+(defn- spelled [r [:ref :lib/R]] :i64 (+ (vector-count (:a r)) (vector-count (:b r))))
+(defn mkr [a :vector-i64 b :vector-i64] [:ref :lib/R] (->R a b))
+(defn twice [p :vector-i64] [:ref :lib/R] (->R p p))
+(defn app [p :vector-i64 x :i64] :vector-i64 (vector-conj p x))
+(defn hold [r [:ref :lib/R]] [:ref :lib/R] (->R (:a r) (:a r)))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn- spelled [r [:ref :lib/R]] :i64 (+ (vector-count (:a r)) (vector-count (:b r))))
+(defn main [] :i64 (let [v (:a (l/hold (l/mkr (l/app (vector-conj [1] 2) 3) [4 5]))) r (l/twice (vector-conj v 6)) w (vector-conj (:a r) 4) _ (vector-assoc! w 0 9)] (+ (* 10 (vector-at (:b r) 0)) (vector-at w 0))))
