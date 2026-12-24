@@ -854,10 +854,12 @@
       (string=? command "check")
         (let [list? (mc-caps-list?)
               fast (if (mc-ends? (hc-arg 1) ".kotoba") (mc-check-single (hc-arg 1) (hc-text source)) -1)]
-          (cond (= fast 0) 0
+          (cond (= fast 0)
+                  (let [pf (if (and (> (string-length cache-dir) 0) (not cache-bypass?) (> (string-length pins-out) 0))
+                             (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex) 0)] 0)
                 (= fast 1) 1
                 :else
-                  (let [use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))
+                  (let [use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?) (> (string-length rt-ver) 0))
                         src-sha (if use-cache? (kpc-sha256-bytes source) "")
                         cprof (if list? "check-caps-v1" "check-v1")
                         lock-sha (if use-cache? (kpc-sha256-text (string-concat cprof (string-concat ":" (string-concat (hc-arg 1) (string-concat ":" src-sha))))) "")
@@ -1367,7 +1369,7 @@
                                        compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if use-obj? 15 13) cargv)
                                        cst0 (mc-exit compiled)
                                        fb? (and use-obj? (mc-obj-should-retry? (mc-join dir "compile.log") cst0))
-                                       fb-note (if fb? (hc-err "amu: ECACHE object build failed; retrying fresh build\n") 0)
+                                       fb-note (if fb? (mc-cache-warn warn? "amu: ECACHE object build failed; retrying fresh build\n") 0)
                                        fb-rm (if fb? (hc-path-call 4 (mc-join dir "program.kseed")) [0])
                                        fb-res (if fb? (hc-spawn 1 dir (mc-join dir "compile-fb.log") compiler 13 cargv-base) compiled)
                                        cst (if fb? (mc-exit fb-res) cst0)]
@@ -1575,10 +1577,9 @@
       (let [start (loop [i (+ at 4)]
                     (if (and (< i (string-length text)) (= (string-code-point-at text i) 32)) (recur (+ i 1)) i))
             end (loop [i start]
-                  (if (or (>= i (string-length text))
-                          (<= (string-code-point-at text i) 32)
-                          (= (string-code-point-at text i) 40)
-                          (= (string-code-point-at text i) 41)) i (recur (+ i 1))))]
+                  (if (>= i (string-length text)) i
+                    (let [c (string-code-point-at text i)]
+                      (if (or (<= c 32) (= c 40) (= c 41)) i (recur (+ i (ksl-width c)))))))]
         (if (or (= end start) (= (string-code-point-at text start) 94)) ""
           (string-substring text start end))))))
 (defn- mc-sp-skip-comment [text :string i :i64] :i64
@@ -1747,17 +1748,24 @@
         warn? (or explicit-dir? cache-stats?)
         eff-cache (if (not artifact) (mc-resolve-cache-dir cache-dir cache-bypass? warn?) "")
         use-pin? (and (> (string-length eff-cache) 0) (not cache-bypass?))
+        single-kcheck? (and (string=? command "check") (mc-ends? source-path ".kotoba"))
         pins-in (if (and use-pin? (hc-ok? input-reply)) (kpc-pin-load eff-cache cache-domain) "")
         cv (if (hc-ok? input-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) "")
-        pv (if (not (mc-pin-ok? cv)) "" (mc-pin-verify packager MC-PACKAGER-SHA256 pins-in use-pin?))
-        self-res (if (and use-pin? (mc-pin-ok? cv) (mc-pin-ok? pv)) (mc-pin-self exe pins-in) "")
-        rt-ver (if use-pin? (mc-rt-ver (mc-self-digest self-res)) KPC-RUNTIME-VER)
+        pv (cond (not (mc-pin-ok? cv)) ""
+                 single-kcheck? "H"
+                 :else (mc-pin-verify packager MC-PACKAGER-SHA256 pins-in use-pin?))
+        self-res (if (and use-pin? (not single-kcheck?) (mc-pin-ok? cv) (mc-pin-ok? pv)) (mc-pin-self exe pins-in) "")
+        rt-ver (cond single-kcheck? ""
+                     use-pin? (mc-rt-ver (mc-self-digest self-res))
+                     :else KPC-RUNTIME-VER)
         cflags (+ (if cache-bypass? 1 0) (if cache-stats? 2 0) (if explicit-dir? 4 0))
-        pins-dirty? (and use-pin? (or (mc-pin-dirty? cv) (mc-pin-dirty? pv) (mc-self-dirty? self-res)))
+        pins-dirty? (and use-pin? (or (mc-pin-dirty? cv) (and (not single-kcheck?) (or (mc-pin-dirty? pv) (mc-self-dirty? self-res)))))
         pins-out (if pins-dirty?
-                   (mc-self-upsert-if
-                     (mc-pin-upsert-if (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) pv packager MC-PACKAGER-SHA256)
-                     self-res exe)
+                   (if single-kcheck?
+                     (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256)
+                     (mc-self-upsert-if
+                       (mc-pin-upsert-if (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) pv packager MC-PACKAGER-SHA256)
+                       self-res exe))
                    "")]
     (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
       (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
