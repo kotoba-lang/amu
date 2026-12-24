@@ -3936,7 +3936,7 @@
     (if (= i 3) out
       (let [w (case i 0 11 1 33 34)]
         (recur (inc i) (if (= (bit-and mask (ck-wire-bit w)) 0) out
-                         (string-concat out (string-concat (if (= (string-length out) 0) "" " or ") (drv-r5b-wname w)))))))))
+                         (string-concat out (string-concat (if (= (string-length out) 0) "" " or ") (case w 11 ":llm/generate" 33 ":env/read" ":fs/browse")))))))))
 (defn- tl-lack-error [names :string] :i64
   (let [w (io-err (string-concat "amu: this program asks for " (string-concat names ", which a compiled program cannot have on Linux\n")))] 1))
 (defn- tl-kind [original :string guest :string profile :i64] :i64
