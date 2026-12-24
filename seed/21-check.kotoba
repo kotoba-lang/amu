@@ -2013,8 +2013,9 @@
     (ck-ds-walk M1 S body)))
 
 ;; every top-level defn from c: normalize, then desugar its body
-(defn- ck-ds-tops [M :vector-i64 S :string c :i64] :vector-i64
-  (let [hd (nm-form-head M c)
+(defn- ck-ds-tops [M0 :vector-i64 S :string c :i64] :vector-i64
+  (let [M (if (= c 0) M0 (ck-nm-own M0 c))   ; KOTOBA-1076
+        hd (nm-form-head M c)
         nx (nm-next M c)]
     (cond (= c 0) (ck-touch M)
           (nm-failed M) (ck-touch M)
@@ -6409,7 +6410,7 @@
 
 ;; the text appended to module source S ("" when it needs no library group)
 ;; R6D: the same with keyword table T ("" = S's own table; else T, and the keyword group is included)
-(defn- ck-r6b-lib-t [S :string T :string] :string (string-concat (ck-r6b-lib-t0 S T) (ck-nm-lib S)))   ; KOTOBA-1076
+(defn- ck-r6b-lib-t [S :string T :string] :string (string-concat (ck-nm-aside S (ck-r6b-lib-t0 S T)) (ck-nm-lib S)))   ; KOTOBA-1076
 (defn- ck-r6b-lib-t0 [S :string T :string] :string
   (let [m (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw))]
     (if (zero? m)
@@ -8410,13 +8411,14 @@
     -6586085717218287427 22 5527727774794834391 23 6090801332560817251 24 -7334215223525955889 25 573156827627667575 26 580772045163143161 27
     0))
 ;; the names module text S needs, one bit (the code) each: spelled as a call's head, and neither defined at the top level nor
-;; named by a (:require [.. :refer [..]]). println, print and for are read before locals are known, so a local of that name
-;; (a symbol standing directly in [..]) keeps the name for the module.
-(defn- ck-nm-scan [S :string] :i64
+;; named by a (:require [.. :refer [..]]).
+(defn- ck-nm-scan [S :string] :i64 (ck-nm-scan0 S false))
+;; the same, or with taken the bits of the names that S defines or refers to
+(defn- ck-nm-scan0 [S :string taken :bool] :i64
   (let [n (string-length S)]
     (loop [i 0 used 0 own 0 pd false st 0 rf 0]
       (if (>= i n)
-        (bit-and used (bit-not own))
+        (if taken own (bit-and used (bit-not own)))
         (let [c (string-code-point-at S i)]
           (cond (= c 59) (recur (lx-eol S i) used own false st rf)
                 (= c 34) (recur (ck-r6b-strend S i) used own false st rf)
@@ -8428,7 +8430,7 @@
                 (lx-symch? c) (let [b (ck-r6b-symend S i)
                                     in (= (bit-and st 1) 1)
                                     k (ck-nm-code (nm-hash S i b))
-                                    mine (or pd (and in (or (= rf 1) (< k 4))))]
+                                    mine (or pd (and in (= rf 1)))]
                                 (recur b (if (and (pos? k) (ck-nm-value? k 0)) (bit-or used (i64-shift-left 1 k)) used)
                                         (if (and (pos? k) mine) (bit-or own (i64-shift-left 1 k)) own) false st rf))
                 (or (= c 91) (= c 123)) (recur (+ i 1) used own false (ck-r6b-push st 1) rf)
@@ -8475,7 +8477,7 @@
     (string-concat "(defn- __nm-drop [n :i64 xs :vector-i64 w :any] :vector-i64 (__nm-slice xs (__nm-clamp n (vector-count xs) 0) (vector-count xs) 0))\n"
     (string-concat "(defn- __nm-reverse [xs :vector-i64 w :any] :vector-i64 (let [n (vector-count xs)] (loop [i 0 r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (vector-assoc! r i (vector-at xs (- (- n 1) i))))))))\n"
     (string-concat "(defn- __nm-concat [a :vector-i64 b :vector-i64 w :any] :vector-i64 (let [m (vector-count a) n (+ m (vector-count b))] (loop [i 0 r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (vector-assoc! r i (if (< i m) (vector-at a i) (vector-at b (- i m)))))))))\n"
-    "(defn- __nm-range [a :i64 b :i64 s :i64 w :any] :vector-i64 (let [n (if (> s 0) (if (>= a b) 0 (+ (quot (- (- b a) 1) s) 1)) (if (<= a b) 0 (+ (quot (- (- a b) 1) (- 0 s)) 1)))] (loop [i 0 x a r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (+ x s) (vector-assoc! r i x))))))\n"))))))))))))))))))))
+    "(defn- __nm-range [a :i64 b :i64 s :i64 w :any] :vector-i64 (let [d (cond (= s 0) -1 (> s 0) (if (>= a b) 0 (- b a)) (<= a b) 0 :else (- a b)) n (cond (< d 0) (vector-at [0] 1) (= d 0) 0 :else (+ (quot (- d 1) (if (> s 0) s (- 0 s))) 1))] (loop [i 0 x a r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (+ x s) (vector-assoc! r i x))))))\n"))))))))))))))))))))
           (string-concat (ck-r6b-pick m 8192 (string-concat (string-concat "(defn- __nm-lti [x :i64 a :i64 b :i64 w :any] :bool (< a b))\n"
     "(defn- __nm-sorti [v :vector-i64 w :any] :vector-i64 (__nm-byi 0 v 0))\n") (ck-nm-sorts "i" ":i64"))))
           (string-concat (ck-r6b-pick m 8192 (string-concat (string-concat "(defn- __nm-lss [a :string b :string w :any] :bool (loop [i 0] (cond (>= i (string-byte-length b)) false (>= i (string-byte-length a)) true :else (let [x (string-code-point-at a i) y (string-code-point-at b i)] (cond (= x y) (recur (+ i (cond (< x 128) 1 (< x 2048) 2 (< x 65536) 3 :else 4))) (= (< x 65536) (< y 65536)) (< x y) (< x 65536) (< x 57344) :else (>= y 57344))))))\n"
@@ -8485,12 +8487,13 @@
     (string-concat "(defn- __nm-w [c :i64 w :any] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n"
     (string-concat "(defn- __nm-starts [s :string p :string w :any] :bool (__nm-at s p 0 0))\n"
     (string-concat "(defn- __nm-split [s :string p :string w :any] [:list :string] (let [n (string-byte-length s) m (string-byte-length p)] (loop [a 0 i 0 r (typed-list-new [:list :string])] (cond (>= i n) (if (= m 0) r (conj r (string-substring s a n))) (= m 0) (let [e (+ i (__nm-w (string-code-point-at s i) 0))] (recur e e (conj r (string-substring s i e)))) (__nm-at s p i 0) (recur (+ i m) (+ i m) (conj r (string-substring s a i))) :else (recur a (+ i (__nm-w (string-code-point-at s i) 0)) r)))))\n"
-    (string-concat "(defn- __nm-trim [s :string w :any] :string (let [n (string-byte-length s) a (loop [i 0] (if (>= i n) n (if (<= (string-code-point-at s i) 32) (recur (+ i 1)) i))) e (loop [i a k a] (if (>= i n) k (let [c (string-code-point-at s i) j (+ i (__nm-w c 0))] (recur j (if (<= c 32) k j)))))] (string-substring s a e)))\n"
+    (string-concat "(defn- __nm-ws [c :i64 w :any] :bool (cond (< c 33) (or (= c 32) (or (and (>= c 9) (<= c 13)) (and (>= c 28) (<= c 31)))) (< c 5760) false (and (>= c 8192) (<= c 8202)) (not= c 8199) :else (or (= c 5760) (or (= c 8232) (or (= c 8233) (or (= c 8287) (= c 12288)))))))\n"
+    (string-concat "(defn- __nm-trim [s :string w :any] :string (let [n (string-byte-length s) a (loop [i 0] (if (>= i n) n (let [c (string-code-point-at s i)] (if (__nm-ws c 0) (recur (+ i (__nm-w c 0))) i)))) e (loop [i a k a] (if (>= i n) k (let [c (string-code-point-at s i) j (+ i (__nm-w c 0))] (recur j (if (__nm-ws c 0) k j)))))] (string-substring s a e)))\n"
     (string-concat "(defn- __nm-ends [s :string p :string w :any] :bool (let [d (- (string-byte-length s) (string-byte-length p))] (loop [i 0] (cond (= i d) (__nm-at s p d 0) (> i d) false :else (recur (+ i (__nm-w (string-code-point-at s i) 0)))))))\n"
     (string-concat "(defn- __nm-joins [p :string xs [:list :string] w :any] :string (__nm-jrs p xs 0 (count xs) 0))\n"
     (string-concat "(defn- __nm-jrs [p :string xs [:list :string] a :i64 b :i64 w :any] :string (cond (>= a b) (string-substring p 0 0) (= (- b a) 1) (nth xs a) :else (let [m (quot (+ a b) 2)] (string-concat (__nm-jrs p xs a m 0) (string-concat p (__nm-jrs p xs m b 0))))))\n"
     (string-concat "(defn- __nm-joini [p :string xs [:list :i64] w :any] :string (__nm-jri p xs 0 (count xs) 0))\n"
-    "(defn- __nm-jri [p :string xs [:list :i64] a :i64 b :i64 w :any] :string (cond (>= a b) (string-substring p 0 0) (= (- b a) 1) (string-from-i64 (nth xs a)) :else (let [m (quot (+ a b) 2)] (string-concat (__nm-jri p xs a m 0) (string-concat p (__nm-jri p xs m b 0))))))\n")))))))))))))))
+    "(defn- __nm-jri [p :string xs [:list :i64] a :i64 b :i64 w :any] :string (cond (>= a b) (string-substring p 0 0) (= (- b a) 1) (string-from-i64 (nth xs a)) :else (let [m (quot (+ a b) 2)] (string-concat (__nm-jri p xs a m 0) (string-concat p (__nm-jri p xs m b 0))))))\n"))))))))))))))))
 
 ;; the names of code c that may stand as a function value where map, filter or reduce take one with ar parameters (0 = any)
 (defn- ck-nm-value? [c :i64 ar :i64] :bool
@@ -8517,12 +8520,39 @@
     (ck-ds-fn (ck-become M12 cb (ck-r M12)) cb)))
 
 ;; ---- println print for: rewritten before typing ----
+;; println, print and for are read before locals are known: where a top-level form c has one of them as a parameter or a
+;; local (a symbol standing directly in [..] or {..}), it keeps the name in that form. Slot 261 of the cache holds the bits.
+(defn- ck-nm-own [M :vector-i64 c :i64] :vector-i64
+  (if (and (zero? (ck-r6b-fn M 478949250322053202)) (and (zero? (ck-r6b-fn M -1009171859682705740)) (zero? (ck-r6b-fn M 2435665918843743612))))
+    M
+    (nm-put M (+ (vector-at M (ck-cache)) 261) (ck-nm-own-bits M (nm-first M c) false))))
+(defn- ck-nm-own-bits [M :vector-i64 c0 :i64 in :bool] :i64
+  (loop [c c0 r 0]
+    (if (zero? c)
+      r
+      (let [k (nm-kind M c)
+            nc (if (and in (= k ND-SYM)) (ck-nm-code (nm-sf M (nm-sym-of M c) SF-HASH)) 0)]
+        (recur (nm-next M c)
+               (cond (and (pos? nc) (< nc 4)) (bit-or r (i64-shift-left 1 nc))
+                     (or (= k ND-VEC) (= k ND-MAP)) (bit-or r (ck-nm-own-bits M (nm-first M c) true))
+                     (or (= k ND-LIST) (= k ND-SET)) (bit-or r (ck-nm-own-bits M (nm-first M c) false))
+                     :else r))))))
+;; library text T of module S: first, second and rest that S defines itself step aside there
+(defn- ck-nm-aside [S :string T :string] :string
+  (if (< (string-index-of T "(defn- first [d ") 0)
+    T
+    (let [m (ck-nm-scan0 S true)]
+      (-> T (ck-nm-aside1 m 21 "(defn- first [d ") (ck-nm-aside1 m 22 "(defn- second [d ") (ck-nm-aside1 m 23 "(defn- rest [d ")))))
+(defn- ck-nm-aside1 [T :string m :i64 k :i64 w :string] :string
+  (let [i (if (zero? (bit-and m (i64-shift-left 1 k))) -1 (string-index-of T w))]
+    (if (< i 0) T (string-concat (string-substring T 0 (+ i 7)) (string-concat "__nm-doc-" (string-substring T (+ i 7) (string-length T)))))))
 ;; the code of list n when its head is one of the three and the library text of it is there, else 0
 (defn- ck-nm-ds? [M :vector-i64 n :i64] :i64
   (let [h (nm-first M n)
         s (nm-sym-of M h)
         k (if (and (= (nm-kind M n) ND-LIST) (= (nm-kind M h) ND-SYM) (ck-r6b-free? M s)) (ck-nm-code (nm-sf M s SF-HASH)) 0)]
     (cond (or (zero? k) (> k 3)) 0
+          (pos? (bit-and (vector-at M (+ (vector-at M (ck-cache)) 261)) (i64-shift-left 1 k))) 0
           (zero? (ck-r6b-fn M (case k 1 478949250322053202 2 -1009171859682705740 2435665918843743612))) 0
           :else k)))
 (defn- ck-nm-ds [M :vector-i64 n :i64] :vector-i64

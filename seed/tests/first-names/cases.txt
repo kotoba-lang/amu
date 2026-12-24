@@ -411,3 +411,41 @@ true false 3 7
 (println (= (parse-long "3") 3))
 --- err
 for a value that may be missing (option-or x 0) in its place
+## own-print-elsewhere
+(defn f [print :i64 for :i64] :i64 (+ print for))
+(defn g [xs :vector-i64] :i64 (let [println 5] (doseq [v xs] 0) println))
+(defn main [] :i64 (print "x" "") (println (f 1 2) (g [1])) (println (string-join "," (for [i [1 2]] (* i i)))) 0)
+--- out
+x 3 5
+1,4
+## own-first-second-rest
+(defn first [x :i64] :i64 (* x 2))
+(defn- second [s :string] :string (str s "!"))
+(defn rest [a :i64 b :i64] :i64 (- a b))
+(defn main [] :i64 (println (first 4) (second "a") (rest 5 3) (last [1 2])) 0)
+--- out
+8 a! 2 2
+## range-edges
+(println (count (range 0 0 3)) (string-join "," (range 5 0 -2)) (string-join "," (range 0 7 3)) (count (range 9223372036854775800 9223372036854775807 3)) (count (range -9223372036854775807 0 4611686018427387904)))
+--- out
+0 5,3,1 0,3,6 3 2
+## trim-as-clojure
+(println (str "[" (string-trim "　\t a　b \n　") "]" (string-trim "  　") (count (string-split "a,b,," ","))))
+--- out
+[a　b]4
+## hint-hash-many
+(println (count (map #(count %&) [1 2])))
+--- err
+inside #( ) there are only % and %1 to %9. For other parameters write (fn [a b] ...)
+## hint-str-empty
+(println (str))
+--- err
+str needs at least one value. An empty text is ""
+## hint-sort-arity
+(println (count (sort > [1 2])))
+--- err
+For the largest first write (reverse (sort xs))
+## hint-join-bools
+(println (string-join " " (map (fn [x] (even? x)) [1 2])))
+--- err
+the items must be text or :i64. For others make text first

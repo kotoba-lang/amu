@@ -480,11 +480,11 @@
   (string-concat " hash-map dict make-map make-hash sorted-map empty-map map-new \twrite {\"a\" 1}, or (typed-map-new [:map :string :i64]) for an empty map\n"
   " set hash-set sorted-set \twrite (typed-set-new [:set :i64] 1 2)\n"))))))))))))))))))
 (defn- drv-hint-t3 [] :string
-  (string-concat " str/split clojure.string/split split str-split .split \twrite (string-split s \",\"). The separator is text\n"
+  (string-concat " str/split clojure.string/split split str-split .split \twrite (string-split s \",\"). The separator is text, and empty texts at the end stay in the list\n"
   (string-concat " str/join clojure.string/join join str-join \twrite (string-join \", \" xs)\n"
   (string-concat " str/trim clojure.string/trim trim strip \twrite (string-trim s)\n"
-  (string-concat " str/upper-case clojure.string/upper-case upper-case upper upcase \twrite (string-upper s)\n"
-  (string-concat " str/lower-case clojure.string/lower-case lower-case lower downcase \twrite (string-fold-case s)\n"
+  (string-concat " str/upper-case clojure.string/upper-case upper-case upper upcase \twrite (string-upper s). The text may hold only ASCII characters\n"
+  (string-concat " str/lower-case clojure.string/lower-case lower-case lower downcase \twrite (string-fold-case s). The text may hold only ASCII characters\n"
   (string-concat " str/replace clojure.string/replace replace str-replace \twrite (string-replace-all s old new)\n"
   (string-concat " str/includes? clojure.string/includes? includes? contains str-contains str-contains? \twrite (string-contains? s part)\n"
   (string-concat " str/starts-with? clojure.string/starts-with? starts-with? \twrite (string-starts-with? s part)\n"
@@ -604,6 +604,7 @@
   (let [q (string-concat " " (string-concat k " "))
         r1 (cond (string-contains? src (string-concat "(defrecord " (string-concat k " "))) (string-concat "write (->" (string-concat k " ...) with the fields in their order"))
                  (or (string-contains? src (string-concat "[" (string-concat k " (fn "))) (string-contains? src (string-concat " " (string-concat k " (fn ")))) (string-concat "a fn cannot call itself by the name that let gives it. Write (defn " (string-concat k " [...] ...) above this function"))
+                 (and (string=? k "str") (drv-hint-before? src pos "str)")) "str needs at least one value. An empty text is \"\""
                  (drv-hint-in? k (drv-hint-names)) (string-concat k " is the name of a value here, so it is no function. Give that value another name")
                  :else (drv-hint-row (drv-hint-t1) q))
         r2 (if (= (string-length r1) 0) (drv-hint-row (drv-hint-t2) q) r1)
@@ -670,11 +671,19 @@
 ;; the name of the top-level defn around pos
 (defn- drv-hint-fname [src :string pos :i64] :string
   (let [d (drv-hint-top src pos)] (drv-hint-sym src (drv-hint-ws src (ck-r6b-symend src (+ d 1))))))
+;; a wrong number of arguments: names that take several numbers of them
+(defn- drv-hint-arity [k :string] :string
+  (cond (or (string=? k "min") (string=? k "max")) (string-concat "write (" (string-concat k (string-concat " a b), or more values. For the items of a vector write " (string-concat "(reduce " (string-concat k " (first xs) xs)")))))
+        (string=? k "print") "print needs at least one value"
+        (string=? k "range") "write (range n), (range from to) or (range from to step)"
+        (string=? k "sort") "sort takes one vector or list, the smallest first. For the largest first write (reverse (sort xs))"
+        :else ""))
 ;; a type mismatch at name k; t = the expected type
 (defn- drv-hint-type [k :string t :i64] :string
   (cond (string=? k "nil?") "a value that may be missing has an option type. Write (if-some [x opt] ... ...)"
         (or (string=? k "println") (or (string=? k "print") (string=? k "str")))
         "it takes text, :i64 and true or false. For the items of a vector write (doseq [x xs] (println x)), for a value of a map (get m key 0)"
+        (string=? k "string-join") "the items must be text or :i64. For others make text first: (string-join \" \" (map (fn [x] (str x)) xs))"
         (string=? k "conj") "an empty [] holds :i64 values. For text start with (typed-list-new [:list :string])"
         (string=? k "concat") "every argument must be a vector or a list of the same type. For one value x write [x]"
         (and (= t 3) (or (string=? k "nth") (string=? k "count"))) "for a text the length is (string-length s), one letter is (string-substring s i (+ i 1))"
@@ -697,6 +706,7 @@
     (cond (= c 92) "there are no character values. Write text, \"a\", or the byte number, 97"
           (and (= c 35) (= c2 34)) "there are no regular expressions. See string-split, string-index-of and string-contains?"
           (and (= c 35) (= c2 40)) "one #( ) cannot stand inside another, and it cannot be empty. Write (fn [x] ...)"
+          (and (= c 37) (or (= c2 38) (and (>= c2 48) (<= c2 57)))) "inside #( ) there are only % and %1 to %9. For other parameters write (fn [a b] ...)"
           (= c 37) "write (rem a b) for the remainder"
           (and (= c 35) (= c2 95)) "write ; before the text you want to leave out"
           (= c 39) "there is no quoting. Write a vector, [1 2 3]"
@@ -749,6 +759,7 @@
                      (cond (string=? k "main") "amu run calls main for you. Remove this line"
                            (string-contains? r "(def") r
                            :else "put it into (defn main [] :i64 ...)"))
+        (= c 2103) (drv-hint-arity k)
         (= c 2109) "write :else before the last value"
         (= c 2110) "without an else part write (when test ...)"
         (= c 2112) "one let or one list of parameters cannot hold the same name twice. Choose a new name"
