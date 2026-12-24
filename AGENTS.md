@@ -1,5 +1,13 @@
 # Agent rules
 
+## Large files stay out of the tree
+
+- The raw data of old measurements is in the Git history only. Each folder under `docs/evidence` lists it in
+  `REMOVED.tsv`; `python3 scripts/evidence.py fetch PATH` brings a file or a folder back and checks the SHA-256.
+- New evidence is a `README.md` and a small summary. `scripts/evidence.py check` (in `native-preflight`) fails on
+  a file above 100 kB that `scripts/large-files.tsv` does not allow, and on a tree above 150 MB.
+- A script that reads a file that was moved out calls `evidence.ensure(path)`. See `docs/evidence/README.md`.
+
 ## Product introduction and performance evidence
 
 Describe Amu as the native compiler for Kotoba's Lisp machine in development.

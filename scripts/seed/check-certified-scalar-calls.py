@@ -20,6 +20,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,12 +31,20 @@ FIELDS = {"pairs", "string-pool-bytes", "vectors", "vector-items", "heap-bytes",
           "string-region-appends", "string-copied-bytes", "string-reserved-bytes"}
 
 
+def fetch_removed_inputs():
+    """The old compiler image was moved out of the tree; bring it back before it is read."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import evidence
+    evidence.ensure(OFF)
+
+
 def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
 def main(boot, out):
     assert platform.system() == "Linux" and platform.machine() in ("aarch64", "arm64")
+    fetch_removed_inputs()
     out.mkdir(parents=True, exist_ok=False)
     structure = json.loads((FIXTURE / "native-structure.json").read_text())
     cases = json.loads((FIXTURE / "cases.json").read_text())

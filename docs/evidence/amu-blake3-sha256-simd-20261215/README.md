@@ -2,7 +2,7 @@
 
 - **Scope / Tracking**: `AWAI-533` / `KOTOBA-984` / `KOTOBA-990` / `AWAI-535`
 - **Protocol**: Record-only (`AWAI-535`), `warmup = 3`, `iters = 15`, exact p50/p95 ms and MB/s, measured on actual Amu-compiled native binaries (zero external C/OpenSSL dependencies in the compiled binaries).
-- **Reproducible Runner**: [`run_simd_bench.py`](run_simd_bench.py) (zero external dependencies; zero `.sh`/`.mjs`)
+- **Reproducible Runner**: [`run_simd_bench.py`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/amu-blake3-sha256-simd-20261215/run_simd_bench.py) (zero external dependencies; zero `.sh`/`.mjs`)
 - **Raw Data**: [`results.json`](results.json)
 - **Conformance & Disassembly Verifier**: [`scripts/seed/check-simd-crypto-native.py`](../../../scripts/seed/check-simd-crypto-native.py)
 

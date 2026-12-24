@@ -88,6 +88,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: No new large files (scripts/evidence.py, before the gate so that it also sees documentation)
+        run: |
+          python3 scripts/evidence.py check
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_evidence.py
       - id: gate
         uses: ./.github/actions/ci-gate
         with:

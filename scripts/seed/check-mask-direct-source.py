@@ -6,6 +6,7 @@
 from pathlib import Path
 import argparse,hashlib,importlib.util,json,os,shutil,subprocess,re
 ROOT=Path(__file__).resolve().parents[2]
+import sys;sys.path.insert(0,str(ROOT/'scripts'));import evidence
 # Static single-feature audits (native-gate) compare against AUDITED, the adopted compiler at which they were established
 # and last held; the same-algorithm m104 adoption replaced it. Every behavioural pair runs on the current adopted compiler (ON).
 AUDITED=ROOT/'docs/evidence/same-algo-m104-20261015/previous-bootstrap.bin';AUDITED_SHA256='87efe842dc0389f0ba7d476fcf034f6820483632df61fad53b474a2297e3e345'
@@ -14,6 +15,7 @@ def pin(p):return dict(path=str(p),bytes=p.stat().st_size,sha256=sha(p))
 def main():
  ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--selfbuild-output',type=Path,required=True);a=ap.parse_args();O=a.selfbuild_output.resolve();(O/'artifacts').mkdir(exist_ok=True);(O/'host').mkdir(exist_ok=True);D=O/'artifacts/mask-direct-source-controls';D.mkdir(exist_ok=False);raw=D/'raw';raw.mkdir()
  E=ROOT/'docs/evidence/mask-direct-source-20261013';F=ROOT/'seed/tests/mask-direct-source';L=O/'R-aarch64.elf';S=D/'controls.kotoba';shutil.copy2(F/'controls.kotoba',S);P={'OFF':E/'previous-bootstrap.bin','ON':O/'G3.bin','AUDITED':AUDITED}
+ evidence.ensure(P['OFF'],AUDITED)
  assert sha(P['OFF'])=='47fba216e1a65b892458216575bbb70be228d86f4b7a6d73ebae84230279f20b'
  assert sha(P['AUDITED'])==AUDITED_SHA256
  assert sha(P['ON'])==json.loads((ROOT/'seed/adoption-20261022.json').read_text())['nativeImageSHA256']

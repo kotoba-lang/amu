@@ -7,6 +7,7 @@ call goes through the C-free aarch64 runner from a selfhost-bootstrap.py output
 """
 import argparse,hashlib,json,os,pathlib,platform,re,subprocess,tarfile
 ROOT=pathlib.Path(__file__).resolve().parents[2]
+import sys;sys.path.insert(0,str(ROOT/'scripts'));import evidence as evidence_files
 def require_smoke_42(stdout,stderr):
  assert stdout==b'42\n' and stderr==b'', 'smoke result must be exactly 42, no diagnostics'
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -14,7 +15,7 @@ def main():
  ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--output',type=pathlib.Path,required=True);ap.add_argument('--main',action='store_true');ap.add_argument('--bootstrap',type=pathlib.Path,required=True);a=ap.parse_args()
  if platform.system()!='Linux' or platform.machine() not in ('aarch64','arm64'):raise SystemExit('requires arm64 Linux')
  out=a.output.resolve();out.mkdir(exist_ok=False,parents=True);host=out/'host';art=out/'artifacts';host.mkdir();art.mkdir()
- archive=ROOT/'docs/evidence/native-selfhost-paused-20261012/evidence.tgz'
+ archive=ROOT/'docs/evidence/native-selfhost-paused-20261012/evidence.tgz';evidence_files.ensure(archive)
  cp=json.loads((archive.parent/'checkpoint.json').read_text());assert sha(archive)==cp['evidence_archive']['sha256']
  paths=[p for p in (ROOT/('seed/MANIFEST' if a.main else 'seed/preserved-20261012/MANIFEST')).read_text().splitlines() if p and not p.startswith('#')];assert len(paths)==16
  unity=b''.join((ROOT/p).read_bytes()+b'\n' for p in paths);source=art/'seed-unity.kotoba';source.write_bytes(unity)
@@ -54,6 +55,7 @@ def main():
   receipt=json.loads((ROOT/'seed/adoption-20261022.json').read_text())
   if 'policyNativeGoldenPath' in receipt:
    golden=(ROOT/receipt['policyNativeGoldenPath']).resolve();golden_archive=(ROOT/receipt['policyNativeGoldenArchivePath']).resolve()
+   evidence_files.ensure(golden,golden_archive)
    assert golden.is_relative_to(ROOT.resolve()) and golden_archive.is_relative_to(ROOT.resolve())
    assert sha(golden)==receipt['policyNativeGoldenSHA256'] and sha(golden_archive)==receipt['policyNativeGoldenArchiveSHA256']
    baseline=json.loads(golden.read_text())
@@ -62,7 +64,7 @@ def main():
   else:
    baseline=json.loads((ROOT/'seed/main-pre-policy-native19.json').read_text())
    assert baseline['producerNativeSHA256']==receipt['previousMainSafetySnapshot']['nativeImageSHA256']
-   golden_archive=ROOT/'docs/evidence/native-selfhost-paused-20261012/main-pre-policy-native19.tgz'
+   golden_archive=ROOT/'docs/evidence/native-selfhost-paused-20261012/main-pre-policy-native19.tgz';evidence_files.ensure(golden_archive)
   historical={row['workload']:row['nativeSHA256'] for row in baseline['images']}
   assert set(historical)==set(expected)
   with tarfile.open(golden_archive) as old:
@@ -72,7 +74,7 @@ def main():
   pinned={}
   for name,row in evidence.items():
    if not isinstance(row,dict):continue
-   path=(ROOT/row['path']).resolve();assert path.is_relative_to(ROOT.resolve()) and sha(path)==row['sha256']
+   path=(ROOT/row['path']).resolve();evidence_files.ensure(path);assert path.is_relative_to(ROOT.resolve()) and sha(path)==row['sha256']
    pinned[name]=json.loads(path.read_text())
   build=pinned['buildReport'];images_by_name=pinned['images'];exactness=pinned['exactness']
   # the all-19 evidence names the compiler that built it; a later round's compiler must reproduce its images (below)
