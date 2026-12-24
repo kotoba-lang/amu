@@ -60,7 +60,8 @@ options match, the one that names the most of the path counts, in any order. Onl
 `spit` writes a new file beside the old one and renames it, so a failure leaves the old text. There are two exceptions:
 `:append`, and a file that was granted by its own name. There the directory is not granted, the text goes into the file
 itself, and a full disk can leave it incomplete. The new file has the permissions of the old one, but it belongs to the user
-who runs the program, and extended attributes of macOS are not copied. A program that is killed while it writes can leave its
+who runs the program, and extended attributes of macOS are not copied. A file that is allowed by its own name, and not through its folder, stays the file it was when the program started, even when
+another program puts a new one in its place. A program that is killed while it writes can leave its
 new file, `.kotoba-NUMBER-NUMBER.tmp`, in the folder.
 
 ### What protects you
@@ -71,7 +72,8 @@ programs that Amu built; it says nothing about an executable of unknown origin, 
 
 A program can be compiled with a profile for the older capability `:fs/app-data` as well (`--runtime-profile` with `fs35`).
 It means one folder, which the person hands over in another way: on macOS as descriptor 3 (`./program 3<folder`), on Linux by
-the environment (`KEXE_ALLOW` and `KEXE_CAP_RESOURCES_35`). `--allow-read` and `--allow-write` never open anything for it.
+the environment (`KEXE_ALLOW` and `KEXE_CAP_RESOURCES_35`, for a program without such a profile too). So whoever controls the
+environment of a compiled program on Linux can give it that folder. `amu run` passes none of this on. `--allow-read` and `--allow-write` never open anything for it.
 
 ## When something is refused
 

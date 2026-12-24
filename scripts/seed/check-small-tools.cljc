@@ -6,7 +6,7 @@
 (ns check-small-tools
   (:require [basilisp.string :as str]
             [gate-util :as u])
-  (:import [concurrent.futures :as futures] operator os pathlib platform re shutil subprocess sys tempfile threading time))
+  (:import [concurrent.futures :as futures] operator os pathlib platform re resource shutil subprocess sys tempfile threading time))
 
 (def sources (pathlib/Path u/root "seed/tests/small-tools"))
 (def mac? (= "Darwin" (platform/system)))
@@ -80,6 +80,14 @@
     ["one file to write" "tool" ["--allow-write" "out.txt"] ["write" "out.txt" "x"] 0 "0\n" "" {:after {"out.txt" "x"}}]
     ["one new file to write" "tool" ["--allow-write" "new"] ["write" "new" "x"] 0 "0\n" "" {:after {"new" "x"}}]
     ["exactly the limit" "tool" R ["try-read" "d/full"] 0 (str "ok " (apply str (repeat 8 "\u0000")) "...") ""]]
+   ;; what a program has written is what it reads next, however the file was allowed
+   (vec (for [[name options] [["folder" ["--allow-read" "d" "--allow-write" "d"]]
+                              ["file and folder" ["--allow-read" "d" "--allow-read" "d/a.txt" "--allow-write" "d"]]
+                              ["file read, folder written" ["--allow-write" "." "--allow-read" "d/a.txt"]]
+                              ["folder read, file written" ["--allow-write" "d/a.txt" "--allow-read" "d"]]
+                              ["file" ["--allow-write" "d/a.txt" "--allow-read" "d/a.txt"]]
+                              ["file below a folder below" ["--allow-write" "." "--allow-write" "d" "--allow-read" "d/a.txt"]]]]
+          [(str "written and read again: " name) "tool" options ["again" "d/a.txt" "new"] 0 "hello\n0\nnewlast\n" "" {:after {"d/a.txt" "last"}}]))
    ;; what goes wrong with a file: 1, and one sentence
    [["not there" "tool" R ["read" "d/none"] 1 "" (stop "d/none does not exist")]
     ["a folder" "tool" R ["read" "d/sub"] 1 "" (stop "d/sub is a directory, not a file")]
@@ -212,6 +220,13 @@
                       r (run (concat [(.joinpath d "folder")] options ["--"] args) :cwd w)
                       after [(.read_text (.joinpath w "d/a")) (.read_text (.joinpath w "secret")) (sort (map str (os/listdir (.joinpath w "d"))))]]
                   (result name (and (= after ["kept" "hidden" ["a"]]) (not (str/includes? (second r) "kept")) (not (str/includes? (second r) "hidden"))) [r after])))
+        ;; as an ordinary user: the superuser may raise a limit of the system again
+        limited (fn [name which n argv expected]
+                  (let [_ (.write_text (.joinpath d "small.txt") "small")
+                        r (subprocess/run (python/list (map str argv)) ** :cwd (str d) :stdin subprocess/DEVNULL :capture_output true :timeout 60
+                                          :preexec_fn (fn [] (resource/setrlimit which (python/tuple [n n])) (when (= 0 (os/geteuid)) (os/setuid 65534))))
+                        got [(.-returncode r) (.decode (.-stdout r)) (.decode (.-stderr r))]]
+                    (result name (= got expected) [got expected])))
         _ (run [amu "compile" (src "folder") "--runtime-profile" "amu-command-fs35" "-o" "folder"] :cwd d)
         want (fn [name argv expected] (let [r (run argv :cwd d)] (result name (= r expected) [r expected])))
         starts (fn [name argv code part] (let [r (run argv :cwd d)] (result name (and (= code (first r)) (= "" (second r)) (str/includes? (nth r 2) part)) [r part])))
@@ -226,6 +241,11 @@
        #(closed "closed output (run)" 1 [amu "run" (src "tool") "--allow-write" "f" "--" "errors"] (fn [_] true))
        #(closed "closed error output" 2 [(.joinpath bin "tool") "--allow-write" "f" "--" "read" "nope"] (fn [r] (= 126 (.-returncode r))))
        #(closed "closed input" 0 [(.joinpath bin "tool") "--allow-read" "f" "--" "all"] (fn [r] (and (= 0 (.-returncode r)) (= #b "" (.-stdout r)))))
+       #(limited "the system allows less time" resource/RLIMIT_CPU 1 [amu "run" (src "tool") "--time-limit" "100" "--" "forever"]
+                 [124 "" (stop "it used all the processor time that the system allows here (ulimit -t)")])
+       #(limited "the system allows less time, enough" resource/RLIMIT_CPU 3 [amu "run" (src "tool") "--" "exit" "7"] [7 "" ""])
+       #(limited "the system allows few open files" resource/RLIMIT_NOFILE (if mac? 14 3) [(.joinpath bin "tool") "--allow-read" "." "--" "read" "small.txt"]
+                 [2 "" (stop "--allow-read names ., which cannot be opened: the system allows this program too few open files (ulimit -n)")])
        #(result "the tool with one folder exists" (.exists (.joinpath d "folder")) nil)
        #(apart "reading allows no writing by folder" ["--allow-read" "d"] ["/aWRITE_SEPEVIL"])
        #(apart "reading allows no new name by folder" ["--allow-read" "d"] ["/aRENAME_SEP/moved"])
@@ -254,6 +274,7 @@
   (let [amu (.resolve (pathlib/Path (or (u/opt args "--amu") "bin/amu")))
         only (u/opt args "--only")
         work (.resolve (pathlib/Path (tempfile/mkdtemp ** :prefix "amu-small-tools-")))
+        _ (.chmod work 493)
         bin (.joinpath work "bin")
         _ (.mkdir bin)
         chosen (filterv #(or (nil? only) (= only (first (second %)))) (map-indexed vector steps))

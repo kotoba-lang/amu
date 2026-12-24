@@ -583,11 +583,14 @@
         (cond (string=? s "--") out
               (or (= k 0) (>= (+ r 1) n)) (recur (+ r 1) out)
               :else (recur (+ r 2) (if (= k 3) (mo-seconds (hc-raw-arg (+ r 1))) out)))))))
+;; the processor time of the program that is started next. The second byte of the answer is 1 when the system allows less.
+(defn- mo-set-limit [limit :i64] :vector-i64
+  (hc-call 59 [(rem limit 256) (rem (quot limit 256) 256) (quot limit 65536) 0]))
 ;; start the program. A small tool gets the options that allow files and starts in the folder of the person who runs it, so
 ;; that a relative path means what it means everywhere; every other program starts in the private folder, as before.
 (defn- mo-run [dir :string capture :string image :string start :i64 kind :i64] :vector-i64
   (let [limit (mo-limit) info (if (mo-tool? kind) (hc-call 0 []) []) place (if (hc-ok? info) (hc-info-cwd info) dir)
-        set (hc-call 59 [(rem limit 256) (rem (quot limit 256) 256) (quot limit 65536) 0])
+        set (mo-set-limit limit)
         options (if (mo-tool? kind) (string-concat (mo-allowed) (mc-argv "--")) "") plain (mc-guest-args start)
         argv (string-concat (mc-argv "amu-program") (string-concat options (string-substring plain 12 (string-length plain))))]
     (if (or (not (hc-ok? set)) (and (mo-tool? kind) (not (hc-ok? info)))) [1 22 0]
@@ -596,9 +599,10 @@
 (defn- mo-signal [result :vector-i64] :i64 (if (hc-ok? result) (vector-at result 2) 0))
 (defn- mo-time? [signal :i64] :bool (or (= signal 14) (= signal 24)))
 (defn- mo-time-over [] :i64
-  (let [limit (mo-limit)
-        said (hc-err (str "program stopped: it used " (hc-dec limit) (if (= limit 1) " second" " seconds")
-                          " of processor time. To allow more, add --time-limit " (hc-dec (if (< limit 60) 60 (* 2 limit))) "\n"))] 124))
+  (let [limit (mo-limit) set (mo-set-limit limit)
+        said (hc-err (if (and (hc-ok? set) (= (vector-at set 1) 1)) "program stopped: it used all the processor time that the system allows here (ulimit -t)\n"
+                       (str "program stopped: it used " (hc-dec limit) (if (= limit 1) " second" " seconds")
+                          " of processor time. To allow more, add --time-limit " (hc-dec (if (< limit 60) 60 (* 2 limit))) "\n")))] 124))
 (defn- mc-signal [status :i64] :i64
   (mc-error (string-concat "program stopped (signal " (string-concat (hc-dec (- status 128)) ")")) status))
 ;; a checked program of one file: [] after its error was printed. The clause is taken out of the text and checked afterwards.

@@ -2836,7 +2836,12 @@
     ;; KOTOBA-1073: the processor time in seconds (four bytes, 1 or more) of the next program that is started in mode 0
     (mh-label 479) (mh-cmpi 20 11) (mh-b 0x54000001 90)
     (mh-add 10 21 7) (mh-lw 8 10 0) (mh-b (bit-or 0xb4000000 8) 90)
-    (mh-str 8 19 HOST-CPU-SECONDS) (mh-imm 25 1) (mh-b 0x14000000 95)
+    (mh-str 8 19 HOST-CPU-SECONDS)
+    ;; a lower limit of the system stays: then that is the time, and the second byte of the answer is 1
+    (mh-imm 0 0) (mh-add 1 23 672) (mh-sys 194) (mh-b 0x54000002 92)
+    (mh-ldr 8 19 HOST-CPU-SECONDS) (mh-ldr 9 23 680) (mh-imm 10 0) (mh-cmp 9 8) (mh-b 0x54000002 482)
+    (mh-str 9 19 HOST-CPU-SECONDS) (mh-imm 10 1)
+    (mh-label 482) (mh-sb 10 22 1) (mh-imm 25 2) (mh-b 0x14000000 95)
     ;; Self FD metadata supports native child-isolation audits (no contents).
     (mh-label 57) (mh-cmpi 20 9) (mh-b 0x54000001 90)
     (mh-lb 0 21 7) (mh-lb 8 21 8) (mh-ar 0 0 8 8)
@@ -3025,9 +3030,6 @@
     ;; setrlimit(RLIMIT_CPU, seconds) ends it with SIGXCPU; the limit outlives exec and the CLI.
     (mh-label 77) (mh-ldr 8 19 HOST-CPU-SECONDS) (mh-b (bit-or 0xb5000000 8) 480) (mh-imm 8 5)
     (mh-label 480) (mh-str 8 23 672) (mh-str 8 23 680)
-    (mh-imm 0 0) (mh-add 1 23 672) (mh-sys 195) (mh-b 0x54000003 481)
-    ;; a lower limit of the system stays: then that is the time
-    (mh-imm 0 0) (mh-add 1 23 672) (mh-sys 194) (mh-ldr 8 23 680) (mh-str 8 23 672)
     (mh-imm 0 0) (mh-add 1 23 672) (mh-sys 195) (mh-b 0x54000002 89) (mh-b 0x14000000 481)
     (mh-label 78) (mh-imm 8 120)
     (mh-label 79) (mh-str 8 23 688)
