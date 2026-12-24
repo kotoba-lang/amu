@@ -1255,12 +1255,73 @@
 
 (defn- pj-line [k :string a :string] :string (string-concat k (string-concat " " (string-concat a "\n"))))
 
-;; the E line of interface entry e
+;; Lossless single-line escaping for KSEEDO1 E-line text and schema fields.
+;; Escapes '\' (92), '\n' (10), '\r' (13), '\t' (9) as "\\", "\n", "\r", "\t".
+(defn- pj-esc [s :string] :string
+  (let [n (string-length s)]
+    (loop [i 0 from 0 acc ""]
+      (if (>= i n)
+        (if (= from 0) s (string-concat acc (string-substring s from n)))
+        (let [c (string-code-point-at s i)
+              rep (cond (= c 92) "\\\\"
+                        (= c 10) "\\n"
+                        (= c 13) "\\r"
+                        (= c 9) "\\t"
+                        :else "")]
+          (if (= (string-length rep) 0)
+            (recur (+ i (mem-cpw c)) from acc)
+            (recur (+ i 1) (+ i 1)
+              (string-concat acc (string-concat (string-substring s from i) rep)))))))))
+
+(defn- pj-esc-ok? [s :string] :bool
+  (let [n (string-length s)]
+    (loop [i 0]
+      (if (>= i n) true
+        (let [c (string-code-point-at s i)]
+          (cond (or (= c 9) (= c 10) (= c 13)) false
+                (not= c 92) (recur (+ i (mem-cpw c)))
+                (>= (+ i 1) n) false
+                :else (let [d (string-code-point-at s (+ i 1))]
+                        (if (or (= d 92) (= d 110) (= d 114) (= d 116))
+                          (recur (+ i 2))
+                          false))))))))
+
+(defn- pj-unesc [s :string] :string
+  (let [n (string-length s)]
+    (loop [i 0 from 0 acc ""]
+      (if (>= i n)
+        (if (= from 0) s (string-concat acc (string-substring s from n)))
+        (let [c (string-code-point-at s i)]
+          (if (not= c 92)
+            (recur (+ i (mem-cpw c)) from acc)
+            (if (>= (+ i 1) n)
+              (string-concat acc (string-substring s from n))
+              (let [d (string-code-point-at s (+ i 1))
+                    rep (cond (= d 92) "\\"
+                              (= d 110) "\n"
+                              (= d 114) "\r"
+                              (= d 116) "\t"
+                              :else "")]
+                (if (= (string-length rep) 0)
+                  (recur (+ i 2) from acc)
+                  (recur (+ i 2) (+ i 2)
+                    (string-concat acc (string-concat (string-substring s from i) rep))))))))))))
+
+(defn- pj-tab [T :string a :i64 e :i64] :i64
+  (loop [j a]
+    (cond (>= j e) e
+          (= (string-code-point-at T j) 9) j
+          :else (recur (+ j (mem-cpw (string-code-point-at T j)))))))
+
+;; the E line of interface entry e (single-line escaped text + '\t' + escaped schema)
 (defn- pj-eline [L :vector-i64 P :string e :i64] :string
   (let [offs (loop [j 0 acc ""]
                (if (>= j (pj-if L e pj-if-ncl)) acc (recur (+ j 1) (string-concat acc (string-concat (mem-u2dec (pj-if L e (+ pj-if-off0 j))) " ")))))]
     (pj-line "E" (string-concat (mem-u2dec (pj-if L e pj-if-ncl))
-                   (string-concat " " (string-concat offs (string-concat (pj-p L P (pj-if L e pj-if-name)) (string-concat " " (string-concat (pj-p L P (pj-if L e pj-if-text)) (pj-p L P (pj-if L e pj-if-sch)))))))))))
+                   (string-concat " " (string-concat offs
+                   (string-concat (pj-p L P (pj-if L e pj-if-name))
+                   (string-concat " " (string-concat (pj-esc (pj-p L P (pj-if L e pj-if-text)))
+                   (string-concat "\t" (pj-esc (pj-p L P (pj-if L e pj-if-sch)))))))))))))
 
 ;; the hex text of OUT bytes [a, b) (balanced: no list, each byte copied log2(b-a) times)
 (defn- pj-hexr [M :vector-i64 a :i64 b :i64] :string
@@ -1310,20 +1371,26 @@
   (let [w (-> L (pj-mset d pj-mf-if0 (pj-l L pj-k-nif)) (pj-mset d pj-mf-nif 0))]
     (loop [i 0 P P]
       (if (>= i (string-length T)) P
-        (let [e (pj-eol T i)]
-          (if (and (= (string-code-point-at T i) 69) (or (>= (pj-l L pj-k-nif) pj-i-cap) (>= (pj-mf L d pj-mf-nif) 4095)))
+        (let [e (pj-eol T i)
+              is-e? (and (= (string-code-point-at T i) 69) (< (+ i 1) e) (= (string-code-point-at T (+ i 1)) 32))]
+          (if (and is-e? (or (>= (pj-l L pj-k-nif) pj-i-cap) (>= (pj-mf L d pj-mf-nif) 4095)))
             (let [x (pj-ls L pj-k-ifover 1)] (recur (+ e 1) P))   ; LINK: an entry that does not fit is flagged, not dropped silently
-          (if (= (string-code-point-at T i) 69)
+          (if is-e?
             (let [x (pj-l L pj-k-nif)
                   a1 (+ i 2) b1 (pj-sp T a1)
                   ncl (pj-min (pj-dec T a1 b1) pj-if-maxcl)
                   nb (loop [j 0 p (+ b1 1)] (if (>= j ncl) p (let [q (pj-sp T p) y (pj-iset L x (+ pj-if-off0 j) (+ base (pj-dec T p q)))] (recur (+ j 1) (+ q 1)))))
                   ne (pj-sp T nb)
-                  tb (loop [j (pj-min (+ ne 1) e)] (cond (>= j e) e (= (string-code-point-at T j) 9) j :else (recur (+ j (mem-cpw (string-code-point-at T j))))))
-                  w2 (-> L (pj-iset x pj-if-name (pj-n L)) (pj-iset x pj-if-text (+ (pj-n L) 1)) (pj-iset x pj-if-sch (+ (pj-n L) 2)) (pj-iset x pj-if-ncl ncl)
-                         (pj-ls pj-k-nif (+ x 1)) (pj-mset d pj-mf-nif (+ (pj-mf L d pj-mf-nif) 1)))]
-              ;; R6A: the template ends at the first TAB; the schema pieces follow it
-              (recur (+ e 1) (pj-padd L (pj-padd L (pj-padd L P (string-substring T nb ne)) (string-substring T (pj-min (+ ne 1) e) tb)) (string-substring T tb e))))
+                  tstart (pj-min (+ ne 1) e)
+                  tb (pj-tab T tstart e)
+                  rt (if (< tb e) (string-substring T tstart tb) "")
+                  rs (if (< tb e) (string-substring T (+ tb 1) e) "")]
+              (if (or (>= tb e) (not= (pj-tab T (+ tb 1) e) e) (not (pj-esc-ok? rt)) (not (pj-esc-ok? rs)))
+                (let [xo (pj-ls L pj-k-ifover 1)] (recur (+ e 1) P))
+                (let [w2 (-> L (pj-iset x pj-if-name (pj-n L)) (pj-iset x pj-if-text (+ (pj-n L) 1)) (pj-iset x pj-if-sch (+ (pj-n L) 2)) (pj-iset x pj-if-ncl ncl)
+                               (pj-ls pj-k-nif (+ x 1)) (pj-mset d pj-mf-nif (+ (pj-mf L d pj-mf-nif) 1)))]
+                  ;; Single literal TAB separates escaped text and escaped schema pieces.
+                  (recur (+ e 1) (pj-padd L (pj-padd L (pj-padd L P (string-substring T nb ne)) (pj-unesc rt)) (pj-unesc rs))))))
             (recur (+ e 1) P))))))))
 
 ;; T starts "KSEEDO1\nN " and its N line is nm ("" = any); the N name
@@ -1649,17 +1716,49 @@
             (if (or (< c 48) (> c 57)) -1
               (recur (+ i 1) (+ (* v 10) (- c 48))))))))))
 
+;; Verify every E line in T parses losslessly (exact 1 literal TAB, valid escapes)
+;; and the SHA-256 of unescaped (ncl, name, text, sch) rows + K line matches isha.
+(defn- pj-e-hash-ok? [T :string kl :string isha :string] :bool
+  (let [n (string-length T)
+        res (loop [i 0 acc "" ok? true]
+              (cond (not ok?) ""
+                    (>= i n) (sh-text (string-concat acc (string-concat kl "\n")))
+                    :else
+                    (let [e (pj-eol T i)]
+                      (if (not (and (= (string-code-point-at T i) 69) (< (+ i 1) e) (= (string-code-point-at T (+ i 1)) 32)))
+                        (recur (+ e 1) acc true)
+                        (let [a1 (+ i 2) b1 (pj-sp T a1)
+                              ncl (pj-min (pj-dec T a1 b1) pj-if-maxcl)
+                              nb (loop [j 0 p (+ b1 1)] (if (>= j ncl) p (recur (+ j 1) (+ (pj-sp T p) 1))))
+                              ne (pj-sp T nb)
+                              tstart (pj-min (+ ne 1) e)
+                              tb (pj-tab T tstart e)]
+                          (if (or (>= tb e) (not= (pj-tab T (+ tb 1) e) e))
+                            (recur e "" false)
+                            (let [rt (string-substring T tstart tb)
+                                  rs (string-substring T (+ tb 1) e)]
+                              (if (or (not (pj-esc-ok? rt)) (not (pj-esc-ok? rs)))
+                                (recur e "" false)
+                                (let [row (string-concat (mem-u2dec ncl)
+                                          (string-concat " " (string-concat (string-substring T nb ne)
+                                          (string-concat " " (string-concat (pj-unesc rt)
+                                          (string-concat (pj-unesc rs) "\n"))))))]
+                                  (recur (+ e 1) (string-concat acc row) true))))))))))]
+    (and (> (string-length res) 0) (string=? res isha))))
+
 (defn- pj-incr-obj-ok? [T :string nm :string entry :i64 src-sha :string deps-sha :string] :bool
   (if (not (pj-obj-ok T nm)) false
     (let [ml (pj-incr-line T 77)
-          kl (pj-incr-line T 75)]
+          kl (pj-incr-line T 75)
+          isha (pj-incr-field ml 4)]
       (and (> (string-length ml) 0)
            (> (string-length kl) 0)
            (string=? (pj-incr-field ml 1) (mem-u2dec entry))
            (string=? (pj-incr-field ml 2) src-sha)
            (string=? (pj-incr-field ml 3) deps-sha)
-           (pj-incr-hex64? (pj-incr-field ml 4))
-           (>= (pj-incr-parse-u64 (pj-incr-field ml 5)) 0)))))
+           (pj-incr-hex64? isha)
+           (>= (pj-incr-parse-u64 (pj-incr-field ml 5)) 0)
+           (pj-e-hash-ok? T kl isha)))))
 
 (defn- pj-incr-inject-meta [T :string nm :string mline :string] :string
   (let [pfx (string-concat "KSEEDO1\nN " (string-concat nm "\n"))

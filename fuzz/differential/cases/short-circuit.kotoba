@@ -1,0 +1,11 @@
+;; expect: 70707
+;; every way through a short-circuit test (correct before amu#2002 too)
+(ns t (:export [main]))
+(defn- f [n :i64 p :i64] :i64
+  (loop [i 0 c 0]
+    (if (>= i 1)
+      p
+      (if (not (or (= n 1) (> n 2)))
+        (recur (+ i 1) c)
+        (recur (+ i 1) p)))))
+(defn main [] :i64 (+ (f 0 7) (+ (* 100 (f 1 7)) (* 10000 (f 3 7)))))
