@@ -1,0 +1,12 @@
+;; expect: 109
+;; Regression for reuse-uses / t2-ra-set: constants allocated after t2-clear-x must not read stale x slots.
+(ns t (:export [main]))
+(defn- warm [a :i64 b :i64 c :i64 d :i64 e :i64] :i64
+  (let [t1 (+ a b) t2 (+ b c) t3 (+ c d) t4 (+ d e) t5 (+ e a)
+        u1 (+ t1 t2) u2 (+ t2 t3) u3 (+ t3 t4) u4 (+ t4 t5) u5 (+ t5 t1)]
+    (+ (+ u1 u2) (+ u3 (+ u4 u5)))))
+(defn- fold [x :i64] :i64
+  (+ (+ (+ (+ x 1) 2) 3) 4))
+(defn main [] :i64
+  (let [w (warm 1 2 3 4 5)]
+    (+ (fold 9) (- w w) 90)))
