@@ -64,6 +64,7 @@
 (def RESIDENT-INPUT-BYTES 65536)
 (def RESIDENT-INPUT-CODE 3072)
 (def RESIDENT-ENVELOPE 44)
+(def HOST-CPU-SECONDS 16472)     ; processor time of the next guest, 0 = 5 seconds
 (def RESIDENT-HOST-INPUT 16480) ; parent input writer plus one
 (def RESIDENT-HOST-LOCK 16488)  ; exclusive state root descriptor plus one
 (def RESIDENT-HOST-LIFETIME 16528)
@@ -87,9 +88,9 @@
 (def MAC-PACKAGER-RAW-BYTES 49680)
 (def MAC-PACKAGER-ENTRY-OFFSET 44880)
 ;; KOTOBA-1045: the largest raw image the general build mode admits (an extracted compiler main). Raised from
-;; 4194304 when the complete compiler reached 4192464 bytes, and from 4456448 when it reached 4520888 (KOTOBA-1080);
-;; check-full-build-capacity-native reports what is left.
-(def MAC-GENERAL-RAW-BYTES 4718592)
+;; 4194304 when the complete compiler reached 4192464 bytes, and from 4456448 when it reached 4520888 (KOTOBA-1080) and
+;; 4523848 with the runtime of small tools (KOTOBA-1073); check-full-build-capacity-native reports what is left.
+(def MAC-GENERAL-RAW-BYTES 5242880)
 
 (defn- amu-program-metal? [mode :string] :bool
   (string=? mode "amu-program-metal"))
@@ -97,11 +98,17 @@
   (string=? mode "amu-program-llm-v1"))
 (defn- amu-program-resident? [mode :string] :bool
   (string=? mode "amu-program-resident-v1"))
+;; KOTOBA-1073: a program that uses the runtime of small tools (seed/76 tl-macos, made by `tool-runtime` of the compiler):
+;; standard input, files and options are handled by that code; with -command the result of main is the exit code.
+(defn- amu-tool-command? [mode :string] :bool
+  (or (string=? mode "amu-tool-command") (string=? mode "amu-tool-command-fs35")))
+(defn- amu-tool? [mode :string] :bool
+  (or (string=? mode "amu-tool") (string=? mode "amu-tool-fs35") (amu-tool-command? mode)))
 (defn- amu-program-mode? [mode :string] :bool
-  (or (string=? mode "amu-program") (string=? mode "amu-program-fs35")
+  (or (string=? mode "amu-program") (string=? mode "amu-program-fs35") (amu-tool? mode)
       (amu-program-metal? mode) (amu-program-llm? mode) (amu-program-resident? mode)))
 (defn- amu-program-fs35? [mode :string] :bool
-  (string=? mode "amu-program-fs35"))
+  (or (string=? mode "amu-program-fs35") (string=? mode "amu-tool-fs35") (string=? mode "amu-tool-command-fs35")))
 
 ;; Only the public host CLI receives this service. Bootstrap/guest modes do not.
 (defn- mh-extra-start [raw-bytes :i64] :i64
@@ -207,7 +214,7 @@
    (adr8 1160 POOL-EQUAL-START) 0xf9003a68
    (adr8 1168 CONCAT-START) 0xf9003e68
    (if (or (string=? mode "fs2-cli-stdio-read") (amu-program-resident? mode)) 0xd2c05d08
-    (if (or (string=? mode "amu-program") (amu-program-metal? mode) (amu-program-llm? mode)) 0xd2c01c08
+    (if (or (string=? mode "amu-program") (string=? mode "amu-tool") (string=? mode "amu-tool-command") (amu-program-metal? mode) (amu-program-llm? mode)) 0xd2c01c08
      (if (or (string=? mode "fs2-cli-stdio") general) 0xd2c01d08
      (if (string=? mode "stdout") 0xd2c00408
      (if (string=? mode "stderr") 0xd2c01008
@@ -1118,7 +1125,26 @@
       (byte-at (+ at total-bytes 11) 0x80) (byte-at (+ at total-bytes 12) 0x80)
       (byte-at (+ at total-bytes 13) 0x01) (byte-at (+ at total-bytes 14) 0x90)))
 
-(defn- body-at [v :vector-i64 at :i64 raw :vector-i64 text-bytes :i64 mode :string entry-offset :i64 general :bool source :vector-i64] :vector-i64
+;; KOTOBA-1073: the tool runtime stands behind the source (and behind the FS35 helper): 64 bytes of start code, then `tool` as
+;; the compiler wrote it. The wrapper calls the start code in place of the setup of the stops (mh-stops); it runs that setup, tells the
+;; runtime where its door for capability calls is (ctx+440), and lets the runtime read the options and install that door in
+;; slot 128. The runtime passes every wire but 41, 48 and 49 on to the gate. A command ends through the third door.
+;; The byte at 1016, between the load commands and the code, is 1: amu knows a cached image by it (seed/macos-cli mo-image-kind).
+(def TOOL-START-BYTES 64)
+(defn- tool-start-words [at :i64 setup :i64] :vector-i64
+  [0xa9bf7bfd (bl-direct (+ at 4) setup)
+   (adr8 (+ at 8) (+ at TOOL-START-BYTES 8)) 0xf900de68
+   0xaa1303e0 (bl-direct (+ at 20) (+ at TOOL-START-BYTES))
+   0xa8c17bfd 0xaa1303e7 0xd65f03c0])
+(defn- tool-at [v :vector-i64 at :i64 start :i64 setup :i64 tool :vector-i64 mode :string] :vector-i64
+  (let [w (-> v (words-at (+ at start) (tool-start-words start setup))
+                (generated-at (+ at start TOOL-START-BYTES) tool)
+                (byte-at (+ at 1016) 1)
+                (u32-at (+ at 1204) (bl-direct 1204 start)))]
+    (if (amu-tool-command? mode) (u32-at w (+ at 1212) (b-direct 1212 (+ start TOOL-START-BYTES 16))) w)))
+(defn- tool-bytes [tool :vector-i64] :i64 (+ TOOL-START-BYTES (* 4 (quot (+ (- (vector-count tool) 5) 3) 4))))
+
+(defn- body-at [v :vector-i64 at :i64 raw :vector-i64 text-bytes :i64 mode :string entry-offset :i64 general :bool source :vector-i64 tool :vector-i64] :vector-i64
   (let [raw-bytes (- (vector-count raw) 5)
         fs2-start (+ RAW-START (* 4 (quot (+ raw-bytes 3) 4)))
         total-bytes (+ text-bytes (mh-data-bytes mode))
@@ -1133,7 +1159,7 @@
         metal-start (+ extra 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4)))
         resident-llm (+ metal-start RESIDENT-INPUT-CODE)
         resident-fs (+ resident-llm LLM-ADAPTER-BYTES)
-        conj-start (mh-conj-start raw-bytes mode source)
+        conj-start (mh-conj-start raw-bytes mode source tool)
         result (-> v
       ;; mach_header_64: MH_EXECUTE, CPU_TYPE_ARM64, nine commands.
       ;; Direct-syscall launch uses NOUNDEFS|DYLDLINK|PIE (0x00200005).
@@ -1259,13 +1285,16 @@
           with-host))
       (if (amu-program-mode? mode)
         (let [start (+ extra 512)]
-          (let [program (-> (mh-stops result at (- text-bytes STOP-BYTES))
+          (let [program0 (-> (mh-stops result at (- text-bytes STOP-BYTES))
                        (u32-at (+ at 504) 49) (u32-at (+ at 508) 40)
                        (text-at (+ at 512) "AMU-SOURCE-V1")
                        (words-at (+ at GATE-SETUP-START) (gate-words mode))
                        (u64-at (+ at 528) start) (u64-at (+ at 536) (- (vector-count source) 5))
                        (words-at (+ at extra) (mh-result-words extra))
-                       (generated-at (+ at start) source))]
+                       (generated-at (+ at start) source))
+                program (if (amu-tool? mode)
+                          (tool-at program0 at (+ start (* 4 (quot (+ (- (vector-count source) 5) 3) 4)) (if fs35 FS35-BYTES 0)) (- text-bytes STOP-BYTES) tool mode)
+                          program0)]
             (cond fs35
               (words-at program (+ at fs35-start)
                 (fs35-helper-words fs35-start
@@ -1339,11 +1368,16 @@
             (string-concat fs2-prefix (string-concat "A" (string-concat
               (typed-cap-call :cli/args :string :string "4") (string-from-utf8 (bytes-from-vector-i64 [0])))))))
           [0 70 83 50 0])
-        fs2-end (+ (mh-conj-start raw-bytes mode source) CONJ-GROW-BYTES (if (amu-program-mode? mode) STOP-BYTES 0))
+        tool (if (amu-tool? mode)
+          (vector-i64-from-bytes (typed-cap-call :fs/app-data :string :bytes
+            (string-concat fs2-prefix (string-concat "A" (string-concat
+              (typed-cap-call :cli/args :string :string "5") (string-from-utf8 (bytes-from-vector-i64 [0])))))))
+          [0 70 83 50 0])
+        fs2-end (+ (mh-conj-start raw-bytes mode source tool) CONJ-GROW-BYTES (if (amu-program-mode? mode) STOP-BYTES 0))
         text-bytes (* 16384 (quot (+ fs2-end 16383) 16384))
         total-bytes (+ text-bytes (mh-data-bytes mode) (mh-tail-bytes mode))]
     (if (or (= length 0) (> length 255) (not admitted)
-            (let [words (vector-count (mh-conj-grow-words (mh-conj-start raw-bytes mode source)))]
+            (let [words (vector-count (mh-conj-grow-words (mh-conj-start raw-bytes mode source tool)))]
               (or (= words 0) (> (* words 4) CONJ-GROW-BYTES)))
             (and (mh-host? mode)
               (let [words (vector-count (mh-service-words (+ (mh-extra-start raw-bytes) 64) 0 0))
@@ -1395,6 +1429,10 @@
                   (not= (vector-at source 0) 0) (not= (vector-at source 1) 70)
                   (not= (vector-at source 2) 83) (not= (vector-at source 3) 50) (not= (vector-at source 4) 0)))
             (> fs2-end text-bytes)
+            (and (amu-tool? mode)
+              (or (< (vector-count tool) 1029) (> (vector-count tool) 262149) (not= (bit-and (- (vector-count tool) 5) 3) 0)
+                  (not= (vector-at tool 0) 0) (not= (vector-at tool 1) 70)
+                  (not= (vector-at tool 2) 83) (not= (vector-at tool 3) 50) (not= (vector-at tool 4) 0)))
             (not (= (vector-at raw 0) 0)) (not (= (vector-at raw 1) 70))
             (not (= (vector-at raw 2) 83)) (not (= (vector-at raw 3) 50))
             (not (= (vector-at raw 4) 0))) 2
@@ -1404,7 +1442,7 @@
                    (byte-at 3 50) (byte-at 4 0) (byte-at 5 66)
                    (text-at 6 path)
                    (byte-at (+ 6 length) 0)
-                   (body-at offset raw text-bytes mode entry-offset general source))
+                   (body-at offset raw text-bytes mode entry-offset general source tool))
             response (typed-cap-call :fs/app-data-bytes :bytes :bytes (bytes-from-vector-i64 v1))]
         (if (acknowledged-image? v1 offset (vector-i64-from-bytes response) total-bytes) 0 3)))))
 
@@ -2683,6 +2721,7 @@
     (mh-cmpi 8 12) (mh-b 0x54000000 142)
     (mh-cmpi 8 13) (mh-b 0x54000000 144)
     (mh-cmpi 8 14) (mh-b 0x54000000 145)
+    (mh-cmpi 8 63) (mh-b 0x54000000 204)
     (mh-cmpi 8 32) (mh-b 0x54000000 234)
     (mh-cmpi 8 33) (mh-b 0x54000000 238)
     (mh-cmpi 8 34) (mh-b 0x54000000 242)
@@ -2916,6 +2955,15 @@
     (mh-label 500) (mh-add 25 25 1) (mh-b 0x14000000 95)
     (mh-label 499) (mh-imm 0 22) (mh-b 0x14000000 92)
     (mh-label 56) (mh-imm 25 1) (mh-b 0x14000000 95)
+    ;; KOTOBA-1073: the processor time in seconds (four bytes, 1 or more) of the next program that is started in mode 0
+    (mh-label 204) (mh-cmpi 20 11) (mh-b 0x54000001 90)
+    (mh-add 10 21 7) (mh-lw 8 10 0) (mh-b (bit-or 0xb4000000 8) 90)
+    (mh-str 8 19 HOST-CPU-SECONDS)
+    ;; a lower limit of the system stays: then that is the time, and the second byte of the answer is 1
+    (mh-imm 0 0) (mh-add 1 23 672) (mh-sys 194) (mh-b 0x54000002 92)
+    (mh-ldr 8 19 HOST-CPU-SECONDS) (mh-ldr 9 23 680) (mh-imm 10 0) (mh-cmp 9 8) (mh-b 0x54000002 205)
+    (mh-str 9 19 HOST-CPU-SECONDS) (mh-imm 10 1)
+    (mh-label 205) (mh-sb 10 22 1) (mh-imm 25 2) (mh-b 0x14000000 95)
     ;; Self FD metadata supports native child-isolation audits (no contents).
     (mh-label 57) (mh-cmpi 20 9) (mh-b 0x54000001 90)
     (mh-lb 0 21 7) (mh-lb 8 21 8) (mh-ar 0 0 8 8)
@@ -3019,7 +3067,7 @@
     (mh-cmpi 0 4) (mh-b 0x54000000 64) (mh-b 0x14000000 92)
     (mh-label 65) (mh-ldr 8 23 576) (mh-imm 9 127) (mh-i 0x8a090109)
     (mh-b (bit-or 0xb4000000 9) 66)
-    (mh-cmpi 9 14) (mh-b 0x54000000 67) (mh-add 8 9 128) (mh-b 0x14000000 69)
+    (mh-cmpi 9 14) (mh-b 0x54000000 67) (mh-cmpi 9 24) (mh-b 0x54000000 67) (mh-add 8 9 128) (mh-b 0x14000000 69)
     (mh-label 66) (mh-i 0xd3483d08) (mh-b 0x14000000 69)
     (mh-label 67) (mh-imm 8 124)
     (mh-label 69) (mh-sb 31 22 0) (mh-sb 8 22 1) (mh-sb 9 22 2)
@@ -3100,10 +3148,15 @@
     (mh-cmpi 8 2) (mh-b 0x54000001 133)
     (mh-imm 8 30) (mh-b 0x14000000 79)
     (mh-label 133) (mh-sub 8 8 2) (mh-b 0x14000000 79)
-    (mh-label 77) (mh-imm 8 5) (mh-b 0x14000000 79)
+    ;; a guest is limited by the processor time it uses, not by the clock: a program that waits for input is not stopped.
+    ;; setrlimit(RLIMIT_CPU, seconds) ends it with SIGXCPU; the limit outlives exec and the CLI.
+    (mh-label 77) (mh-ldr 8 19 HOST-CPU-SECONDS) (mh-b (bit-or 0xb5000000 8) 206) (mh-imm 8 5)
+    (mh-label 206) (mh-str 8 23 672) (mh-str 8 23 680)
+    (mh-imm 0 0) (mh-add 1 23 672) (mh-sys 195) (mh-b 0x54000002 89) (mh-b 0x14000000 207)
     (mh-label 78) (mh-imm 8 120)
     (mh-label 79) (mh-str 8 23 688)
     (mh-imm 0 0) (mh-add 1 23 672) (mh-imm 2 0) (mh-sys 83) (mh-b 0x54000002 89)
+    (mh-label 207)
     ;; Check the held vnode and original name in the exec child. The alias
     ;; must resolve to the same vnode, and the retained FD closes on exec.
     (mh-ldr 25 23 504) (mh-b 0xb4000019 426)
@@ -3300,10 +3353,13 @@
     45 ":net/dial"
     46 ":net/read"
     47 ":net/write"
+    48 ":fs/read"
+    49 ":fs/write"
     ""))
 (defn- mh-dec [n :i64] :string
   (if (< n 10) (string-substring "0123456789" n (+ n 1)) (string-concat (mh-dec (quot n 10)) (mh-dec (rem n 10)))))
-(defn- mh-cap-text [w :i64] :string (let [name (mh-cap-name w)] (if (= (string-length name) 0) (mh-dec w) name)))
+; 48 and 49 are always granted where a program asks for them; without their names every other program keeps its bytes
+(defn- mh-cap-text [w :i64] :string (let [name (mh-cap-name w)] (if (or (= (string-length name) 0) (> w 47)) (mh-dec w) name)))
 ;; rows of key, length, text and a 0 at the end; key = the number below 64, 64 + the operation, 128 + the reason, 192 + the capability
 (defn- mh-stop-rows [] :vector-i64
   (loop [k 1 out (vector-alloc 0)]
@@ -3427,12 +3483,13 @@
 (def CONJ-CTX-REG-USED 16048)
 (def CONJ-CTX-RMAP-HI 16056)
 
-(defn- mh-conj-start [raw-bytes :i64 mode :string source :vector-i64] :i64
+(defn- mh-conj-start [raw-bytes :i64 mode :string source :vector-i64 tool :vector-i64] :i64
   (+ (mh-extra-start raw-bytes)
      (if (mh-host? mode) (+ HOST-CODE-BYTES 1024 FS35-BYTES)
        (if (amu-program-mode? mode)
          (+ 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4))
            (if (amu-program-fs35? mode) FS35-BYTES 0)
+           (if (amu-tool? mode) (tool-bytes tool) 0)
            (if (amu-program-metal? mode) METAL-BYTES 0)
            (if (amu-program-llm? mode) LLM-ADAPTER-BYTES 0)
            (if (amu-program-resident? mode) (+ RESIDENT-INPUT-CODE LLM-ADAPTER-BYTES FS35-BYTES) 0))

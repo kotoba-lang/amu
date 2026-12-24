@@ -24,6 +24,9 @@ holds 41):
   runtime writes `KEXE_CAP {:wire 41 :refused :not-granted}` to stderr, then
   traps ([`static-not-granted.md`](static-not-granted.md)).
 
+The request `l` (one line) and the names `slurp`, `read-line` and `read-input` came with KOTOBA-1073, for macOS as well:
+[small tools](small-tools.md). There a refusal is a sentence instead of a trap.
+
 ## Wire 20 `:process/spawn`: a stdin payload (JUN-357)
 
 The request grammar gains an optional last part:

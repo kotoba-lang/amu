@@ -484,12 +484,12 @@
               (let [r (hc-path-call 4 (mc-join dir (mc-project-name i)))] (recur (+ i 1)))))
         subdir (if (> nfiles 0) (hc-path-call 5 (mc-join dir "project")) [0])
         w (loop [i 0]
-            (if (= i 17) 0
+            (if (= i 19) 0
               (let [r (hc-path-call 4 (mc-join dir (case i
                 0 "source.kotoba" 1 "source.ksl" 2 "program.kseed" 3 "program.raw"
                 4 "extract.log" 5 "compile.log" 6 "check.log" 7 "program.macho" 8 "run.out"
                 9 "sign.log" 10 "package.log" 11 "source.bundle" 12 "program.wasm" 13 "program.out"
-                14 "compile-fb.log" 15 "source.names" "source.cljk")))]
+                14 "compile-fb.log" 15 "source.names" 16 "tool.raw" 17 "tool.log" "source.cljk")))]
                 (recur (+ i 1)))))
         r (hc-path-call 5 dir)] 0))
 (defn- mc-clean [dir :string] :i64 (mc-clean-n dir 256))
@@ -511,6 +511,23 @@
              (= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0)
              (or (>= (+ f 1) (vector-at M MM-FN-N))
                  (not= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))) M [])))))
+(defn- mc-profile-caps-mask [profile :string] :i64
+  ;; Wires granted by each macOS CLI runtime profile.
+  ;; amu-program / amu-command: 37 (:io/write), 38 (:cli/args), 39 (:io/write-error)
+  ;; and, by the runtime of small tools (KOTOBA-1073), 41 (:io/read), 48 (:fs/read), 49 (:fs/write)
+  (let [base (bit-or (i64-shift-left 1 37) (bit-or (i64-shift-left 1 38) (i64-shift-left 1 39)))
+        tool (bit-or (i64-shift-left 1 41) (bit-or (i64-shift-left 1 48) (i64-shift-left 1 49)))]
+    (cond (or (string=? profile "amu-program-fs35") (string=? profile "amu-command-fs35"))
+            (bit-or tool (bit-or base (i64-shift-left 1 35)))
+          (string=? profile "amu-program-metal")
+            (bit-or base (i64-shift-left 1 42))
+          (string=? profile "amu-program-llm-v1")
+            (bit-or base (i64-shift-left 1 11))
+          (string=? profile "amu-program-resident-v1")
+            (bit-or base (bit-or (i64-shift-left 1 35) (bit-or (i64-shift-left 1 41) (i64-shift-left 1 11))))
+          :else (bit-or base tool))))
+(defn- mc-wire-granted? [mask :i64 w :i64] :bool
+  (and (>= w 0) (< w 63) (not= (bit-and mask (i64-shift-left 1 w)) 0)))
 (defn- mc-needs-project? [M :vector-i64 S :string] :bool
   (let [ns (pj-first M (vector-at M MM-ROOT))]
     (cond (not (pj-head? M S ns "ns")) false
@@ -521,6 +538,7 @@
                   (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW)
                        (or (pj-is M S (pj-first M c) ":export")
                            (pj-is M S (pj-first M c) ":schemas")
+                           (pj-is M S (pj-first M c) ":command")
                            (pj-is M S (pj-first M c) ":capabilities")))
                     (recur (pj-next M c))
                   :else true)))))
@@ -531,6 +549,93 @@
 (defn- mc-caps-list? [] :bool
   (let [t (mc-cache-tail-start "check" (hc-argc))]
     (and (string=? (hc-arg 0) "check") (> t 2) (string=? (hc-arg (- t 1)) "--capabilities"))))
+;; the capabilities of `listing` (the output of --capabilities) the profile does not grant: "" or ":a" or ":a or :b"
+(defn- mc-ungranted [listing :string profile :string] :string
+  (loop [a 0 out ""]
+    (if (>= a (string-length listing)) out
+      (let [e (ksl-end listing a) name (string-substring listing a (ksl-space listing a e))
+            granted? (mc-wire-granted? (mc-profile-caps-mask profile) (drv-r5b-wire name))]
+        (recur (+ e 1) (cond granted? out (= (string-length out) 0) name :else (str out " or " name)))))))
+;; ---- KOTOBA-1073: small tools ----
+;; kind of a program: 0 as ever, 4 it uses the runtime of small tools (standard input, files), 6 it is a command
+(defn- mo-tool? [kind :i64] :bool (not= (bit-and kind 4) 0))
+;; `amu compile`: what the target cannot give is refused here, by name (ADR 0408 D5)
+(defn- mo-hint [names :string name :string profile :string] :string
+  (if (< (string-index-of names name) 0) "" (str " (" name " needs --runtime-profile " profile ")")))
+(defn- mo-unavailable [names :string] :i64
+  (mc-error (str "this program asks for " names ", which a compiled program cannot have on macOS"
+                 (mo-hint names ":fs/app-data" "amu-program-fs35") (mo-hint names ":gpu/" "amu-program-metal")) 1))
+(defn- mo-plain? [profile :string] :bool   ; the profiles that can hold the runtime of small tools
+  (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
+      (string=? profile "amu-command") (string=? profile "amu-command-fs35")))
+;; how the packager builds the program
+(defn- mo-packager-mode [profile :string kind :i64] :string
+  (if (not (mo-tool? kind)) (mc-packager-profile profile)
+    (str "amu-tool" (if (or (not= (bit-and kind 2) 0) (string=? profile "amu-command") (string=? profile "amu-command-fs35")) "-command" "")
+         (if (mc-ends? profile "-fs35") "-fs35" ""))))
+;; the packager, for every program; a small tool gets its runtime from the compiler first (tool.raw)
+(defn- mo-pack [dir :string compiler :string packager :string compiler-mode :i64 packager-mode :i64 log :string profile :string kind :i64 offset :i64 source :string] :vector-i64
+  (let [made (if (mo-tool? kind)
+               (hc-spawn compiler-mode dir (mc-join dir "tool.log") compiler 4
+                 (str (mc-argv "amu-bootstrap") (mc-argv "tool-runtime") (mc-argv "--output") (mc-argv "tool.raw"))) [0 0 0])]
+    (if (not= (mc-exit made) 0) made
+      (hc-spawn packager-mode dir log packager (if (mo-tool? kind) 7 6)
+        (str (mc-argv "amu-packager") (mc-argv "program.macho") (mc-argv "program.raw") (mc-argv (mo-packager-mode profile kind))
+             (mc-argv (hc-dec offset)) (mc-argv source) (if (mo-tool? kind) (mc-argv "tool.raw") ""))))))
+;; the options --allow-read and --allow-write of `amu run`, as the runtime of the program reads them
+(defn- mo-allowed [] :string
+  (let [n (hc-raw-argc)]
+    (loop [r 2 out ""]
+      (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)]
+        (cond (string=? s "--") out
+              (or (= k 0) (> (+ r (hc-step k)) n)) (recur (+ r 1) out)
+              (> k 4) (recur (+ r 1) (if (= k 7) out (str out (mc-argv s))))
+              :else (recur (+ r 2) (if (= k 3) out (str out (mc-argv s) (mc-argv (hc-raw-arg (+ r 1)))))))))))
+(defn- mo-fields [s :string] :i64
+  (let [v (hc-bytes s)] (loop [i 0 n 0] (if (= i (vector-count v)) n (recur (+ i 1) (if (= (vector-at v i) 0) (+ n 1) n))))))
+;; the seconds of the last --time-limit: 5 without one, -1 when it is not a number from 1 to 86400
+(defn- mo-seconds [s :string] :i64
+  (let [v (hc-bytes s) n (vector-count v)]
+    (if (or (= n 0) (> n 9)) -1
+      (loop [i 0 out 0]
+        (cond (= i n) (if (or (< out 1) (> out 86400)) -1 out)
+              (or (< (vector-at v i) 48) (> (vector-at v i) 57)) -1
+              :else (recur (+ i 1) (+ (* 10 out) (- (vector-at v i) 48))))))))
+(defn- mo-limit [] :i64
+  (let [n (hc-raw-argc)]
+    (loop [r 2 out 5]
+      (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)]
+        (cond (string=? s "--") out
+              (or (= k 0) (> (+ r (hc-step k)) n)) (recur (+ r 1) out)
+              (> k 4) (recur (+ r 1) (if (= k 7) (mo-seconds (string-substring s 13 (string-length s))) out))
+              :else (recur (+ r 2) (if (= k 3) (mo-seconds (hc-raw-arg (+ r 1))) out)))))))
+;; the processor time of the program that is started next. The second byte of the answer is 1 when the system allows less.
+(defn- mo-set-limit [limit :i64] :vector-i64
+  (hc-call 63 [(rem limit 256) (rem (quot limit 256) 256) (quot limit 65536) 0]))
+;; start the program. A small tool gets the options that allow files and starts in the folder of the person who runs it, so
+;; that a relative path means what it means everywhere; every other program starts in the private folder, as before.
+(defn- mo-run [dir :string capture :string image :string start :i64 kind :i64] :vector-i64
+  (let [limit (mo-limit) info (if (mo-tool? kind) (hc-call 0 []) []) place (if (hc-ok? info) (hc-info-cwd info) dir)
+        set (mo-set-limit limit)
+        options (if (mo-tool? kind) (string-concat (mo-allowed) (mc-argv "--")) "") plain (mc-guest-args start)
+        argv (string-concat (mc-argv "amu-program") (string-concat options (string-substring plain 12 (string-length plain))))]
+    (if (or (not (hc-ok? set)) (and (mo-tool? kind) (not (hc-ok? info)))) [1 22 0]
+      (hc-spawn 0 place capture image (+ 1 (mo-fields options) (- (hc-argc) start)) argv))))
+;; what ended the program: 0 itself (it says why, seed/macos-fs2-runtime-packager.kotoba mh-stops), else a signal: 14 and 24
+;; its time, 13 nobody reads on
+(defn- mo-signal [result :vector-i64] :i64 (if (hc-ok? result) (vector-at result 2) 0))
+(defn- mo-time? [signal :i64] :bool (or (= signal 14) (= signal 24)))
+(defn- mo-time-over [] :i64
+  (let [limit (mo-limit) set (mo-set-limit limit)
+        said (hc-err (if (and (hc-ok? set) (= (vector-at set 1) 1)) "program stopped: it used all the processor time that the system allows here (ulimit -t)\n"
+                       (str "program stopped: it used " (hc-dec limit) (if (= limit 1) " second" " seconds")
+                          " of processor time. To allow more, add --time-limit " (hc-dec (if (< limit 60) 60 (* 2 limit))) "\n")))] 124))
+;; the exit status of `amu run` after the program ended
+(defn- mo-ended [result :vector-i64] :i64
+  (let [signal (mo-signal result) status (mc-exit result)]
+    (cond (mo-time? signal) (mo-time-over) (or (= signal 0) (= signal 13)) status :else (mc-signal status))))
+;; the packager marks an image that holds the runtime of small tools (tool-at); a cached image is known by it
+(defn- mo-image-kind [image :vector-i64] :i64 (if (and (> (vector-count image) 1024) (= (vector-at image 1016) 1)) 4 0))
 (defn- mc-signal [status :i64] :i64
   (mc-error (string-concat "program stopped (signal " (string-concat (hc-dec (- status 128)) ")")) status))
 ;; a checked program of one file: [] after its error was printed. The clause is taken out of the text and checked afterwards.
@@ -543,15 +648,22 @@
             M0 (nm-run (if clause? (pj-read M1 S2) M1) S2)   ; the same arena: a run holds three already
             M (pj-caps-own (mc-checked M0 S2 (ck-hint-new)) (string-length S2) open)]
         (if (> (vector-at M MM-ERR) 0) (let [w (hc-err (drv-err-text-user M path S original ""))] []) M)))))
-(defn- mc-check-main [path :string original :string] :i64
+;; 1 after an error was printed, else twice the kind of the program (0, 8 or 12). compile?: for `amu compile`
+(defn- mc-check-main [path :string original :string profile :string compile? :bool] :i64
   (let [S (string-concat original (ck-r6b-lib original)) M1 (pj-read (mem-new) S)]
     (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-user M1 path S original ""))] 1)
           (mc-needs-project? M1 S) (mc-error "EABI single-file compile/run does not support :require (use --source-path or --source-lock)" 1)
           :else
             (let [M (mc-caps-front M1 S original path)]
               (if (= (vector-count M) 0) 1
-                (let [shape (drv-main-shape M S true)]
-                  (if (> (string-length shape) 0) (mc-error shape 1) 0)))))))
+                (let [shape (drv-main-shape M S true)
+                      kind (cond (> (nm-command-clause M) 0) 6 (and (mo-plain? profile) (ck-io-caps? (vector-at M MM-CAPS))) 4 :else 0)
+                      names (if compile? (mc-ungranted (drv-caps-text (drv-caps-single M S) "" "" true) profile) "")]
+                  (cond (> (string-length shape) 0) (mc-error shape 1)
+                        (and (= kind 6) (not (mo-plain? profile)))
+                          (mc-error (str "(:command main) cannot be used with --runtime-profile " profile) 1)
+                        (> (string-length names) 0) (mo-unavailable names)
+                        :else (* 2 kind))))))))
 ;; Fast in-process check for single-file .kotoba (preserves user display path in diagnostics).
 ;; Returns 0 ok (printed: ok and the capability notes, or the --capabilities list), 1 error, -1 to delegate to
 ;; amu-full-root.macho (.cljk, :require, an attribute map, etc.).
@@ -613,7 +725,7 @@
              (mc-argv "--identifier") (mc-argv "org.kotoba.amu.program.v1") (mc-argv "--timestamp=none")
              (mc-argv "--digest-algorithm=sha256") (if resident (mc-argv "--pagesize=4096") "")
              (mc-argv "--") (mc-argv image)))))))
-(defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string pinned :bool] :i64
+(defn- mc-compile [dir :string compiler :string packager :string lock-hash :string profile :string pinned :bool kind :i64] :i64
   (let [compiler-mode (if pinned 99 1) packager-mode (if pinned 100 1)
         compiled (hc-spawn compiler-mode dir (mc-join dir "compile.log") compiler 11
           (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
@@ -630,10 +742,7 @@
         log (hc-read (mc-join dir "extract.log"))
         offset (if (hc-ok? log) (mc-offset (mc-read-data log)) -1)]
         (if (or (not= (mc-exit extracted) 0) (< offset 0)) (mc-error "EHOST native extraction failed" 70)
-          (let [packed (hc-spawn packager-mode dir "" packager 6
-            (string-concat (mc-argv "amu-packager") (string-concat (mc-argv "program.macho")
-            (string-concat (mc-argv "program.raw") (string-concat (mc-argv (mc-packager-profile profile))
-            (string-concat (mc-argv (hc-dec offset)) (mc-argv "/source.kotoba")))))))]
+          (let [packed (mo-pack dir compiler packager compiler-mode packager-mode "" profile kind offset "/source.kotoba")]
             (if (not= (mc-exit packed) 0) (mc-error "EHOST native packaging failed" 70)
               (mc-sign dir (mc-join dir "program.macho") (string=? profile mr-profile)))))))))
 (defn- mc-guest-args [start :i64] :string
@@ -818,10 +927,11 @@
                                          0))
                                      (if (and use-cache? (not= lstat 3)) (mc-cache-warn warn? "amu: ECACHE default cache directory unavailable; building without cache\n") 0))]
                             (hc-out (hc-text log-bytes)))))))))
-      (not= (mc-check-main (hc-arg 1) (hc-text source)) 0) 1
-      :else (let [cap-lock (mc-stage-cap-clean dir (hc-text source))
+      :else (let [ready (mc-check-main (hc-arg 1) (hc-text source) profile (string=? command "compile")) kind (quot ready 2)
+                  cap-lock (if (= ready 1) [] (mc-stage-cap-clean dir (hc-text source)))
                   lock (if (> (vector-count cap-lock) 0) cap-lock lock)]
       (cond
+      (= ready 1) 1
       (string=? command "compile")
         (let [use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))
               src-sha (if use-cache? (kpc-sha256-bytes source) "")
@@ -848,7 +958,7 @@
                 (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
                   (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
                 (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))
-            (let [status (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false)
+            (let [status (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false kind)
                   image (mc-join dir "program.macho")]
               (if (not= status 0) status
                 (let [r (hc-read image)]
@@ -895,13 +1005,17 @@
                              :else 0)
                   image (mc-join dir "program.macho")
                   hit? (= lstat 0)
-                  status (if hit?
-                           (if (mc-cache-write-exec image (hc-slice look 1 (- (vector-count look) 1))) 0 70)
-                           (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false))]
+                  payload-hit (if hit? (hc-slice look 1 (- (vector-count look) 1)) [])
+                  cached-exec (if (and hit? (not artifact))
+                                (kpc-ensure-exec cache-dir cache-domain key payload-hit rand-hex)
+                                "")
+                  status (cond (> (string-length cached-exec) 0) 0
+                               hit? (if (mc-cache-write-exec image payload-hit) 0 70)
+                               :else (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false kind))]
         (cond (not= status 0) status
           :else
             (let [r (if hit? look (hc-read image))
-                  img-data (if hit? (hc-slice look 1 (- (vector-count look) 1)) (if (hc-ok? r) (mc-read-data r) []))
+                  img-data (if hit? payload-hit (if (hc-ok? r) (mc-read-data r) []))
                   st-save (cond (and hit? (> (string-length pins-out) 0))
                                   (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)
                                 (and (not hit?) use-cache? (not= lstat 3) (> (vector-count img-data) 0))
@@ -914,23 +1028,30 @@
                                                   sr (kpc-store-locked dom-dir key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                                                        "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
                                                        (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
-                                                       img-data rand-hex)] 0)
+                                                       img-data rand-hex)
+                                                  ex (if (string=? sr "store")
+                                                       (kpc-atomic-write-exec dom-dir (kpc-exec-path dom-dir key) img-data rand-hex "exec.tmp")
+                                                       false)] 0)
                                             0))
                                         0))
                                     (mc-cache-warn warn? "amu: ECACHE default cache directory unavailable; building without cache\n"))
-                                :else 0)]
+                                :else 0)
+                  run-image (cond (> (string-length cached-exec) 0) cached-exec
+                                  (and (not hit?) use-cache? (not= lstat 3) (not artifact) (> (vector-count img-data) 0))
+                                    (let [pe (kpc-ensure-exec cache-dir cache-domain key img-data rand-hex)]
+                                      (if (> (string-length pe) 0) pe image))
+                                  :else image)]
               (if (and artifact (or (not (hc-ok? r))
                     (not (string=? (kpc-sha256-bytes input) (kpc-sha256-bytes img-data)))))
                 (mc-error "EARTIFACT supplied program differs from its freshly compiled source" 1)
                 (let [receipt (not (string=? output ""))
                       captured (mc-join dir "run.out")
-                      result (hc-spawn 0 dir (if receipt captured "") image (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
+                      result (mo-run dir (if receipt captured "") run-image guest-start kind)
                       exit-st (mc-exit result)
                       out (if receipt (let [o (hc-read captured)] (if (hc-ok? o) (mc-read-data o) [])) [])
                       shown (if receipt (hc-out (hc-text out)) 0)
                       written (if receipt (mc-receipt output source img-data exit-st out) 0)]
-                  (cond (= exit-st 124) (mc-error "ETIME native program exceeded 5 seconds" 124)
-                        (> exit-st 128) (mc-signal exit-st)
+                  (cond (not= (mo-signal result) 0) (mo-ended result)
                         (not= written 0) written
                         :else exit-st)))))))))))
 ;; Check a locked KSL2 project: verify hashes and probe KPC1 cache BEFORE creating any temp dir or staging files.
@@ -1008,6 +1129,22 @@
                                                        (hc-out (hc-text log-bytes))))))
                                   clean (mc-clean-n dir count)]
                               status)))))))))
+;; KOTOBA-1073: the kind of a compiled project (mo-tool?), from its entry and from what its reachable parts ask for; -1 after
+;; `amu compile` refused it, and plus 16 when `amu run` is about to start a program that `amu compile` refuses: such an image
+;; is not kept in the cache, which both share. A project that spells no word of a small tool or capability is not read again.
+(defn- mo-project-kind [dir :string compiler :string rewritten :string bundle :string entry :string profile :string compile? :bool] :i64
+  (if (not (or (ck-io-word? bundle) (or (>= (string-index-of bundle "cap-call") 0) (>= (string-index-of bundle "perform") 0)))) 0
+    (let [status (mc-root-check dir compiler (ksl-entry rewritten) (sh-text rewritten) true)
+          log (if (= status 0) (hc-read (mc-join dir "check.log")) [1 22 0])
+          list (if (hc-ok? log) (hc-text (mc-read-data log)) "")
+          names (mc-ungranted list profile) more (if (> (string-length names) 0) 16 0)]
+      (cond (not (hc-ok? log)) (- 0 (mc-error "EHOST cannot read what the project asks for" 1))
+            (and compile? (> more 0)) (- 0 (mo-unavailable names))
+            (pj-command? entry)
+              (if (mo-plain? profile) (+ 6 more) (- 0 (mc-error (str "(:command main) cannot be used with --runtime-profile " profile) 1)))
+            (and (mo-plain? profile)
+                 (or (>= (string-index-of list ":io/read") 0) (>= (string-index-of list ":fs/read") 0) (>= (string-index-of list ":fs/write") 0))) (+ 4 more)
+            :else more))))
 (def MC-PROJECT-BUNDLE-MAGIC "AMU-PROJECT-SOURCE-V1\n")
 (defn- mc-project-bundle? [bundle :vector-i64] :bool
   (and (>= (vector-count bundle) (string-length MC-PROJECT-BUNDLE-MAGIC))
@@ -1111,14 +1248,12 @@
               (if (= lstat 0)
                 (let [payload (hc-slice look 1 (- (vector-count look) 1))]
                   (if run?
-                    (let [img (mc-join dir "program.macho")]
-                      (if (not (mc-cache-write-exec img payload))
+                    (let [cached-exec (kpc-ensure-exec cache-dir cache-domain key payload rand-hex)
+                          img (if (> (string-length cached-exec) 0) cached-exec (mc-join dir "program.macho"))
+                          ok? (or (> (string-length cached-exec) 0) (mc-cache-write-exec img payload))]
+                      (if (not ok?)
                         (mc-error "EHOST cannot materialize cached project image" 70)
-                        (let [result (hc-spawn 0 dir "" img (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
-                              status (mc-exit result)]
-                          (cond (= status 124) (mc-error "ETIME native project exceeded 5 seconds" 124)
-                                (> status 128) (mc-signal status)
-                                :else status))))
+                        (mo-ended (mo-run dir "" img guest-start (mo-image-kind payload)))))
                     (if (mc-cache-write-exec output payload)
                       (hc-out (mc-cache-compiled-line output cache-stats? "hit" key))
                       (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))
@@ -1143,10 +1278,9 @@
                     (let [logged (mc-log-error (mc-join dir "extract.log"))]
                       (mc-error "EHOST native project extraction failed" 70))
                     (let [image (mc-join dir "program.macho")
-                          packed (hc-spawn 1 dir (mc-join dir "package.log") packager 6
-                            (string-concat (mc-argv "amu-packager") (string-concat (mc-argv "program.macho")
-                            (string-concat (mc-argv "program.raw") (string-concat (mc-argv (mc-packager-profile profile))
-                            (string-concat (mc-argv (hc-dec offset)) (mc-argv "/source.bundle")))))))]
+                          kind (mo-project-kind dir compiler rewritten bundle (hc-text (mc-read-data staged-entry)) profile (not run?))
+                          packed (if (< kind 0) [1 1 0] (mo-pack dir compiler packager 1 1 (mc-join dir "package.log") profile kind offset "/source.bundle"))]
+                      (if (< kind 0) 1
                       (if (not= (mc-exit packed) 0)
                         (let [logged (mc-log-error (mc-join dir "package.log"))]
                           (mc-error "EHOST native project packaging failed" 70))
@@ -1161,19 +1295,18 @@
                                      (not (string=? (sh-bytes expected-image) (sh-bytes (mc-read-data packaged)))))
                               (mc-error "EARTIFACT supplied project differs from its freshly compiled locked sources" 1)
                               (if run?
-                              (let [st (if (and use-cache? (not= lstat 3))
+                              (let [st (if (and use-cache? (and (not= lstat 3) (< kind 16)))
                                          (kpc-store cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                                            "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
                                            (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
                                            (mc-read-data packaged) rand-hex)
                                          "")
-                                    result (hc-spawn 0 dir "" image
-                                             (+ 1 (- (hc-argc) guest-start))
-                                             (mc-guest-args guest-start))
-                                    status (mc-exit result)]
-                                (cond (= status 124) (mc-error "ETIME native project exceeded 5 seconds" 124)
-                                      (> status 128) (mc-signal status)
-                                      :else status))
+                                    cached-exec (if (and use-cache? (not= lstat 3))
+                                                  (kpc-ensure-exec cache-dir cache-domain key (mc-read-data packaged) rand-hex)
+                                                  "")
+                                    run-img (if (> (string-length cached-exec) 0) cached-exec image)
+                                    result (mo-run dir "" run-img guest-start kind)]
+                                (mo-ended result))
                               (if (mc-cache-write-exec output (mc-read-data packaged))
                                 (let [st (cond cache-bypass? "bypass"
                                                (not use-cache?) "disabled"
@@ -1186,7 +1319,7 @@
                                                    (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                      (if (string=? sr "store") "miss-store" sr))))]
                                   (hc-out (mc-cache-compiled-line output cache-stats? st key)))
-                                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))))))))))
+                                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))))))))))))))))))
 ;; Retry without --object-dir only on crashes, empty/unreadable logs, or object-cache errors;
 ;; normal user source diagnostics fail once without retrying or printing ECACHE.
 (defn- mc-obj-should-retry? [log-path :string cst0 :i64] :bool
@@ -1208,6 +1341,41 @@
                       (>= (string-index-of txt "E6027") 0) true
                       (>= (string-index-of txt "E6028") 0) true
                       :else false))))))
+;; Fast warm-cache hit path for `amu run` on locked/source-path projects.
+;; Returns -1 when there is no usable cached executable (caller runs full path).
+(defn- mc-project-run-hit [dir :string text :string parsed :vector-i64 profile :string guest-start :i64 cache-dir :string cache-domain :string cflags :i64 rand-hex :string pre-unit :string pins-out :string rt-ver :string] :i64
+  (let [cache-bypass? (mc-flag? cflags 1)
+        already-verified? (mc-flag? cflags 8)
+        use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))]
+    (if (not use-cache?) -1
+      (let [verified (if already-verified? 0 (mc-ksl2-verify-files text parsed))
+            rewritten (if (= verified 0) (mc-ksl2-rewrite text parsed) "")]
+        (if (or (not= verified 0) (= (string-length rewritten) 0) (not (ksl-valid? rewritten))) -1
+          (let [entry-idx (mc-ksl2-entry-idx parsed)
+                lock-sha (kpc-sha256-text rewritten)
+                unit (if already-verified? pre-unit
+                       (let [entry-rd (hc-read (mc-ksl2-file-path text parsed entry-idx))]
+                         (if (hc-ok? entry-rd) (mc-cache-entry-unit (hc-text (mc-read-data entry-rd))) "")))
+                flags (string-concat "project|profile=" profile)
+                key (if (> (string-length unit) 0)
+                      (kpc-key-rt cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
+                        "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA flags
+                        (kpc-inline-meta-current) rt-ver lock-sha "unverified-defcid:source-lock-only" unit)
+                      "")
+                look (if (> (string-length key) 0)
+                       (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
+                         "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
+                         (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only")
+                       [4])]
+            (if (not= (vector-at look 0) 0) -1
+              (let [payload (hc-slice look 1 (- (vector-count look) 1))
+                    cached-exec (kpc-ensure-exec cache-dir cache-domain key payload rand-hex)]
+                (if (= (string-length cached-exec) 0) -1
+                  (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
+                    (if (not (hc-ok? (hc-path-call 3 dir)))
+                      (mc-error "EHOST cannot create private work directory" 70)
+                      (let [status (mo-ended (mo-run dir "" cached-exec guest-start (mo-image-kind payload)))
+                            rm (hc-path-call 5 dir)] status))))))))))))
 ;; cflags bits: 1 = bypass, 2 = stats, 4 = explicit --cache-dir, 8 = already-verified
 (defn- mc-project-compile-fast [compiler :string packager :string text :string parsed :vector-i64 profile :string output :string dir :string cache-dir :string cache-domain :string cflags :i64 rand-hex :string pre-unit :string pins-out :string rt-ver :string] :i64
   (let [cache-bypass? (mc-flag? cflags 1)
@@ -1296,13 +1464,12 @@
                                          (let [logged (mc-log-error (mc-join dir "extract.log"))]
                       (mc-error "EHOST native project extraction failed" 70))
                                          (let [image (mc-join dir "program.macho")
-                                               packed (hc-spawn 1 dir (mc-join dir "package.log") packager 6
-                                                 (string-concat (mc-argv "amu-packager") (string-concat (mc-argv "program.macho")
-                                                 (string-concat (mc-argv "program.raw") (string-concat (mc-argv (mc-packager-profile profile))
-                                                 (string-concat (mc-argv (hc-dec offset)) (mc-argv "/source.bundle")))))))
+                                               kind (mo-project-kind dir compiler rewritten bundle (let [e (hc-read (mc-join dir (mc-project-name entry-idx)))] (if (hc-ok? e) (hc-text (mc-read-data e)) "")) profile true)
+                                               packed (if (< kind 0) [1 1 0] (mo-pack dir compiler packager 1 1 (mc-join dir "package.log") profile kind offset "/source.bundle"))
                                                signed (if (= (mc-exit packed) 0) (mc-sign dir image false) 1)
                                                packaged (if (= signed 0) (hc-read image) [1 22 0])]
-                                           (cond (not= (mc-exit packed) 0)
+                                           (cond (< kind 0) 1
+                                                 (not= (mc-exit packed) 0)
                                                    (let [l (mc-log-error (mc-join dir "package.log"))]
                                                      (mc-error "EHOST native project packaging failed" 70))
                                                  (or (not= signed 0) (not (hc-ok? packaged)))
@@ -1395,12 +1562,17 @@
                                   eff-cache cache-domain cflags (hc-info-random info) "" pins-out rt-ver)
                               (string=? mode "check")
                                 (mc-project-check dir compiler text parsed eff-cache cache-domain cflags (hc-info-random info) pins-out rt-ver)
-                              (not (hc-ok? (hc-path-call 3 dir)))
-                                (mc-error "EHOST cannot create private work directory" 70)
-                              :else (let [pflags (+ (if (string=? mode "run") 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
-                                          status (mc-project-compile dir compiler packager text profile output guest-start
-                                                   pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
-                                          clean (mc-clean-n dir (mc-ksl2-count parsed))] status))))))))
+                              :else (let [hit (if (string=? mode "run")
+                                                (mc-project-run-hit dir text parsed profile guest-start
+                                                  eff-cache cache-domain cflags (hc-info-random info) "" pins-out rt-ver)
+                                                -1)]
+                                      (if (>= hit 0) hit
+                                        (if (not (hc-ok? (hc-path-call 3 dir)))
+                                          (mc-error "EHOST cannot create private work directory" 70)
+                                          (let [pflags (+ (if (string=? mode "run") 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
+                                                status (mc-project-compile dir compiler packager text profile output guest-start
+                                                         pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
+                                                clean (mc-clean-n dir (mc-ksl2-count parsed))] status)))))))))))
 (defn- mc-project-run-artifact [dir :string compiler :string packager :string bundle :vector-i64 artifact :vector-i64 profile :string guest-start :i64] :i64
   (let [magic-size (string-length MC-PROJECT-BUNDLE-MAGIC)
         lock-line-end (mc-decimal-line-end bundle magic-size)
@@ -1661,11 +1833,18 @@
                         (mc-cache-entry-unit (hc-text bytes)) pins-out rt-ver)
                     (= mode 1)
                       (mc-project-check dir compiler text parsed eff-cache cache-domain cflags (hc-info-random info) pins-out rt-ver)
-                    (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
-                    :else (let [pflags (+ (if (= mode 3) 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
-                                status (mc-project-compile dir compiler packager text profile abs-output guest-start
-                                         pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
-                                clean (mc-clean-n dir (mc-ksl2-count parsed))] status))))))
+                    :else (let [hit (if (= mode 3)
+                                      (mc-project-run-hit dir text parsed profile guest-start
+                                        eff-cache cache-domain (+ cflags 8) (hc-info-random info)
+                                        (mc-cache-entry-unit (hc-text bytes)) pins-out rt-ver)
+                                      -1)]
+                            (if (>= hit 0) hit
+                              (if (not (hc-ok? (hc-path-call 3 dir)))
+                                (mc-error "EHOST cannot create private work directory" 70)
+                                (let [pflags (+ (if (= mode 3) 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
+                                      status (mc-project-compile dir compiler packager text profile abs-output guest-start
+                                               pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
+                                      clean (mc-clean-n dir (mc-ksl2-count parsed))] status)))))))))
 (defn- mc-sp-root [cwd :string path :string] :string
   (mc-strip-slash (mc-canonical cwd path)))
 (defn- mc-sp-roots [cwd :string i :i64 n :i64 out :string] :string
@@ -1721,7 +1900,21 @@
   (or (string=? command "measure-runtime") (string=? command "package-ios")
       (string=? command "package-macos") (string=? command "test")))
 (defn- mc-usage [] :i64
-  (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...] (compile also takes --target aarch64-macos|x86_64-linux|wasm32-wasi; cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
+  (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] (compile also takes --target aarch64-macos|x86_64-linux|wasm32-wasi; cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
+;; `amu run FILE words.txt`: what stands where an option or -- was expected, most likely the first argument of the program
+(defn- mo-wrong [] :i64
+  (let [n (hc-raw-argc)]
+    (loop [r 2 line "amu run" file true]
+      (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)
+            pair (or (string=? s "--source-path") (string=? s "--source-lock") (string=? s "--receipt") (string=? s "--cache-dir")
+                     (string=? s "--cache-domain") (and (> k 0) (< k 4)))
+            so (if file (str "amu run " (hc-raw-arg 1)) line)]
+        (cond (or (string=? s "--") (string=? s "--runtime-profile") (and pair (>= (+ r 1) n))) (mc-usage)
+              pair (recur (+ r 2) (str so " " s " " (hc-raw-arg (+ r 1))) false)
+              (or (> k 4) (string=? s "--no-cache") (string=? s "--cache-stats")) (recur (+ r 1) (str so " " s) false)
+              (= (string-index-of s "-") 0)
+                (mc-error (str s " is not an option of amu run, which has --allow-read, --allow-write and --time-limit. Write -- before the arguments of the program") 2)
+              :else (mc-error (str "write -- before the arguments of the program: " so " -- " s) 2))))))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -1754,9 +1947,14 @@
           (string=? command "compile") (if (>= (mc-sp-compile-tail e n) -1) 2 0)
           (string=? command "run") (if (mc-sp-run-tail? e n) 3 0)
           :else 0)))
+;; Formats that scripts of the owned repositories build; they are no targets of this command, so a line on standard error
+;; says so. wasm32 is written internal-wasm32: the short name would be read as wasm32-wasi, which is another file.
 (defn- mc-target-name? [t :string] :bool
-  (or (string=? t "wasm32") (string=? t "x86_64-aiueos-kernel-v1") (string=? t "aarch64-aiueos-kernel-v1")
+  (or (string=? t "internal-wasm32") (string=? t "x86_64-aiueos-kernel-v1") (string=? t "aarch64-aiueos-kernel-v1")
       (string=? t "x86_64-windows") (string=? t "x86_64-aiueos-uefi-v1") (string=? t "arm64-ios")))
+(defn- mc-internal-target [t :string] :string
+  (let [w (hc-err (str "amu: note: " t " is an internal format for the build scripts of this project, not a target of this command\n"))]
+    (if (string=? t "internal-wasm32") "wasm32" t)))
 (defn- mc-compile-opt [flag :string] :string
   (let [n (hc-argc)]
     (loop [i 2]
@@ -1779,6 +1977,10 @@
                 (string=? (hc-arg i) "--cache-stats")) (recur (+ i 1))
             (< (+ i 1) n) (recur (+ i 2))
             :else false))))
+;; a second --target or --target=T, after the public one is taken out
+(defn- mc-more-targets [] :i64
+  (let [n (hc-argc)]
+    (loop [i 1] (cond (>= i n) 0 (or (string=? (hc-arg i) "--target") (hc-target-form? (hc-arg i))) i :else (recur (+ i 1))))))
 (defn- mc-compile-opts-ok? [] :bool
   (let [n (hc-argc)]
     (loop [i 2 seen-dir false seen-dom false]
@@ -2144,8 +2346,10 @@
       (let [E (if (and (> (vector-count C) 0) (> (vector-at C MM-ERR) 0)) C M) e (hc-err (drv-err-text-src E path written ""))] [])
     (if (or (= (vector-count M) 0) (drv-llm-wire? M))
       ;; the sentence of compile and run for the same mistake; this one only when they accept the program
-      (let [e (if (= (mc-check-main path written) 0) (mc-error "EABI expected one exported main [] :i64 in a checked single source" 1) 1)] [])
+      (let [e (if (not= (mc-check-main path written "amu-program" false) 1) (mc-error "EABI expected one exported main [] :i64 in a checked single source" 1) 1)] [])
       (let [f (pj-fn-named M S "main") A (lw-run M)]
+        (if (or (ck-io-caps? (vector-at M MM-CAPS)) (> (nm-command-clause M) 0))   ; KOTOBA-1073
+          (let [e (mc-error "compile-dev does not build a program that reads input or files, or a command; use amu compile" 1)] [])
         (if (or (not= (vector-at A MM-ERR) 0) (out-llm-note? A))
           (let [e (mc-error "EDEV unsupported lowering or runtime" 1)] [])
           (let [nf (vector-at A MM-FN-N) reuse (md-cacheable? A)
@@ -2158,7 +2362,7 @@
                     (let [e (mc-error "EHOST cannot stage source" 70)] [])
                   (not= (md-package G f dir packager output) 0) []
                   :else (let [w (hc-out (str "compiled " output " generated=" (hc-dec (- nf 1 hits))
-                            " reused=" (hc-dec hits) (if reuse " scalar\n" " full\n")))] L)))))))))
+                            " reused=" (hc-dec hits) (if reuse " scalar\n" " full\n")))] L))))))))))
 ;; Reuse the compiler arena with the normal project reset. No compiler\n;; buffers alias the frozen words. Each source/output pair is a separate build, in order. A failed input
 ;; terminates the session; never publish its output or consume a stale hit.
 (defn- md-args? [n :i64] :bool
@@ -2240,12 +2444,21 @@
                      (and simple-profile-output? (= n 6)) (hc-arg 5)
                      output-flag (hc-arg 3) :else (mc-default-output source))
         guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)
-        target (hc-target)
+        target (hc-target) word (hc-target-word)
         cross? (and (> (string-length target) 0) (not (string=? target "aarch64-macos")))
         roots? (and cross? (= (mc-sp-mode command n) 2))]
-    (cond (and (> (hc-target-at) 0) (= (string-length target) 0) (not (mc-target-name? (hc-raw-arg (+ (hc-target-at) 1)))))
-            (mc-error (str "ETARGET cannot compile for " (hc-raw-arg (+ (hc-target-at) 1)) "; amu on macOS compiles for aarch64-macos, x86_64-linux and wasm32-wasi") 1)
-      (and (> (string-length target) 0) (mc-compile-has? "--target")) (mc-usage)
+    (cond (and (string=? command "run") (or (> (hc-option source) 0) (and (> (hc-raw-argc) (hc-argc)) (> (hc-raw-argc) 62))))
+            (mc-usage)
+      (and (string=? command "run") (< (mo-limit) 0))
+            (let [said (hc-err "amu: --time-limit needs a whole number of seconds from 1 to 86400\n")] 2)
+      (and (or (string=? command "check") (string=? command "run")) (> (hc-target-find) 0))
+            (mc-error "ETARGET only compile takes --target; leave it out with check and run" 1)
+      (and (> (string-length word) 0) (= (string-length target) 0) (or (not (mc-target-name? word)) (hc-target-form? (hc-raw-arg (hc-target-at)))))
+            (mc-error (str "ETARGET cannot compile for " word
+              (if (= (string-index-of word "wasm") 0) "; did you mean wasm32-wasi?"
+                "; amu on macOS compiles for aarch64-macos, x86_64-linux and wasm32-wasi")) 1)
+      (and (> (hc-target-at) 0) (= (string-length word) 0)) (mc-usage)
+      (and (> (string-length target) 0) (> (mc-more-targets) 0)) (mc-usage)
       (and cross? (mc-path? source) (mc-ends? source ".kotoba")
            (or roots? project-compile? (= n 2) output-flag simple-profile?))
         (let [info (hc-call 0 []) e (mc-sp-end 2 n) at (if roots? (mc-sp-compile-tail e n) -1)
@@ -2293,7 +2506,7 @@
       (and (= n 1) (string=? command "--version"))
             (hc-out (string-concat "amu " (string-concat MC-VERSION (string-concat " aarch64-macos " (string-concat MC-SOURCE-SHA12 "\n")))))
       (or (= n 0) (string=? command "--help") (string=? command "help"))
-            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk [--capabilities]\n  amu check ENTRY.kotoba --source-lock FILE.ksl [--capabilities]\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...] [--capabilities]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n  amu compile ENTRY.kotoba ... --target aarch64-macos|x86_64-linux|wasm32-wasi [-o OUTPUT]\n    aarch64-macos is the default; wasm32-wasi writes a WebAssembly program: wasmtime OUTPUT.wasm\n  amu --version\n  cache flags (compile/check/run, before --): [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats]\n")
+            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk [--capabilities]\n  amu check ENTRY.kotoba --source-lock FILE.ksl [--capabilities]\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...] [--capabilities]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  a program compiled with a profile that ends in -fs35 can also read and write the folder that is open as descriptor 3 when it starts\n  amu run ENTRY.kotoba --source-lock FILE.ksl [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...]\n  amu run ENTRY.kotoba --source-path DIR [--source-path DIR...] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n  amu compile ENTRY.kotoba ... --target aarch64-macos|x86_64-linux|wasm32-wasi [-o OUTPUT]\n    aarch64-macos is the default; wasm32-wasi writes a WebAssembly program: wasmtime OUTPUT.wasm\n  amu --version\n  cache flags (compile/check/run, before --): [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats]\n")
       (and (> (mc-sp-mode command n) 0) (mc-path? source) (mc-ends? source ".kotoba"))
         (let [info (hc-call 0 [])
               mode (mc-sp-mode command n)
@@ -2335,7 +2548,7 @@
            (mc-ends? source ".kotoba") (mc-path? (mc-compile-opt "--output")))
         (let [info (hc-call 0 [])]
           (if (hc-ok? info)
-            (mc-target-work source (mc-compile-opt "--target") (mc-compile-opt "--artifact")
+            (mc-target-work source (mc-internal-target (mc-compile-opt "--target")) (mc-compile-opt "--artifact")
               (mc-compile-has? "--dwarf") (mc-compile-opt "--cache-dir")
               (mc-compile-opt "--cache-domain") (mc-compile-has? "--no-cache")
               (mc-compile-has? "--cache-stats") (mc-compile-opt "--output") info)
@@ -2356,4 +2569,5 @@
             (mc-error "EHOST cannot resolve native host context" 70)))
       (mc-removed? command)
         (mc-error (string-concat "EREMOVED " (string-concat command " was removed with the C loader (docs/c-loader-removal.md)")) 2)
+      (and (string=? command "run") (= (hc-option source) 0)) (mo-wrong)
       :else (mc-usage))))

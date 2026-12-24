@@ -6,6 +6,14 @@ program and compares. It checks results, not speed, and it only finds errors in 
 ```sh
 # Linux x86-64
 python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64-linux \
+  --mode general,vector,trap,diamond,fold --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
+# the ARM64 code for macOS, on Linux x86-64 with qemu-user-static (integers and vectors only); first build the compiler
+# from this source, because the pinned one does not have your changes
+python3 fuzz/differential/build.py bin/amu-linux-x86_64 /tmp/amu-from-source
+python3 fuzz/differential/run.py --compiler /tmp/amu-from-source --target macos-code \
+  --mode general,vector,trap,diamond,fold --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
+# Linux ARM64
+python3 fuzz/differential/run.py --compiler seed/bootstrap/aarch64-linux-static-root.elf --target aarch64-linux \
   --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
 # macOS (ARM64)
 python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamond --count 100 --cases fuzz/differential/cases
@@ -16,12 +24,17 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `general` | i64 arithmetic, shifts, comparisons, `let`, `if`, `loop`/`recur`, private calls, vectors |
 | `vector` | chains of `vector-assoc`, including reads of an older version afterwards |
 | `trap` | `quot` by zero, `quot` overflow, indexes out of range |
+| `fold` | constants in every operation, small constants, shift counts of 64 and more or below 0, numbers near a power of two |
 | `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
 | `shared` | vectors made from each other with `conj` and `vector-drop` and changed with `vector-assoc!`: through a second name, a function, a function value, a protocol method, a record, a list, a map, an option, nested loops and `arena-scope` (amu#2011) |
 
+`--target aarch64-linux` tests another code writer (`seed/80`) than macOS uses (`seed/41`).
+`--target x86_64-kx64` with the modes `shared`, `owner`, `holder` and `lines` makes two or three modules of each program; `--target wasm32-wasi` needs `wasmtime`.
+
 Not generated: floats, strings, documents and closures over a vector; records, maps and function values only in `shared` and `holder`. Maps and sets have their own test: `../maps`.
 
-`--target x86_64-kx64` with the modes `shared`, `owner` and `holder` makes two or three modules of each program; `--target wasm32-wasi` needs `wasmtime`.
+`.github/workflows/differential.yml` runs the three Linux tests with fixed seeds on every change, and 8,000 programs
+per mode with new seeds every night. A failed night opens an issue, or adds a comment if that issue is already open.
 
 A mode and a seed always give the same program, so `WRONG diamond 13` can be repeated with `--mode diamond --seed 13
 --count 1 --keep DIR`. When a wrong result is found, reduce it by hand or with a script, and add the small program to
