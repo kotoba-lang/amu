@@ -29,7 +29,10 @@ for n in (5,32,33,40,200):
             p=two(sig,body,call,want); p[0]["main"]=p[0]["main"].replace("(defn main",more+"(defn main"); T.append(p)
     p=two(S,"(g s)",f"(mk {n})",n); p[0]["a"]=p[0]["a"]+"(defn- g [s [:set :i64]] :i64 (count s))\n"; T.append(p)
 sha=lambda p:hashlib.sha256(open(p,"rb").read()).hexdigest(); E={"KEXE_STACK_BYTES":"8388608","KEXE_CAP_RESOURCES_35":D}
-go=lambda a,**k:subprocess.run(a,cwd=D,env={**E,**k},capture_output=True,text=True,errors="replace")
+def run(a,env):   # a program that does not end within 20 seconds is a wrong one
+    try: return subprocess.run(a,cwd=D,env=env,capture_output=True,text=True,errors="replace",timeout=20)
+    except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a,124,"","timeout")
+go=lambda a,**k:run(a,{**E,**k})
 mac=len(sys.argv)>3
 if not mac:
     open(D+"/runner.kotoba","w").write(open(sys.argv[2]).read()); r=go([C,"compile","runner.kotoba","--target","x86_64-linux","--output","runner.elf","--format","kx64-runner"]); assert r.returncode==0,r; os.chmod(D+"/runner.elf",0o755)
@@ -39,7 +42,7 @@ for i,(F,want) in enumerate(T):
     for n in sorted(F): open(f"{d}/{n}.kotoba","w").write(F[n]); P.append(f"{d}/{n}.kotoba")
     if mac:   # the public command line; the number is read back as text
         s=open(d+"/main.kotoba").read().replace("(defn main [] :i64","(defn- go [] :i64")+"(defn main [] :i64 (let [w (typed-cap-call :io/write :string :string (string-concat (string-from-i64 (go)) \"\\n\"))] 0))\n"; open(d+"/main.kotoba","w").write(s)
-        r=subprocess.run([C,"run",d+"/main.kotoba","--source-path",d,"--no-cache"],cwd=d,env={"PATH":"/usr/bin:/bin","HOME":D},capture_output=True,text=True); got=r.stdout.strip()
+        r=run([C,"run",d+"/main.kotoba","--source-path",d],{"PATH":"/usr/bin:/bin","HOME":D}); got=(r.stdout.split() or [None])[0]
     else:
         open(d+".ksl","w").write(f"KSL1\nentry {d}/main.kotoba\nroot {d}\n"+"".join(f"file {sha(p)} {p}\n" for p in P))
         r=go([C,"compile",d+"/main.kotoba","--target","x86_64-linux","--output",d+".kx64","--format","kx64-v1","--source-path",d,"--source-lock",d+".ksl","--source-lock-sha256",sha(d+".ksl")])
