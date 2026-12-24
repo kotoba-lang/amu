@@ -1981,7 +1981,8 @@
     (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
     (mh-mov 0 26) (mh-imm 1 0x21100000) (mh-imm 2 0) (mh-sys 5)
     (mh-b 0x54000002 92) (mh-mov 24 0)
-    (mh-mov 1 23) (mh-sys 339) (mh-b 0x54000002 93)
+    (mh-mov 0 24) (mh-b 0x94000000 360) (mh-b 0xb5000000 93)
+    (mh-mov 0 24) (mh-mov 1 23) (mh-sys 339) (mh-b 0x54000002 93)
     (mh-lh 8 23 4) (mh-imm 9 0x41c0) (mh-cmp 8 9) (mh-b 0x54000001 94)
     (mh-sys 25) (mh-lw 8 23 16) (mh-cmp 0 8) (mh-b 0x54000001 94)
     (mh-b 0xb4000019 259) (mh-mov 0 24) (mh-imm 1 6) (mh-sys 131)
@@ -2043,7 +2044,14 @@
     (mh-ldr 8 23 328) (mh-b 0xb5000008 363)
     (mh-ldr 8 23 336) (mh-b 0xb5000008 363)
     (mh-ldr 8 23 344) (mh-b 0xb5000008 363)
+    ;; Reject volumes that ignore ownership (fstatfs64, f_flags@64, MNT_IGNORE_OWNERSHIP 0x200000).
+    (mh-sub 31 31 2208)
+    (mh-ldr 0 23 176) (mh-add 1 31 0) (mh-sys 346)
+    (mh-b 0x54000002 369)
+    (mh-lw 8 31 64) (mh-add 31 31 2208)
+    (mh-imm 9 0x200000) (mh-and 8 8 9) (mh-b 0xb5000008 363)
     (mh-imm 0 0) (mh-i 0xd65f03c0)
+    (mh-label 369) (mh-add 31 31 2208) (mh-i 0xd65f03c0)
     (mh-label 363) (mh-imm 0 13) (mh-label 364) (mh-i 0xd65f03c0)))
 
 ;; Compare opened directories (x0, x1) by device and inode. Zero is same,

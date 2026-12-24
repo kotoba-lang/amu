@@ -376,7 +376,7 @@
               b (kpc-parse-u64 (kpc-idx-field line 1))]
           (recur (+ nl 1) (if (> b 0) (+ sum b) sum)))))))
 
-;; Find deterministic LRU victim key: smallest atime, lexicographic key tiebreak.
+;; Find deterministic oldest-first victim key: smallest stored timestamp, lexicographic key tiebreak.
 (defn- kpc-idx-victim [text :string] :string
   (let [n (string-length text)]
     (loop [at 0 best-k "" best-a 9223372036854775807]
@@ -392,7 +392,7 @@
             (recur (+ nl 1) k a)
             (recur (+ nl 1) best-k best-a)))))))
 
-;; Pure helper: prune expired rows, evict LRU rows until within (max-entries, max-bytes),
+;; Pure helper: prune expired rows, evict oldest rows until within (max-entries, max-bytes),
 ;; then append the new row. Returns updated index text; evicted keys are returned separately.
 (defn- kpc-idx-plan [text :string now :i64 new-key :string new-bytes :i64 new-expires :i64
                       max-entries :i64 max-bytes :i64] :string
@@ -421,7 +421,7 @@
           (recur (+ nl 1) (+ count (if (hc-ok? rm) 1 0))))))))
 
 ;; O(M) batch index planner: parses old-idx once into a compact integer table (no string
-;; copying inside eviction), drops expired/invalid/replaced rows, evicts LRU rows until
+;; copying inside eviction), drops expired/invalid/replaced rows, evicts oldest rows until
 ;; (alive + new-count <= max-entries) and (alive-bytes + new-bytes <= max-bytes), then
 ;; emits the final index text in one chunked pass. Eliminates the O(N^2 * M) string-pool
 ;; exhaustion crash when mods.kci approaches 512 entries.

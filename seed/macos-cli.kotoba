@@ -343,7 +343,20 @@
             (if (= i count) 0
               (let [rm (hc-path-call 4 (mc-join objdir (string-concat (kpc-sha256-text (mc-ksl2-mod-name text parsed i)) ".kso")))]
                 (recur (+ i 1)))))
-        w2 (hc-path-call 4 (mc-join objdir "emitted.list"))
+        el-path (mc-join objdir "emitted.list")
+        el-r (hc-read el-path)
+        w-el (if (and (hc-ok? el-r) (ksl-utf8? (mc-read-data el-r)))
+               (let [lst (hc-text (mc-read-data el-r)) n (string-length lst)]
+                 (loop [at 0]
+                   (if (>= at n) 0
+                     (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
+                           nmh (string-substring lst at nl)
+                           rm (if (kpc-digest? nmh)
+                                (hc-path-call 4 (mc-join objdir (string-concat nmh ".kso")))
+                                [1 22 0])]
+                       (recur (+ nl 1))))))
+               0)
+        w2 (hc-path-call 4 el-path)
         w3 (hc-path-call 5 objdir)]
     0))
 (defn- mc-log-incr-stats [log-path :string] :string
@@ -1481,11 +1494,36 @@
   (string-concat "KSL2\nentry " (string-concat entry (string-concat "\n"
     (string-concat (mc-sp-rows mods false) (mc-sp-rows files true))))))
 ;; the namespace named by the first (ns NAME form; "" when it is not a plain symbol
+(defn- mc-sp-find-ns [text :string] :i64
+  (let [n (string-length text)]
+    (loop [i 0]
+      (if (>= i n) -1
+        (let [c (string-code-point-at text i)]
+          (cond (= c 59) (recur (mc-sp-skip-comment text i))
+                (= c 34) (recur (loop [j (+ i 1)]
+                                  (if (>= j n) n
+                                    (let [d (string-code-point-at text j)]
+                                      (cond (= d 92) (if (>= (+ j 1) n) n
+                                                       (recur (+ j 1 (ksl-width (string-code-point-at text (+ j 1))))))
+                                            (= d 34) (+ j 1)
+                                            :else (recur (+ j (ksl-width d))))))))
+                (= c 40) (if (<= (+ i 4) n)
+                           (if (= (string-code-point-at text (+ i 1)) 110)
+                             (if (= (string-code-point-at text (+ i 2)) 115)
+                               (let [ws (string-code-point-at text (+ i 3))]
+                                 (if (or (= ws 32) (= ws 9) (= ws 10) (= ws 13)) i (recur (+ i 1))))
+                               (recur (+ i 1)))
+                             (recur (+ i 1)))
+                           (recur (+ i 1)))
+                :else (recur (+ i (ksl-width c)))))))))
 (defn- mc-sp-ns-name [text :string] :string
-  (let [at (string-index-of text "(ns ")]
+  (let [at (mc-sp-find-ns text)]
     (if (< at 0) ""
       (let [start (loop [i (+ at 4)]
-                    (if (and (< i (string-length text)) (= (string-code-point-at text i) 32)) (recur (+ i 1)) i))
+                    (if (< i (string-length text))
+                      (let [ws (string-code-point-at text i)]
+                        (if (or (= ws 32) (= ws 9) (= ws 10) (= ws 13)) (recur (+ i 1)) i))
+                      i))
             end (loop [i start]
                   (if (>= i (string-length text)) i
                     (let [c (string-code-point-at text i)]

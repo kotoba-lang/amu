@@ -361,12 +361,12 @@
       (u/chk (= (sha256-file w1) (sha256-file w2) (sha256-file wci)))
       (println "PASS cross-target wasm32 KPC1 cache + domain separation"))
 
-    ;; ---- 9. Non-ASCII (Japanese) namespace name: single file and project entry ----
+    ;; ---- 9. Non-ASCII (Japanese) namespace, file, folder, and function names: cold and warm cache ----
     (let [udir (.joinpath out "unicode-ns")
           _ (.mkdir udir)
           cache (.joinpath udir "cache")
-          s1 (.joinpath udir "app.kotoba")
-          _ (.write_text s1 "(ns 日本 (:export [main]))\n(defn main [] :i64 1)\n")
+          s1 (.joinpath udir "入口.kotoba")
+          _ (.write_text s1 "(ns 日本 (:export [main]))\n(defn- 値 [] :i64 1)\n(defn main [] :i64 (値))\n")
           b-nc (.joinpath udir "u-nc")
           b-c1 (.joinpath udir "u-c1")
           b-c2 (.joinpath udir "u-c2")
@@ -380,12 +380,12 @@
       (u/chk (= (sha256-file b-nc) (sha256-file b-c1) (sha256-file b-c2)))
       (u/chk (= "1\n" (u/geti rr "out")))
       (verify-and-run cli b-c2 "1")
-      (let [pdir (.joinpath udir "proj")
+      (let [pdir (.joinpath udir "道具")
             mdir (.joinpath pdir "m")
             _ (.mkdir mdir ** :parents true)
-            _ (.write_text (.joinpath mdir "lib.kotoba") "(ns m.lib (:export [v]))\n(defn v [] :i64 7)\n")
-            entry (.joinpath pdir "entry.kotoba")
-            _ (.write_text entry "(ns 計算入口 (:require [m.lib :as l]) (:export [main]))\n(defn main [] :i64 (l/v))\n")
+            _ (.write_text (.joinpath mdir "計算.kotoba") "(ns m.計算 (:export [足す]))\n(defn 足す [x :i64] :i64 (+ x 1))\n")
+            entry (.joinpath pdir "開始.kotoba")
+            _ (.write_text entry "(ns 計算入口 (:require [m.計算 :as k]) (:export [main]))\n(defn main [] :i64 (k/足す 6))\n")
             pb-nc (.joinpath udir "p-nc")
             pb-c1 (.joinpath udir "p-c1")
             pb-c2 (.joinpath udir "p-c2")
@@ -399,7 +399,34 @@
         (u/chk (= (sha256-file pb-nc) (sha256-file pb-c1) (sha256-file pb-c2)))
         (u/chk (= "7\n" (u/geti prr "out")))
         (verify-and-run cli pb-c2 "7"))
-      (println "PASS non-ASCII namespace name (single file and project entry)"))
+      (println "PASS non-ASCII namespace/file/folder/function names (cold and warm cache)"))
+
+    ;; ---- 10. Non-ASCII identifiers without a normal "(ns " header (cold, warm, --no-cache) ----
+    (let [ndir (.joinpath out "unicode-no-ns")
+          _ (.mkdir ndir)
+          cache (.joinpath ndir "cache")
+          cases [["e-param" "(defn- f [é :i64] :i64 (+ é 1))\n(defn main [] :i64 (f 1))\n" "2"]
+                 ["jp-param" "(defn- f [日本 :i64] :i64 (* 日本 2))\n(defn main [] :i64 (f 3))\n" "6"]
+                 ["jp-fn" "(defn- f日 [x :i64] :i64 (+ x 4))\n(defn main [] :i64 (f日 5))\n" "9"]
+                 ["ns-tab" "(ns\tq (:export [main]))\n(defn- f [é :i64] :i64 (+ é 1))\n(defn main [] :i64 (f 6))\n" "7"]
+                 ["ns-nl" "(ns\n q (:export [main]))\n(defn- f [日本 :i64] :i64 (+ 日本 1))\n(defn main [] :i64 (f 7))\n" "8"]]]
+      (doseq [[label src-text want] cases]
+        (let [sf (.joinpath ndir (str label ".kotoba"))
+              _ (.write_text sf src-text)
+              b-nc (.joinpath ndir (str label "-nc"))
+              b-c1 (.joinpath ndir (str label "-c1"))
+              b-c2 (.joinpath ndir (str label "-c2"))
+              _ (run-cmd [cli "compile" sf "-o" b-nc "--no-cache"])
+              rc1 (run-cmd [cli "compile" sf "-o" b-c1 "--cache-dir" cache "--cache-stats"])
+              rc2 (run-cmd [cli "compile" sf "-o" b-c2 "--cache-dir" cache "--cache-stats"])
+              rr (run-cmd [cli "run" sf "--cache-dir" cache])
+              _ (run-cmd [cli "check" sf "--cache-dir" cache])]
+          (u/chk (= "miss-store" (first (cache-status (u/geti rc1 "out")))))
+          (u/chk (= "hit" (first (cache-status (u/geti rc2 "out")))))
+          (u/chk (= (sha256-file b-nc) (sha256-file b-c1) (sha256-file b-c2)))
+          (u/chk (= (str want "\n") (u/geti rr "out")))
+          (verify-and-run cli b-c2 want)))
+      (println "PASS non-ASCII identifiers without normal '(ns ' header"))
 
     (println "PASS_KOTOBA_1063_PERSISTENT_CACHE" (sha256-file cli))))
 

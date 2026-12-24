@@ -43,8 +43,10 @@ Expected output on both platforms: `42` (exit `0`). No environment variables are
 The macOS binary is ad-hoc signed, not notarized by Apple; downloading via
 `curl` or Homebrew avoids browser quarantine warnings.
 
-Windows and Linux ARM64 are not included in this preview. Independent
-third-party release qualification is incomplete.
+Windows and Linux ARM64 are not included in this preview. The command builds
+programs for the system it runs on. Writing Wasm, or a program for another
+system, is not in the command yet. Independent third-party release
+qualification is incomplete.
 
 ## Example
 
