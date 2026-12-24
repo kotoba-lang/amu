@@ -1,0 +1,6 @@
+;; expect: 11044
+(ns t (:export [main]))
+(defn main [] :i64
+  (let [h (if (= 1 1) (loop [i 0] (if (= i 3) (pair 11 22) (recur (+ i 1)))) 0)
+        k (pair 33 44)]
+    (+ (* 1000 (pair-first h)) (pair-second k))))
