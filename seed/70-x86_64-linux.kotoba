@@ -829,7 +829,7 @@
 (defn- xg-fn-opt [M0 :vector-i64 S :vector-i64 f :i64 n :i64] :vector-i64
   (let [sa (xg-pos M0)
         M (-> M0 (xg-bytes 0x0841c749 4) (xg-bytes 0 4) (xg-bytes 0x0b0f 2)
-              (cond-> (= (vector-at S 184) 11) (xg-bytes 0x0859894d 4)) (xg-bytes 0x0b0f 2))
+              (cond-> (= (vector-at S 184) 11) (xg-bytes 0x0859894d 4)) (xg-stop-bytes 1))   ; every jump to stub 1 is a position outside
         z-st (-> S (vector-assoc! 186 sa) (vector-assoc! 187 (+ sa 10)) (vector-assoc! 189 0))
         at (vector-at M MM-CODE-N)
         leaf (= (vector-at S 1) 1)

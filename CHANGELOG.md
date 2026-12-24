@@ -21,6 +21,13 @@ file's own addition was written with a changelog in mind.
 
 ## [Unreleased]
 
+### Fixed: wrong and different answers, and stops without a reason (KOTOBA-1080, ADR 0429 and 0430)
+
+A program that stops now prints `program stopped: <reason>` on every system and exits with 120. Equal sets and maps are
+equal in any order. Linux and macOS accept the same programs. A large document no longer needs time that doubles with each
+level of nesting. **The CIDs of the EDN and document functions and `string-find-byte`, and of definitions that use them, have changed**; CIDs of
+other definitions have not. A definition with `assert` now has a CID.
+
 ### Fixed: wrong results on Linux x86-64 for `recur` in both arms of an `if` (amu#2002)
 
 A `loop` with an `if` whose two arms are both `recur` could give a wrong result with exit code 0. The merge of the two

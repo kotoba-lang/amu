@@ -208,7 +208,8 @@
         t0 (kxrt-w b (kxrt-w b (kxrt-w b 0 0x7375746174733a7b 8) 0x3a20706172743a20 8) 0x3032312074697865 8)
         t1 (kxrt-fuel-text b t0)
         y3 (if (= (kxrt-gl 160) 1) (kxrt-write-all 1 b (kxrt-w b t1 0xa7d 2)) 0)
-        stop (cond (> (kxrt-gl 824) 0) (kxrt-gl 824) (> v 0) (case v 8 4 9 27 10 4 11 1 28) (and (> bud 0) (< bud 5)) 4 (= uc 0) info :else (kxrt-stop-at sig uc))
+        stop0 (cond (> (kxrt-gl 824) 0) (kxrt-gl 824) (> v 0) (case v 8 4 9 27 10 4 11 1 28) (and (> bud 0) (< bud 5)) 4 (= uc 0) info :else (kxrt-stop-at sig uc))
+        stop (if (and (= stop0 0) fuel0) 30 stop0)
         y5 (if (> stop 0) (kxrt-stop-line b stop) 0)
         y4 (kxrt-arena-use)]
     (kxrt-exit 120)))
@@ -218,7 +219,7 @@
 ;; program stopped: and the sentence, one line on stderr; a number without a sentence prints nothing
 (defn- kxrt-stop-line [b :i64 n :i64] :i64
   (let [i (kxrt-w b (kxrt-w b (kxrt-w b 0 0x206d6172676f7270 8) 0x3a646570706f7473 8) 32 1)
-        j (if (< n 64) (kxrt-stop-part b i n)
+        j (if (< n 64) (if (= n 30) (let [k (kxrt-stop-part b i 30)] (kxrt-stop-part b (+ k (kxrt-dec (+ b k) (kxrt-gl 168))) 31)) (kxrt-stop-part b i n))
             (kxrt-stop-part b (kxrt-w b (kxrt-stop-part b i (+ 64 (bit-and n 63))) 0x203a 2) (+ 128 (quot n 64))))]
     (if (> j i) (kxrt-err-text b (kxrt-w b j 10 1)) 0)))
 (defn- kxrt-budget [code :i64] :i64

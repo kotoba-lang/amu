@@ -29,14 +29,30 @@ about 200,000.
    `KEXE_STACK_BYTES` still sets it, and the public `run` hands it to the program.
 6. **Small gaps closed instead of explained**: `document-contains` takes a set, `document-count` of nil is 0, `first`, `second`
    and `rest` take a set.
+7. **Used-up fuel is a stop with a sentence**: `it used up its fuel of N steps; set KEXE_FUEL to a larger number for more`
+   (Linux), and the option `fuel` in a browser. Linux programs and the Worker host know that fuel was the reason, because they
+   count it. A macOS program has no fuel limit: it does not read `KEXE_FUEL`, so it cannot stop for this reason.
+   A program with the kernel object format has no table of sentences; its stops keep the plain `ud2`.
+8. **The number of a stop is part of the identity.** `definition-cids` writes such a stop as `(__r6-stop N)`, so every definition
+   that had a CID still has one, and two stops with different sentences are different definitions. **The CID changes** for a
+   definition that is a library function with a numbered stop, or that calls one, directly or through others: the EDN,
+   document and byte search functions (`string-find-byte`). Other CIDs stay. `assert` had no identity before (`REFUSED:unbridged-source`) and has one now.
+9. **Nested sets and maps are put in order from the inside out**, each collection once, with a table of its members. Before,
+   each level did the work of the level below twice: 30 levels took minutes. The order itself is that of ADR 0429.
 
 ## Limits that remain
 
 A map of 31 entries, a set of 32 items and a document collection of 32 items are still limits; now the program names them.
 Stops of file, network and process operations have no sentence yet; a refused permission has its own (KOTOBA-1073).
+`document-equal?` on two large documents that differ in their text needs memory that grows with the square of the length, as before.
 
 ## Checks
 
-`fuzz/differential/stops.py`: 42 programs on five systems. On v0.1.0-preview.2 51 of 167 answers were right.
+`fuzz/differential/stops.py`: programs with a known sentence on five systems, and with `--traps N` random programs whose sentence
+must be the same everywhere. On v0.1.0-preview.2 51 of 167 answers were right.
+`fuzz/differential/nested.py`: deep, wide and random documents with a time limit and an exact model of the order.
+`scripts/seed/check-definition-identities.cljc`: no program of `examples/`, `seed/tests/` and the measured projects has fewer
+identities than recorded. `scripts/seed/check-seed-manifests.cljc`: every list of sources in `seed/` compiles on its own; it
+runs in CI and before pins are made.
 Cost on x86-64 (best of 12 and of 5 runs, seconds, before and after): 42nd Fibonacci number 1.92 and 1.76, 60,000 x 4,000 deep calls
 1.21 and 1.20, 400 million quotients 1.23 and 1.13, 600 million vector reads 0.43 and 0.41; a program is 12 to 16 KB larger.
