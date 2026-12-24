@@ -1,0 +1,16 @@
+(defn insert-sorted [sorted x]
+  (loop [i 0]
+    (cond
+      (= i (count sorted)) (conj sorted x)
+      (< x (nth sorted i)) (vec (concat (take i sorted) [x] (drop i sorted)))
+      :else (recur (inc i)))))
+
+(defn insertion-sort [xs]
+  (reduce insert-sorted [] xs))
+
+(defn join-spaces [xs]
+  (reduce (fn [acc x] (if (= acc "") (str x) (str acc " " x))) "" xs))
+
+(defn main []
+  (println (join-spaces (insertion-sort [5 3 8 1 9 2])))
+  0)

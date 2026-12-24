@@ -82,6 +82,13 @@
         (cond-> (= (xg-get M 4) 2) (kr-stack-guard frame))
         (xg-bytes 0xe5894855 4) (xg-bytes 0xec8148 3) (xg-bytes frame 4)
         (xg-bytes 0xf84d894c 4) (xg-params 0 n))))
+;; KOTOBA-1080: a stop with number n (io-stop-text, seed/02). ud1 with a register operand holds a number up to 63 in three
+;; bytes, ud1 with a displacement a larger one; ud2 is a stop without a number. All raise the same signal, and the
+;; program's signal handler reads the number from the instruction.
+(defn- xg-stop-bytes [M :vector-i64 n :i64] :vector-i64
+  (cond (<= n 0) (xg-bytes M 0x0b0f 2)
+        (< n 64) (xg-bytes M (bit-or 0xc0b90f (i64-shift-left n 16)) 3)
+        :else (-> M (xg-bytes 0x80b90f 3) (xg-bytes n 4))))
 (defn- xg-fuel [M :vector-i64] :vector-i64
   ;; Positive context fuel only. A unit is charged at each source charge site.
   (-> M (xg-bytes 0x08418b49 4) (xg-bytes 0xc08548 3)
@@ -219,29 +226,14 @@
         (cond-> (<= code 2) (xg-bytes 0xc19b0f 3) (<= code 2) (xg-bytes 0xc820 2))
         (xg-bytes 0xc0b60f 3) (xg-fl-end) (xg-save t))))
 
-;; CVTT*2SI returns MIN on every invalid conversion. Guard NaN and the
-;; positive overflow boundary; negative invalid values already yield the
-;; required saturating MIN. This preserves NaN->0 and both infinities.
-(defn- xg-fl-truncate [M :vector-i64 wide :bool] :vector-i64
-  (let [m1 (xg-fl-ucomi M wide 0xc0)
-        nan-at (+ (xg-pos m1) 2)
-        m2 (-> m1 (xg-bytes 0x8a0f 2) (xg-bytes 0 4) (xg-bytes 0xb948 2)
-               (xg-bytes (if wide 0x43e0000000000000 0x5f000000) 8)
-               (xg-fl-to wide true) (xg-fl-ucomi wide 0xc1))
-        positive-at (+ (xg-pos m2) 2)
-        m3 (-> m2 (xg-bytes 0x830f 2) (xg-bytes 0 4)
-               (xg-byte (if wide 0xf2 0xf3)) (xg-bytes 0xc02c0f48 4))
-        done1 (+ (xg-pos m3) 1)
-        m4 (-> m3 (xg-byte 0xe9) (xg-bytes 0 4))
-        nan-pos (xg-pos m4)
-        m5 (xg-bytes m4 0xc031 2)
-        done2 (+ (xg-pos m5) 1)
-        m6 (-> m5 (xg-byte 0xe9) (xg-bytes 0 4))
-        positive-pos (xg-pos m6)
-        m7 (-> m6 (xg-bytes 0xb848 2) (xg-bytes 0x7fffffffffffffff 8))
-        end (xg-pos m7)]
-    (-> m7 (xg-fl-fix nan-at nan-pos) (xg-fl-fix positive-at positive-pos)
-        (xg-fl-fix done1 end) (xg-fl-fix done2 end))))
+;; KOTOBA-1080 (ADR 0005, ADR 0398): f64 -> i64 truncates toward zero and stops on a NaN and on every value outside
+;; [-2^63, 2^63), as aarch64, Wasm and the f32 conversion do. CVTTSD2SI answers MIN for each of those; -2^63 itself
+;; (0xc3e0000000000000) is the one valid operand with that answer. rcx = the answer, rax = the operand's bits:
+;; cmp rcx,1 sets OF for MIN alone, so a valid conversion pays one compare and one never-taken branch.
+(defn- xg-fl-truncate [M :vector-i64] :vector-i64
+  (-> M (xg-bytes 0xc82c0f48f2 5) (xg-bytes 0x01f98348 4) (xg-bytes 0x0f71 2)      ; cvttsd2si rcx,xmm0; cmp rcx,1; jno +15
+      (xg-bytes 0x10c0c148 4) (xg-bytes 0xc3e03d48 6) (xg-bytes 0x0374 2) (xg-stop-bytes 5) ; rol rax,16; cmp rax,0xc3e0; je +3; stop
+      (xg-bytes 0xc88948 3)))                                                    ; mov rax,rcx
 (defn- xg-fl-un [M :vector-i64 op :i64 t :i64] :vector-i64
   (let [wide (or (<= op UOP-F64-SQRT) (= op UOP-F64-TO-I64) (= op UOP-F64-TO-F32))
         m1 (-> M (xg-fl-begin) (xg-load t 0x858b48))
@@ -255,8 +247,8 @@
              (or (= op UOP-F64-SQRT) (= op UOP-F32-SQRT))
              (-> m1 (xg-fl-to wide false) (xg-byte (if wide 0xf2 0xf3))
                  (xg-bytes 0xc0510f 3) (xg-fl-from wide))
-             (or (= op UOP-F64-TO-I64) (= op UOP-F32-TO-I64))
-             (-> m1 (xg-fl-to wide false) (xg-fl-truncate wide))
+             (= op UOP-F64-TO-I64)
+             (-> m1 (xg-fl-to true false) (xg-fl-truncate))
              (or (= op UOP-I64-TO-F64) (= op UOP-I64-TO-F32))
              (-> m1 (xg-byte (if (= op UOP-I64-TO-F64) 0xf2 0xf3))
                  (xg-bytes 0xc02a0f48 4) (xg-fl-from (= op UOP-I64-TO-F64)))
@@ -271,8 +263,8 @@
 ;; JUN-633 (ADR 0395): f32 -> i64 truncates toward zero (cvttss2si rax, qword). cvttss2si answers the integer
 ;; indefinite 0x8000000000000000 for a NaN and for every value outside [-2^63, 2^63); the only in-range f32 with that
 ;; answer is -2^63 itself (0xdf000000). So the answer is negated in rcx (OF is set for INT64_MIN alone) and, when it is
-;; INT64_MIN, the operand's f32 word must be 0xdf000000 or the code reaches ud2 -- the route never answers a silent
-;; indefinite. f64 -> i64 truncation is not emitted.
+;; INT64_MIN, the operand's f32 word must be 0xdf000000 or the code reaches the stop (number 5 in a program; plain ud2 in
+;; a kernel object, where no handler reads a number) -- the route never answers a silent indefinite. f64 -> i64 truncation is not emitted.
 (defn- xg-fun [M :vector-i64 op :i64 t :i64] :vector-i64
   (case op
     16 (-> M (xg-load t 0x858b48) (xg-bytes 0x3ff8ba0f48 5) (xg-save t))
@@ -285,8 +277,9 @@
     34 (-> M (xg-fmem t 0x855a0ff2 4) (xg-f32-out t))
     35 (-> M (xg-fmem t 0x855a0ff3 4) (xg-f64-out t))
     36 (-> M (xg-fmem t 0x852a0f48f3 5) (xg-f32-out t))
-    37 (-> M (xg-fmem t 0x852c0f48f3 5) (xg-bytes 0xc18948 3) (xg-bytes 0xd9f748 3) (xg-bytes 0x0e71 2)
-           (xg-bytes 0xbd81 2) (xg-bytes (xg-temp M t) 4) (xg-bytes 0xdf000000 4) (xg-bytes 0x0274 2) (xg-bytes 0x0b0f 2)
+    37 (-> M (xg-fmem t 0x852c0f48f3 5) (xg-bytes 0xc18948 3) (xg-bytes 0xd9f748 3) (xg-bytes (if (= (xg-get M 4) 0) 0x0e71 0x0f71) 2)
+           (xg-bytes 0xbd81 2) (xg-bytes (xg-temp M t) 4) (xg-bytes 0xdf000000 4)
+           (xg-bytes (if (= (xg-get M 4) 0) 0x0274 0x0374) 2) (xg-stop-bytes (if (= (xg-get M 4) 0) 0 5))
            (xg-save t))
     (xg-err M 7101 op)))
 (defn- xg-label [M :vector-i64 label :i64] :vector-i64
@@ -345,7 +338,7 @@
       17 (xr-vec M a b)
       18 (if (xs-rt? M (xg-get M 0)) M (xg-fuel M))
       19 (-> M (xg-load a 0x858b48) (xg-bytes 0xf84d8b4c 4) (xg-bytes 0xc3c9 2))
-      20 (xg-bytes M 0x0b0f 2)
+      20 (if (or (= (xg-get M 4) 1) (= (xg-get M 4) 3)) (xg-stop-bytes M a) (xg-bytes M 0x0b0f 2))
       21 (xr-tab M a b c)
       22 (-> M (xg-rel 0x058d48 3 1 b) (xg-save a))
       23 (let [v (-> M (xg-call-args b 0 c) (xg-load (+ b c) 0x858b48) (xg-bytes 0xf84d8b4c 4))]
@@ -391,7 +384,8 @@
                               (= (xg-f M (dec f) FF-KIND) FK-LAMBDA) (<= n 5))
                          (xg-types M f 0 n))) (not (xg-type M (xg-f M f FF-RTYPE)))
                 (<= (xg-f M f FF-SIR) 0) (> (xg-frame M f) 4096)) (xg-refuse-fn M S f a b)
-            (= (xg-f M f FF-EXPORT) 1)
+            ;; KOTOBA-1080: in a program (profile 1) an export other than main is a function like any other
+            (and (= (xg-f M f FF-EXPORT) 1) (or (not= (xg-get M 4) 1) (string=? (string-substring S a b) "main")))
               (if (and (= n 0) (= (xg-f M f FF-RTYPE) TY-I64) (= (xg-get M 1) 0)
                        (string=? (string-substring S a b) "main"))
                 (xg-check-fns (xg-set M 1 f) S (inc f)) (xg-err M 7102 f))
@@ -835,7 +829,7 @@
 (defn- xg-fn-opt [M0 :vector-i64 S :vector-i64 f :i64 n :i64] :vector-i64
   (let [sa (xg-pos M0)
         M (-> M0 (xg-bytes 0x0841c749 4) (xg-bytes 0 4) (xg-bytes 0x0b0f 2)
-              (cond-> (= (vector-at S 184) 11) (xg-bytes 0x0859894d 4)) (xg-bytes 0x0b0f 2))
+              (cond-> (= (vector-at S 184) 11) (xg-bytes 0x0859894d 4)) (xg-stop-bytes 1))   ; every jump to stub 1 is a position outside
         z-st (-> S (vector-assoc! 186 sa) (vector-assoc! 187 (+ sa 10)) (vector-assoc! 189 0))
         at (vector-at M MM-CODE-N)
         leaf (= (vector-at S 1) 1)
@@ -993,11 +987,11 @@
                            :else (-> ms (xg-load-t S (inc t) 8) (xg-load-t S (+ t 2) 11) (xg-load-t S t 0)))
                   z0 (xg-clear-t S (inc t)) z1 (xg-clear-t S (+ t 2))
                   m2 (-> m1 (xg-bytes 0xc28948 3) (xg-rt-vec-bounds S)
-                         (xg-bytes 0x08403b4c 4) (xg-bytes 0x0b0f0272 4)
+                         (xg-bytes 0x08403b4c 4) (xg-bytes 0x0372 2) (xg-stop-bytes 1)
                          (xg-bytes 0x308b48 3) (xg-bytes 0x08488b48 4)
                          (xg-bytes 0x918b4d 3) (xg-bytes 1088 4)
                          (xg-bytes 0x0a3c8d49 4) (xg-bytes 0xff8148 3) (xg-bytes 0x10000000 4)
-                         (xg-bytes 0x0b0f0276 4)
+                         (xg-bytes 0x0376 2) (xg-stop-bytes 4)
                          (xg-bytes 0x818b49 3) (xg-bytes 1072 4)
                          (xg-bytes 0x3d48 2) (xg-bytes 0x400000 4)
                          (xg-bytes 0x830f 2) (xg-bytes 0 4))

@@ -9,7 +9,7 @@
 (defn- xa-rt-core [] :string (xa-rt-core-profile 0))
 (defn- xa-rt-core-profile [profile :i64] :string
   ;; Runtime admission requires its intrinsic stubs first, in ABI order.
-  (string-concat (xa-rt-body) (xs-profile-prelude profile)))
+  (string-concat (xa-rt-body) (string-concat (io-stop-source) (xs-profile-prelude profile))))
 (defn- xa-rt-body [] :string
 (string-concat "
 ;; x86_64-linux-static runtime. Scalar Kotoba plus the kxrt- intrinsics only:
@@ -177,9 +177,22 @@
     9 (kxrt-w b (kxrt-w b (kxrt-w b i 0x74692f7365747962 8) 0x6f2d74756f2d6d65 8) 0x65676e61722d66 7)
     10 (kxrt-w b (kxrt-w b i 0x6f742f7365747962 8) 0x656772616c2d6f 7)
     (kxrt-w b (kxrt-w b (kxrt-w b i 0x6c732f7365747962 8) 0x6e756f622d656369 8) 0x7364 2)))
+;; the number of the sentence for a signal in the program: brk #(256 + n) holds it, udf #0 in generated code is a position
+;; outside (seed/41; the runtime's own stops set kxrt-gl 824 or have no sentence: seed/80 emits udf #1 for them), and a
+;; fault next to the stack pointer is the end of the stack. aarch64 ucontext: fault address at 176, x0.. at 184, sp at
+;; 432, pc at 440.
+(defn- kxrt-stop-at [sig :i64 uc :i64] :i64
+  (case sig
+    4 (if (= (bit-and (kxrt-load64 (kxrt-load64 (+ uc 440))) 4294967295) 0) 1 0)
+    5 (let [w (bit-and (kxrt-load64 (kxrt-load64 (+ uc 440))) 4294967295) n (bit-and (quot w 32) 65535)]
+        (if (and (= (bit-and w 4292870175) 3558866944) (>= n 256)) (- n 256) 0))
+    11 (let [d (- (kxrt-load64 (+ uc 176)) (kxrt-load64 (+ uc 432)))] (if (and (> d -65536) (< d 65536)) 6 0))
+    0))
+;; KOTOBA-1080: uc = the signal's ucontext, or 0 when generated code calls the handler itself (Wasm, JS) with the number of
+;; the sentence in info.
 ;; Signal handler (kxrt-slot-400): the loader's trap_handler plus the parent's
 ;; budget/value lines and structured report, in one process.
-(defn- kxrt-slot-400 [sig :i64] :i64
+(defn- kxrt-slot-400 [sig :i64 info :i64 uc :i64] :i64
   (let [b (kxrt-gl 200) z (kxrt-flush)
         i (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x4152545f4558454b 8) 0x646e696b3a7b2050 8) 0x6c616e6769733a20 8) 0x6c616e6769733a20 8) 0x4749533a20 5)
         i2 (kxrt-sig-name b i sig)
@@ -192,12 +205,26 @@
         v0 (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x4152545f4558454b 8) 0x646e696b3a7b2050 8) 0x2065756c61763a20 8) 0x206e6f736165723a 8) 0x3a 1)
         v1 (kxrt-value-name b v0 v)
         y2 (if (> v 0) (kxrt-err-text b (kxrt-w b v1 0xa7d 2)) 0)
-        t0 (kxrt-w b (kxrt-w b (kxrt-w b 0 0x7375746174733a7b 8) 0x3a20706172743a20 8) 0x3032312074697865 8)
+        t0 (kxrt-w b (kxrt-w b (kxrt-w b 0 0x7375746174733a7b 8) 0x3a20706172743a20 8) (if (>= (kxrt-gl 824) 65536) 0x3632312074697865 0x3032312074697865) 8)   ; exit 126 or 120
         t1 (kxrt-fuel-text b t0)
         y3 (if (= (kxrt-gl 160) 1) (kxrt-write-all 1 b (kxrt-w b t1 0xa7d 2)) 0)
+        stop0 (cond (> (kxrt-gl 824) 0) (kxrt-gl 824) (> v 0) (case v 8 4 9 27 10 4 11 1 28) (and (> bud 0) (< bud 5)) 4 (= uc 0) info :else (kxrt-stop-at sig uc))
+        stop (if (and (= stop0 0) fuel0) 30 stop0)
+        y5 (if (> stop 0) (kxrt-stop-line b stop) 0)
         y4 (kxrt-arena-use)]
-    (kxrt-exit 120)))
+    (kxrt-exit (if (>= stop 65536) 126 120))))
 (defn- kxrt-fail [] :i64 (kxrt-trap 0))
+;; KOTOBA-1080: a stop with the number of its sentence (io-stop-text, seed/02); the first one counts
+(defn- kxrt-stop [n :i64] :i64 (let [z (if (= (kxrt-gl 824) 0) (kxrt-gs 824 n) 0)] (kxrt-fail)))
+;; 65536 + w: capability w is not granted; this stop alone exits with 126 (ADR 0430)
+;; program stopped: and the sentence, one line on stderr; a number without a sentence prints nothing
+(defn- kxrt-stop-line [b :i64 n :i64] :i64
+  (let [i (kxrt-w b (kxrt-w b (kxrt-w b 0 0x206d6172676f7270 8) 0x3a646570706f7473 8) 32 1)
+        j (cond (>= n 65536) (let [w (- n 65536) k (kxrt-stop-part b i 12) m (kxrt-stop-part b k (+ 192 w))]
+                               (kxrt-stop-part b (if (= m k) (+ k (kxrt-dec (+ b k) w)) m) 13))
+                (< n 64) (if (= n 30) (let [k (kxrt-stop-part b i 30)] (kxrt-stop-part b (+ k (kxrt-dec (+ b k) (kxrt-gl 168))) 31)) (kxrt-stop-part b i n))
+                :else (kxrt-stop-part b (kxrt-w b (kxrt-stop-part b i (+ 64 (bit-and n 63))) 0x203a 2) (+ 128 (quot n 64))))]
+    (if (> j i) (kxrt-err-text b (kxrt-w b j 10 1)) 0)))
 (defn- kxrt-budget [code :i64] :i64
   (let [z (if (= (kxrt-gl 216) 0) (kxrt-gs 216 code) 0)] (kxrt-fail)))
 (defn- kxrt-arena [code :i64] :i64
@@ -216,7 +243,7 @@
             z (kxrt-store8 (+ (kxrt-gl 16) u) 0) w (kxrt-gs 8 (inc u))]
         (inc u)))))
 (defn- kxrt-pair [h :i64] :i64
-  (if (or (<= h 0) (> h (kxrt-gl 8))) (kxrt-fail) (+ (kxrt-gl 0) (* (dec h) 16))))
+  (if (or (<= h 0) (> h (kxrt-gl 8))) (kxrt-stop 1) (+ (kxrt-gl 0) (* (dec h) 16))))   ; KOTOBA-1080: also the 0 at the end of a pair list
 (defn- kxrt-pf [h :i64] :i64 (kxrt-load64 (kxrt-pair h)))
 (defn- kxrt-ps [h :i64] :i64 (kxrt-load64 (+ (kxrt-pair h) 8)))
 (defn- kxrt-mark [h :i64] :i64 (let [z (kxrt-store8 (+ (kxrt-gl 16) (dec h)) 1)] h))
@@ -247,7 +274,7 @@
   (if (= (kxrt-load8 (+ (kxrt-gl 16) (dec h))) 1) true
     (let [a (kxrt-span (kxrt-pf h) (kxrt-ps h))]
       (if (and (>= a 0) (= (kxrt-utf8 a (kxrt-ps h)) 0)) (= (kxrt-mark h) h) false))))
-(defn- kxrt-valid [h :i64] :i64 (if (kxrt-valid? h) h (kxrt-fail)))
+(defn- kxrt-valid [h :i64] :i64 (if (kxrt-valid? h) h (kxrt-stop 28)))
 ;; copy n bytes into the pool; the pair is not marked validated (intern_utf8)
 (defn- kxrt-intern [a :i64 n :i64] :i64
   (let [u (kxrt-gl 32)]
@@ -273,16 +300,16 @@
 (defn- kxrt-cont? [a :i64 i :i64 n :i64] :bool (and (< i n) (= (bit-and (kxrt-load8 (+ a i)) 192) 128)))
 (defn- kxrt-substring [h :i64 s :i64 e :i64] :i64
   (let [off (kxrt-pf h) n (kxrt-ps h)]
-    (if (or (< n 0) (< s 0) (< e s) (> e n)) (kxrt-fail)
+    (if (or (< n 0) (< s 0) (< e s) (> e n)) (kxrt-stop 1)
       (let [a (kxrt-saddr h) v (kxrt-valid h)]
-        (if (or (kxrt-cont? a s n) (kxrt-cont? a e n)) (kxrt-fail)
+        (if (or (kxrt-cont? a s n) (kxrt-cont? a e n)) (kxrt-stop 24)
           (kxrt-mark (kxrt-pair-new (if (>= off 0) (+ off s) (- off s)) (- e s))))))))
 (defn- kxrt-code-point-at [h :i64 i :i64] :i64
   (let [n (kxrt-ps h)]
-    (if (or (< n 0) (< i 0) (>= i n)) (kxrt-fail)
+    (if (or (< n 0) (< i 0) (>= i n)) (kxrt-stop 1)
       (let [a (kxrt-saddr h) v (kxrt-valid h) b0 (kxrt-load8 (+ a i))]
         (cond (< b0 128) b0
-              (< b0 192) (kxrt-fail)
+              (< b0 192) (kxrt-stop 24)
               (< b0 224) (bit-or (i64-shift-left (bit-and b0 31) 6) (bit-and (kxrt-load8 (+ a i 1)) 63))
               (< b0 240) (bit-or (i64-shift-left (bit-and b0 15) 12)
                                  (bit-or (i64-shift-left (bit-and (kxrt-load8 (+ a i 1)) 63) 6) (bit-and (kxrt-load8 (+ a i 2)) 63)))
@@ -291,7 +318,7 @@
                                     (bit-or (i64-shift-left (bit-and (kxrt-load8 (+ a i 2)) 63) 6) (bit-and (kxrt-load8 (+ a i 3)) 63)))))))))
 (defn- kxrt-index-of [h :i64 m :i64] :i64
   (let [nh (kxrt-ps h) nm (kxrt-ps m)]
-    (if (or (< nh 0) (<= nm 0)) (kxrt-fail)
+    (if (or (< nh 0) (<= nm 0)) (kxrt-stop 29)
       (let [a (kxrt-saddr h) b (kxrt-saddr m) v1 (kxrt-valid h) v2 (kxrt-valid m)]
         (if (> nm nh) -1
           (loop [i 0] (cond (> (+ i nm) nh) -1 (kxrt-same (+ a i) b nm) i :else (recur (inc i)))))))))
@@ -380,7 +407,9 @@
         (recur (inc i)))))))
 (defn- kxrt-vector-alloc [n :i64] :i64
   (let [u (kxrt-gl 64)]
-    (if (or (< n 0) (> n KXRT-VECTOR-MAX) (> n (- KXRT-ITEMS u))) (kxrt-fail)
+    (cond (or (< n 0) (> n KXRT-VECTOR-MAX)) (kxrt-stop (if (< n 0) 23 4))
+          (> n (- KXRT-ITEMS u)) (kxrt-arena 3)
+          :else
       (let [high (kxrt-gl 760) stop (if (< high (+ u n)) high (+ u n))
             count (if (> stop u) (- stop u) 0)
             base (kxrt-item u 0) byte-end (+ base (* 8 count))
@@ -393,15 +422,15 @@
   (let [g (+ (kxrt-ctx) 1024)]
     (if (or (<= h 0) (> h (kxrt-load64 (+ g 48)))) (kxrt-fail)
       (let [p (+ (kxrt-load64 (+ g 40)) (* (dec h) 16)) n (kxrt-load64 (+ p 8))]
-        (if (or (< i 0) (>= i n)) (kxrt-fail)
+        (if (or (< i 0) (>= i n)) (kxrt-stop 1)
           (kxrt-load64 (+ (kxrt-load64 (+ g 56)) (* 8 (+ (kxrt-load64 p) i)))))))))
 (defn- kxrt-assoc-in-place [h :i64 i :i64 x :i64] :i64
   (let [n (kxrt-vlen h)]
-    (if (or (< i 0) (>= i n)) (kxrt-fail) (let [z (kxrt-store64 (kxrt-item (kxrt-voff h) i) x)] h))))
+    (if (or (< i 0) (>= i n)) (kxrt-stop 1) (let [z (kxrt-store64 (kxrt-item (kxrt-voff h) i) x)] h))))
 (defn- kxrt-assoc [h :i64 i :i64 x :i64] :i64
   (let [n (kxrt-vlen h) off (kxrt-voff h) u (kxrt-gl 64)]
-    (cond (or (< i 0) (>= i n)) (kxrt-fail)
-          (> n (- KXRT-ITEMS u)) (kxrt-fail)
+    (cond (or (< i 0) (>= i n)) (kxrt-stop 1)
+          (> n (- KXRT-ITEMS u)) (kxrt-arena 3)
           :else (let [z (kxrt-icopy u off n) y (kxrt-store64 (kxrt-item u i) x) w (kxrt-gs 64 (+ u n))] (kxrt-vnew u n)))))
 (defn- kxrt-count [k :i64 n :i64] :i64 (kxrt-gs k (+ (kxrt-gl k) n)))
 ;; Region metadata is private; descriptors remain the two-word ABI.
@@ -433,7 +462,7 @@
 (defn- kxrt-conj [h :i64 x :i64] :i64
   (let [n (kxrt-vlen h) off (kxrt-voff h) u (kxrt-gl 64) c (kxrt-count 256 1)
         id (kxrt-load64 (kxrt-rmap h)) used (kxrt-gl 704)]
-    (cond (>= n KXRT-VECTOR-MAX) (kxrt-fail)
+    (cond (>= n KXRT-VECTOR-MAX) (kxrt-stop 4)
           (or (< used 0) (> used KXRT-REGIONS) (< id 0) (> id used)) (kxrt-fail)
           (= id 0) (kxrt-conj-regular off n x)
           :else (let [p (kxrt-region id) fill (kxrt-load64 p) end (kxrt-load64 (+ p 8))]
@@ -443,7 +472,7 @@
                                 t (kxrt-count 712 1)] (kxrt-rattach (kxrt-vnew off (inc n)) id))
                         :else (kxrt-conj-regular off n x))))))
 (defn- kxrt-drop [h :i64 k :i64] :i64
-  (let [n (kxrt-vlen h)] (if (or (< k 0) (> k n)) (kxrt-fail) (kxrt-vnew (+ (kxrt-voff h) k) (- n k)))))
+  (let [n (kxrt-vlen h)] (if (or (< k 0) (> k n)) (kxrt-stop 1) (kxrt-vnew (+ (kxrt-voff h) k) (- n k)))))
 ;; bytes: copy n raw bytes at a into the items arena
 (defn- kxrt-bytes-raw [a :i64 n :i64] :i64
   (let [u (kxrt-gl 64)]
@@ -478,7 +507,7 @@
 (defn- kxrt-vbytes [h :i64] :i64
   (let [n (kxrt-vlen h) off (kxrt-voff h) b (kxrt-gl 232)]
     (cond (> n KXRT-VALUE-MAX) (kxrt-value 10)
-          (not (kxrt-bytes-ok? off n)) (kxrt-fail)
+          (not (kxrt-bytes-ok? off n)) (kxrt-stop 27)
           :else (loop [i 0] (if (= i n) b (let [z (kxrt-store8 (+ b i) (kxrt-load64 (kxrt-item off i)))] (recur (inc i))))))))
 (defn- kxrt-from-utf8 [h :i64] :i64
   (let [n (kxrt-vlen h)]
@@ -586,12 +615,13 @@
       (if (>= i (kxrt-gl 656)) -1
         (let [k (kxrt-admit-root m i)]
           (if (< k 0) (recur (inc i)) (let [z (kxrt-gs 664 (kxrt-gl (+ 528 (* 8 i))))] k)))))))
-;; openat2(root, rest, {flags, mode, RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS}); fd or negative
+;; openat2(root, rest, {flags, mode, RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS}); fd or negative.
+;; No link is followed below the root, also one that stays below it (capability-catalog.edn :symlinks).
 (defn- kxrt-open-mode [m :i64 flags :i64 mode :i64 strict :bool] :i64
   (let [k (kxrt-admit m) d (kxrt-gl 208) how (+ (kxrt-gl 200) 4096)]
     (if (< k 0) -1
       (let [rest (if (>= k m) (let [z (kxrt-store8 (+ d m 1) 46) y (kxrt-store8 (+ d m 2) 0)] (+ d m 1)) (+ d k))
-            x (kxrt-store64 how flags) y (kxrt-store64 (+ how 8) mode) z (kxrt-store64 (+ how 16) (if strict 14 10))]
+            x (kxrt-store64 how flags) y (kxrt-store64 (+ how 8) mode) z (kxrt-store64 (+ how 16) 14)]
         (kxrt-syscall 437 (kxrt-gl 664) rest how 24 0 0)))))
 (defn- kxrt-open [m :i64 flags :i64 mode :i64] :i64 (kxrt-open-mode m flags mode false))
 (defn- kxrt-sink-close [] :i64
@@ -1589,7 +1619,7 @@
   (let [b (kxrt-gl 200) z (kxrt-flush) i (kxrt-w b (kxrt-w b 0 0x5041435f4558454b 8) 0x20657269773a7b20 8)
         j (+ i (kxrt-dec (+ b i) id))
         y (kxrt-err-text b (kxrt-w b (kxrt-w b (kxrt-w b j 0x6573756665723a20 8) 0x672d746f6e3a2064 8) 0x0a7d6465746e6172 8))]
-    (kxrt-fail)))
+    (kxrt-stop (+ 65536 id))))
 (defn- kxrt-typed-cap-call [id :i64 rk :i64 sk :i64 req :i64] :i64
   (cond (not (kxrt-admitted? id)) (kxrt-not-granted id)
         ;; KSL1 is a separate exact native lock-read operation. Ordinary raw
@@ -1721,18 +1751,28 @@
     (if (< (kxrt-syscall 164 res p 0 0 0 0) 0) (kxrt-die) 0)))
 (defn- kxrt-env-seconds [s :i64] :i64
   (if (= s 0) 0 (let [v (kxrt-parse s (kxrt-cstrlen s))] (if (or (<= v 0) (> v 86400)) (kxrt-exit 2) v))))
-;; Stack budget: KEXE_STACK_BYTES (1 MiB, the loader's limit, when absent;
-;; at most 256 MiB). RLIMIT_STACK is set to it first, the stack is pre-touched
+;; Stack budget: KEXE_STACK_BYTES, at most 256 MiB; when absent 64 MiB, as on macOS, or the hard limit of the process
+;; when that is lower (KOTOBA-1080, amu#2014). Only pages that the program uses count as resident. RLIMIT_STACK is set to it first, the stack is pre-touched
 ;; (RLIMIT_AS forbids later growth), then: core 0, cpu (KEXE_CPU_SECONDS, soft
 ;; s / hard s+1), address space 64 MiB, and alarm(wall-1) for KEXE_WALL_SECONDS.
 ;; No cpu/wall budget given = no cpu/wall limit.
 (defn- kxrt-stack-bytes [s :i64] :i64
-  (if (= s 0) 1048576
+  (if (= s 0)
+    (let [p (+ (kxrt-gl 200) 12288) r (kxrt-syscall 163 3 p 0 0 0 0) hard (kxrt-load64 (+ p 8))]
+      (if (or (< r 0) (< hard 0) (> hard 67108864)) 67108864 (if (< hard 131072) 131072 (* 4096 (quot hard 4096)))))
     (let [v (kxrt-parse s (kxrt-cstrlen s))] (if (or (< v 65536) (> v 268435456)) (kxrt-exit 2) v))))
+;; KOTOBA-1045 s4: one touch at the lowest page grows the stack mapping to the whole budget in one fault (the kernel extends
+;; the stack VMA down to the faulting address under RLIMIT_STACK); the pages in between are mapped on first use as
+;; ordinary faults, which RLIMIT_AS does not refuse. Touching every page cost ~240 faults.
+;; The default budget is touched by a system call, which answers EFAULT where the mapping cannot grow (little memory, an
+;; emulator with a stack of its own); then the next smaller size is tried, down to 1 MiB.
+(defn- kxrt-stack-grow [sp :i64 stack :i64 own :bool] :i64
+  (let [s (kxrt-rlimit 3 stack) low (* 4096 (quot (- sp (- stack 65536)) 4096))]
+    (if (or own (<= stack 1048576)) (kxrt-load8 low)
+      (if (< (kxrt-syscall 163 3 low 0 0 0 0) 0) (kxrt-stack-grow sp (quot stack 8) own) 0))))
 (defn- kxrt-limits [sp :i64] :i64
-  (let [stack (kxrt-stack-bytes (kxrt-env 0x4154535f4558454b 0x53455459425f4b43 0x3d 17))
-        s (kxrt-rlimit 3 stack)
-        t (loop [k 1] (if (> (* k 4096) (- stack 65536)) 0 (let [z (kxrt-load8 (- sp (* k 4096)))] (recur (inc k)))))
+  (let [env (kxrt-env 0x4154535f4558454b 0x53455459425f4b43 0x3d 17)
+        t (kxrt-stack-grow sp (kxrt-stack-bytes env) (not= env 0))
         cpu (kxrt-env-seconds (kxrt-env 0x5550435f4558454b 0x53444e4f4345535f 0x3d 17))
         wall (kxrt-env-seconds (kxrt-env 0x4c41575f4558454b 0x444e4f4345535f4c 0x3d53 18))
         a (kxrt-rlimit 4 0)
@@ -1990,8 +2030,8 @@
         alt (kxrt-gs 248 (kxrt-map 65536)) ss (+ act 64)
         a0 (kxrt-store64 ss (kxrt-gl 248)) a1 (kxrt-store64 (+ ss 8) 0) a2 (kxrt-store64 (+ ss 16) 65536)
         a3 (if (< (kxrt-syscall 132 ss 0 0 0 0 0) 0) (kxrt-die) 0)
-        ;; SA_RESTORER | SA_RESETHAND | SA_ONSTACK
-        s0 (kxrt-store64 act (kxrt-load64 (+ ctx 400))) s1 (kxrt-store64 (+ act 8) 2348810240)
+        ;; SA_RESTORER | SA_RESETHAND | SA_ONSTACK | SA_SIGINFO (the kernel passes the ucontext only with it)
+        s0 (kxrt-store64 act (kxrt-load64 (+ ctx 400))) s1 (kxrt-store64 (+ act 8) 2348810244)
         s2 (kxrt-store64 (+ act 16) (kxrt-load64 (+ ctx 400))) s3 (kxrt-store64 (+ act 24) 0)
         g1 (kxrt-signal 4 act) g2 (kxrt-signal 5 act) g3 (kxrt-signal 7 act) g4 (kxrt-signal 8 act) g5 (kxrt-signal 11 act)
         g6 (kxrt-signal 14 act) g7 (kxrt-signal 24 act) g8 (kxrt-signal 31 act)
@@ -2503,7 +2543,7 @@
         alt (kxrt-gs 248 (kxrt-map 65536)) ss (+ act 64)
         a0 (kxrt-store64 ss (kxrt-gl 248)) a1 (kxrt-store64 (+ ss 8) 0) a2 (kxrt-store64 (+ ss 16) 65536)
         a3 (if (< (kxrt-syscall (kxrt-nr 22) ss 0 0 0 0 0) 0) (kxrt-die) 0)
-        s0 (kxrt-store64 act (kxrt-load64 (+ ctx 400))) s1 (kxrt-store64 (+ act 8) 2348810240)
+        s0 (kxrt-store64 act (kxrt-load64 (+ ctx 400))) s1 (kxrt-store64 (+ act 8) 2348810244)
         s2 (kxrt-store64 (+ act 16) (kxrt-load64 (+ ctx 400))) s3 (kxrt-store64 (+ act 24) 0)
         g1 (kxrt-signal 4 act) g2 (kxrt-signal 5 act) g3 (kxrt-signal 7 act) g4 (kxrt-signal 8 act) g5 (kxrt-signal 11 act)
         g6 (kxrt-signal 14 act) g7 (kxrt-signal 24 act) g8 (kxrt-signal 31 act)

@@ -28,6 +28,14 @@ A file without the clause has no limit.
 The clause is a limit, not a request: listing a capability does not make `amu run` grant it. A name that is not a
 capability is refused (E2185), so a spelling mistake cannot pass for a limit.
 
+Write the limit as the clause `(:capabilities [...])` in the `ns` form. In a program of several files,
+`{:kotoba/capabilities [...]}` in the attribute map of the `ns` form means the same; `compile` and `run` of a single file refuse
+an attribute map. Nothing else is a limit. The compiler refuses the likely mistakes: a key with "capabilit" in its name in
+metadata (`^{:capabilities [...]}`) or in the attribute map (E2186), and any other unknown `:kotoba/` key there (E6007). It
+cannot recognise every misspelling: `^{:caps []}` is ordinary metadata and limits nothing. `amu check FILE --capabilities` shows what
+the program uses; a refusal is the proof that a limit counts. A comment ends at LF or CR only: a clause after another
+character that your editor shows as a new line (U+2028, U+0085) is still part of the comment.
+
 ## What counts
 
 The list is made from the text of the program, not from one run of it.
@@ -56,5 +64,6 @@ A program that asks for a capability it was not given stops, and `amu run` says 
 program stopped: it asked for :net/dial, which is not allowed
 ```
 
-On macOS the runtime reports that it stopped for a permission but not which one. If the program contains several
-capabilities that are not granted, the sentence names them all (`:net/dial or :net/listen`).
+The exit code is 126, on macOS, Linux and in a browser; a program that stops for any other reason ends with 120. The program
+prints the sentence itself, so a compiled program says the same. On Linux two lines for tools (`KEXE_CAP`, `KEXE_TRAP`) stand
+before it.

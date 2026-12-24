@@ -1,0 +1,15 @@
+(defn insert-sorted [x xs]
+  (cond
+    (empty? xs) [x]
+    (<= x (first xs)) (into [x] xs)
+    :else (into [(first xs)] (insert-sorted x (rest xs)))))
+
+(defn insertion-sort [xs]
+  (reduce (fn [acc x] (insert-sorted x acc)) [] xs))
+
+(defn join-spaces [xs]
+  (apply str (interpose " " (map str xs))))
+
+(defn main []
+  (println (join-spaces (insertion-sort [5 3 8 1 9 2])))
+  0)

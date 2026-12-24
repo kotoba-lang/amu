@@ -105,6 +105,10 @@
 (defn- gn-e-lsr [d :i64 n :i64 s :i64] :i64 (gn-e-bf 0xd3400000 d n s 63))
 (defn- gn-e-asr [d :i64 n :i64 s :i64] :i64 (gn-e-bf 0x93400000 d n s 63))
 (defn- gn-e-udf [] :i64 0)
+;; KOTOBA-1080: a stop with number n (io-stop-text, seed/02) is brk #(256 + n), without one brk #0; the program's signal
+;; handler reads the number from the instruction. udf #0 in generated code is number 1 (a position outside). brk #1 marks
+;; the end of a function and is never reached.
+(defn- gn-brkn [n :i64] :i64 (enc-brk (if (= n 0) 0 (+ 256 n))))
 (defn- gn-e-ldrb
   "ldrb wt, [xn, xm]"
   [t :i64 n :i64 m :i64] :i64
@@ -540,7 +544,7 @@
                  (= (gn-op M (+ q 9)) OP-CONST) (= (gn-sir M (+ q 9) IF-A) 0) (= (gn-sir M (+ q 9) IF-B) 0)
                  (= (gn-op M (+ q 10)) OP-BR) (> l1 0) (not= l1 le) (not= l1 lx)
                  (= (gn-op M (+ q 11)) OP-LABEL) (= (gn-sir M (+ q 11) IF-A) le)
-                 (= (gn-op M (+ q 12)) OP-TRAP) (= (gn-sir M (+ q 12) IF-A) 0)
+                 (= (gn-op M (+ q 12)) OP-TRAP) (= (gn-sir M (+ q 12) IF-A) 3)
                  (= (gn-op M (+ q 13)) OP-LABEL) (= (gn-sir M (+ q 13) IF-A) l1)
                  (= (gn-op M (+ q 14)) OP-LGET) (= (gn-sir M (+ q 14) IF-A) 0) (= (gn-sir M (+ q 14) IF-B) 1)
                  (= (gn-op M (+ q 15)) OP-RET) (= (gn-sir M (+ q 15) IF-A) 0)
@@ -2254,7 +2258,7 @@
       (gn-emit (enc-fop1 0 0 1 1))
       (gn-emit (enc-fcmp 0 1 0))
       (gn-emit (enc-bcond (enc-cond-gt) 2))
-      (gn-emit (enc-brk 0))
+      (gn-emit (gn-brkn 5))
       (gn-emit (enc-fcvtzs 0 d 0))))
 ;; f64 -> i64 (UOP-F64-TO-I64, JUN-846): the f32 guard above at double precision, the reference's semantics (NaN, +-Inf and every
 ;; |x| >= 2^63 trap; in range truncates toward zero) instead of fcvtzs's saturated answer. -2^63 is 0xc3e0000000000000 in xD.
@@ -2270,7 +2274,7 @@
       (gn-emit (enc-fop1 0 1 1 1))
       (gn-emit (enc-fcmp 1 1 0))
       (gn-emit (enc-bcond (enc-cond-gt) 2))
-      (gn-emit (enc-brk 0))
+      (gn-emit (gn-brkn 5))
       (gn-emit (enc-fcvtzs 1 d 0))))
 ;; d := (uop) x
 (defn- gn-fl-un [M :vector-i64 uop :i64 d :i64 x :i64] :vector-i64
@@ -2354,12 +2358,12 @@
 (defn- gn-quot [M :vector-i64 d :i64 x :i64 y :i64] :vector-i64
   (-> M
       (gn-emit (enc-cbnz y 2))
-      (gn-emit (enc-brk 0))
+      (gn-emit (gn-brkn 2))
       (gn-emit (enc-cmn-i y 1))
       (gn-emit (enc-bcond (enc-cond-ne) 4))
       (gn-emit (enc-cmp-i x 1))
       (gn-emit (enc-bcond (enc-cond-vc) 2))
-      (gn-emit (enc-brk 0))
+      (gn-emit (gn-brkn 5))
       (gn-emit (enc-sdiv d x y))))
 
 (defn- gn-bin-word [bop :i64 d :i64 x :i64 y :i64] :i64
@@ -2911,11 +2915,11 @@
   (let [M1 (if (>= w 1536) (gn-op-fuel M) M)]
     (if (gn-isk M1 t gn-k-const)
       (let [v (gn-dv M1 t)]
-        (gn-gs (if (and (>= v -2147483648) (<= v 2147483647)) M1 (gn-emit M1 (enc-brk 0))) gn-f-h (inc t)))
+        (gn-gs (if (and (>= v -2147483648) (<= v 2147483647)) M1 (gn-emit M1 (gn-brkn 3))) gn-f-h (inc t)))
       (let [x (gn-src M1 t 16 1)]
         (-> M1 (gn-ldt t 16 1)
             (gn-emit (enc-sxtw 17 x)) (gn-emit (enc-cmp-r 17 x))
-            (gn-emit (enc-bcond (enc-cond-eq) 2)) (gn-emit (enc-brk 0))
+            (gn-emit (enc-bcond (enc-cond-eq) 2)) (gn-emit (gn-brkn 3))
             (gn-gs gn-f-h (inc t)))))))
 ;; Emulate the callee leaf transaction in x8, not caller gn-op-fuel.
 ;; x0/x8 are free in the retained nonleaf caller; pinned argument/live temps
@@ -3546,7 +3550,7 @@
        m1 (-> m0 (gn-save-clobbered 0 t 197025) (gn-into 0 t) (gn-ctx)
                  (gn-emit (enc-ldr 8 7 CTX-FUEL)) (gn-mask-charge)
                  (gn-emit (enc-cmp-i 0 count))
-                 (gn-emit (enc-bcond (enc-cond-lo) 2)) (gn-emit (enc-brk 0))
+                 (gn-emit (enc-bcond (enc-cond-lo) 2)) (gn-emit (gn-brkn 1))
                  (gn-emit (enc-ldr 17 7 CTX-CODE-BASE))
                  (gn-emit (gn-e-addsl 17 17 0 3))
                  (gn-fix FX-LIT32 base)
@@ -4425,7 +4429,7 @@
         (cond-> (< n 4096) (gn-emit (enc-cmp-i ri n))
                 (>= n 4096) (-> (gn-mov-imm 17 n) (gn-emit (enc-cmp-r ri 17))))
         (gn-emit (enc-bcond (enc-cond-lo) 2))
-        (gn-emit (enc-brk 0))
+        (gn-emit (gn-brkn 1))
         (gn-emit (enc-ldr 17 7 CTX-CODE-BASE))
         (gn-emit (gn-e-addsl 17 17 ri 3))
         (gn-fix FX-LIT32 lit)
@@ -8043,7 +8047,7 @@
               okay (or (dve-quiet w r)
                (= w (enc-ldr 7 31 0))
                (= w (enc-str 8 7 CTX-FUEL)) (= w (enc-str 16 7 CTX-FUEL)) (= w (enc-str 31 7 CTX-FUEL))
-               (= w (enc-brk 0)) (= w (enc-brk 1))
+               (= (bit-and w 0xffe0001f) 0xd4200000)
                (and (>= target begin) (<= target end)))]
    (and okay (dve-effects M (inc at) begin end r (dec left))))))
 (defn- dve-fixes [M :vector-i64 j :i64 n :i64 begin :i64 end :i64 left :i64] :bool
@@ -13772,7 +13776,7 @@
           (gn-put (+ MM-FIX-BASE (* k MM-FIX-W) XF-AT) q)
           (gn-put (+ MM-CODE-BASE q) (enc-bcond (enc-cond-hs) delta))))) A))))))
 
-(defn- gn-ins-quiet [M :vector-i64 i :i64 op :i64] :vector-i64 (let [a (gn-sir M i IF-A) b (gn-sir M i IF-B) c (gn-sir M i IF-C)] (if (or (and (= (gn-g M 14) 1) (not (or (= op OP-FN) (= op OP-END)))) (and (= (gn-g M gn-f-dead) 1) (not (or (= op OP-LABEL) (= op OP-FN) (= op OP-END))))) M (case op OP-CONST (gn-def M a gn-k-const b) OP-LGET (let [m (tbat-entry M i)] (if (gn-affine-read? m i a) (gn-affine-read m i a) (gn-def m a gn-k-local b))) OP-LSET (gn-op-lset M a b) OP-BIN (gn-op-bin M i a b) OP-CMP (gn-op-cmp M i a b) OP-UN (gn-op-un M i a b) OP-LABEL (brc-entry (sls-entry (jssa-entry (ts-entry (btg-entry (srloop-entry (gn-op-label M a) i) i) i) i) i) i) OP-BR (fsb-jump M i (gn-thread M a 0 2 8)) OP-BRZ (gn-op-brz M i a b 0) OP-BRNZ (gn-op-brz M i a b 1) OP-CALL (cpp-call M i a b c) OP-CALLI (gn-op-calli M i b c) OP-FADDR (gn-op-faddr M i a b) OP-RT (gn-op-rt M i a b c) OP-CAP (gn-op-cap M i a b c) OP-STR (gn-op-str M i a b) OP-VEC (gn-op-vec M i a b) OP-TAB (gn-op-tab M i a b c) OP-VECP (gn-op-vecp M i a b c) OP-FUEL (sm-entry (dk-entry (trg-entry (frfix-entry (clw-loop-entry (qrow-entry (wm-entry (pwphase-entry (mdc-entry (ac-entry (ga-entry (ir-entry (ss-entry (ar-entry (fourprobe-entry (rls-entry (ip-entry (is-entry (rv-entry (rl-entry (ru-entry (ri-entry (xd-entry (sw-entry (d2-entry (prk-entry (eb-entry (hd-entry (sf-entry (hb-entry (qq-entry (tw-entry (qp-entry (lp-entry (hpd-entry (hpa-entry (tb-entry (pb-entry (ik-entry (ek-entry (ns-entry (ab-entry (rs-entry (lr-entry (wo-entry (ci-entry (lcg-entry (mmx-entry (zf-entry (pz-entry (qb-entry (td-entry (dr-entry (cw-entry (gz-entry (pc3-entry (gn-copy-entry (bu-entry (bs-entry (gn-dot-entry (shloop-entry (md5k-entry (gn-op-fuel M) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) OP-RET (trg-ret M i a) OP-RET2 (gn-op-ret2 M a) OP-RES2 (gn-op-res2 M i a) OP-TRAP (-> M (gn-emit (enc-brk a)) (gn-gs gn-f-dead 1)) OP-FN (snf-entry (gn-op-fn M i a b) i a b) OP-END (t2-end (-> M (gn-emit (enc-brk 1)) (gn-gs gn-f-dead 0)) i a) (gn-err M E-GEN-OP op)))))
+(defn- gn-ins-quiet [M :vector-i64 i :i64 op :i64] :vector-i64 (let [a (gn-sir M i IF-A) b (gn-sir M i IF-B) c (gn-sir M i IF-C)] (if (or (and (= (gn-g M 14) 1) (not (or (= op OP-FN) (= op OP-END)))) (and (= (gn-g M gn-f-dead) 1) (not (or (= op OP-LABEL) (= op OP-FN) (= op OP-END))))) M (case op OP-CONST (gn-def M a gn-k-const b) OP-LGET (let [m (tbat-entry M i)] (if (gn-affine-read? m i a) (gn-affine-read m i a) (gn-def m a gn-k-local b))) OP-LSET (gn-op-lset M a b) OP-BIN (gn-op-bin M i a b) OP-CMP (gn-op-cmp M i a b) OP-UN (gn-op-un M i a b) OP-LABEL (brc-entry (sls-entry (jssa-entry (ts-entry (btg-entry (srloop-entry (gn-op-label M a) i) i) i) i) i) i) OP-BR (fsb-jump M i (gn-thread M a 0 2 8)) OP-BRZ (gn-op-brz M i a b 0) OP-BRNZ (gn-op-brz M i a b 1) OP-CALL (cpp-call M i a b c) OP-CALLI (gn-op-calli M i b c) OP-FADDR (gn-op-faddr M i a b) OP-RT (gn-op-rt M i a b c) OP-CAP (gn-op-cap M i a b c) OP-STR (gn-op-str M i a b) OP-VEC (gn-op-vec M i a b) OP-TAB (gn-op-tab M i a b c) OP-VECP (gn-op-vecp M i a b c) OP-FUEL (sm-entry (dk-entry (trg-entry (frfix-entry (clw-loop-entry (qrow-entry (wm-entry (pwphase-entry (mdc-entry (ac-entry (ga-entry (ir-entry (ss-entry (ar-entry (fourprobe-entry (rls-entry (ip-entry (is-entry (rv-entry (rl-entry (ru-entry (ri-entry (xd-entry (sw-entry (d2-entry (prk-entry (eb-entry (hd-entry (sf-entry (hb-entry (qq-entry (tw-entry (qp-entry (lp-entry (hpd-entry (hpa-entry (tb-entry (pb-entry (ik-entry (ek-entry (ns-entry (ab-entry (rs-entry (lr-entry (wo-entry (ci-entry (lcg-entry (mmx-entry (zf-entry (pz-entry (qb-entry (td-entry (dr-entry (cw-entry (gz-entry (pc3-entry (gn-copy-entry (bu-entry (bs-entry (gn-dot-entry (shloop-entry (md5k-entry (gn-op-fuel M) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) i) OP-RET (trg-ret M i a) OP-RET2 (gn-op-ret2 M a) OP-RES2 (gn-op-res2 M i a) OP-TRAP (-> M (gn-emit (gn-brkn a)) (gn-gs gn-f-dead 1)) OP-FN (snf-entry (gn-op-fn M i a b) i a b) OP-END (t2-end (-> M (gn-emit (enc-brk 1)) (gn-gs gn-f-dead 0)) i a) (gn-err M E-GEN-OP op)))))
 
 ;; every instruction from i (an instruction may consume the next ones: gn-f-skip)
 (defn- gn-loop [M :vector-i64 i :i64] :vector-i64
@@ -22980,7 +22984,7 @@
                           m)))))]
     (if (= t2-rgn-on 1) M2 (t2-wzero M2 t2-a-rgn 0 nb))))
 (defn- t2-rgn-in? [M :vector-i64 b :i64] :bool (and (>= b 0) (> (t2-bget M t2-a-rgn b) 0)))
-;; label of a trap of kind (0 udf, 1 brk #0) at the current point (M[last]): the shared plain stub, or with deferral the
+;; label of a trap of kind (0 udf, a position outside; 1 brk, a zero divisor) at the current point (M[last]): the shared plain stub, or with deferral the
 ;; stub publishing x8 + u + pending
 (defn- t2-trapl [M :vector-i64 kind :i64] :vector-i64
   (if (= (t2-g M t2-s-defer) 0) (t2-s M t2-s-last (+ (t2-lab M (t2-g M t2-s-nb)) kind))
@@ -22998,13 +23002,18 @@
       (t2-e-tstubs (-> M (t2-deflab (t2-g M (+ t2-a-tstub (* 2 k) 1)))
                        (cond-> (> c 0) (gn-emit (enc-add-i 8 8 c)))
                        (gn-emit (enc-str 8 7 CTX-FUEL))
-                       (gn-emit (if (= kind 0) (gn-e-udf) (enc-brk 0))))
+                       (gn-emit (if (= kind 0) (gn-e-udf) (gn-brkn 2))))
                    (inc k)))))
-;; a quotient with a register divisor: zero divisor and MIN / -1 trap (brk #0) through the trap stub
+;; a quotient with a register divisor: a zero divisor stops through the trap stub; MIN / -1 has its own stop here, in the
+;; words that only a divisor of -1 reaches (with deferral it publishes the counter as the stub does)
 (defn- t2-quot [M :vector-i64 d :i64 x :i64 y :i64] :vector-i64
-  (let [M0 (t2-trapl M 1) l (t2-last M0)]
-    (-> M0 (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1)) (gn-emit (enc-bcond (enc-cond-ne) 3))
-        (gn-emit (enc-cmp-i x 1)) (t2-bcond 6 l) (gn-emit (enc-sdiv d x y)))))
+  (let [M0 (t2-trapl M 1) l (t2-last M0) defer (= (t2-g M t2-s-defer) 1)
+        c (+ (t2-g M t2-s-curu) (t2-g M t2-s-pend)) c1 (if (and defer (> c 0)) 1 0) skip (+ 2 c1 (if defer 1 0))]
+    (-> M0 (cond-> (and defer (>= c 4096)) (t2-fail 27))
+        (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1)) (gn-emit (enc-bcond (enc-cond-ne) (+ 2 skip)))
+        (gn-emit (enc-cmp-i x 1)) (gn-emit (enc-bcond (enc-cond-vc) skip))
+        (cond-> (= c1 1) (gn-emit (enc-add-i 8 8 c)) defer (gn-emit (enc-str 8 7 CTX-FUEL)))
+        (gn-emit (gn-brkn 5)) (gn-emit (enc-sdiv d x y)))))
 ;; ---- loop versioning ------------------------------------------------------------------------------------------------------
 ;; An innermost natural loop (header h, call-free body) whose header ends in a test of an induction phi p (stepped by +1 or
 ;; -1 on every back edge) against a loop-invariant limit L gets a fast copy. Entering edges go to a precheck that computes
@@ -24311,7 +24320,7 @@
           :else
           (let [M1 (t2-src M i 16) ri (t2-last M1)
                 M2 (if (< n 4096) (gn-emit M1 (enc-cmp-i ri n)) (-> M1 (gn-mov-imm 17 n) (gn-emit (enc-cmp-r ri 17))))
-                M3 (t2-trapl M2 1)]
+                M3 (t2-trapl M2 0)]
             (-> M3 (t2-bcond 2 (t2-last M3)) (gn-emit (gn-e-ldrr d T ri 1))))))
       ;; string-length: the handle check at its own position (its value is the slot's SLEN register)
       (= op t2-slen)
@@ -24332,7 +24341,7 @@
       (let [c (+ (t2-g M t2-s-curu) (t2-g M t2-s-pend))]
         (-> M (cond-> (= (t2-g M t2-s-defer) 1)
                 (-> (cond-> (> c 0) (gn-emit (enc-add-i 8 8 c))) (gn-emit (enc-str 8 7 CTX-FUEL))))
-            (gn-emit (enc-brk (t2-vf M v t2-f-a)))))
+            (gn-emit (gn-brkn (t2-vf M v t2-f-a)))))
       :else M)))
 ;; ---- string-code-point-at -------------------------------------------------------------------------------------------------
 ;; the old inline fast path on the slot's registers: index <u FLEN (FLEN = 0 unless the bytes are code-relative), the byte,
@@ -25272,7 +25281,7 @@
         M2 (-> M2a (t2-e-sstubs 0 (t2-smask M2a)) (t2-e-tstubs 0))
         lu (t2-lab M2 nb)]
     (-> M2 (t2-deflab lu) (gn-emit (gn-e-udf))
-        (t2-deflab (+ lu 1)) (gn-emit (enc-brk 0))
+        (t2-deflab (+ lu 1)) (gn-emit (gn-brkn 2))
         (t2-deflab (+ lu 2)) (gn-emit (enc-str 31 7 CTX-FUEL)) (gn-emit (enc-brk 0))
         (gn-emit (enc-brk 1))
         (gn-put MM-LABEL-N (cond (or (> (t2-g M2 t2-s-nunr) 0) (> (t2-g M2 t2-s-ncg) 0)) (+ (t2-l-uhi M2) 16)

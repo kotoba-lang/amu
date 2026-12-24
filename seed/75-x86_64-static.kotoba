@@ -412,7 +412,7 @@
     (-> h (mem-set 252 (+ 0x401000 at)) (mem-set 253 cl) (mem-set 254 off))))
 (defn- xs-build-payload [M :vector-i64 S :string rt :i64 mode :i64 V :vector-i64 cs :i64 cl :i64 off :i64] :vector-i64
   (let [a (-> M (ac-clear) (xs-clear 197) (mem-set 197 rt) (xg-set 0 0) (xg-set 1 0) (xg-set 2 mode) (xg-set 4 1)
-              (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xb-scan S 1) (xs-check 1 0) (xb-check-api S 1 0))]
+              (drv-main-gate S true) (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xb-scan S 1) (xs-check 1 0) (xb-check-api S 1 0))]
     (cond (not= (vector-at a MM-ERR) 0) a
           (= (xg-get a 1) 0) (xg-err a 7102 0)
           (or (= (vector-at a 199) 0) (= (vector-at a 198) 0)) (xg-err a 7102 1)
@@ -522,14 +522,14 @@
           :else
             (let [original (drv-read src) guest (string-concat original (ck-r6b-lib original))
                   rt (string-concat (xs-rt-core-profile profile) (xs-rt-start))
-                  s (string-concat guest rt)
+                  s (string-concat guest (nm-lib-wrap rt))
                   m (xs-build-payload (xg-front s) s (string-length guest) 2 V
                                       (vector-at H MM-R1) (vector-at H MM-R2) (vector-at H MM-R0))]
               (if (not= (vector-at m MM-ERR) 0) (xg-report m src out) (xs-write-profile m out profile))))))
 (defn- xs-profile-prelude [profile :i64] :string
   (string-concat "(def KXRT-VECTORS "
     (string-concat (mem-u2dec (if (= profile 1) 67108864 4194304)) ")\n")))
-(def AMU-VERSION "v0.1.0-preview.2")
+(def AMU-VERSION "v0.1.0-preview.3")
 ;; Self-contained streaming SHA-256 over a Kotoba string -> first 12 lowercase hex chars (KOTOBA-1070).
 ;; Kept local to seed/75 so selfhost-unity (without seed/03-source-sha256.kotoba) compiles cleanly.
 (defn- xs-sh-mask [v :i64] :i64 (bit-and v 4294967295))
@@ -628,25 +628,8 @@
       (string-concat body
         (string-concat " " (string-concat (mem-u2dec n)
           (loop [i 0 cls ""] (if (>= i n) (string-concat cls ")\n") (recur (+ i 1) (string-concat cls ")"))))))))))
-;; KOTOBA-1076: an executable for this host starts at main and nothing else can call into it, so its other exports are
-;; plain functions. A file without an export list exports every defn; its helpers may take parameters (E7102 before).
-(defn- xs-main-only [M :vector-i64 S :string f :i64] :vector-i64
-  (if (or (not= (vector-at M MM-ERR) 0) (>= f (vector-at M MM-FN-N))) M
-    (let [sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))]
-      (if (and (= (xg-f M f FF-EXPORT) 1)
-               (not (string=? (string-substring S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END))) "main")))
-        (xs-main-only (mem-set M (+ MM-FN-BASE (* f MM-FN-W) FF-EXPORT) 0) S (inc f))
-        (xs-main-only M S (inc f))))))
-;; 0 = no function main, 1 = (defn main [] :i64 ..), 2 = a main with parameters or another result
-(defn- xs-main-state [M :vector-i64 S :string f :i64] :i64
-  (if (>= f (vector-at M MM-FN-N)) 0
-    (let [sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W)) kind (xg-f M f FF-KIND)]
-      (if (and (or (= kind FK-DEFN) (= kind FK-PRIV))
-               (string=? (string-substring S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END))) "main"))
-        (if (and (= (xg-f M f FF-NPARAMS) 0) (= (xg-f M f FF-RTYPE) TY-I64)) 1 2)
-        (xs-main-state M S (inc f))))))
 ;; KOTOBA-1079: xs-caps-open, xs-caps-text and xs-caps-front read the (:capabilities ..) clause of a program of one file.
-;; They need the project module, so they are in seed/78-full-entry. seed/73-x86-linux-entry has none and refuses the clause.
+;; They need the project module, so they are in seed/98-x86_64-project. seed/73-x86-linux-entry has none and refuses the clause.
 (defn- xs-command [mode :i64] :i64
   (let [src (io-arg 1) out (io-arg 5) packed (= mode 2) base (if packed 10 8)
         profile (if (= mode 0) (xs-static-profile base) (xs-runtime-profile base))
@@ -662,23 +645,17 @@
           :else (let [written (drv-read src) open (xs-caps-open written)
                       original (xs-caps-text written open) guest (string-concat original (ck-r6b-lib original))
                       public (if (= mode 7) (xs-public-kind (io-arg 7)) 0)
-                      kind (if (= mode 7) (bit-or public (tl-kind original guest public)) 0)
+                      kind (if (= mode 7) (bit-or public (tl-kind original guest)) 0)
                       rt (if (= mode 7) (xs-rt-public-rt profile kind)
-                           (string-concat (xs-rt-core-profile profile)
+                           (string-concat (if (= mode 6) (xs-rt-host-core profile) (xs-rt-core-profile profile))
                                           (cond (= mode 4) (xs-rt-launch) (= mode 5) (xs-rt-b2)
                                                 (= mode 6) (string-concat (xs-rt-host-ver-fn AMU-VERSION (xs-sha12 written)) (xs-rt-host-start))
                                                 :else (xs-rt-start))))
-                      s (string-concat guest rt)
-                      m0 (xs-caps-front s written (string-length guest) open)
-                      st (if (and (= build 0) (= (vector-at m0 MM-ERR) 0)) (xs-main-state m0 s 1) 1)
-                      m1 (if (= build 0) (xs-main-only m0 s 1) m0)
-                      lacks (if (and (= mode 7) (= (bit-and public 16) 0) (= (vector-at m0 MM-ERR) 0)) (tl-lacks (vector-at m0 MM-CAPS)) "")
-                      m (xs-build m1 s (string-length guest) build)]
+                      s (string-concat guest (nm-lib-wrap rt))
+                      front (xs-caps-front s written (string-length guest) open)
+                      lacks (if (and (= mode 7) (= (bit-and public 16) 0) (= (vector-at front MM-ERR) 0)) (tl-lacks (vector-at front MM-CAPS)) "")
+                      m (xs-build front s (string-length guest) build)]
                   (cond (> (string-length lacks) 0) (tl-lack-error lacks)
-                        (not= st 1)
-                          (let [w (io-err (if (= st 0)
-                                            "amu: E7102 there is no function main: write (defn main [] ...)\n"
-                                            "amu: E7102 main takes no parameters and gives an :i64: write (defn main [] :i64 ...)\n"))] 1)
                         (not= (vector-at m MM-ERR) 0) (xg-report m src out)
                         (not= (xs-write-receipt m receipt) 0) 1
                         (= mode 6) (xs-write-named m out profile ":host-entry")

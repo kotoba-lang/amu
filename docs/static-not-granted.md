@@ -1,5 +1,8 @@
 # An ungranted wire is refused by name in the static runtimes (JUN-354)
 
+> Since v0.1.0-preview.3 (KOTOBA-1080, ADR 0430) the exit code of this refusal is **126**, not 120, and a third line names the
+> permission: `program stopped: it asked for :io/read, which is not allowed`. The rest of this page is the record of 2026-10-24.
+
 A static image may call a capability wire that `KEXE_ALLOW` does not grant.
 The runtime then stops it as before, but it now says which wire it refused:
 

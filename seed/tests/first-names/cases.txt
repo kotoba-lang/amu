@@ -145,15 +145,23 @@ true false 1atruefalse
 ## first-empty
 (println (first (vector-alloc 0)))
 --- stop
-KEXE_TRAP
+program stopped: first of an empty vector or list
 ## last-empty
 (println (last (vector-alloc 0)))
 --- stop
-KEXE_TRAP
+program stopped: last of an empty vector or list
 ## second-short
 (println (second [1]))
 --- stop
-KEXE_TRAP
+program stopped: second of a vector or list with fewer than two items
+## range-step-zero
+(println (count (range 0 3 0)))
+--- stop
+program stopped: range with a step of 0
+## range-too-far
+(println (count (range -9223372036854775807 9223372036854775807)))
+--- stop
+program stopped: range with a start and an end too far apart
 ## for-prints
 (println (count (for [x [1 2]] (println x))))
 --- err
@@ -259,17 +267,17 @@ E2104 type mismatch
 (ns a)
 (defn f [x] (+ x 1))
 --- err
-E7102 there is no function main: write (defn main [] ...)
+EABI no 'main' function found (add (defn main [] :i64 42))
 ## main-with-parameters
 (ns a)
 (defn main [x] (+ x 1))
 --- err
-E7102 main takes no parameters and gives an :i64: write (defn main [] :i64 ...)
+EABI 'main' must take 0 arguments (found 1)
 ## main-gives-text
 (ns a)
 (defn main [] "x")
 --- err
-main
+EABI 'main' must return :i64 (found :string)
 ## hint-let
 (defn main [] (let nums [5 3]) 0)
 --- err
@@ -370,3 +378,144 @@ write a function here: (fn [x] (str x))
 (println (every? even? [1 2]))
 --- err
 write (= (count xs) (count (filter f xs)))
+## for-reads-a-vector
+(defn dot [a :vector-i64 b :vector-i64] :i64 (reduce + 0 (for [i (range (count a))] (* (nth a i) (nth b i)))))
+(defrecord P [x :i64 name :string])
+(defn main [] :i64
+ (let [names ["b" "a"] m {"a" 1 "b" 2} p (->P 3 "z") o (option-some-of [:option :i64] 4) f 1.5 e 2]
+  (println (dot [1 2 3] [4 5 6]))
+  (println (string-join "," (for [i (range 2)] (nth names i))) (string-join "," (map (fn [n] (get m n 0)) names)))
+  (println (string-join "," (map #(str (:name p) (:x p) %) names)) (string-join "," (filter #(> % (option-or o 0)) [3 4 5])))
+  (println (reduce (fn [n i] (+ n (nth [7 8 9] i) (count names) e)) 0 (range 3)))
+  (println (string-join "," (map (fn [i] (f64-to-i64-truncating (f64-mul f (i64-to-f64-rounded i)))) [2 4])))
+  (println (string-join ";" (for [i (range 2)] (string-join "," (for [j (range 2)] (str (nth names i) (nth names j)))))))
+  0))
+--- out
+32
+b,a 2,1
+z3b,z3a 5
+36
+3,6
+bb,ba;ab,aa
+## hint-own-value-called
+(let [rest [1 2]] (println (count (rest rest))))
+--- err
+rest is the name of a value here, so it is no function. Give that value another name
+## hint-typed-parameter
+(defn vowel [c :i64] :bool (= c 97))
+(defn main [] :i64 (println (vowel "a")))
+--- err
+the value has another type than the parameter of vowel. A letter of a text as a number is (string-byte-at s i)
+## hint-parse-long
+(println (count (conj [1] (parse-long "3"))))
+--- err
+for a number from text write (option-or (parse-long s) 0)
+## option-some-and-value
+(let [o (parse-long "3") xs (string-split "10,x,30" ",") e (option-none-of [:option :string])] (println (option-some? o) (option-some? (parse-long "x")) (option-value o 7) (option-value (parse-long "x") 7)) (println (count (filter (fn [s] (option-some? (parse-long s))) xs)) (option-some? e) (option-value e "none")))
+--- out
+true false 3 7
+2 false none
+## hint-option-equals
+(println (= (parse-long "3") 3))
+--- err
+for a value that may be missing (option-or x 0) in its place
+## own-print-elsewhere
+(defn f [print :i64 for :i64] :i64 (+ print for))
+(defn g [xs :vector-i64] :i64 (let [println 5] (doseq [v xs] 0) println))
+(defn main [] :i64 (print "x" "") (println (f 1 2) (g [1])) (println (string-join "," (for [i [1 2]] (* i i)))) 0)
+--- out
+x 3 5
+1,4
+## own-first-second-rest
+(defn first [x :i64] :i64 (* x 2))
+(defn- second [s :string] :string (str s "!"))
+(defn rest [a :i64 b :i64] :i64 (- a b))
+(defn main [] :i64 (println (first 4) (second "a") (rest 5 3) (last [1 2])) 0)
+--- out
+8 a! 2 2
+## range-edges
+(println (count (range 0 0 3)) (string-join "," (range 5 0 -2)) (string-join "," (range 0 7 3)) (count (range 9223372036854775800 9223372036854775807 3)) (count (range -9223372036854775807 0 4611686018427387904)))
+--- out
+0 5,3,1 0,3,6 3 2
+## trim-as-clojure
+(println (str "[" (string-trim "　\t a　b \n　") "]" (string-trim "  　") (count (string-split "a,b,," ","))))
+--- out
+[a　b]4
+## hint-hash-many
+(println (count (map #(count %&) [1 2])))
+--- err
+inside #( ) there are only % and %1 to %9. For other parameters write (fn [a b] ...)
+## hint-str-empty
+(println (str))
+--- err
+str needs at least one value. An empty text is ""
+## hint-sort-arity
+(println (count (sort > [1 2])))
+--- err
+For the largest first write (reverse (sort xs))
+## hint-join-bools
+(println (string-join " " (map (fn [x] (even? x)) [1 2])))
+--- err
+the items must be text or :i64. For others make text first
+## own-print-inner
+(defn main [] :i64 (print "a" "") (let [print 5] (println print)) (let [g (fn [for] (* for 2))] (println (g 4))) (println (string-join "," (for [i [1 2]] i))) (print "z") (println) 0)
+--- out
+a 5
+8
+1,2
+z
+## range-nothing
+(println (count (range 3 3 0)) (count (range 2)))
+--- out
+0 2
+## hint-own-print-inner
+(let [print 5] (print "a"))
+--- err
+print is the name of a value here
+## hint-option-value-default
+(println (option-value (parse-long "3") "x"))
+--- err
+default has the type of what is in it
+## hint-keys-parameter
+(defn f [{:keys [x]}] :i64 x)
+(defn main [] :i64 0)
+--- err
+give the whole value one name, m, and read each field: (:x m) of a record, (get m :x 0) of a map
+## own-local-==
+(defn- same [== [:fn [[:i64 :i64] :bool]]] :i64 (if (== 4 5) 1 2))
+(defn main [] :i64 (println (same (fn [a b] (< a b)))) 0)
+--- out
+1
+## own-local-min
+(defn- f [min [:fn [[:i64 :i64 :i64] :i64]]] :i64 (min 1 2 3))
+(defn main [] :i64 (println (f (fn [a b c] (+ a (+ b c))))) 0)
+--- out
+6
+## own-local-max-let
+(defn main [] :i64 (let [max (fn [a b c] (+ a (+ b c)))] (println (max 1 2 3))) 0)
+--- out
+6
+## own-local-min-here-only
+(defn- f [min :i64] :i64 (+ min 1))
+(defn main [] :i64 (println (+ (f 3) (min 5 4 3))) 0)
+--- out
+7
+## own-local-==-here-only
+(defn- f [== :i64] :i64 (+ == 1))
+(defn main [] :i64 (println (if (== 4 4) (f 1) 0)) 0)
+--- out
+2
+## own-local-even
+(defn- f [even? [:fn [[:i64] :bool]]] :i64 (if (even? 4) 1 2))
+(defn main [] :i64 (println (f (fn [a] (< a 1)))) 0)
+--- out
+2
+## own-local-max-from-max
+(defn main [] :i64 (let [max (max 1 9 3)] (println max)) (let [a (min 4 2 3) min a] (println min)) 0)
+--- out
+9
+2
+## own-local-==-from-==
+(defn main [] :i64 (let [== (if (== 3 3) 5 6)] (println ==)) 0)
+--- out
+5

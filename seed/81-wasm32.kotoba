@@ -228,19 +228,20 @@
     (mem-set m (+ MM-FIX-BASE (* (vector-at m 205) MM-FIX-W) 3) (xg-pos m))))
 
 ;; ---- traps: as natively, through the runtime's handler (kxrt-slot-400): SIGTRAP (5) for guest
-;; traps (OP-TRAP, fuel, quot, TAB), SIGILL (4) for kxrt-trap; the handler ends in the host exit
+;; traps (OP-TRAP, fuel, quot, TAB), SIGILL (4) for kxrt-trap; the handler ends in the host exit.
+;; sig = the signal + 256 * n, n = the number of the sentence (io-stop-text, seed/02): (kxrt-slot-400 signal n 0)
 (defn- xw-trap [M :vector-i64 sig :i64] :vector-i64
   (let [h (vector-at M 250)]
-    (if (> h 0) (-> M (xw-i64 sig) (xw-op 0x10 (xw-idx M h)) (xg-byte 0x1a) (xg-byte 0x00)) (xg-byte M 0x00))))
+    (if (> h 0) (-> M (xw-i64 (bit-and sig 255)) (xw-i64 (quot sig 256)) (xw-i64 0) (xw-op 0x10 (xw-idx M h)) (xg-byte 0x1a) (xg-byte 0x00)) (xg-byte M 0x00))))
 (defn- xw-if-trap [M :vector-i64 sig :i64] :vector-i64
   (-> M (xg-byte 0x04) (xg-byte 0x40) (xw-trap sig) (xg-byte 0x0b)))
 (defn- xw-fuel [M :vector-i64] :vector-i64
   (-> M (xw-i32 XW-CTX) (xw-mem 0x29 3 8) (xw-op 0x22 (xw-scr M)) (xw-i64 0) (xg-byte 0x57) (xw-if-trap 5)
       (xw-i32 XW-CTX) (xw-op 0x20 (xw-scr M)) (xw-i64 1) (xg-byte 0x7d) (xw-mem 0x37 3 8)))
 (defn- xw-quot [M :vector-i64 t :i64] :vector-i64
-  (-> M (xw-get (inc t)) (xg-byte 0x50) (xw-if-trap 5)
+  (-> M (xw-get (inc t)) (xg-byte 0x50) (xw-if-trap 517)
       (xw-get (inc t)) (xw-i64 -1) (xg-byte 0x51) (xw-get t) (xw-i64 -9223372036854775808) (xg-byte 0x51)
-      (xg-byte 0x71) (xw-if-trap 5) (xw-get t) (xw-get (inc t)) (xg-byte 0x7f)))
+      (xg-byte 0x71) (xw-if-trap 1285) (xw-get t) (xw-get (inc t)) (xg-byte 0x7f)))
 ;; ---- floating point (SIR FLOAT, r6j): operands are carriers in i64 locals (an :f64 its 64-bit pattern, an
 ;; :f32 its 32-bit pattern sign-extended, HEADS R6C/R6F). Each operand is reinterpreted to a Wasm f64/f32
 ;; value, the Wasm instruction is applied, and the result goes back as a carrier (f32: i32.reinterpret_f32
@@ -273,7 +274,7 @@
                     (-> M (xw-f32-in t) (xg-byte 0x43) (xg-bytes 0xdf000000 4) (xg-byte 0x60)))
         hi (if wide (-> lo (xw-f64-in t) (xg-byte 0x44) (xg-bytes 0x43e0000000000000 8) (xg-byte 0x63))
                     (-> lo (xw-f32-in t) (xg-byte 0x43) (xg-bytes 0x5f000000 4) (xg-byte 0x5d)))]
-    (-> hi (xg-byte 0x71) (xg-byte 0x45) (xw-if-trap 5)
+    (-> hi (xg-byte 0x71) (xg-byte 0x45) (xw-if-trap 1285)
         (xw-fin wide t) (xg-byte 0xfc) (xg-byte (if wide 0x06 0x04)) (xw-put t))))
 (defn- xw-fun [M :vector-i64 op :i64 t :i64] :vector-i64
   (cond (and (>= op UOP-F64-NEG) (<= op UOP-F64-SQRT))
@@ -351,7 +352,7 @@
   (-> M (xw-i64 XW-CTX) (xw-i64 n) (xw-rtc RT-VECTOR-ALLOC 1) (xw-op 0x21 (xw-scr M))
       (xw-vec-items t 0 n lit) (xw-op 0x20 (xw-scr M)) (xw-put t)))
 (defn- xw-table-at [M :vector-i64 t :i64 lit :i64 n :i64] :vector-i64
-  (-> M (xw-get t) (xw-i64 n) (xg-byte 0x5a) (xw-if-trap 5)
+  (-> M (xw-get t) (xw-i64 n) (xg-byte 0x5a) (xw-if-trap 261)
       (xw-addr t) (xw-i32 3) (xg-byte 0x74) (xw-i32 (+ XW-POOL (xw-lit M lit LF-POOL))) (xg-byte 0x6a)
       (xw-mem 0x29 3 0) (xw-put t)))
 ;; intrinsics (seed/75's list; the runtime source is seed/82)
@@ -381,7 +382,7 @@
       14 (xw-rt M a b c) 15 (xw-cap M a b c) 16 (xw-str M a b) 17 (xw-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xw-fuel M))
       19 (-> M (xw-get a) (xg-byte 0x0f))
-      20 (xw-trap M 5)
+      20 (xw-trap M (+ 5 (* 256 a)))
       21 (xw-table-at M a b c)
       22 (-> M (xw-i64 (xw-tab M b)) (xw-put a))
       23 (xw-calli M i b c)
@@ -848,7 +849,7 @@
 (defn- xw-build [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
   (let [a0 (-> M (xs-clear 197) (mem-set 197 rt) (mem-set 204 (if wasi 1 0)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 (if wasi 5 0))
               (xg-set 3 0) (xg-set 4 1)
-              (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
+              (drv-main-gate S true) (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
         ;; a wasm32-wasi guest may call the runtime's kxrt-w- functions only (E7101, as seed/98's xb-check-api)
         a (if (or (not wasi) (not= (vector-at a0 MM-ERR) 0)) a0
             (loop [i 1 f 0]
@@ -928,7 +929,7 @@
                   (if (and locked (not (drv-single-lock? original src)))
                     (drv-fail0 E-PROJ-UNPINNED)
                     (let [guest (string-concat original (ck-r6b-lib original))
-                          s (string-concat guest (xw-rt-src wasi))]
+                          s (string-concat guest (nm-lib-wrap (xw-rt-src wasi)))]
                       (xw-report (xw-build (xg-front s) s (string-length guest) wasi) src out)))))))
 
 ;; ---- Standalone --target wasm32 (0 imports, multi-export, Node WebAssembly.instantiate) ----

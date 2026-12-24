@@ -69,6 +69,21 @@
         run-ok (fn [name args out-bytes] (run name args :stdout out-bytes))
         hello (source "hello" "(defn main [] :i64 42)")]
     (run-ok "check" ["check" (.-name hello)] (b "ok\n"))
+    ;; KOTOBA-1080 (ADR 0430): a program that stops says why on stderr and exits with 120
+    (doseq [[name body sentence]
+            [["position" "(defn- p [] :i64 7)\n(defn main [] :i64 (vector-at [1 2 3] (p)))" "position outside a vector, list or string"]
+             ["divide" "(defn- p [] :i64 0)\n(defn main [] :i64 (quot 5 (p)))" "division by zero"]
+             ["recursion" "(defn- deep [n :i64] :i64 (+ 1 (deep (+ n 1))))\n(defn main [] :i64 (deep 0))" "recursion too deep"]
+             ["map" "(defn main [] :i64 (loop [m {0 0} i 1] (if (= i 40) (count m) (recur (assoc m i i) (+ i 1)))))" "a map can hold at most 31 entries"]
+             ["memory" "(defn main [] :i64 (vector-count (loop [v [0] n 0] (if (> n 40000) v (recur (conj v n) (+ n 1))))))" "out of memory"]
+             ["document" "(defn main [] :i64 (document-count (document-edn-read \"[1 2\")))" "document-edn-read: the text ends too early"]]]
+      (let [file (source (str "stop-" name) body) said (b (str "program stopped: " sentence "\n"))]
+        (run-ok (str "stop-" name "-check") ["check" (.-name file)] (b "ok\n"))
+        (run (str "stop-" name "-run") ["run" (.-name file)] :expected 120 :stdout (b "") :stderr said)
+        (run (str "stop-" name "-compile") ["compile" (.-name file) "-o" (str "stop-" name)])
+        (run (str "stop-" name "-program") [] :image (.joinpath out (str "stop-" name)) :expected 120 :stdout (b "") :stderr said)))
+    (let [deep (source "deep-enough" "(defn- deep [n :i64] :i64 (if (= n 0) 0 (+ 1 (deep (- n 1)))))\n(defn main [] :i64 (deep 300000))")]
+      (run-ok "deep-enough" ["run" (.-name deep)] (b "300000\n")))
     ;; JUN-579: a lone `check` reads `.cljk` input sugar; compile and the retired extensions refuse.
     (let [sugar (.joinpath out "hello-sugar.cljk")]
       (.write_text sugar (.read_text hello))
@@ -253,6 +268,30 @@
             (run-ok "source-path-run-args" ["run" sp-app "--source-path" src-root "--source-path" other-root "--" "x"] (b "42\n"))
             (run "source-path-run-missing-module" ["run" sp-app "--source-path" src-root]
                  :expected 1 :diagnostic (b "E6002 required module lib.leaf is missing from the explicit source paths"))
+            ;; KOTOBA-1080 (amu#1894): the entry of a project obeys the rule of a single file, with the same sentence, in
+            ;; check, compile and run; a library without main still checks.
+            (doseq [[i [body sentence]] (map-indexed vector
+                      [["(defn main [] :string (string-from-i64 (m/two 40)))" "amu: EABI 'main' must return :i64 (found :string)\n"]
+                       ["(defn main [] (string-from-i64 (m/two 40)))" "amu: EABI 'main' must return :i64 (found :string)\n"]
+                       ["(defn main [] :bool (= 42 (m/two 40)))" "amu: EABI 'main' must return :i64 (found :bool)\n"]
+                       ["(defn main [x :i64] :i64 (m/two x))" "amu: EABI 'main' must take 0 arguments (found 1)\n"]])]
+              (let [entry (.joinpath sp "src" (str "wrong" i ".kotoba"))
+                    single (source (str "wrong-main" i) (.replace body "m/two" "inc"))
+                    roots ["--source-path" src-root "--source-path" other-root]
+                    program (.joinpath out (str "wrong-main-program" i))]
+                (.write_text entry (str "(ns wrong" i " (:require [lib.mid :as m]) (:export [main]))\n" body "\n"))
+                (doseq [[route args] [["project-check" (into ["check" entry] roots)] ["project-run" (into ["run" entry] roots)]
+                                      ["project-compile" (into (into ["compile" entry] roots) ["-o" (.-name program)])]
+                                      ["project-compile-no-cache" (into (into ["compile" entry] roots) ["-o" (.-name program) "--no-cache"])]
+                                      ["check" ["check" (.-name single)]] ["run" ["run" (.-name single)]]
+                                      ["compile" ["compile" (.-name single) "-o" (.-name program)]]]]
+                  (run (str "wrong-main" i "-" route) args :expected 1 :diagnostic (b sentence)))
+                (u/chk (not (.exists program)))))
+            (let [library (.joinpath sp "src/library.kotoba")]
+              (.write_text library "(ns library (:require [lib.mid :as m]) (:export [three]))\n(defn three [x :i64] :i64 (m/two (+ x 1)))\n")
+              (run-ok "library-project-check" ["check" library "--source-path" src-root "--source-path" other-root] (b "ok\n"))
+              (run "library-project-compile" ["compile" library "--source-path" src-root "--source-path" other-root "-o" "library-program"]
+                   :expected 1 :diagnostic (b "amu: EABI no 'main' function found")))
             (run "source-path-run-ambiguous-module" ["run" sp-app "--source-path" src-root "--source-path" other-root "--source-path" dup-root]
                  :expected 1 :diagnostic (b "EPATH module lib.leaf is found under more than one"))
             (run "source-path-run-with-lock" ["run" sp-app "--source-path" src-root "--source-lock" (.joinpath sp "x.ksl")] :expected 2 :diagnostic (b "usage"))
@@ -387,7 +426,9 @@
           (run "guest-argv" ["run" (.-name p) "--" "hello 日本語"] :stdout (b "hello 日本語42\n")))
         (let [p (source "deny-fs" (str "(defn main [] :i64 (let [r (typed-cap-call :fs/app-data-bytes :bytes :bytes "
                                        "(bytes-from-vector-i64 [0 70 83 50 0 65 120 0]))] 42))"))
-              r (subprocess/run (python/list (map str [cli "run" p])) ** :cwd out :capture_output true :timeout 150)]
+              r (subprocess/run (python/list (map str [cli "run" p])) ** :cwd out
+                                :env (python/dict {"PATH" "/nonexistent" "LANG" "C"})
+                                :capture_output true :timeout 150)]
           (.write_bytes (.joinpath out "denied-fs.stdout") (.-stdout r))
           (.write_bytes (.joinpath out "denied-fs.stderr") (.-stderr r))
           (u/chk (and (not (zero? (.-returncode r))) (not (u/deq (.-stdout r) (b "42\n")))) "fs")
@@ -416,7 +457,11 @@
                   (.seek f 0)
                   (.write f (python/bytes [(bit-xor (operator/getitem first-byte 0) 1)])))
                 (finally (.close f))))
-            (run (str "corrupted-" name) ["check" hello] :expected 70 :diagnostic (b "EPROVENANCE") :image isolated-cli)
+            (run (str "corrupted-" name)
+                 (if (= name "kotoba-packager-root.macho")
+                   ["compile" hello "-o" (.joinpath isolated (str "out-" name))]
+                   ["check" hello])
+                 :expected 70 :diagnostic (b "EPROVENANCE") :image isolated-cli)
             (shutil/copy2 (.joinpath cli-dir name) (.joinpath isolated name))))))
     (u/chk (u/deq (tmp-amu) before-tmp) "private CLI directories leaked")
     (let [result (u/pydict "schema" "amu.macos-cli-product-observation.v1" "status" "PASS_ORDINARY_MACOS_CLI"

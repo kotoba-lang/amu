@@ -561,7 +561,7 @@ export function runLocalIsa(options: RunOptions = {}): IsaRunRecord {
       const amuBinPath = join(workDir, `${k.id}.amu`);
       const cBinPath = join(workDir, `${k.id}.cbin`);
 
-      execFileSync(amuCliPath, ["compile", kotobaPath, "-o", amuBinPath], {
+      execFileSync(amuCliPath, ["compile", kotobaPath, "-o", amuBinPath, "--no-cache"], {
         cwd: REPO_ROOT,
         stdio: ["ignore", "pipe", "pipe"],
       });

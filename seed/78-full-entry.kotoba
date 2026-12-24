@@ -5,22 +5,6 @@
 ;; compile, extract-native, compile-kir) is the core driver, unchanged.
 (defn- full-target? [t :string] :i64
   (if (and (>= (io-argc) 4) (string=? (io-arg 0) "compile") (string=? (io-arg 2) "--target") (string=? (io-arg 3) t)) 1 0))
-;; KOTOBA-1079: the front end of a program of one file with a (:capabilities ..) clause: the clause is taken out of the text,
-;; and the checked program is refused when it uses a capability the clause does not list. Without a clause: xg-front, unchanged.
-;; a cheap look first: does the text of the first (ns ..) form spell the clause (a clause this misses is refused by 20-names)
-(defn- xs-caps-clause? [original :string] :bool
-  (let [at (string-index-of original "(ns ") e (if (< at 0) -1 (lx-sk-form original at))]
-    (and (>= e 0) (>= (string-index-of (string-substring original at e) ":capabilities") 0))))
-(defn- xs-caps-open [original :string] :vector-i64
-  (if (not (xs-caps-clause? original)) [0 0 0 0 0]
-    (let [M (pj-read (mem-new) original) open (if (= (vector-at M MM-ERR) 0) (pj-caps-open M original) [0 0 0 0])]
-      [(vector-at open 0) (vector-at open 1) (vector-at open 2) (vector-at open 3) (vector-at M MM-ERR)])))
-;; an error of the clause itself, found again on the text as it was written
-(defn- xs-caps-error [original :string] :vector-i64
-  (let [M (pj-read (mem-new) original) open (if (= (vector-at M MM-ERR) 0) (pj-caps-open M original) [0 0 0 0])] M))
-(defn- xs-caps-text [original :string open :vector-i64] :string (pj-caps-blank original open))
-(defn- xs-caps-front [s :string original :string n :i64 open :vector-i64] :vector-i64
-  (if (= (vector-at open 4) 0) (pj-caps-own (xg-front s) n open) (xs-caps-error original)))
 ;; The public entry must never silently ignore an unsupported lock, profile,
 ;; seal or format. The original core driver remains unchanged; this boundary
 ;; checks every flag before dispatching to it or a native emitter.
@@ -66,10 +50,10 @@
                        (= (full-target? "x86_64-aiueos-kernel-v3") 1)
                        (= (full-target? "x86_64-linux") 1))
                    (or (string=? flag "--source-path") (string=? flag "--source-lock")
-                       (string=? flag "--source-lock-sha256"))))
+                       (string=? flag "--source-lock-sha256") (string=? flag "--shown-cwd"))))
           (or (string=? command "compile") (string=? command "check"))
           (or (string=? flag "--source-path") (string=? flag "--source-lock") (string=? flag "--source-lock-sha256")
-              (string=? flag "--policy") (string=? flag "--shown-paths")
+              (string=? flag "--policy") (string=? flag "--shown-paths") (string=? flag "--shown-cwd")
               (and (string=? command "compile") (or (string=? flag "--target") (string=? flag "--output")
                    (and (= (full-target? "wasm32") 1) (string=? flag "--fuel"))
                    (and (or module (= (drv-pj-has 1 (io-argc) "--source-lock") 1)) (string=? flag "--object-dir")))))
@@ -84,6 +68,7 @@
 (defn- full-word-flag? [flag :string] :bool
   (let [command (io-arg 0) module (= (drv-pj-has 1 (io-argc) "--emit-module") 1)]
     (or (string=? flag "--unpinned")
+        (and (string=? flag "--entry-main") (or (string=? command "check") (string=? command "compile")))
         (and (string=? command "check") (string=? flag "--capabilities"))   ; KOTOBA-1079
         (and (string=? flag "--t2-factor") (drv-t2-factor? (io-argc)))
         (and (string=? command "compile") (string=? flag "--no-crypto-hw"))
@@ -125,7 +110,7 @@
           (full-mapped-source? source)
           ;; JUN-579: a lone `check FILE.cljk` reads input sugar through the same frontend. Compile and every locked
           ;; or project route stay canonical-only.
-          (and (string=? (io-arg 0) "check") (= (io-argc) (if (drv-caps-list?) 3 2)) (dsr-suffix? source ".cljk")))) true))
+          (and (string=? (io-arg 0) "check") (= (io-argc) (+ 2 (if (drv-caps-list?) 1 0) (if (= (drv-pj-has 1 (io-argc) "--entry-main") 1) 1 0))) (dsr-suffix? source ".cljk")))) true))
 (defn- full-canonical-source? [source :string] :bool
   (dsr-suffix? source ".kotoba"))
 (defn- full-lock-ok? [] :bool

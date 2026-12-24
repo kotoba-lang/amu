@@ -206,10 +206,10 @@ def check_pure_and_defcid(tmp: pathlib.Path):
     p = tmp / "pure.kotoba"
     p.write_text(pure_src)
     # 1. Public CLI check & compile with ZERO capabilities
-    r1 = subprocess.run([str(AMU_CLI), "check", str(p)], capture_output=True, text=True)
+    r1 = subprocess.run([str(AMU_CLI), "check", str(p), "--no-cache"], capture_output=True, text=True)
     assert r1.returncode == 0, f"amu check pure failed: {r1.stdout} {r1.stderr}"
     out_bin = tmp / "pure.macho"
-    r2 = subprocess.run([str(AMU_CLI), "compile", str(p), "-o", str(out_bin)], capture_output=True, text=True)
+    r2 = subprocess.run([str(AMU_CLI), "compile", str(p), "-o", str(out_bin), "--no-cache"], capture_output=True, text=True)
     assert r2.returncode == 0, f"amu compile pure failed: {r2.stdout} {r2.stderr}"
     r3 = subprocess.run([str(out_bin)], capture_output=True, text=True)
     assert r3.returncode == 0 and r3.stdout.strip() == str(0xE3 + 0xAF), f"pure binary run failed: rc={r3.returncode} out={r3.stdout!r}"
@@ -250,7 +250,7 @@ def elf_load_bytes(elf_path: pathlib.Path) -> bytes:
 
 def check_aarch64_macos(tmp: pathlib.Path, src_path: pathlib.Path, exp_checks: int):
     out_bin = tmp / "conf_arm64.macho"
-    r = subprocess.run([str(AMU_CLI), "compile", str(src_path), "-o", str(out_bin)], capture_output=True, text=True)
+    r = subprocess.run([str(AMU_CLI), "compile", str(src_path), "-o", str(out_bin), "--no-cache"], capture_output=True, text=True)
     assert r.returncode == 0, f"amu compile arm64 failed: {r.stdout} {r.stderr}"
     # Extract raw AArch64 native code via amu-full-root and disassemble via otool -tV
     r_k = run_root(tmp, ["compile", src_path.name, "--target", "aarch64-macos", "--output", "conf_arm64.kseed"])

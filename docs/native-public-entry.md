@@ -313,8 +313,8 @@ preserved (`EOUTPUT`).
 the grants of `amu run FILE.kotoba`: output and its own arguments, no files.
 `compile` and `run` refuse a project whose `main` is missing, takes an argument
 or states another result than `:i64` (`EABI`). On macOS a `main` without a
-written result type is not judged. A macOS diagnostic names the private copy
-(`/project/000.kotoba`), a Linux one names the file of the user.
+written result type is not judged. A diagnostic names the file as
+the user knows it, on macOS and on Linux.
 
 ### Linux x86_64 (KOTOBA-1081)
 
@@ -334,6 +334,28 @@ in a different way on each system. On macOS it is open descriptor 3, and a
 request names it `/`. On Linux it is `KEXE_CAP_RESOURCES_35=DIR`, and a request
 is a path of the host inside DIR. Without a folder every file request stops
 the program.
+
+What an fs35 program can do in its folder and in the folders below it:
+
+| | macOS | Linux |
+| --- | --- | --- |
+| read a file | yes | yes |
+| create, overwrite and rename a file | yes | yes |
+| append to a file | no | yes |
+| delete a file | no | yes |
+
+It cannot leave the folder: a request outside of it, also through `..` or a
+link, is refused. Give it a folder that holds only files it may change.
+
+A module is searched in every `--source-path` folder. A link to a folder is
+followed; a link in the place of a module file is refused. amu goes on to the
+next folder only when the file does not exist. When it finds something else
+there (a link, a folder, a pipe) or may not look, it stops and names the path
+(`EPATH`). A module in two folders is refused too.
+
+On Linux amu makes its work files in `TMPDIR` (`/tmp` when it is not set). The
+folder must exist, be writable and allow programs to start; if not, amu says so
+(`ETMPDIR`). The work files are gone before the program runs.
 
 `scripts/seed/check-public-projects.cljc` holds one table of commands and
 answers. CI runs it with the macOS command and with the Linux command. Where
@@ -377,3 +399,15 @@ consent, persistent restart/crash restoration or reference hardware. Keep these
 acceptance criteria open. Broader public CLI/package/resolver parity and general
 FS fault/race parity likewise remain separate work. Platform-linked/C-runtime
 providers remain refused in mandatory native CDCI.
+
+## Compile cache (macOS)
+
+On macOS, `amu check`, `amu compile`, and `amu run` reuse a compile cache at
+`~/Library/Caches/amu` by default (never inside your project folder). The
+compile cache is used only in a folder that belongs to you alone. Pass
+`--no-cache` (after output flags, and before `--` on `run`) to skip it for a
+single command, or delete `~/Library/Caches/amu` to clear it. Each cache domain
+keeps at most 256 `.kpc` entries (256 MiB) and 512 `.kmod` entries (256 MiB)
+separately (up to 512 MiB per domain, and the same again for `--cache-domain ci-v1`).
+Entries expire after 7 days and are evicted oldest-first; cache hits do not
+renew an entry's lifetime.

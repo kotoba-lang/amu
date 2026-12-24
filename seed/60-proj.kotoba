@@ -396,6 +396,9 @@
           (pj-is M S k ":kotoba/params") (pj-attrs M L (pj-tpl-params M L P S v k) S (pj-next M v))   ; R6D
           (pj-is M S k ":kotoba/schemas") (pj-attrs M L (pj-own-schemas M L P S v) S (pj-next M v))   ; R6A
           (pj-is M S k ":kotoba/capabilities") (let [w (pj-r5b-decl M L S v)] (pj-attrs M L P S (pj-next M v)))   ; R5B
+          ;; KOTOBA-1079: a misspelled key must not pass for a limit
+          (>= (string-index-of (pj-text M S k) "capabilit") 0) (let [w (pj-err M E-CAP-PLACE k)] P)
+          (and (= (string-index-of (pj-text M S k) ":kotoba/") 0) (not (pj-is M S k ":kotoba/raw-memory"))) (let [w (pj-err M E-PROJ-CLAUSE k)] P)
           :else (pj-attrs M L P S (pj-next M v)))))
 
 ;; R6A: the module's own schema map v: its inner text (verbatim, re-read in the generated ns form) is string pj-mf-sch
@@ -1110,7 +1113,9 @@
               :else (pj-link M2 L)))
       M1)))
 (defn- pj-c4 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
-  (let [M1 (ck-run-h M S H)]   ; R6C: with the parameter refinements so far
+  (let [M0 (ck-run-h M S H)   ; R6C: with the parameter refinements so far
+        ;; KOTOBA-1080: --entry-main: the entry module's main, once its types are settled
+        M1 (if (and (pj-ok M0) (= (pj-mf L (pj-l L pj-k-errmod) pj-mf-entry) 1) (not (ck-hint-again? H M0))) (drv-main-argv M0 S) M0)]
     (if (pj-ok M1)
       (let [M2 (lw-run M1)] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
       M1)))
@@ -1239,57 +1244,67 @@
 
 (defn- pj-line [k :string a :string] :string (string-concat k (string-concat " " (string-concat a "\n"))))
 
-;; Lossless single-line escaping for KSEEDO1 E-line text and schema fields.
+;; Lossless single-line escaping for KSEEDO1 E-line text and schema fields (strictly O(N) byte buffer).
 ;; Escapes '\' (92), '\n' (10), '\r' (13), '\t' (9) as "\\", "\n", "\r", "\t".
 (defn- pj-esc [s :string] :string
-  (let [n (string-length s)]
-    (loop [i 0 from 0 acc ""]
-      (if (>= i n)
-        (if (= from 0) s (string-concat acc (string-substring s from n)))
-        (let [c (string-code-point-at s i)
-              rep (cond (= c 92) "\\\\"
-                        (= c 10) "\\n"
-                        (= c 13) "\\r"
-                        (= c 9) "\\t"
-                        :else "")]
-          (if (= (string-length rep) 0)
-            (recur (+ i (mem-cpw c)) from acc)
-            (recur (+ i 1) (+ i 1)
-              (string-concat acc (string-concat (string-substring s from i) rep)))))))))
+  (let [in (vector-i64-from-bytes (string-to-utf8 s))
+        n (vector-count in)
+        extra (loop [i 0 ex 0]
+                (if (>= i n) ex
+                  (let [b (vector-at in i)]
+                    (recur (+ i 1)
+                      (if (or (= b 92) (= b 10) (= b 13) (= b 9)) (+ ex 1) ex)))))]
+    (if (= extra 0) s
+      (let [out (vector-alloc (+ n extra))
+            w (loop [i 0 j 0]
+                (if (>= i n) 0
+                  (let [b (vector-at in i)]
+                    (cond (= b 92) (let [x (-> out (vector-assoc! j 92) (vector-assoc! (+ j 1) 92))] (recur (+ i 1) (+ j 2)))
+                          (= b 10) (let [x (-> out (vector-assoc! j 92) (vector-assoc! (+ j 1) 110))] (recur (+ i 1) (+ j 2)))
+                          (= b 13) (let [x (-> out (vector-assoc! j 92) (vector-assoc! (+ j 1) 114))] (recur (+ i 1) (+ j 2)))
+                          (= b 9)  (let [x (-> out (vector-assoc! j 92) (vector-assoc! (+ j 1) 116))] (recur (+ i 1) (+ j 2)))
+                          :else    (let [x (vector-assoc! out j b)] (recur (+ i 1) (+ j 1)))))))]
+        (string-from-utf8 (bytes-from-vector-i64 out))))))
 
 (defn- pj-esc-ok? [s :string] :bool
-  (let [n (string-length s)]
+  (let [in (vector-i64-from-bytes (string-to-utf8 s))
+        n (vector-count in)]
     (loop [i 0]
       (if (>= i n) true
-        (let [c (string-code-point-at s i)]
-          (cond (or (= c 9) (= c 10) (= c 13)) false
-                (not= c 92) (recur (+ i (mem-cpw c)))
+        (let [b (vector-at in i)]
+          (cond (or (= b 9) (= b 10) (= b 13)) false
+                (not= b 92) (recur (+ i 1))
                 (>= (+ i 1) n) false
-                :else (let [d (string-code-point-at s (+ i 1))]
+                :else (let [d (vector-at in (+ i 1))]
                         (if (or (= d 92) (= d 110) (= d 114) (= d 116))
                           (recur (+ i 2))
                           false))))))))
 
 (defn- pj-unesc [s :string] :string
-  (let [n (string-length s)]
-    (loop [i 0 from 0 acc ""]
-      (if (>= i n)
-        (if (= from 0) s (string-concat acc (string-substring s from n)))
-        (let [c (string-code-point-at s i)]
-          (if (not= c 92)
-            (recur (+ i (mem-cpw c)) from acc)
-            (if (>= (+ i 1) n)
-              (string-concat acc (string-substring s from n))
-              (let [d (string-code-point-at s (+ i 1))
-                    rep (cond (= d 92) "\\"
-                              (= d 110) "\n"
-                              (= d 114) "\r"
-                              (= d 116) "\t"
-                              :else "")]
-                (if (= (string-length rep) 0)
-                  (recur (+ i 2) from acc)
-                  (recur (+ i 2) (+ i 2)
-                    (string-concat acc (string-concat (string-substring s from i) rep))))))))))))
+  (let [in (vector-i64-from-bytes (string-to-utf8 s))
+        n (vector-count in)
+        out-len (loop [i 0 len 0]
+                  (if (>= i n) len
+                    (let [b (vector-at in i)]
+                      (if (and (= b 92) (< (+ i 1) n))
+                        (let [d (vector-at in (+ i 1))]
+                          (if (or (= d 92) (= d 110) (= d 114) (= d 116))
+                            (recur (+ i 2) (+ len 1))
+                            (recur (+ i 1) (+ len 1))))
+                        (recur (+ i 1) (+ len 1))))))]
+    (if (= out-len n) s
+      (let [out (vector-alloc out-len)
+            w (loop [i 0 j 0]
+                (if (>= i n) 0
+                  (let [b (vector-at in i)]
+                    (if (and (= b 92) (< (+ i 1) n))
+                      (let [d (vector-at in (+ i 1))
+                            r (cond (= d 92) 92 (= d 110) 10 (= d 114) 13 (= d 116) 9 :else -1)]
+                        (if (>= r 0)
+                          (let [x (vector-assoc! out j r)] (recur (+ i 2) (+ j 1)))
+                          (let [x (vector-assoc! out j b)] (recur (+ i 1) (+ j 1)))))
+                      (let [x (vector-assoc! out j b)] (recur (+ i 1) (+ j 1)))))))]
+        (string-from-utf8 (bytes-from-vector-i64 out))))))
 
 (defn- pj-tab [T :string a :i64 e :i64] :i64
   (loop [j a]
@@ -1382,8 +1397,13 @@
   (and (> (string-length T) 10) (string=? (string-substring T 0 10) "KSEEDO1\nN ")
        (or (= (string-length nm) 0) (string=? (string-substring T 10 (pj-eol T 10)) nm))))
 
+;; Content-hashed ASCII .kso filename (<sha256(nm)>.kso): safe for non-ASCII names,
+;; names >= 252 bytes, and case-insensitive filesystems (e.g. m.a vs m.A on APFS).
+(defn- pj-kso-file [nm :string] :string
+  (string-concat (sh-text nm) ".kso"))
+
 (defn- pj-objpath [L :vector-i64 P :string nm :string] :string
-  (string-concat (pj-p L P (pj-l L pj-k-root0)) (string-concat "/" (string-concat nm ".kso"))))
+  (string-concat (pj-p L P (pj-l L pj-k-root0)) (string-concat "/" (pj-kso-file nm))))
 
 ;; emit: module 0 (the file at P[path]) against the objects of its requires; returns P, the object text is the last string
 (defn- pj-emit [M :vector-i64 L :vector-i64 P :string path :i64 entry :i64] :string
@@ -1904,7 +1924,8 @@
                   entry (pj-mf L m pj-mf-entry)
                   src-sha (ksl-hash locktxt path)
                   deps-sha (pj-incr-deps-hash L P m)
-                  op (string-concat objdir (string-concat "/" (string-concat nm ".kso")))
+                  nmh (sh-text nm)
+                  op (string-concat objdir (string-concat "/" (string-concat nmh ".kso")))
                   T (if (= (io-exists op) 1) (io-read-file M op) "")]
               (if (and (pj-incr-obj-ok? T nm entry src-sha deps-sha) (pj-caps-within? L T))   ; KOTOBA-1079: else compiled again, which names the place
                 (let [ml (pj-incr-line T 77)
@@ -1938,4 +1959,4 @@
                         (let [w (-> L (pj-mset m pj-mf-isha (pj-n L))
                                       (pj-ls pj-k-incr-tc (+ (pj-l L pj-k-incr-tc) 1))
                                       (pj-ls pj-k-incr-caps (bit-or (pj-l L pj-k-incr-caps) ucaps)))]
-                          (recur (+ k 1) (pj-padd L P isha) (string-concat emitted (string-concat nm "\n"))))))))))))))))
+                          (recur (+ k 1) (pj-padd L P isha) (string-concat emitted (string-concat nmh "\n"))))))))))))))))

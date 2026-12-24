@@ -137,7 +137,8 @@ def ungranted(image, packager, output, note):
                '--output', 'ungranted.kseed')
     raw, macho, unsigned = package(image, packager, output, 'ungranted', source.name, 'ungranted.kseed')
     result = execute(macho, output, 5)
-    if result.returncode != -signal.SIGTRAP or result.stdout or not raw.read_bytes().endswith(note):
+    # KOTOBA-1079: a capability that was not granted stops the program with its own signal
+    if result.returncode != -signal.SIGILL or result.stdout or not raw.read_bytes().endswith(note):
         raise RuntimeError(f'ordinary wire-11 guest did not refuse: exit {result.returncode}')
     packaged = macho.read_bytes()
     if packaged[8192:8192 + raw.stat().st_size] != raw.read_bytes():

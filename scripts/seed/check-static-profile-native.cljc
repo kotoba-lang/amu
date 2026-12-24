@@ -60,7 +60,7 @@
         (let [denied (.joinpath work "denied.kotoba")
               env2 (python/dict env)
               _ (operator/setitem env2 "KEXE_ALLOW" "37,38,39")
-              r (run "no-fs-grant" [tool normal policy denied] :expected 120 :custom env2)]
+              r (run "no-fs-grant" [tool normal policy denied] :expected 126 :custom env2)]
           (u/chk (and (u/has-bytes? (.encode ":wire 35 :refused :not-granted") (.-stderr r)) (not (.exists denied)))))
         (.append routes (u/pydict "compiler" (u/pin compiler) "generator" (u/pin tool) "output" (u/pin good) "refusals" 9))))
     (u/chk (u/deq (u/geti (u/geti routes 0) "output") (u/geti (u/geti routes 1) "output")))
