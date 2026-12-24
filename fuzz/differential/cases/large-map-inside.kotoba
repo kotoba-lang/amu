@@ -1,0 +1,13 @@
+;; expect: 4950234
+;; KOTOBA-1086: large maps and sets inside records, options, lists and maps
+(ns large-map-inside (:export [main]))
+(defrecord Box [m [:map :i64 :i64] n :i64])
+(defn- mk [n :i64] [:map :i64 :i64] (loop [i 0 m (typed-map-new [:map :i64 :i64])] (if (= i n) m (recur (+ i 1) (assoc m i i)))))
+(defn- find-box [n :i64] [:option [:map :i64 :i64]] (if (> n 3) (option-some-of [:option [:map :i64 :i64]] (mk n)) (option-none-of [:option [:map :i64 :i64]])))
+(defn- names [n :i64] [:set :string] (loop [i 0 s (typed-set-new [:set :string])] (if (= i n) s (recur (+ i 1) (conj s (string-from-i64 i))))))
+(defn main [] :i64
+  (let [b (->Box (mk 100) 1) l (typed-list-new [:list [:map :i64 :i64]] (mk 34) (assoc (:m b) 5 0) (mk 3))
+        o (option-or (find-box 70) (mk 1))
+        t (loop [i 0 t (typed-map-new [:map :i64 [:map :i64 :i64]])] (if (= i 50) t (recur (+ i 1) (assoc t i (mk (+ i 20))))))
+        sum (loop [i 0 s 0] (if (= i 100) s (recur (+ i 1) (+ s (get (:m b) i 0)))))]
+    (+ (* 1000 sum) (get o 69 0) (get (nth l 1) 5 7) (count (nth l 0)) (count (get t 49 (mk 0))) (count (names 62)))))

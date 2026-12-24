@@ -49,7 +49,8 @@ about 200,000.
 An endless recursion uses its 64 MiB before it stops. Where the system gives a program less, for example a container with 48 MB,
 it kills the program and there is no sentence; `KEXE_STACK_BYTES` sets a smaller stack.
 
-A map of 31 entries, a set of 32 items and a document collection of 32 items are still limits; now the program names them.
+A document collection of 32 items is still a limit; now the program names it. Maps and sets have no such limit any more
+(ADR 0431, numbers 16 and 17 are free again): one that uses up the memory of the program stops with "out of memory".
 Stops of file, network and process operations have no sentence yet; a refused permission has its own (KOTOBA-1073).
 `document-equal?` on two large documents that differ in their text needs memory that grows with the square of the length, as before.
 
