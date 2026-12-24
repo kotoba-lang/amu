@@ -1,75 +1,77 @@
-T2 off | compare-old-arm64 | (< x y) -> (<= x y) | fold-compare fold-main | FAIL 77 agreed, 2 did not
-T2 off | compare-old-arm64 | (<= x y) -> (< x y) | fold-compare fold-main | FAIL 75 agreed, 4 did not
-T2 off | compare-old-arm64 | (= x y) -> (<= x y) | fold-compare fold-main | FAIL 63 agreed, 16 did not
-T2 off | compare-old-arm64 | (> x y) -> (>= x y) | fold-compare fold-main | FAIL 76 agreed, 3 did not
-T2 off | compare-old-arm64 | (>= x y) -> (> x y) | fold-compare fold-main | FAIL 76 agreed, 3 did not
-T2 off | fold-arm64 | (* x y) -> (+ x y) | fold-main fold-values | FAIL 23 agreed, 56 did not
-T2 off | fold-arm64 | (bit-or x y) -> (bit-xor x y) | fold-main fold-values | FAIL 34 agreed, 45 did not
-T2 off | fold-arm64 | (i64-shift-left x (bit-and y 63)) -> (i64-shift-left x (bit-and y 31)) | fold-main fold-shift-counts | FAIL 46 agreed, 33 did not
-T2 off | fold-arm64 | (not (and (= y -1) (= x -9223372036854775808))) -> true | fold-quot-overflow-stop | FAIL 78 agreed, 1 did not
-T2 off | immediate-arms-1-2 | (>= k 0) (< k 0) -> (< k 0) (>= k 0) | and-test fold-compare fold-identity fold-immediate fold-shift-counts fold-shift-unknown fold-values let-in-arm many-variables min-index | FAIL 3 agreed, 76 did not
-T2 off | immediate-arms-1-2 | (bit-and k 63) -> (bit-and k 31) | fold-identity fold-shift-unknown | FAIL 27 agreed, 52 did not
-T2 off | immediate-arms-1-2 | gn-e-asr -> gn-e-lsr | fold-shift-unknown | FAIL 45 agreed, 34 did not
-T2 off | immediate-arms-1-2 | gn-e-lsl -> gn-e-lsr | fold-identity fold-shift-unknown | FAIL 36 agreed, 43 did not
-T2 off | immediate-arms-1-2 | gn-e-lsr -> gn-e-asr | fold-identity fold-shift-unknown | FAIL 43 agreed, 36 did not
-T2 off | immediate-arms-4-6 | (gn-pow2 (dec k)) -> (gn-pow2 (inc k)) | fold-identity fold-immediate let-in-arm | FAIL 69 agreed, 10 did not
-T2 off | immediate-arms-4-6 | (gn-pow2 k) -> (inc (gn-pow2 k)) | fold-immediate | FAIL 60 agreed, 19 did not
-T2 off | immediate-kinds-1-2 | (> k -4096) -> (> k -9000) | fold-immediate | FAIL 74 agreed, 5 did not
-T2 off | immediate-kinds-4-6 | (> (gn-pow2 (dec k)) 0) -> (> k 0) | fold-immediate let-in-arm min-index short-circuit two-sources | FAIL 46 agreed, 33 did not
-T2 off | immediate-kinds-4-6 | (> (gn-pow2 k) 0) -> (> k 0) | fold-identity fold-immediate let-in-arm min-index short-circuit two-sources | FAIL 42 agreed, 37 did not
-T2 off | nothing changed |  ->  | no case | PASS 79 agreed, 0 did not
-T2 off | pow2 | (= (bit-and k (- k 1)) 0) -> (> k 1) | fold-immediate let-in-arm min-index short-circuit two-sources | FAIL 47 agreed, 32 did not
-T2 off | unary-old-arm64 | (bit-not v) -> v | fold-compare fold-main | FAIL 34 agreed, 45 did not
-T2 off | unary-old-arm64 | (bit-xor v 1) -> (bit-or v 1) | fold-compare fold-main | FAIL 77 agreed, 2 did not
-T2 on | compare-arm64 | (< x y) -> (<= x y) | fold-compare fold-main | FAIL 76 agreed, 3 did not
-T2 on | compare-arm64 | (= x y) -> (<= x y) | fold-compare fold-main | FAIL 60 agreed, 19 did not
-T2 on | compare-arm64 | (> x y) -> (>= x y) | fold-compare fold-main | FAIL 76 agreed, 3 did not
-T2 on | compare-arm64 | (>= x y) -> (> x y) | fold-compare fold-main | FAIL 76 agreed, 3 did not
-T2 on | compare-arm64 | (not= x y) -> (< x y) | no case | PASS 79 agreed, 0 did not
-T2 on | compare-old-arm64 | (< x y) -> (<= x y) | no case | PASS 79 agreed, 0 did not
-T2 on | compare-old-arm64 | (<= x y) -> (< x y) | no case | PASS 79 agreed, 0 did not
-T2 on | compare-old-arm64 | (= x y) -> (<= x y) | no case | PASS 79 agreed, 0 did not
-T2 on | compare-old-arm64 | (> x y) -> (>= x y) | no case | PASS 79 agreed, 0 did not
-T2 on | compare-old-arm64 | (>= x y) -> (> x y) | no case | PASS 79 agreed, 0 did not
-T2 on | fold-arm64 | (* x y) -> (+ x y) | fold-main fold-values | FAIL 21 agreed, 58 did not
-T2 on | fold-arm64 | (bit-and x y) -> (bit-or x y) | fold-main fold-values | FAIL 23 agreed, 56 did not
-T2 on | fold-arm64 | (bit-or x y) -> (bit-xor x y) | fold-main fold-values | FAIL 33 agreed, 46 did not
-T2 on | fold-arm64 | (bit-xor x y) -> (bit-or x y) | fold-main fold-values | FAIL 24 agreed, 55 did not
-T2 on | fold-arm64 | (i64-shift-left x (bit-and y 63)) -> (i64-shift-left x (bit-and y 31)) | fold-main fold-shift-counts | FAIL 43 agreed, 36 did not
-T2 on | fold-arm64 | (i64-shift-right x (bit-and y 63)) -> (u64-shift-right x (bit-and y 63)) | fold-main fold-shift-counts | FAIL 61 agreed, 18 did not
-T2 on | fold-arm64 | (not (and (= y -1) (= x -9223372036854775808))) -> true | fold-quot-overflow-stop | FAIL 78 agreed, 1 did not
-T2 on | fold-arm64 | (quot x y) -> (* x y) | fold-main fold-values | FAIL 30 agreed, 49 did not
-T2 on | identity-arm64 | (= kx -1) -> (= kx 1) | fold-identity | FAIL 76 agreed, 3 did not
-T2 on | identity-arm64 | (= kx 0) (or  -> (= kx 0) (or (= bop BOP-SUB)  | fold-identity | FAIL 78 agreed, 1 did not
-T2 on | identity-arm64 | (= kx 1) -> (= kx 2) | fold-immediate | FAIL 77 agreed, 2 did not
-T2 on | identity-arm64 | (= ky -1) -> (= ky 1) | fold-identity let-in-arm | FAIL 77 agreed, 2 did not
-T2 on | identity-arm64 | (= ky 0) (or  -> (= ky 0) (or (= bop BOP-AND)  | fold-identity | FAIL 75 agreed, 4 did not
-T2 on | identity-arm64 | (= ky 1) -> (= ky 2) | fold-immediate | FAIL 75 agreed, 4 did not
-T2 on | identity-arm64 | (bit-and ky 63) -> (bit-and ky 31) | fold-identity fold-shift-unknown | FAIL 73 agreed, 6 did not
-T2 on | late-add-sub | (< ky 4096) -> (< ky 9000) | fold-immediate | FAIL 75 agreed, 4 did not
-T2 on | late-add-sub | (> ky -4096) -> (> ky -9000) | fold-immediate | FAIL 77 agreed, 2 did not
-T2 on | late-add-sub | (enc-add-i d rreg ky) -> (enc-sub-i d rreg ky) | and-test fold-identity fold-immediate fold-shift-unknown let-in-arm many-variables not-test outer-let-kept param-kept short-circuit | FAIL 8 agreed, 71 did not
-T2 on | late-add-sub | (enc-add-i d rx (- 0 ky)) -> (enc-sub-i d rx (- 0 ky)) | no case | PASS 79 agreed, 0 did not
-T2 on | late-add-sub | (enc-sub-i d rx (- 0 ky)) -> (enc-add-i d rx (- 0 ky)) | fold-immediate | FAIL 55 agreed, 24 did not
-T2 on | late-multiply | (> (gn-pow2 (dec ky)) 0) -> (> ky 0) | fold-immediate let-in-arm two-sources | FAIL 49 agreed, 30 did not
-T2 on | late-multiply | (> (gn-pow2 ky) 0) -> (> ky 0) | fold-immediate let-in-arm two-sources | FAIL 49 agreed, 30 did not
-T2 on | late-shift | (bit-and ky 63) -> (bit-and ky 31) | fold-identity fold-shift-unknown | FAIL 27 agreed, 52 did not
-T2 on | late-shift | gn-e-asr -> gn-e-lsr | fold-shift-unknown | FAIL 45 agreed, 34 did not
-T2 on | late-shift | gn-e-lsl -> gn-e-lsr | fold-identity fold-shift-unknown | FAIL 36 agreed, 43 did not
-T2 on | pow2 | (= (bit-and k (- k 1)) 0) -> (> k 1) | fold-immediate let-in-arm min-index short-circuit two-sources | FAIL 46 agreed, 33 did not
-T2 on | scaled-multiply | (> (gn-pow2 (t2-kval M a)) 0) -> (> (t2-kval M a) 2) | short-circuit | FAIL 78 agreed, 1 did not
-T2 on | scaled-multiply | (> (gn-pow2 (t2-kval M b)) 0) -> (> (t2-kval M b) 2) | fold-immediate let-in-arm two-sources | FAIL 76 agreed, 3 did not
-T2 on | scaled-shift | (bit-and k 63) -> (bit-and k 31) | fold-shift-unknown | FAIL 77 agreed, 2 did not
-T2 on | scaled-shift | (gn-pow2 k) -> (inc (gn-pow2 k)) | fold-immediate | FAIL 77 agreed, 2 did not
-T2 on | scaled-shift-left | BOP-SHL -> BOP-USHR | fold-shift-unknown | FAIL 78 agreed, 1 did not
-T2 on | unary-arm64 | (bit-not x) -> (- 0 x) | fold-compare fold-main | FAIL 36 agreed, 43 did not
-T2 on | unary-old-arm64 | (bit-not v) -> v | no case | PASS 79 agreed, 0 did not
-T2 on | unary-old-arm64 | (bit-xor v 1) -> (bit-or v 1) | no case | PASS 79 agreed, 0 did not
-x86-64 | fold-x86-64 | (+ lv rv) -> (- lv rv) | fold-values | FAIL 58 agreed, 28 did not
-x86-64 | fold-x86-64 | (- lv rv) -> (- rv lv) | fold-main fold-values | FAIL 31 agreed, 55 did not
-x86-64 | fold-x86-64 | (bit-and lv rv) -> (bit-or lv rv) | fold-main fold-values | FAIL 31 agreed, 55 did not
-x86-64 | fold-x86-64 | (bit-or lv rv) -> (bit-xor lv rv) | fold-main fold-values | FAIL 42 agreed, 44 did not
-x86-64 | fold-x86-64 | (bit-xor lv rv) -> (bit-or lv rv) | fold-main fold-values | FAIL 39 agreed, 47 did not
-x86-64 | fold-x86-64 | (i64-shift-left lv (bit-and rv 63)) -> (i64-shift-left lv (bit-and rv 31)) | fold-main fold-shift-counts | FAIL 55 agreed, 31 did not
-x86-64 | fold-x86-64 | (i64-shift-right lv -> (u64-shift-right lv | fold-main fold-shift-counts | FAIL 68 agreed, 18 did not
-x86-64 | fold-x86-64 | (u64-shift-right lv -> (i64-shift-right lv | fold-main fold-shift-counts | FAIL 62 agreed, 24 did not
+T2 off | compare-old-arm64 | (< x y) -> (<= x y) | fold-compare fold-main | FAIL 81 agreed, 2 did not
+T2 off | compare-old-arm64 | (<= x y) -> (< x y) | fold-compare fold-main | FAIL 79 agreed, 4 did not
+T2 off | compare-old-arm64 | (= x y) -> (<= x y) | fold-compare fold-main | FAIL 67 agreed, 16 did not
+T2 off | compare-old-arm64 | (> x y) -> (>= x y) | fold-compare fold-main | FAIL 80 agreed, 3 did not
+T2 off | compare-old-arm64 | (>= x y) -> (> x y) | fold-compare fold-main | FAIL 80 agreed, 3 did not
+T2 off | fold-arm64 | (* x y) -> (+ x y) | fold-main fold-values | FAIL 27 agreed, 56 did not
+T2 off | fold-arm64 | (bit-or x y) -> (bit-xor x y) | fold-main fold-values | FAIL 38 agreed, 45 did not
+T2 off | fold-arm64 | (i64-shift-left x (bit-and y 63)) -> (i64-shift-left x (bit-and y 31)) | fold-main fold-shift-counts | FAIL 50 agreed, 33 did not
+T2 off | fold-arm64 | (not (and (= y -1) (= x -9223372036854775808))) -> true | fold-quot-overflow-stop | FAIL 82 agreed, 1 did not
+T2 off | immediate-arms-1-2 | (>= k 0) (< k 0) -> (< k 0) (>= k 0) | and-test fold-compare fold-identity fold-immediate fold-shift-counts fold-shift-unknown fold-values let-in-arm many-variables min-index not-test outer-let-kept | FAIL 6 agreed, 77 did not
+T2 off | immediate-arms-1-2 | (bit-and k 63) -> (bit-and k 31) | fold-identity fold-shift-unknown | FAIL 31 agreed, 52 did not
+T2 off | immediate-arms-1-2 | gn-e-asr -> gn-e-lsr | fold-shift-unknown | FAIL 49 agreed, 34 did not
+T2 off | immediate-arms-1-2 | gn-e-lsl -> gn-e-lsr | fold-identity fold-shift-unknown | FAIL 40 agreed, 43 did not
+T2 off | immediate-arms-1-2 | gn-e-lsr -> gn-e-asr | fold-identity fold-shift-unknown | FAIL 47 agreed, 36 did not
+T2 off | immediate-arms-4-6 | (gn-pow2 (dec k)) -> (gn-pow2 (inc k)) | fold-identity fold-immediate let-in-arm | FAIL 73 agreed, 10 did not
+T2 off | immediate-arms-4-6 | (gn-pow2 k) -> (inc (gn-pow2 k)) | fold-immediate | FAIL 64 agreed, 19 did not
+T2 off | immediate-kinds-1-2 | (> k -4096) -> (> k -9000) | fold-immediate | FAIL 78 agreed, 5 did not
+T2 off | immediate-kinds-4-6 | (> (gn-pow2 (dec k)) 0) -> (> k 0) | fold-immediate let-in-arm min-index short-circuit two-sources | FAIL 50 agreed, 33 did not
+T2 off | immediate-kinds-4-6 | (> (gn-pow2 k) 0) -> (> k 0) | fold-identity fold-immediate let-in-arm min-index short-circuit two-sources | FAIL 46 agreed, 37 did not
+T2 off | nothing changed |  ->  | no case | PASS 83 agreed, 0 did not
+T2 off | pow2 | (= (bit-and k (- k 1)) 0) -> (> k 1) | fold-immediate let-in-arm min-index short-circuit two-sources | FAIL 51 agreed, 32 did not
+T2 off | unary-old-arm64 | (bit-not v) -> v | fold-bitnot-only fold-compare fold-main | FAIL 37 agreed, 46 did not
+T2 off | unary-old-arm64 | (bit-xor v 1) -> (bit-or v 1) | fold-compare fold-main | FAIL 81 agreed, 2 did not
+T2 on | compare-arm64 | (< x y) -> (<= x y) | fold-compare fold-main | FAIL 80 agreed, 3 did not
+T2 on | compare-arm64 | (= x y) -> (<= x y) | fold-compare fold-main | FAIL 64 agreed, 19 did not
+T2 on | compare-arm64 | (> x y) -> (>= x y) | fold-compare fold-main | FAIL 80 agreed, 3 did not
+T2 on | compare-arm64 | (>= x y) -> (> x y) | fold-compare fold-main | FAIL 80 agreed, 3 did not
+T2 on | compare-arm64 | (not= x y) -> (< x y) | no case | PASS 83 agreed, 0 did not
+T2 on | compare-old-arm64 | (< x y) -> (<= x y) | no case | PASS 83 agreed, 0 did not
+T2 on | compare-old-arm64 | (<= x y) -> (< x y) | no case | PASS 83 agreed, 0 did not
+T2 on | compare-old-arm64 | (= x y) -> (<= x y) | no case | PASS 83 agreed, 0 did not
+T2 on | compare-old-arm64 | (> x y) -> (>= x y) | no case | PASS 83 agreed, 0 did not
+T2 on | compare-old-arm64 | (>= x y) -> (> x y) | no case | PASS 83 agreed, 0 did not
+T2 on | fold-arm64 | (* x y) -> (+ x y) | fold-main fold-values | FAIL 25 agreed, 58 did not
+T2 on | fold-arm64 | (bit-and x y) -> (bit-or x y) | fold-main fold-values | FAIL 27 agreed, 56 did not
+T2 on | fold-arm64 | (bit-or x y) -> (bit-xor x y) | fold-main fold-values | FAIL 37 agreed, 46 did not
+T2 on | fold-arm64 | (bit-xor x y) -> (bit-or x y) | fold-main fold-values | FAIL 28 agreed, 55 did not
+T2 on | fold-arm64 | (gn-fl-bop? bop) false -> (gn-fl-bop? bop) (not= bop BOP-QUOT) | fold-float-kept | FAIL 82 agreed, 1 did not
+T2 on | fold-arm64 | (i64-shift-left x (bit-and y 63)) -> (i64-shift-left x (bit-and y 31)) | fold-main fold-shift-counts | FAIL 47 agreed, 36 did not
+T2 on | fold-arm64 | (i64-shift-right x (bit-and y 63)) -> (u64-shift-right x (bit-and y 63)) | fold-main fold-shift-counts | FAIL 65 agreed, 18 did not
+T2 on | fold-arm64 | (not (and (= y -1) (= x -9223372036854775808))) -> true | fold-quot-overflow-stop | FAIL 82 agreed, 1 did not
+T2 on | fold-arm64 | (quot x y) -> (* x y) | fold-main fold-values | FAIL 34 agreed, 49 did not
+T2 on | identity-arm64 | (= kx -1) -> (= kx 1) | fold-identity | FAIL 80 agreed, 3 did not
+T2 on | identity-arm64 | (= kx 0) (or  -> (= kx 0) (or (= bop BOP-SUB)  | fold-identity | FAIL 82 agreed, 1 did not
+T2 on | identity-arm64 | (= kx 1) -> (= kx 2) | fold-immediate | FAIL 81 agreed, 2 did not
+T2 on | identity-arm64 | (= ky -1) -> (= ky 1) | fold-identity let-in-arm | FAIL 81 agreed, 2 did not
+T2 on | identity-arm64 | (= ky 0) (or  -> (= ky 0) (or (= bop BOP-AND)  | fold-identity | FAIL 79 agreed, 4 did not
+T2 on | identity-arm64 | (= ky 1) -> (= ky 2) | fold-immediate | FAIL 79 agreed, 4 did not
+T2 on | identity-arm64 | (bit-and ky 63) -> (bit-and ky 31) | fold-identity fold-shift-unknown | FAIL 77 agreed, 6 did not
+T2 on | late-add-sub | (* x t2-vw) -> (* v t2-vw) | fold-identity fold-immediate fold-shift-unknown many-variables outer-let-kept | FAIL 19 agreed, 64 did not
+T2 on | late-add-sub | (< ky 4096) -> (< ky 9000) | fold-immediate | FAIL 79 agreed, 4 did not
+T2 on | late-add-sub | (> ky -4096) -> (> ky -9000) | fold-immediate | FAIL 81 agreed, 2 did not
+T2 on | late-add-sub | (enc-add-i d rreg ky) -> (enc-sub-i d rreg ky) | and-test fold-identity fold-immediate fold-shift-unknown let-in-arm many-variables not-test outer-let-kept param-kept short-circuit | FAIL 12 agreed, 71 did not
+T2 on | late-add-sub | (enc-add-i d rx (- 0 ky)) -> (enc-sub-i d rx (- 0 ky)) | no case | PASS 83 agreed, 0 did not
+T2 on | late-add-sub | (enc-sub-i d rx (- 0 ky)) -> (enc-add-i d rx (- 0 ky)) | fold-immediate | FAIL 59 agreed, 24 did not
+T2 on | late-multiply | (> (gn-pow2 (dec ky)) 0) -> (> ky 0) | fold-immediate let-in-arm two-sources | FAIL 53 agreed, 30 did not
+T2 on | late-multiply | (> (gn-pow2 ky) 0) -> (> ky 0) | fold-immediate let-in-arm two-sources | FAIL 53 agreed, 30 did not
+T2 on | late-shift | (bit-and ky 63) -> (bit-and ky 31) | fold-identity fold-shift-unknown | FAIL 31 agreed, 52 did not
+T2 on | late-shift | gn-e-asr -> gn-e-lsr | fold-shift-unknown | FAIL 49 agreed, 34 did not
+T2 on | late-shift | gn-e-lsl -> gn-e-lsr | fold-identity fold-shift-unknown | FAIL 40 agreed, 43 did not
+T2 on | pow2 | (= (bit-and k (- k 1)) 0) -> (> k 1) | fold-immediate let-in-arm min-index short-circuit two-sources | FAIL 50 agreed, 33 did not
+T2 on | scaled-multiply | (> (gn-pow2 (t2-kval M a)) 0) -> (> (t2-kval M a) 2) | short-circuit | FAIL 82 agreed, 1 did not
+T2 on | scaled-multiply | (> (gn-pow2 (t2-kval M b)) 0) -> (> (t2-kval M b) 2) | fold-immediate let-in-arm two-sources | FAIL 80 agreed, 3 did not
+T2 on | scaled-shift | (bit-and k 63) -> (bit-and k 31) | fold-shift-unknown | FAIL 81 agreed, 2 did not
+T2 on | scaled-shift | (gn-pow2 k) -> (inc (gn-pow2 k)) | fold-immediate | FAIL 81 agreed, 2 did not
+T2 on | scaled-shift-left | BOP-SHL -> BOP-USHR | fold-shift-unknown | FAIL 82 agreed, 1 did not
+T2 on | unary-arm64 | (bit-not x) -> (- 0 x) | fold-compare fold-main | FAIL 40 agreed, 43 did not
+T2 on | unary-old-arm64 | (bit-not v) -> v | fold-bitnot-only | FAIL 82 agreed, 1 did not
+T2 on | unary-old-arm64 | (bit-xor v 1) -> (bit-or v 1) | no case | PASS 83 agreed, 0 did not
+x86-64 | fold-x86-64 | (+ lv rv) -> (- lv rv) | fold-values ra-set-stale-x | FAIL 61 agreed, 29 did not
+x86-64 | fold-x86-64 | (- lv rv) -> (- rv lv) | fold-main fold-values | FAIL 35 agreed, 55 did not
+x86-64 | fold-x86-64 | (bit-and lv rv) -> (bit-or lv rv) | fold-main fold-values | FAIL 35 agreed, 55 did not
+x86-64 | fold-x86-64 | (bit-or lv rv) -> (bit-xor lv rv) | fold-main fold-values | FAIL 46 agreed, 44 did not
+x86-64 | fold-x86-64 | (bit-xor lv rv) -> (bit-or lv rv) | fold-main fold-values | FAIL 43 agreed, 47 did not
+x86-64 | fold-x86-64 | (i64-shift-left lv (bit-and rv 63)) -> (i64-shift-left lv (bit-and rv 31)) | fold-main fold-shift-counts | FAIL 59 agreed, 31 did not
+x86-64 | fold-x86-64 | (i64-shift-right lv -> (u64-shift-right lv | fold-main fold-shift-counts | FAIL 72 agreed, 18 did not
+x86-64 | fold-x86-64 | (u64-shift-right lv -> (i64-shift-right lv | fold-main fold-shift-counts | FAIL 66 agreed, 24 did not
