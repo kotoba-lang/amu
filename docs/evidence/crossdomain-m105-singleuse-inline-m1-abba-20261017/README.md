@@ -45,7 +45,7 @@ qualification.
 
 ## Data boundary
 
-[`sanitized-report.json`](sanitized-report.json) retains every timed sample,
+[`sanitized-report.json`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/crossdomain-m105-singleuse-inline-m1-abba-20261017/sanitized-report.json) retains every timed sample,
 result, fuel value, arena-use line, and load snapshot. It omits local timer
 paths and binaries. The source runner is in the ignored local work area and
 depends on the pinned image workspaces, so this file is a measurement record,

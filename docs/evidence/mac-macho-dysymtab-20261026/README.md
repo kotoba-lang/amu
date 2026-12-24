@@ -34,7 +34,7 @@ records exit 0. The new roots were fed to AIUEOS #509's ordinary Mac entry:
 passed all 11 cases. The 8 MiB media retained SHA-256
 `c7d4088475ac68944e5c28d94c206a74abf4063d08252545bfbfe89ffbc7671b`.
 The unattended Itonami debug entered `a b` and checked guest state and
-visible pixels; see [receipt](itonami-debug.json) and [screenshot](itonami-debug.png).
+visible pixels; see [receipt](itonami-debug.json) and [screenshot](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/mac-macho-dysymtab-20261026/itonami-debug.png).
 No VNC, guest password, NIC, Linux, JVM, Node or C compiler process was used
 in these local gates.
 

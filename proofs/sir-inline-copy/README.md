@@ -1,14 +1,20 @@
-# KOTOBA-964 / KOTOBA-1045 · Lean 4 proof of SIR loop inlining, demotion, `cmov`, direct `dlr` ALU, SSE2 copy, & linear `vector-assoc`
+# KOTOBA-964 / KOTOBA-1045 · Lean 4 proofs about inlined variables, register demotion and vector copy
 
-## Scope
+- **Proves:** Renumbered variables of an inlined function do not collide with the caller's, moving a value from `rax` to `r10` keeps it, and copying four words at a time equals copying one at a time.
+- **Compiler code:** Limits used by [`xg-ra-init`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/70-x86_64-linux.kotoba#L558) and [`xg-code-run`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/70-x86_64-linux.kotoba#L1642). In-place vector update, conditional moves and direct register updates are not covered.
+- **CI checks that they match:** No. Whether the model matches the code is checked by reading only.
 
-[`SirInlineCopy.lean`](SirInlineCopy.lean) formalizes and verifies the Wave 7 `x86_64-linux` lowering and backend optimizations in pure Lean 4 Core (`v4.21.0`), with zero `sorry` and zero custom axioms:
+## Theorems
 
-- **SIR loop/call inlining disjointness & forwarding (`inl_slot_disjoint`, `inl_temp_disjoint`, `inl_c0_margin`, `immutable_param_forwarding_equiv`)**: proves remapped local slots (`ns_f + s_g`) and temps (`cb + gt`) are strictly disjoint from live caller state and stay strictly above `c0` (`dpEff ≥ 48`, limit `46`), and immutable param forwarding (`skip-lget?` / `Lmap`) preserves behavior.
-- **`RAX`/`R10` demotion & single-use stack `OP-LSET + OP-LGET` elision (`demote_rax_r10_preserves`, `lset_lget_fuse_equiv`)**: proves spilling `%rax` into `%r10` preserves temp state, and eliding dead single-use `let` stack stores (`wcnt = 1 ∧ rcnt = 1`) preserves observable return values.
-- **Diamond A branchless `cmov` (`diamond_a_cmov_equiv`)**: proves branchless conditional move selection equals conditional branch evaluation for all `Int` operands.
-- **Direct-to-`dlr` `OP-BIN + OP-LSET` fusion (`bin_lset_direct_reg_equiv`)**: proves in-place register accumulation into callee-saved `dlr` equals temporary evaluation plus assignment.
-- **SSE2 32B/8B copy & linear `vector-assoc -> vector-assoc!` (`sse2_copy_loop_equiv`, `linear_vector_assoc_equiv`)**: proves 4-word SSE2 `movdqu` loop + 1-word `movq` tail copies `dst[0..n-1] == src[0..n-1]`, and mutating a unique-owner freshly allocated handle in-place (`slot 208`) is observationally equivalent to cloning (`slot 184`).
+All in [`SirInlineCopy.lean`](SirInlineCopy.lean), Lean 4.21.0, no `sorry` and no custom axioms.
+
+- `inl_slot_disjoint`, `inl_temp_disjoint`: the new numbers of an inlined function's variables and temps differ from every live number of the caller.
+- `inl_temp_margin_of_budget`, `inl_c0_margin`: with the compiler's limit of 46, those temps stay above the cache position `c0`.
+- `demote_rax_r10_preserves`: moving the value in `rax` to `r10`, or to its stack slot when `r10` is taken, keeps every temp's value.
+- `lset_lget_fuse_equiv`: a store followed by a load of the same slot can be dropped when nothing later depends on the slot. That condition is an assumption of the theorem. Whether the compiler checks it correctly is not proved.
+- `sse2_copy_split_equiv`, `sse2_tail_step`: copying four words and then the rest equals copying all words. Registers, overlapping memory and the `rep movsq` route are not modelled.
+
+Theorems about argument forwarding, conditional moves, direct register updates and in-place `vector-assoc` were removed: they compared two equal expressions and said nothing about the compiler.
 
 ## Reproduce
 

@@ -1,17 +1,17 @@
 """Compile random programs, run them, and compare each result with the evaluator in gen.py (amu#2002).
 
-  run.py --compiler AMU --target x86_64-linux|macos [--mode general,vector,trap,diamond] [--seed N] [--count N]
+  run.py --compiler AMU --target x86_64-linux|aarch64-linux|macos [--mode general,vector,trap,diamond] [--seed N] [--count N]
          [--jobs N] [--seconds N] [--fuel] [--keep DIR] [--cases DIR]
 
 Exit 0 only when every program compiled and agreed. A program that is refused, does not agree or is not reached within
---seconds is a failure: a short run must not look like a full one. --fuel (x86-64) reruns each program with exactly the
+--seconds is a failure: a short run must not look like a full one. --fuel (Linux) reruns each program with exactly the
 fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
 DIR/*.kotoba, whose first line is `;; expect: N`.
 """
 import argparse,collections,concurrent.futures as cf,os,re,subprocess,sys,tempfile,time
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import gen
-A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",required=True,choices=["x86_64-linux","macos"])
+A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",required=True,choices=["x86_64-linux","aarch64-linux","macos"])
 A.add_argument("--mode",default="general,vector,trap,diamond"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
 A.add_argument("--jobs",type=int,default=4); A.add_argument("--seconds",type=int,default=600); A.add_argument("--fuel",action="store_true"); A.add_argument("--keep"); A.add_argument("--cases")
 def call(a,D,env=None,t=30):
@@ -19,9 +19,9 @@ def call(a,D,env=None,t=30):
     except subprocess.TimeoutExpired: return "timeout",""
     return r.returncode,(r.stdout+r.stderr).decode("latin1")
 def build(o,D,src,out):
-    x86=o.target!="macos"; c=os.path.abspath(o.compiler)
-    a=[c,"compile",src,"--target","x86_64-linux","--output",out,"--format","static"] if x86 else [c,"compile",src,"-o",out,"--no-cache"]
-    r=call(a,D,{"KEXE_CAP_RESOURCES_35":D} if x86 else {"HOME":D}); 
+    linux=o.target!="macos"; c=os.path.abspath(o.compiler)
+    a=[c,"compile",src,"--target",o.target,"--output",out,"--format","static"] if linux else [c,"compile",src,"-o",out,"--no-cache"]
+    r=call(a,D,{"KEXE_CAP_RESOURCES_35":D} if linux else {"HOME":D}); 
     if r[0]==0: os.chmod(f"{D}/{out}",0o755)
     return r
 def execute(o,D,exe,fuel=None):
