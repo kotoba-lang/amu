@@ -29,6 +29,8 @@ file's own addition was written with a changelog in mind.
   file only, so a program whose library uses more than the clause names is now refused (E2176).
 - An unknown name in the clause is refused (E2185). E2176 and E2177 have new texts.
 - A program that is stopped for a capability says which one, also with `--source-path` and `--source-lock`.
+- A comment ends at CR as well as at LF, as in Clojure. Before, code after a lone CR was silently part of the comment.
+- An error in a program of several files names the file as you wrote it, on macOS too.
 - Fixed: with `--source-path`, a file with a docstring or a `:capabilities` clause and a parameter without a type could
   be refused with E2104 (since #1843).
 
