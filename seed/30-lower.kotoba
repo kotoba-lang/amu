@@ -322,7 +322,7 @@
           (and (= f (vector-at M 92)) (= (lw-kt k) 1)) (lw-jump M a t 0)
           (and (lw-mt? M f) (= f (lw-mt-fn M lw-mt-ccmp)) (not (lw-mt-has? M 4096))) (lw-emit M OP-CONST t)   ; never reached
           :else (let [n (lw-count M a)]
-                  (-> (lw-mt-use M f) (lw-args a t) (lw-emit OP-CALL f t n) (cond-> (lw-aborts? M f) (lw-abort-check h t)))))))
+                  (-> (lw-mt-use M f) (lw-args a t) (lw-emit OP-CALL f t n) (lw-from h) (cond-> (lw-aborts? M f) (lw-abort-check h t)))))))
 
 (defn- lw-cap [M :vector-i64 w :i64 t :i64] :vector-i64
   (let [req (lw-next M w)
@@ -702,13 +702,15 @@
       (>= hd ck-fl-base) (lw-fl M a t hd)   ; FLOAT
       (pos? bop) (let [nx (lw-next M a)] (lw-fold (lw-expr M a t 0) nx t bop))
       (pos? cc) (-> M (lw-args a t) (lw-emit OP-CMP cc t))
-      (pos? rt) (lw-rtcall M a t rt)
+      (pos? rt) (if (= hd HD-VECTOR-ASSOC-BANG) (lw-from (lw-rtcall M a t rt) n) (lw-rtcall M a t rt))
       :else (lw-list2 M n hd t k))))
 
+(defn- lw-from [M :vector-i64 n :i64] :vector-i64   ; the last instruction comes from node n (lw-vu-refuse). Nobody else needs the CODE words before 41-a64gen
+  (lw-put M (+ MM-CODE-BASE (dec (vector-at M MM-SIR-N))) n))
 (defn- lw-sym [M :vector-i64 n :i64 t :i64] :vector-i64
   (let [res (lw-nf M n NF-RES)]
     (case (lw-rcls res)
-      RES-LOCAL (lw-emit M OP-LGET t (lw-ridx res))
+      RES-LOCAL (lw-from (lw-emit M OP-LGET t (lw-ridx res)) n)
       RES-CONST (lw-emit M OP-CONST t (lw-ridx res))
       ;; a def reference evaluates the def's literal again (seed/SIR); (def NAME literal): literal = 3rd child
       RES-DEF (lw-expr M (lw-nth M (lw-first M (lw-ff M (lw-ridx res) FF-NODE)) 2) t 0)
@@ -903,7 +905,7 @@
         (lw-emit OP-LABEL (inc l))))))
 
 (defn- lw-run-raw [M :vector-i64] :vector-i64
-  (let [M1 (lw-ow-run (lw-mt-fns (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1)))   ; SEEDFIX: late exports of the KIR route
+  (let [M1 (lw-ow-run (lw-mt-fns (lw-vu-run (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1))))   ; SEEDFIX: late exports of the KIR route
         nl (vector-at M1 MM-LABEL-N)
         ns (vector-at M1 MM-SIR-N)]
     (-> M1
@@ -2989,3 +2991,167 @@
             (>= (+ n x) MM-SIR-CAP) (lw-fail M1 E-LOWER-FULL -1 0)
             :else (lw-ow-move M1 A Q n x)))))
 ;; ==== END KOTOBA-1085 ================================================================================================
+
+;; ==== BEGIN KOTOBA-1085: a vector used again after vector-assoc! (prefix lw-vu-) =====================================
+;; The rule: who ignores the answer of vector-assoc! sees the change under every name of the vector. Who uses the answer must
+;; not use an old name of that vector again: E3005 at the use, with the place of the change. Only what is certain is refused:
+;; there is a way through the function on which the same vector is changed and then named again. It is not refused when the
+;; vector is only perhaps the same one (a name for one of two vectors), nor for a vector made from it or for the one it was
+;; made from (conj, vector-drop: those never change). To ask for its length is no use.
+;; One pass over the SIR of each function that changes a vector, before anything is inlined. A holder (slot or temp) knows
+;;   VN   which vector: k = what parameter k was, 2^20 + i = the value instruction i gave, a number of its own where two ways
+;;        meet with different ones (2^40 + 4096 * label + slot, slot 0 = the value of a branch), 0 = not known
+;;   ST   the change after which this is an old name (the instruction), 0 none. A temp only gets it from its slot
+;;   ANS  the change whose answer it holds, or a number like above for the answers of several (the pairs at lw-vu-e)
+;; vector-assoc! gives the vector itself, so its answer has the VN of its argument. The states at the labels only grow, and
+;; the function is walked until those of the jumps back do not change: first to learn VN, ANS and which answers are used, then
+;; with the old names. A function that changes parameter k, uses the answer and gives this very vector back in every case works
+;; like vector-assoc! for its callers in this module (lw-vu-sum).
+(def lw-vu-again 0) (def lw-vu-dead 1) (def lw-vu-top 2) (def lw-vu-ph 3) (def lw-vu-ar 4) (def lw-vu-ns 5) (def lw-vu-ne 6)
+(def lw-vu-nu 7) (def lw-vu-ret 8) (def lw-vu-chg 9) (def lw-vu-full 10) (def lw-vu-c 11) (def lw-vu-r 12) (def lw-vu-np 13) (def lw-vu-pass 14)
+(def lw-vu-e 64) (def lw-vu-u 1088) (def lw-vu-tb 2112) (def lw-vu-sb 10304)   ; 512 pairs, 1024 used answers, 2048 temps, 1360 slots
+(def lw-vu-fb 14384)                                      ; for each function: what lw-vu-sum tells, the round that learnt it; then for each label its state and the last walk that came to it
+(def lw-vu-room 1048576)                                  ; words for the states at the labels of one function
+(def lw-vu-phi 1099511627776)
+(defn- lw-vu-lab [M :vector-i64 l :i64] :i64 (+ lw-vu-fb (* 2 (vector-at M MM-FN-N)) (* 2 l)))
+(defn- lw-vu-sum [A :vector-i64 f :i64] :i64 (vector-at A (+ lw-vu-fb (* 2 f))))   ; k: like vector-assoc! for parameter k, 0 no
+(defn- lw-vu-used? [A :vector-i64 c :i64] :bool
+  (loop [k 0] (cond (= k (vector-at A lw-vu-nu)) false (= (vector-at A (+ lw-vu-u k)) c) true :else (recur (inc k)))))
+(defn- lw-vu-mark [A :vector-i64 c :i64] :vector-i64   ; the answer c is used
+  (let [k (vector-at A lw-vu-nu)]
+    (cond (or (= c 0) (lw-vu-used? A c)) A (= k 1024) (vector-assoc! A lw-vu-full 1)
+          :else (vector-assoc! (vector-assoc! A (+ lw-vu-u k) c) lw-vu-nu (inc k)))))
+(defn- lw-vu-edge [A :vector-i64 p :i64 c :i64] :vector-i64   ; p stands for c too
+  (let [k (vector-at A lw-vu-ne)]
+    (cond (or (= p c) (loop [j 0] (cond (= j k) false (and (= (vector-at A (+ lw-vu-e (* 2 j))) p) (= (vector-at A (+ lw-vu-e (* 2 j) 1)) c)) true :else (recur (inc j))))) A
+          (= k 512) (vector-assoc! A lw-vu-full 1)
+          :else (vector-assoc! (vector-assoc! (vector-assoc! A (+ lw-vu-e (* 2 k)) p) (+ lw-vu-e (* 2 k) 1) c) lw-vu-ne (inc k)))))
+(defn- lw-vu-closed [A0 :vector-i64] :vector-i64   ; who uses p uses all it stands for
+  (loop [A A0 j 0 n (vector-at A0 lw-vu-nu)]
+    (cond (< j (vector-at A lw-vu-ne)) (recur (if (lw-vu-used? A (vector-at A (+ lw-vu-e (* 2 j)))) (lw-vu-mark A (vector-at A (+ lw-vu-e (* 2 j) 1))) A) (inc j) n)
+          (= n (vector-at A lw-vu-nu)) A
+          :else (recur A 0 (vector-at A lw-vu-nu)))))
+;; ---- temps ----
+(defn- lw-vu-def [A :vector-i64 t :i64 vn :i64 ans :i64] :vector-i64
+  (let [q (+ lw-vu-tb (* 4 t))] (-> A (vector-assoc! q vn) (vector-assoc! (+ q 1) 0) (vector-assoc! (+ q 2) ans) (vector-assoc! lw-vu-top t))))
+(defn- lw-vu-use [A :vector-i64 t :i64 n :i64] :vector-i64   ; the temps t .. t+n-1 are used
+  (if (< n 1) A
+    (let [q (+ lw-vu-tb (* 4 t)) a (vector-at A (+ q 2)) s (vector-at A (+ q 1)) B (if (= a 0) A (lw-vu-mark A a))]
+      (lw-vu-use (if (and (> s 0) (or (= (vector-at B lw-vu-r) 0) (< (vector-at A (+ q 3)) (vector-at B lw-vu-r))))
+                   (vector-assoc! (vector-assoc! B lw-vu-c s) lw-vu-r (vector-at A (+ q 3))) B) (inc t) (dec n)))))
+;; instruction i changes the vector vn, and its answer goes to temp t
+(defn- lw-vu-change [A0 :vector-i64 i :i64 t :i64 vn :i64] :vector-i64
+  (lw-vu-def
+    (if (or (= vn 0) (= (vector-at A0 lw-vu-ph) 0) (not (lw-vu-used? A0 i))) A0
+      (loop [A (if (<= vn (vector-at A0 lw-vu-np)) (vector-assoc! A0 lw-vu-chg (bit-or (vector-at A0 lw-vu-chg) (i64-shift-left 1 vn))) A0) q lw-vu-sb e (+ lw-vu-sb (* 3 (vector-at A0 lw-vu-ns)))]
+        (if (= q e) A (recur (if (and (= (vector-at A q) vn) (= (vector-at A (+ q 1)) 0)) (vector-assoc! A (+ q 1) i) A) (+ q 3) e))))
+    t vn i))
+;; ---- the state at a label: 5 words for the value of a branch (its temp, -1 none; VN ST ANS and the LGET), then 3 for each slot ----
+(defn- lw-vu-meet3 [A :vector-i64 p :i64 q :i64 id :i64] :vector-i64   ; p := p and q; A[again] := 1 when p changes
+  (let [v (vector-at A p) w (vector-at A q) s (vector-at A (+ p 1)) x (vector-at A (+ q 1)) a (vector-at A (+ p 2)) b (vector-at A (+ q 2))
+        v1 (if (= v w) v id) s1 (if (= s 0) x s) a1 (cond (= a b) a (= a 0) b (= b 0) a :else id)]
+    (if (and (= v v1) (= s s1) (= a a1) (or (not= a id) (= b 0) (= b id))) A
+      (-> (if (= a1 id) (lw-vu-edge (if (= a 0) A (lw-vu-edge A id a)) id b) A) (vector-assoc! p v1) (vector-assoc! (+ p 1) s1) (vector-assoc! (+ p 2) a1)
+          (vector-assoc! lw-vu-again (if (and (= v v1) (= s s1) (= a a1)) (vector-at A lw-vu-again) 1))))))
+(defn- lw-vu-jump [M :vector-i64 A0 :vector-i64 l :i64 t :i64] :vector-i64
+  (let [at (lw-vu-lab M l) p (vector-at A0 at) q (+ lw-vu-tb (* 4 (lw-max t 0))) n (* 3 (vector-at A0 lw-vu-ns)) id (+ lw-vu-phi (* 4096 l))]
+    (cond (= (vector-at A0 lw-vu-dead) 1) A0
+          (= p 0)
+            (let [p (vector-at A0 lw-vu-ar)]
+              (if (> (+ p n 5) (vector-count A0)) (vector-assoc! A0 lw-vu-full 1)
+                (loop [A (-> A0 (vector-assoc! at p) (vector-assoc! lw-vu-ar (+ p n 5)) (vector-assoc! lw-vu-again 1) (vector-assoc! p t) (vector-assoc! (+ p 1) (vector-at A0 q))
+                             (vector-assoc! (+ p 2) (vector-at A0 (+ q 1))) (vector-assoc! (+ p 3) (vector-at A0 (+ q 2))) (vector-assoc! (+ p 4) (vector-at A0 (+ q 3)))) k 0]
+                  (if (= k n) A (recur (vector-assoc! A (+ p 5 k) (vector-at A (+ lw-vu-sb k))) (inc k))))))
+          :else
+            (loop [A (cond (= (vector-at A0 p) -1) A0 (not= (vector-at A0 p) t) (vector-assoc! A0 p -1)
+                           :else (let [B (if (and (= (vector-at A0 (+ p 2)) 0) (> (vector-at A0 (+ q 1)) 0)) (vector-assoc! A0 (+ p 4) (vector-at A0 (+ q 3))) A0)] (lw-vu-meet3 B (+ p 1) q id))) k 3]
+              (if (>= k n) A (recur (lw-vu-meet3 A (+ p 5 k) (+ lw-vu-sb k) (+ id (quot k 3))) (+ k 3)))))))
+(defn- lw-vu-label [M :vector-i64 A0 :vector-i64 l :i64] :vector-i64
+  (let [g (vector-at A0 lw-vu-again) B (-> (lw-vu-jump M A0 l (vector-at A0 lw-vu-top)) (vector-assoc! lw-vu-again g) (vector-assoc! (inc (lw-vu-lab M l)) (vector-at A0 lw-vu-pass))) p (vector-at B (lw-vu-lab M l)) n (* 3 (vector-at B lw-vu-ns)) t (if (= p 0) -1 (vector-at B p)) q (+ lw-vu-tb (* 4 (lw-max t 0)))]
+    (if (= p 0) B
+      (loop [A (vector-assoc! (if (< t 0) B (-> B (vector-assoc! q (vector-at B (+ p 1))) (vector-assoc! (+ q 1) (vector-at B (+ p 2))) (vector-assoc! (+ q 2) (vector-at B (+ p 3))) (vector-assoc! (+ q 3) (vector-at B (+ p 4))) (vector-assoc! lw-vu-top t))) lw-vu-dead 0) k 3]
+        (if (>= k n) A (recur (vector-assoc! A (+ lw-vu-sb k) (vector-at A (+ p 5 k))) (inc k)))))))
+(defn- lw-vu-step [M :vector-i64 A :vector-i64 i :i64] :vector-i64
+  (let [ip (+ MM-SIR-BASE (* i MM-SIR-W)) op (vector-at M (+ ip IF-OP)) a (vector-at M (+ ip IF-A)) b (vector-at M (+ ip IF-B)) c (vector-at M (+ ip IF-C)) new (+ 1048576 i)]
+    (case (if (or (= (vector-at A lw-vu-dead) 0) (= op OP-LABEL)) op 0)
+      OP-LGET (let [s (+ lw-vu-sb (* 3 b)) q (+ lw-vu-tb (* 4 a))] (-> A (vector-assoc! q (vector-at A s)) (vector-assoc! (+ q 1) (vector-at A (+ s 1))) (vector-assoc! (+ q 2) (vector-at A (+ s 2))) (vector-assoc! (+ q 3) i) (vector-assoc! lw-vu-top a)))
+      OP-LSET (let [s (+ lw-vu-sb (* 3 a)) q (+ lw-vu-tb (* 4 b)) B (if (> (vector-at A (+ q 1)) 0) (lw-vu-use A b 1) A)] (-> B (vector-assoc! s (vector-at B q)) (vector-assoc! (+ s 1) 0) (vector-assoc! (+ s 2) (vector-at B (+ q 2)))))
+      (OP-CONST OP-STR OP-VECP OP-TAB OP-FADDR) (lw-vu-def A a new 0)
+      (OP-BIN OP-CMP OP-UN) (lw-vu-def A b new 0)
+      OP-CAP (lw-vu-def A c new 0)
+      OP-VEC (lw-vu-def (lw-vu-use A a b) a new 0)
+      OP-RT (let [B (lw-vu-use (if (= a RT-VECTOR-COUNT) (vector-assoc! A (+ lw-vu-tb (* 4 b) 1) 0) A) b c)]
+              (if (= a RT-VECTOR-ASSOC-IN-PLACE) (lw-vu-change B i b (vector-at B (+ lw-vu-tb (* 4 b)))) (lw-vu-def B b new 0)))
+      OP-CALL (let [B (lw-vu-use A b c) k (lw-vu-sum A a)] (if (= k 0) (lw-vu-def B b new 0) (lw-vu-change B i b (vector-at B (+ lw-vu-tb (* 4 (+ b k -1)))))))
+      OP-CALLI (lw-vu-def (lw-vu-use A b (inc c)) b new 0)
+      OP-RES2 (vector-assoc! (lw-vu-def A a new 0) lw-vu-top (dec a))
+      (OP-RET OP-RET2)
+        (let [B (lw-vu-use A a (if (= op OP-RET) 1 2)) v (vector-at B (+ lw-vu-tb (* 4 a))) k (if (or (= op OP-RET2) (> v (vector-at B lw-vu-np))) 0 v) r (vector-at B lw-vu-ret)]
+          (vector-assoc! (vector-assoc! B lw-vu-ret (if (or (= r -1) (= r k)) k 0)) lw-vu-dead 1))
+      OP-BR (vector-assoc! (lw-vu-jump M A a (vector-at A lw-vu-top)) lw-vu-dead 1)
+      (OP-BRZ OP-BRNZ) (vector-assoc! (lw-vu-jump M A b a) lw-vu-top a)
+      OP-LABEL (lw-vu-label M A a)
+      OP-TRAP (vector-assoc! A lw-vu-dead 1)
+      A)))
+;; one walk over the function at s; A[again] = 1: a jump back brought something new
+(defn- lw-vu-walk [M :vector-i64 A0 :vector-i64 s :i64] :vector-i64
+  (let [ns (vector-at A0 lw-vu-ns) np (vector-at A0 lw-vu-np)]
+  (loop [A (loop [A (-> A0 (vector-assoc! lw-vu-again 0) (vector-assoc! lw-vu-dead 0) (vector-assoc! lw-vu-top 0) (vector-assoc! lw-vu-pass (inc (vector-at A0 lw-vu-pass))) (vector-assoc! lw-vu-ret -1)) k 0]
+             (if (= k ns) A (let [q (+ lw-vu-sb (* 3 k))] (recur (-> A (vector-assoc! q (if (<= k np) k 0)) (vector-assoc! (+ q 1) 0) (vector-assoc! (+ q 2) 0)) (inc k)))))
+         i (inc s) back 0]
+    (let [op (lw-sir M i IF-OP)]
+      (if (or (= op OP-END) (= (vector-at A lw-vu-full) 1)) (vector-assoc! A lw-vu-again back)
+        (let [l (cond (= op OP-BR) (lw-sir M i IF-A) (or (= op OP-BRZ) (= op OP-BRNZ)) (lw-sir M i IF-B) :else -1)
+              old? (and (>= l 0) (= (vector-at A (inc (lw-vu-lab M l))) (vector-at A lw-vu-pass))) B (lw-vu-step M (vector-assoc! A lw-vu-again 0) i)]
+          (recur B (inc i) (if (and old? (= (vector-at B lw-vu-again) 1)) 1 back))))))))
+(defn- lw-vu-walks [M :vector-i64 A0 :vector-i64 s :i64] :vector-i64
+  (loop [A (lw-vu-walk M A0 s) k 0] (cond (= (vector-at A lw-vu-again) 0) A (= k 30) (vector-assoc! A lw-vu-full 1) :else (recur (lw-vu-walk M A s) (inc k)))))
+;; the function f, which begins at s
+(defn- lw-vu-fn [M :vector-i64 A0 :vector-i64 f :i64 s :i64 rnd :i64] :vector-i64
+  (let [ns (inc (lw-sir M s IF-C)) base (lw-vu-lab M (vector-at M MM-LABEL-N))]
+    (if (or (> ns 1360) (> (lw-ff M f FF-DEPTH) 2000)) A0
+      (let [A1 (-> A0 (vector-assoc! lw-vu-ph 0) (vector-assoc! lw-vu-ar base) (vector-assoc! lw-vu-ns ns) (vector-assoc! lw-vu-ne 0) (vector-assoc! lw-vu-nu 0) (vector-assoc! lw-vu-chg 0)
+                       (vector-assoc! lw-vu-full 0) (vector-assoc! lw-vu-r 0) (vector-assoc! lw-vu-np (if (or (lw-spec? M f) (> (lw-sir M s IF-B) 60)) 0 (lw-sir M s IF-B))))
+            A2 (if (= rnd 1) A1 (loop [A A1 i s] (cond (= (lw-sir M i IF-OP) OP-END) A (= (lw-sir M i IF-OP) OP-LABEL) (recur (vector-assoc! A (lw-vu-lab M (lw-sir M i IF-A)) 0) (inc i)) :else (recur A (inc i)))))
+            A3 (lw-vu-closed (lw-vu-walks M A2 s))
+            A4 (if (or (= (vector-at A3 lw-vu-nu) 0) (= (vector-at A3 lw-vu-full) 1)) A3 (lw-vu-walks M (vector-assoc! A3 lw-vu-ph 1) s)) k (vector-at A4 lw-vu-ret)]
+        (cond (= (vector-at A4 lw-vu-full) 1) (vector-assoc! A4 lw-vu-r 0)
+              (and (> k 0) (= (bit-and (vector-at A4 lw-vu-chg) (i64-shift-left 1 k)) 0)) A4
+              (and (> k 0) (= (lw-vu-sum A4 f) 0)) (vector-assoc! (vector-assoc! A4 (+ lw-vu-fb (* 2 f)) k) (+ lw-vu-fb (* 2 f) 1) rnd)
+              :else A4)))))
+;; is there a change in the function f at s that this round has not seen? One that a called function makes counts from the
+;; moment lw-vu-sum tells it
+(defn- lw-vu-want? [M :vector-i64 A :vector-i64 f :i64 s :i64 rnd :i64] :bool
+  (loop [i (inc s)]
+    (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A)]
+      (cond (= op OP-END) false
+            (and (= op OP-RT) (= a RT-VECTOR-ASSOC-IN-PLACE) (= rnd 1)) true
+            (and (= op OP-CALL) (> (lw-vu-sum A a) 0) (let [w (vector-at A (+ lw-vu-fb (* 2 a) 1))] (or (= w rnd) (and (= w (dec rnd)) (> a f))))) true
+            :else (recur (inc i))))))
+;; E3005 at the use u of the change c: MM-ERR-POS = the use, A and B = the name used there, N = the byte of the change
+(defn- lw-vu-refuse [M :vector-i64 u :i64 c :i64] :vector-i64
+  (let [n (vector-at M (+ MM-CODE-BASE u)) p (+ MM-TOK-BASE (* (lw-nf M n NF-TOK) MM-TOK-W)) M1 (lw-fail M E-LOWER-VECTOR-USED (lw-pos M n) (lw-pos M (vector-at M (+ MM-CODE-BASE c))))]
+    (-> M1 (lw-put MM-ERR-A (vector-at M1 (+ p TF-START))) (lw-put MM-ERR-B (vector-at M1 (+ p TF-END))))))
+(defn- lw-vu-any? [M :vector-i64 i :i64] :bool
+  (cond (>= i (vector-at M MM-SIR-N)) false (and (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) RT-VECTOR-ASSOC-IN-PLACE)) true :else (lw-vu-any? M (inc i))))
+;; the compiler's own source changes its tables under one name everywhere, 1,664 places: (def seed-vectors-shared 1), from
+;; seed/MEMORY-MAP, says so
+(defn- lw-vu-own? [M :vector-i64 f :i64] :bool
+  (cond (>= f (vector-at M MM-FN-N)) false
+        (and (= (lw-ff M f FF-KIND) FK-DEF) (= (vector-at M (+ MM-SYM-BASE (* (lw-ff M f FF-SYM) MM-SYM-W) SF-HASH)) (nm-hash "seed-vectors-shared" 0 19))) true
+        :else (lw-vu-own? M (inc f))))
+(defn- lw-vu-run [M :vector-i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (lw-sx-mode? M) (not (lw-vu-any? M 1)) (lw-vu-own? M 1)) M
+    (loop [A (vector-alloc (+ (lw-vu-lab M (vector-at M MM-LABEL-N)) lw-vu-room)) f 1 rnd 1 news 0]
+      (cond (>= f (vector-at M MM-FN-N)) (if (= news 0) M (recur A 1 (inc rnd) 0))
+            (or (= (lw-ff M f FF-SIR) 0) (not (lw-vu-want? M A f (lw-ff M f FF-SIR) rnd))) (recur A (inc f) rnd news)
+            :else
+              (let [had (lw-vu-sum A f) B (lw-vu-fn M A f (lw-ff M f FF-SIR) rnd) u (vector-at B lw-vu-r)]
+                (if (and (> u 0) (= (lw-sir M u IF-OP) OP-LGET)) (lw-vu-refuse M u (vector-at B lw-vu-c))
+                  (recur B (inc f) rnd (if (= had (lw-vu-sum B f)) news 1))))))))
+;; amu check stops after 21-check. A program with vector-assoc! is lowered as well, only to be asked this; any other refusal of
+;; the lowering is left to compile
+(defn- lw-vu-refused? [M :vector-i64] :bool
+  (if (loop [n (dec (vector-at M MM-NODE-N))] (cond (< n 1) true (= (lw-nf M n NF-RES) HD-VECTOR-ASSOC-BANG) false :else (recur (dec n)))) false
+    (= (vector-at (lw-vu-run (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1)) MM-ERR) E-LOWER-VECTOR-USED)))
+;; ==== END KOTOBA-1085: a vector used again ===========================================================================

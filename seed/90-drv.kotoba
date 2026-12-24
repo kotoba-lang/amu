@@ -149,6 +149,7 @@
     (= c 3001) "SIR table full"
     (= c 3003) "internal: cannot lower node kind "
     (= c 3004) "capability lacks native structured transport for wire "
+    (= c 3005) "the vector in '"
     (= c 4001) "immediate out of range: "
     (= c 4101) "code buffer full"
     (= c 4102) "internal: unsupported SIR op "
@@ -246,6 +247,7 @@
     (= c 2184) "'"
     (= c 2187) " (add more with assoc: a map that grows has no such limit)"
     (= c 2188) " (add more with conj: a set that grows has no such limit)"
+    (= c 3005) "' is used here after it was changed in place"
     (= c 4103) " slots)"
     (= c 4201) " words)"
     (= c 4203) ")"
@@ -327,6 +329,7 @@
     (= c 2188) 2
     (= c 3003) 2
     (= c 3004) 2
+    (= c 3005) 1
     (= c 4001) 2
     (= c 4102) 2
     (= c 4103) 2
@@ -360,6 +363,7 @@
     (= c 2104) 3
     (= c 2121) 3
     (= c 2136) 2
+    (= c 3005) 4
     :else 0))
 
 ;; ---- diagnostics ---------------------------------------------------------------------------------------------------
@@ -552,10 +556,16 @@
           ;; a name stands before the tab of its line, a word of a hint after it
           (if (< q 0) (recur (+ at 1)) (string-substring T (+ q 1) (drv-loc-line-end T q (string-length T)))))))))
 ;; the text of a type that drv-tyname does not know ("?"): [:list :string], a record's name
+(defn- drv-place [source :string n :i64] :string   ; " at line L:C" of byte n, for the second place of E3005 (KOTOBA-1085)
+  (if (or (< n 0) (>= n (string-length source))) ""
+    (loop [i 0 ln 1 col 1]
+      (if (>= i n) (string-concat " at line " (string-concat (mem-u2dec ln) (string-concat ":" (mem-u2dec col))))
+        (let [cp (string-code-point-at source i)]
+          (recur (+ i (mem-cpw cp)) (if (= cp 10) (inc ln) ln) (if (= cp 10) 1 (inc col))))))))
 (defn- drv-ty-text [M :vector-i64 src :string k :i64 n :i64 old :string] :string
-  (if (and (= k 3) (string=? old "?"))
-    (let [s (drv-r5b-ty M src n 1)] (if (= (string-length s) 0) "a record" s))
-    old))
+  (cond (= k 4) (drv-place src n)
+        (and (= k 3) (string=? old "?")) (let [s (drv-r5b-ty M src n 1)] (if (= (string-length s) 0) "a record" s))
+        :else old))
 (defn- drv-hint-min [a :i64 b :i64] :i64 (if (< a b) a b))
 ;; the number of single changes (a letter added, left out, replaced, or two neighbours exchanged) between a and b
 (defn- drv-hint-dist [a :string b :string] :i64
@@ -786,6 +796,7 @@
         (= c 2136) (if (drv-hint-after? src pos "(reduce ") (drv-hint-start k) "")
         (= c 2104) (drv-hint-mismatch src pos k n)
         (= c 1005) (drv-hint-syntax src pos k)
+        (= c 3005) (string-concat "vector-assoc! changed the vector itself. Go on with its answer and leave the name " (string-concat k " alone, or write vector-assoc, which leaves the old vector as it is"))
         (= c 1103) "the bracket that is open here closes with another sign. ( needs ), [ needs ] and { needs }"
         (= c 2111) (if (string=? k "for") "for takes one name and one value: (for [x xs] (* x x)). To print for every item write (doseq [x xs] ...)" (cond (string=? k "fn") "a fn has no name: (fn [x] ...). For a function that calls itself write defn"
                                  (string=? k "loop") "write (loop [i 0] ...), at least one name with its first value"
@@ -995,7 +1006,8 @@
   (let [w (io-out "ok\n")] 0))
 (defn- drv-c4 [M :vector-i64 S :string path :string mode :i64 out :string] :i64
   (cond (> (vector-at M MM-ERR) 0) (drv-fail M path)
-        (= mode 0) (let [g (drv-r5b-gate M path (vector-at M MM-CAPS))] (if (< g 0) (drv-caps-ok (drv-caps-single M S) "" path) g))
+        (= mode 0) (let [g (drv-r5b-gate M path (vector-at M MM-CAPS)) T (if (< g 0) (drv-caps-single M S) (vector-alloc 0))]
+                     (cond (>= g 0) g (lw-vu-refused? M) (drv-fail M path) :else (drv-caps-ok T "" path)))   ; KOTOBA-1085: E3005
         :else (drv-c5 (lw-run M) S path out)))
 ;; BEGIN LLM V1 WIRE EMBED (seed/runtime/llm-v1-wire.kotoba)
 (defn- drv-llm-wire-source [] :string
