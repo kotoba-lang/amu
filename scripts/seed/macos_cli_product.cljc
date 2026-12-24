@@ -265,8 +265,8 @@
                     program (.joinpath out (str "wrong-main-program" i))]
                 (.write_text entry (str "(ns wrong" i " (:require [lib.mid :as m]) (:export [main]))\n" body "\n"))
                 (doseq [[route args] [["project-check" (into ["check" entry] roots)] ["project-run" (into ["run" entry] roots)]
-                                      ["project-compile" (into ["compile" entry "-o" (.-name program)] roots)]
-                                      ["project-compile-no-cache" (into ["compile" entry "--no-cache" "-o" (.-name program)] roots)]
+                                      ["project-compile" (into (into ["compile" entry] roots) ["-o" (.-name program)])]
+                                      ["project-compile-no-cache" (into (into ["compile" entry] roots) ["-o" (.-name program) "--no-cache"])]
                                       ["check" ["check" (.-name single)]] ["run" ["run" (.-name single)]]
                                       ["compile" ["compile" (.-name single) "-o" (.-name program)]]]]
                   (run (str "wrong-main" i "-" route) args :expected 1 :diagnostic (b sentence)))
