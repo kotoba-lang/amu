@@ -263,14 +263,25 @@
                   (or (= c 40) (= c 91)) (recur (+ i 1) (+ depth 1) out)
                   (or (= c 41) (= c 93)) (recur (+ i 1) (- depth 1) out)
                   :else (recur (+ i (ksl-width c)) depth out))))))))
-;; the file of a module over the --source-path values: "" none, "\n" more than one
+;; 0 = there is no such file, 1 = a file, 2 = something else, or the system does not let us know
+(defn- xpd-state [path :string] :i64
+  (let [there (io-fs2-text 68 path "")]
+    (cond (string=? there "0") 0
+          (not (string=? there "1")) 2
+          :else (let [meta (io-fs2-text 79 path "") n (string-length meta)]
+                  (if (and (> n 1) (string=? (string-substring meta (- n 2) n) " 0")) 1 2)))))
+;; the file of a module over the --source-path values: "" none, "\n" more than one, "\n" and a path: a path of state 2.
+;; The search goes on to the next folder only when the file does not exist.
 (defn- xpd-locate [name :string] :string
   (let [rel (string-concat "/" (string-concat (pj-rel name) ".kotoba"))]
     (loop [i 2 found ""]
       (cond (>= (+ i 1) (io-argc)) found
             (string=? (io-arg i) "--source-path")
-              (let [path (string-concat (io-arg (+ i 1)) rel)]
-                (if (= (io-exists path) 1) (if (string=? found "") (recur (+ i 2) path) "\n") (recur (+ i 2) found)))
+              (let [path (string-concat (io-arg (+ i 1)) rel) state (xpd-state path)]
+                (cond (= state 0) (recur (+ i 2) found)
+                      (= state 2) (string-concat "\n" path)
+                      (string=? found "") (recur (+ i 2) path)
+                      :else "\n"))
             :else (recur (+ i 2) found)))))
 (defn- xpd-text [bytes :vector-i64] :string
   (let [n (vector-count bytes)]
@@ -288,6 +299,8 @@
       (cond (= (string-length found) 0) (xpd-walk entry mods files others count)
             (string=? found "\n")
               (xpd-fail (string-concat "EPATH module " (string-concat name " is found under more than one --source-path")))
+            (= (string-code-point-at found 0) 10)
+              (xpd-fail (string-concat "EPATH " (string-concat (string-substring found 1 (string-length found)) " cannot be read as a file (it is a link, a folder or a pipe, or you may not read it); put the file itself there or remove it")))
             (>= count 255) (xpd-fail "ELOCK a project may name at most 256 modules")
             :else
               (let [text (xpd-text (io-read-bytes found)) row (xpd-row name text found)]

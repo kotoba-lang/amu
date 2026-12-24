@@ -1270,22 +1270,28 @@
                       (recur (+ i 1) (+ depth 1) out))
                   (or (= c 41) (= c 93)) (recur (+ i 1) (- depth 1) out)
                   :else (recur (+ i (ksl-width c)) depth out))))))))
-;; the one file of module name over the declared roots: "" none, "\n" ambiguous
+;; the one file of module name over the declared roots: "" none, "\n" ambiguous, "\n" and a path: a path of state 2.
+;; The search goes on to the next root only when the file does not exist.
 ;; Uses lightweight O_NOFOLLOW fstat64 (AMUH op 8) so files are read only once in mc-sp-walk.
-;; AMUH op 8 reply: [0, pad(7), st_mode(u64 LE)@8, st_size(u64 LE)@16].
-(defn- mc-sp-regular? [path :string] :bool
+;; AMUH op 8 reply: [0, pad(7), st_mode(u64 LE)@8, st_size(u64 LE)@16], or [1, errno].
+;; 0 = there is no such file (ENOENT, ENOTDIR), 1 = a file, 2 = something else, or the system does not let us know
+(defn- mc-sp-state [path :string] :i64
   (let [st (hc-path-call 8 path)]
-    (and (hc-ok? st) (= (vector-count st) 24)
-         (= (bit-and (mc-u64 st 8) 61440) 32768))))
+    (cond (and (hc-ok? st) (= (vector-count st) 24)) (if (= (bit-and (mc-u64 st 8) 61440) 32768) 1 2)
+          (hc-ok? st) 2
+          (or (= (hc-errno st) 2) (= (hc-errno st) 20)) 0
+          :else 2)))
 (defn- mc-sp-locate [roots :string name :string] :string
   (let [rel (string-concat (pj-rel name) ".kotoba")]
-    (loop [a 0 found "" count 0]
-      (if (>= a (string-length roots))
-        (cond (= count 0) "" (= count 1) found :else "\n")
+    (loop [a 0 found ""]
+      (if (>= a (string-length roots)) found
         (let [e (ksl-end roots a)
               path (string-concat (string-substring roots a e) (string-concat "/" rel))
-              present (mc-sp-regular? path)]
-          (recur (+ e 1) (if present path found) (if present (+ count 1) count)))))))
+              state (mc-sp-state path)]
+          (cond (= state 0) (recur (+ e 1) found)
+                (= state 2) (string-concat "\n" path)
+                (string=? found "") (recur (+ e 1) path)
+                :else "\n"))))))
 ;; walk result is the lock text; "" means an error was already printed (exit 1)
 (defn- mc-sp-fail [message :string] :string
   (let [printed (mc-error message 1)] ""))
@@ -1304,6 +1310,8 @@
       (cond (= (string-length found) 0) (mc-sp-walk roots entry mods files others count total)
             (string=? found "\n")
               (mc-sp-fail (string-concat "EPATH module " (string-concat name " is found under more than one --source-path")))
+            (= (string-code-point-at found 0) 10)
+              (mc-sp-fail (string-concat "EPATH " (string-concat (string-substring found 1 (string-length found)) " cannot be read as a file (it is a link, a folder or a pipe, or you may not read it); put the file itself there or remove it")))
             (>= count 255) (mc-sp-fail "ELOCK a project may name at most 256 modules")
             :else
               (let [read (hc-read found)
