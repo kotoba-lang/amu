@@ -327,6 +327,10 @@
 (defn- xw-slot-fn [M :vector-i64 slot :i64 n :i64] :i64
   (let [f (if (and (>= slot 48) (<= slot 440)) (vector-at M (+ 200 (quot slot 8))) 0)]
     (if (and (> f 0) (= (xg-f M f FF-NPARAMS) (inc n))) f 0)))
+;; KOTOBA-1071: a fill counter to its local, or back
+(defn- xw-arena [M :vector-i64 a :i64] :vector-i64
+  (let [m (xw-i32 M XW-CTX) l (xw-slot (lw-ar-slot a))]
+    (if (lw-ar-back? a) (-> m (xw-op 0x20 l) (xw-mem 0x37 3 (lw-ar-at a))) (-> m (xw-mem 0x29 3 (lw-ar-at a)) (xw-op 0x21 l)))))
 ;; runtime slot call: (context, operands t .. t+n-1)
 (defn- xw-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
   (let [f (xw-slot-fn M slot n)]
@@ -378,7 +382,7 @@
       11 (xw-brif M a b false)
       12 (xw-brif M a b true)
       13 (if (>= (xs-intr M a) 0) (xw-intrinsic M (xs-intr M a) b) (xw-call M i a b c))
-      14 (xw-rt M a b c) 15 (xw-cap M a b c) 16 (xw-str M a b) 17 (xw-vec M a b 0)
+      14 (if (lw-ar-op? a) (xw-arena M a) (xw-rt M a b c)) 15 (xw-cap M a b c) 16 (xw-str M a b) 17 (xw-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xw-fuel M))
       19 (-> M (xw-get a) (xg-byte 0x0f))
       20 (xw-trap M 5)
@@ -846,7 +850,7 @@
 ;; wasm32-wasi: the guest may call the runtime functions named kxrt-w- and nothing else of the runtime (seed/98's
 ;; xb-check-api for kxrt-b-); mode 5 lets xs-check admit guest calls of the runtime at all
 (defn- xw-build [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
-  (let [a0 (-> M (xs-clear 197) (mem-set 197 rt) (mem-set 204 (if wasi 1 0)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 (if wasi 5 0))
+  (let [a0 (-> M (lw-ar-run S rt) (xs-clear 197) (mem-set 197 rt) (mem-set 204 (if wasi 1 0)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 (if wasi 5 0))
               (xg-set 3 0) (xg-set 4 1)
               (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
         ;; a wasm32-wasi guest may call the runtime's kxrt-w- functions only (E7101, as seed/98's xb-check-api)

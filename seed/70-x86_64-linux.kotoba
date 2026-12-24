@@ -1890,6 +1890,7 @@
                               m1 (-> m0 (xg-call-args-opt S b c) (xg-bytes 0xf84d8b4c 4) (xg-rel 0xe8 1 1 a))
                               z (xg-set-t S b 3 0)]
                           (xg-code-run m1 S (inc i)))))
+            (and (= op OP-RT) (lw-ar-op? a)) (xg-code-run (xr-arena M a) S (inc i))
             (= op OP-RT)
               (let [mf (xg-flush-fuel M S)]
                 (if (and (xs-on? mf) (or (= a 168) (= a 176) (= a 184) (= a 208)))

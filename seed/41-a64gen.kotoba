@@ -459,6 +459,7 @@
   (case (gn-op M i)
     OP-LGET (gn-sir M i IF-B)
     OP-LSET (gn-sir M i IF-A)
+    OP-RT (if (lw-ar-op? (gn-sir M i IF-A)) (lw-ar-slot (gn-sir M i IF-A)) 0)
     0))
 ;; runtime operations emitted in line (and the temps they need in x9..x15)
 (defn- gn-inl [slot :i64 t :i64 n :i64] :bool
@@ -4357,8 +4358,28 @@
  (-> M (gn-into 0 t) (gn-into 1 (inc t)) (gn-ctx)
      (gn-vread 0 1 0)
      (gn-take i t 0)))
+;; KOTOBA-1071: a fill counter of the arena to its frame slot, or back (seed/30-lower). Offsets of the Mac runtime
+;; (seed/macos-fs2-runtime-packager): 288 -> the address of the pair counter, 408 string bytes, 16008 vector records, 16024
+;; vector items, 16048 regions. That runtime expects vector items and the region map (1712, used up to 16056) to be 0 above the
+;; counters, so on the way back they are cleared. Only x0, x1, x16 and x17 are used, and what is known of a vector is forgotten.
+(defn- gn-rt-arena [M :vector-i64 a :i64] :vector-i64
+  (let [k (lw-ar-slot a) c (lw-ar-counter a) at (case c 0 288 1 408 2 16008 3 16024 16048) m (gn-ctx M)]
+    (cond (and (= c 0) (lw-ar-back? a)) (-> m (gn-ld 17 k) (gn-emit (enc-ldr 16 7 at)) (gn-emit (enc-str 17 16 0)))
+          (= c 0) (-> m (gn-emit (enc-ldr 16 7 at)) (gn-emit (enc-ldr 16 16 0)) (gn-st 16 k))
+          (not (lw-ar-back? a)) (-> m (gn-emit (enc-ldr 16 7 at)) (gn-st 16 k))
+          (= c 3) (-> m (gn-ld 17 k) (gn-emit (enc-ldr 16 7 at)) (gn-emit (enc-str 17 7 at))
+                      (gn-emit (enc-sub-r 16 16 17)) (gn-emit (enc-cbz 16 6))
+                      (gn-emit (enc-ldr 0 7 16016)) (gn-emit (gn-e-addsl 0 0 17 3))
+                      (gn-emit 0xF800841F) (gn-emit (enc-subs-i 16 16 1)) (gn-emit (enc-bcond (enc-cond-ne) -2)) (gn-vclear))
+          (= c 2) (-> m (gn-ld 17 k) (gn-emit (enc-ldr 1 7 at)) (gn-emit (enc-str 17 7 at)) (gn-emit (enc-ldr 0 7 1712)) (gn-emit (enc-cbz 0 11))
+                      (gn-emit (enc-ldr 16 7 16056)) (gn-emit (enc-cmp-r 16 1)) (gn-emit (enc-csel 16 16 1 (enc-cond-lo)))
+                      (gn-emit (enc-subs-r 16 16 17)) (gn-emit (enc-bcond 9 6))   ; b.ls
+                      (gn-emit (enc-str 17 7 16056)) (gn-emit (gn-e-addsl 0 0 17 3))
+                      (gn-emit 0xF800841F) (gn-emit (enc-subs-i 16 16 1)) (gn-emit (enc-bcond (enc-cond-ne) -2)) (gn-vclear))
+          :else (-> m (gn-ld 17 k) (gn-emit (enc-str 17 7 at))))))
 (defn- gn-op-rt [M :vector-i64 i :i64 slot :i64 t :i64 n :i64] :vector-i64
-  (cond (and (gn-isk M t gn-k-lit) (= slot RT-PAIR-SECOND)) (gn-def M t gn-k-const (gn-litf M (gn-dv M t) LF-LEN))
+  (cond (lw-ar-op? slot) (gn-rt-arena M slot)
+        (and (gn-isk M t gn-k-lit) (= slot RT-PAIR-SECOND)) (gn-def M t gn-k-const (gn-litf M (gn-dv M t) LF-LEN))
         (gn-isk M t gn-k-lit) (gn-rt-lit-at M i t)
         (and (= slot RT-STRING-CODE-POINT-AT) (= n 2)) (gn-rt-cpa M i t)
         (and (= slot RT-VECTOR-AT) (= n 2) (>= t 6) (= (gn-g M gn-f-leaf) 0) (gn-high-loop M i)) (gn-rt-high-at M i t)

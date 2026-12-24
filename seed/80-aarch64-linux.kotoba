@@ -144,6 +144,10 @@
   (if (and (<= c 5) (xg-tail? M (inc i) t 64))
     (-> M (xa-args t 0 c) (xa-x7) (xa-epilogue) (xa-fixrec 11 f) (xa-w 0x14000000))
     (-> M (xa-args t 0 c) (xa-x7) (xa-fixrec 11 f) (xa-w 0x94000000) (xa-x7) (xa-st 0 t))))
+;; KOTOBA-1071: a fill counter to its frame slot, or back: ldr x9,[x7,at] ; str x9,slot
+(defn- xa-arena [M :vector-i64 a :i64] :vector-i64
+  (let [w (bit-or (i64-shift-left (quot (lw-ar-at a) 8) 10) 0xE9) home (xg-local (lw-ar-slot a))]
+    (if (lw-ar-back? a) (-> M (xa-ldr 9 home) (xa-w (bit-or 0xF9000000 w))) (-> M (xa-w (bit-or 0xF9400000 w)) (xa-str 9 home)))))
 ;; helper slot call: x0 = context, operands already in x1..
 (defn- xa-slot [M :vector-i64 slot :i64] :vector-i64
   (if (ac-slot? slot)
@@ -317,7 +321,7 @@
       13 (cond (>= (xs-intr M a) 0) (xa-intrinsic M (xs-intr M a) b)
                (>= (xb-intr M a) 0) (xa-b2-intrinsic M (xb-intr M a) b)
                :else (xa-call M i a b c))
-      14 (xa-rt M a b c) 15 (xa-cap M a b c) 16 (xa-str-lit M a b) 17 (xa-vec M a b 0)
+      14 (if (lw-ar-op? a) (xa-arena M a) (xa-rt M a b c)) 15 (xa-cap M a b c) 16 (xa-str-lit M a b) 17 (xa-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xa-fuel M))
       19 (-> M (xa-lt 0 a) (xa-epilogue) (xa-w 0xD65F03C0))
       20 (xa-w M 0xD4200000)
@@ -409,7 +413,7 @@
                      (if (or (>= i n) (not= (vector-at U MM-ERR) 0)) U
                        (recur (xa-w U (vector-at B (+ 256 i))) (inc i)))) (inc k))))))))
 (defn- xa-build [M :vector-i64 S :string rt :i64 mode :i64 V :vector-i64 cs :i64 cl :i64 off :i64] :vector-i64
-  (let [a (-> M (ac-clear) (xs-clear 197) (mem-set 197 rt) (xg-set 0 0) (xg-set 1 0) (xg-set 2 mode) (xg-set 4 1)
+  (let [a (-> M (lw-ar-run S rt) (ac-clear) (xs-clear 197) (mem-set 197 rt) (xg-set 0 0) (xg-set 1 0) (xg-set 2 mode) (xg-set 4 1)
               (xg-check-fns S 1) (xg-check-sir 1) (xa-check-float 1) (xr-check 1) (xs-scan S 1) (xb-scan S 1) (xs-check 1 0)
               (xb-check-api S 1 0))]
     (cond (not= (vector-at a MM-ERR) 0) a

@@ -1711,7 +1711,7 @@
         M (mc-front arena S false)]
     (if (or (= (vector-count M) 0) (drv-llm-wire? M))
       (let [e (mc-error "EABI expected one exported main [] :i64 in a checked single source" 1)] [])
-      (let [f (pj-fn-named M S "main") A (lw-run M)]
+      (let [f (pj-fn-named M S "main") A (lw-ar-run (lw-run M) S 0)]
         (if (or (not= (vector-at A MM-ERR) 0) (out-llm-note? A))
           (let [e (mc-error "EDEV unsupported lowering or runtime" 1)] [])
           (let [nf (vector-at A MM-FN-N) reuse (md-cacheable? A)

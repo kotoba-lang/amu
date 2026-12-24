@@ -515,7 +515,7 @@
 (defn- drv-c4 [M :vector-i64 S :string path :string mode :i64 out :string] :i64
   (cond (> (vector-at M MM-ERR) 0) (drv-fail M path)
         (= mode 0) (let [g (drv-r5b-gate M path (vector-at M MM-CAPS))] (if (< g 0) (drv-ok M) g))
-        :else (drv-c5 (lw-run M) S path out)))
+        :else (drv-c5 (lw-ar-run (lw-run M) S 0) S path out)))
 ;; BEGIN LLM V1 WIRE EMBED (seed/runtime/llm-v1-wire.kotoba)
 (defn- drv-llm-wire-source [] :string
   "
@@ -1074,7 +1074,7 @@
 (defn- drv-kir-c5 [M :vector-i64 S :string path :string out :string] :i64
   (if (= (vector-at M MM-ERR) 0) (drv-kir-c6 (gn-run M) S path out) (drv-kir-fail M path)))
 (defn- drv-kir-c4 [M :vector-i64 S :string path :string out :string] :i64
-  (if (= (vector-at M MM-ERR) 0) (drv-kir-c5 (lw-run M) S path out) (drv-kir-fail M path)))
+  (if (= (vector-at M MM-ERR) 0) (drv-kir-c5 (lw-ar-run (lw-run M) S 0) S path out) (drv-kir-fail M path)))
 (defn- drv-kir-c3 [M :vector-i64 S :string path :string out :string] :i64
   (if (= (vector-at M MM-ERR) 0) (drv-kir-c4 (ck-run M S) S path out) (drv-kir-fail M path)))
 (defn- drv-kir-c2 [M :vector-i64 S :string path :string out :string] :i64
@@ -1180,7 +1180,7 @@
         (if (not (pj-ok M2)) M2
           (let [M3 (ck-run M2 S)]
             (if (not (pj-ok M3)) M3
-              (let [M4 (lw-run M3)]
+              (let [M4 (lw-ar-run (lw-run M3) S 0)]
                 (if (not (pj-ok M4)) M4
                   (let [M5 (gn-run M4)]
                     (if (not (pj-ok M5)) M5
