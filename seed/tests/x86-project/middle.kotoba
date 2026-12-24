@@ -1,6 +1,6 @@
 (ns x86-project.middle
   (:require [x86-project.values :as values])
-  (:export [label keyword-value make-record run-callback make-document]))
+  (:export [label keyword-value make-record run-callback make-document blake3-first sha256-first]))
 
 (defn label [] :string (string-concat (values/label) "/middle"))
 (defn keyword-value [] :keyword (values/keyword-value))
@@ -8,4 +8,6 @@
 (defn run-callback [] :i64
   (let [increment 2]
     (values/apply-one (fn [value] (+ value increment)) 40)))
+(defn blake3-first [text :string] :i64 (bytes-at (bytes-blake3 (string-to-utf8 text)) 0))
+(defn sha256-first [text :string] :i64 (values/sha256-first text))
 (defn make-document [] :document (values/make-document))

@@ -103,6 +103,7 @@ on:
       - 'bin/x86_64-linux/**'
       - 'native-product.json'
       - 'scripts/seed/check-host-default-target.cljc'
+      - 'scripts/seed/check-public-projects.cljc'
       - 'examples/foundation-starter/MACOS-ARM64.md'
       - 'scripts/seed/check-macos-core-adoption.cljc'
       - 'scripts/seed/collect-macos-crash-summary.cljc'
@@ -188,6 +189,11 @@ jobs:
         run: >-
           basilisp run -p scripts/seed scripts/seed/check-public-macos-product.cljc --
           --output "$RUNNER_TEMP/public-macos-product"
+      - name: The macOS command answers programs of several files and runtime profiles as the shared table says (KOTOBA-1081)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc --
+          --amu bin/amu --output "$RUNNER_TEMP/public-projects-mac"
       - name: Each public entry names its own host; the Mac root refuses an omitted target (KOTOBA-174)
         if: steps.gate.outputs.skip != 'true'
         run: >-
@@ -571,6 +577,7 @@ jobs:
           path: |
             ${{ runner.temp }}/mac-root-admission.json
             ${{ runner.temp }}/public-macos-product/
+            ${{ runner.temp }}/public-projects-mac/public-projects.json
             ${{ runner.temp }}/mac-cli-host/
             ${{ runner.temp }}/host-default-mac/host-default-target.json
             ${{ runner.temp }}/mac-root/mac-aiueos-user-target.json
@@ -699,6 +706,11 @@ jobs:
         run: >-
           basilisp run -p scripts/seed scripts/seed/check-host-default-target.cljc -- --isa x86_64 --reproduce
           --output "$RUNNER_TEMP/host-default-x86"
+      - name: The Linux command checks, compiles and runs programs made of several files (KOTOBA-1081)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc --
+          --amu bin/x86_64-linux/amu --output "$RUNNER_TEMP/public-projects-x86"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && steps.gate.outputs.skip != 'true'
         with:
@@ -706,6 +718,7 @@ jobs:
           path: |
             ${{ runner.temp }}/cross-x86/native-fixed-point.json
             ${{ runner.temp }}/host-default-x86/host-default-target.json
+            ${{ runner.temp }}/public-projects-x86/public-projects.json
           if-no-files-found: warn
       - if: success() && steps.gate.outputs.skip != 'true'
         uses: ./.github/actions/ci-save

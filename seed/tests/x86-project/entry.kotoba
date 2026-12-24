@@ -17,4 +17,10 @@
           (not (string=? (document-edn-print value) "\"library😀\"")) 97
           (not (string-contains? (document-edn-print document) ":x86-project/only-library")) 98
           (not (string-contains? (document-edn-print document) ":x86-project/only-leaf")) 99
+          ;; The first bytes of SHA-256("abc") and BLAKE3("abc"), reached from
+          ;; the root module and from two libraries.
+          (not= (middle/sha256-first "abc") 186) 100
+          (not= (bytes-at (bytes-sha256-scalar (string-to-utf8 "abc")) 0) 186) 101
+          (not= (middle/blake3-first "abc") 100) 102
+          (not= (bytes-at (bytes-blake3 (string-to-utf8 "abc")) 0) 100) 103
           :else 42)))

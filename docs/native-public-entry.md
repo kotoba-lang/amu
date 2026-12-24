@@ -305,18 +305,39 @@ namespace map. Nothing is trusted from the scan: a missed or invented name is
 caught by the root. A module on no declared root is not guessed; the root's own
 `E6002 ... missing from the explicit source paths` is the refusal. A module on
 two roots refuses `EPATH`. Mixing `--source-path` with `--source-lock`, a
-dangling flag, more than 16 roots, and `run` with `--source-path` refuse with
-usage (never silently dropped). `compile -o` refuses to replace the entry and
-existing outputs are preserved (`EOUTPUT`).
+dangling flag and more than 16 roots refuse with usage (never silently
+dropped). `compile -o` refuses to replace the entry and existing outputs are
+preserved (`EOUTPUT`).
 
-`run ENTRY --source-path` stays a usage refusal. `mc-main-abi?` validates one
-self-contained source (it refuses any source that needs another module), so it
-cannot admit a project. Code-first finding: the existing `--source-lock`
-`compile`/`run` path has no wrapper main-ABI check either; a project whose
-`main` takes an argument compiles and runs (measured 2026-11-04: prints a
-register garbage value, exit 0). `--source-path` compile inherits exactly that
-behavior and adds no new one; a project-aware ABI check is the open item before
-`run --source-path` can be admitted, and would also close the gap for locks.
+`amu run ENTRY.kotoba --source-path DIR [...] [-- ARG...]` runs a project with
+the grants of `amu run FILE.kotoba`: output and its own arguments, no files.
+`compile` and `run` refuse a project whose `main` is missing, takes an argument
+or states another result than `:i64` (`EABI`). On macOS a `main` without a
+written result type is not judged. A macOS diagnostic names the private copy
+(`/project/000.kotoba`), a Linux one names the file of the user.
+
+### Linux x86_64 (KOTOBA-1081)
+
+The Linux command takes the same forms: `check`, `compile` and `run` with
+`--source-path` or `--source-lock`, and `compile --runtime-profile NAME`.
+
+| profile | what the program does with the result of `main` | files |
+| --- | --- | --- |
+| `amu-program` (default) | prints it, exit code 0 | none |
+| `amu-program-fs35` | prints it, exit code 0 | the folder it is given |
+| `amu-command` | exits with it, prints nothing | none |
+| `amu-command-fs35` | exits with it, prints nothing | the folder it is given |
+
+`amu-program-metal`, `amu-program-llm-v1` and `amu-program-resident-v1` need
+macOS; Linux refuses them by name (`ETARGET`). An fs35 program gets its folder
+in a different way on each system. On macOS it is open descriptor 3, and a
+request names it `/`. On Linux it is `KEXE_CAP_RESOURCES_35=DIR`, and a request
+is a path of the host inside DIR. Without a folder every file request stops
+the program.
+
+`scripts/seed/check-public-projects.cljc` holds one table of commands and
+answers. CI runs it with the macOS command and with the Linux command. Where
+the two still answer differently, the table names both answers.
 
 Status: the committed `amu-cli.macho`, `cli.json` pins were regenerated with
 `scripts/seed/repin-derived-pins.py`. Native Linux x86_64 and CDCI gates are
