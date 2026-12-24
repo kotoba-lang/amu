@@ -895,13 +895,17 @@
                              :else 0)
                   image (mc-join dir "program.macho")
                   hit? (= lstat 0)
-                  status (if hit?
-                           (if (mc-cache-write-exec image (hc-slice look 1 (- (vector-count look) 1))) 0 70)
-                           (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false))]
+                  payload-hit (if hit? (hc-slice look 1 (- (vector-count look) 1)) [])
+                  cached-exec (if (and hit? (not artifact))
+                                (kpc-ensure-exec cache-dir cache-domain key payload-hit rand-hex)
+                                "")
+                  status (cond (> (string-length cached-exec) 0) 0
+                               hit? (if (mc-cache-write-exec image payload-hit) 0 70)
+                               :else (mc-compile dir compiler packager (kpc-sha256-bytes lock) profile false))]
         (cond (not= status 0) status
           :else
             (let [r (if hit? look (hc-read image))
-                  img-data (if hit? (hc-slice look 1 (- (vector-count look) 1)) (if (hc-ok? r) (mc-read-data r) []))
+                  img-data (if hit? payload-hit (if (hc-ok? r) (mc-read-data r) []))
                   st-save (cond (and hit? (> (string-length pins-out) 0))
                                   (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)
                                 (and (not hit?) use-cache? (not= lstat 3) (> (vector-count img-data) 0))
@@ -914,17 +918,25 @@
                                                   sr (kpc-store-locked dom-dir key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                                                        "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
                                                        (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
-                                                       img-data rand-hex)] 0)
+                                                       img-data rand-hex)
+                                                  ex (if (string=? sr "store")
+                                                       (kpc-atomic-write-exec dom-dir (kpc-exec-path dom-dir key) img-data rand-hex "exec.tmp")
+                                                       false)] 0)
                                             0))
                                         0))
                                     (mc-cache-warn warn? "amu: ECACHE default cache directory unavailable; building without cache\n"))
-                                :else 0)]
+                                :else 0)
+                  run-image (cond (> (string-length cached-exec) 0) cached-exec
+                                  (and (not hit?) use-cache? (not= lstat 3) (not artifact) (> (vector-count img-data) 0))
+                                    (let [pe (kpc-ensure-exec cache-dir cache-domain key img-data rand-hex)]
+                                      (if (> (string-length pe) 0) pe image))
+                                  :else image)]
               (if (and artifact (or (not (hc-ok? r))
                     (not (string=? (kpc-sha256-bytes input) (kpc-sha256-bytes img-data)))))
                 (mc-error "EARTIFACT supplied program differs from its freshly compiled source" 1)
                 (let [receipt (not (string=? output ""))
                       captured (mc-join dir "run.out")
-                      result (hc-spawn 0 dir (if receipt captured "") image (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
+                      result (hc-spawn 0 dir (if receipt captured "") run-image (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
                       exit-st (mc-exit result)
                       out (if receipt (let [o (hc-read captured)] (if (hc-ok? o) (mc-read-data o) [])) [])
                       shown (if receipt (hc-out (hc-text out)) 0)
@@ -1111,8 +1123,10 @@
               (if (= lstat 0)
                 (let [payload (hc-slice look 1 (- (vector-count look) 1))]
                   (if run?
-                    (let [img (mc-join dir "program.macho")]
-                      (if (not (mc-cache-write-exec img payload))
+                    (let [cached-exec (kpc-ensure-exec cache-dir cache-domain key payload rand-hex)
+                          img (if (> (string-length cached-exec) 0) cached-exec (mc-join dir "program.macho"))
+                          ok? (or (> (string-length cached-exec) 0) (mc-cache-write-exec img payload))]
+                      (if (not ok?)
                         (mc-error "EHOST cannot materialize cached project image" 70)
                         (let [result (hc-spawn 0 dir "" img (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
                               status (mc-exit result)]
@@ -1167,7 +1181,11 @@
                                            (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
                                            (mc-read-data packaged) rand-hex)
                                          "")
-                                    result (hc-spawn 0 dir "" image
+                                    cached-exec (if (and use-cache? (not= lstat 3))
+                                                  (kpc-ensure-exec cache-dir cache-domain key (mc-read-data packaged) rand-hex)
+                                                  "")
+                                    run-img (if (> (string-length cached-exec) 0) cached-exec image)
+                                    result (hc-spawn 0 dir "" run-img
                                              (+ 1 (- (hc-argc) guest-start))
                                              (mc-guest-args guest-start))
                                     status (mc-exit result)]
@@ -1208,6 +1226,45 @@
                       (>= (string-index-of txt "E6027") 0) true
                       (>= (string-index-of txt "E6028") 0) true
                       :else false))))))
+;; Fast warm-cache hit path for `amu run` on locked/source-path projects.
+;; Returns -1 when there is no usable cached executable (caller runs full path).
+(defn- mc-project-run-hit [dir :string text :string parsed :vector-i64 profile :string guest-start :i64 cache-dir :string cache-domain :string cflags :i64 rand-hex :string pre-unit :string pins-out :string rt-ver :string] :i64
+  (let [cache-bypass? (mc-flag? cflags 1)
+        already-verified? (mc-flag? cflags 8)
+        use-cache? (and (> (string-length cache-dir) 0) (not cache-bypass?))]
+    (if (not use-cache?) -1
+      (let [verified (if already-verified? 0 (mc-ksl2-verify-files text parsed))
+            rewritten (if (= verified 0) (mc-ksl2-rewrite text parsed) "")]
+        (if (or (not= verified 0) (= (string-length rewritten) 0) (not (ksl-valid? rewritten))) -1
+          (let [entry-idx (mc-ksl2-entry-idx parsed)
+                lock-sha (kpc-sha256-text rewritten)
+                unit (if already-verified? pre-unit
+                       (let [entry-rd (hc-read (mc-ksl2-file-path text parsed entry-idx))]
+                         (if (hc-ok? entry-rd) (mc-cache-entry-unit (hc-text (mc-read-data entry-rd))) "")))
+                flags (string-concat "project|profile=" profile)
+                key (if (> (string-length unit) 0)
+                      (kpc-key-rt cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
+                        "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA flags
+                        (kpc-inline-meta-current) rt-ver lock-sha "unverified-defcid:source-lock-only" unit)
+                      "")
+                look (if (> (string-length key) 0)
+                       (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
+                         "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
+                         (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only")
+                       [4])]
+            (if (not= (vector-at look 0) 0) -1
+              (let [payload (hc-slice look 1 (- (vector-count look) 1))
+                    cached-exec (kpc-ensure-exec cache-dir cache-domain key payload rand-hex)]
+                (if (= (string-length cached-exec) 0) -1
+                  (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
+                    (if (not (hc-ok? (hc-path-call 3 dir)))
+                      (mc-error "EHOST cannot create private work directory" 70)
+                      (let [result (hc-spawn 0 dir "" cached-exec (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
+                            status (mc-exit result)
+                            rm (hc-path-call 5 dir)]
+                        (cond (= status 124) (mc-error "ETIME native project exceeded 5 seconds" 124)
+                              (> status 128) (mc-signal status)
+                              :else status)))))))))))))
 ;; cflags bits: 1 = bypass, 2 = stats, 4 = explicit --cache-dir, 8 = already-verified
 (defn- mc-project-compile-fast [compiler :string packager :string text :string parsed :vector-i64 profile :string output :string dir :string cache-dir :string cache-domain :string cflags :i64 rand-hex :string pre-unit :string pins-out :string rt-ver :string] :i64
   (let [cache-bypass? (mc-flag? cflags 1)
@@ -1395,12 +1452,17 @@
                                   eff-cache cache-domain cflags (hc-info-random info) "" pins-out rt-ver)
                               (string=? mode "check")
                                 (mc-project-check dir compiler text parsed eff-cache cache-domain cflags (hc-info-random info) pins-out rt-ver)
-                              (not (hc-ok? (hc-path-call 3 dir)))
-                                (mc-error "EHOST cannot create private work directory" 70)
-                              :else (let [pflags (+ (if (string=? mode "run") 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
-                                          status (mc-project-compile dir compiler packager text profile output guest-start
-                                                   pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
-                                          clean (mc-clean-n dir (mc-ksl2-count parsed))] status))))))))
+                              :else (let [hit (if (string=? mode "run")
+                                                (mc-project-run-hit dir text parsed profile guest-start
+                                                  eff-cache cache-domain cflags (hc-info-random info) "" pins-out rt-ver)
+                                                -1)]
+                                      (if (>= hit 0) hit
+                                        (if (not (hc-ok? (hc-path-call 3 dir)))
+                                          (mc-error "EHOST cannot create private work directory" 70)
+                                          (let [pflags (+ (if (string=? mode "run") 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
+                                                status (mc-project-compile dir compiler packager text profile output guest-start
+                                                         pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
+                                                clean (mc-clean-n dir (mc-ksl2-count parsed))] status)))))))))))
 (defn- mc-project-run-artifact [dir :string compiler :string packager :string bundle :vector-i64 artifact :vector-i64 profile :string guest-start :i64] :i64
   (let [magic-size (string-length MC-PROJECT-BUNDLE-MAGIC)
         lock-line-end (mc-decimal-line-end bundle magic-size)
@@ -1661,11 +1723,18 @@
                         (mc-cache-entry-unit (hc-text bytes)) pins-out rt-ver)
                     (= mode 1)
                       (mc-project-check dir compiler text parsed eff-cache cache-domain cflags (hc-info-random info) pins-out rt-ver)
-                    (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
-                    :else (let [pflags (+ (if (= mode 3) 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
-                                status (mc-project-compile dir compiler packager text profile abs-output guest-start
-                                         pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
-                                clean (mc-clean-n dir (mc-ksl2-count parsed))] status))))))
+                    :else (let [hit (if (= mode 3)
+                                      (mc-project-run-hit dir text parsed profile guest-start
+                                        eff-cache cache-domain (+ cflags 8) (hc-info-random info)
+                                        (mc-cache-entry-unit (hc-text bytes)) pins-out rt-ver)
+                                      -1)]
+                            (if (>= hit 0) hit
+                              (if (not (hc-ok? (hc-path-call 3 dir)))
+                                (mc-error "EHOST cannot create private work directory" 70)
+                                (let [pflags (+ (if (= mode 3) 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
+                                      status (mc-project-compile dir compiler packager text profile abs-output guest-start
+                                               pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
+                                      clean (mc-clean-n dir (mc-ksl2-count parsed))] status)))))))))
 (defn- mc-sp-root [cwd :string path :string] :string
   (mc-strip-slash (mc-canonical cwd path)))
 (defn- mc-sp-roots [cwd :string i :i64 n :i64 out :string] :string
