@@ -6,7 +6,7 @@
 (ns check-small-tools
   (:require [basilisp.string :as str]
             [gate-util :as u])
-  (:import [concurrent.futures :as futures] operator os pathlib platform re resource shutil subprocess sys tempfile threading time))
+  (:import [concurrent.futures :as futures] fcntl operator os pathlib platform re resource shutil subprocess sys tempfile threading time))
 
 (def sources (pathlib/Path u/root "seed/tests/small-tools"))
 (def mac? (= "Darwin" (platform/system)))
@@ -30,6 +30,9 @@
     (os/symlink "../new-outside" (p "d/dangling"))))
 
 (defn need [what path] (str "program stopped: it asked to " what " " path ", which is not allowed. To allow it, add --allow-" what " " path "\n"))
+;; the same for a program that was started without such an option
+(defn need-first [what path] (str "program stopped: it asked to " what " " path ", which is not allowed. To allow it, start it with --allow-" what " " path " -- before its arguments\n"))
+(defn need-front [what path] (str "program stopped: it asked to " what " " path ", which is not allowed. Its arguments contain an option that belongs in front of them. Write --allow-" what " " path " -- before its arguments\n"))
 (defn stop [& s] (str "program stopped: " (apply str s) "\n"))
 (defn linked [option path] (str " is reached through a link, and links are only followed when they are allowed by name. To allow it, add " option " " path))
 (def dots " has .. after a folder name. Write the path without it")
@@ -41,11 +44,11 @@
 (def steps
   (concat
    ;; what was not allowed: 126, the name, and the option that allows it
-   [["nothing allowed" "tool" [] ["read" "d/a.txt"] 126 "" (need "read" "d/a.txt")]
+   [["nothing allowed" "tool" [] ["read" "d/a.txt"] 126 "" (need-first "read" "d/a.txt")]
     ["another file" "tool" R ["read" "out.txt"] 126 "" (need "read" "out.txt")]
     ["reading does not allow writing" "tool" R ["write" "d/n" "x"] 126 "" (need "write" "d/n") {:after {"d/n" nil}}]
     ["writing does not allow reading" "tool" W ["read" "d/a.txt"] 126 "" (need "read" "d/a.txt")]
-    ["nothing allowed to write" "tool" [] ["write" "d/n" "x"] 126 "" (need "write" "d/n") {:after {"d/n" nil}}]
+    ["nothing allowed to write" "tool" [] ["write" "d/n" "x"] 126 "" (need-first "write" "d/n") {:after {"d/n" nil}}]
     ["one file allows no other" "tool" ["--allow-read" "d/a.txt"] ["read" "d/sub/b"] 126 "" (need "read" "d/sub/b")]
     ["a name that begins the same" "tool" R ["read" "dx"] 126 "" (need "read" "dx")]
     ["the folder above" "tool" R ["read" "../x"] 126 "" (stop "it asked to read ../x, which is outside what was allowed. To allow it, add --allow-read ../x")]
@@ -57,7 +60,10 @@
     ["a link to nothing yet" "tool" W ["append" "d/dangling" "x"] 126 "" (stop "d/dangling" (linked "--allow-write" "d/dangling")) {:after {"new-outside" nil}}]
     ["a linked folder inside" "tool" R ["read" "d/linked/b"] 126 "" (stop "d/linked/b" (linked "--allow-read" "d/linked/b"))]
     ["another name of the allowed folder" "tool" R ["read" "dl/a.txt"] 126 "" (need "read" "dl/a.txt")]
-    ["options after -- are arguments" "tool" [] ["read" "--allow-read" "d/a.txt"] 126 "" (need "read" "--allow-read")]
+    ["options after -- are arguments" "tool" [] ["read" "--allow-read" "d/a.txt"] 126 "" (need-front "read" "--allow-read")]
+    ["an option behind the arguments" "tool" [] ["read" "d/a.txt" "--allow-read=d/a.txt"] 126 "" (need-front "read" "d/a.txt")]
+    ["the option with =" "tool" ["--allow-read=d/a.txt"] ["read" "d/a.txt"] 0 "hello\n" ""]
+    ["the options with =, more than one" "tool" ["--allow-read=d" "--allow-read" "out.txt"] ["read" "out.txt"] 0 "secret" ""]
     ["a name to be typed again" "tool" R ["read" "q'x y"] 126 "" (stop "it asked to read 'q'\\''x y', which is not allowed. To allow it, add --allow-read 'q'\\''x y'")]
     ["control characters are not printed" "tool" R ["read" "d/\u001b[31m"] 1 "" (stop "'d/?[31m' does not exist")]
     ["another capability" "network" [] [] 126 "" (stop "it asked for :net/dial, which is not allowed")]]
@@ -102,7 +108,7 @@
    ;; the same as a value
    [["value" "tool" R ["try-read" "d/a.txt"] 0 "ok hello\n" ""]
     ["value: not there" "tool" R ["try-read" "d/none"] 3 "error d/none does not exist\n" ""]
-    ["value: not allowed" "tool" [] ["try-read" "d/none"] 3 "error it asked to read d/none, which is not allowed. To allow it, add --allow-read d/none\n" ""]
+    ["value: not allowed" "tool" [] ["try-read" "d/none"] 3 "error it asked to read d/none, which is not allowed. To allow it, start it with --allow-read d/none -- before its arguments\n" ""]
     ["value: written" "tool" W ["try-write" "d/n" "x"] 0 "ok 0\n" "" {:after {"d/n" "x"}}]
     ["value: not written" "tool" W ["try-write" "d/leak" "x"] 3 (str "error d/leak" (linked "--allow-write" "d/leak") "\n") "" {:after {"out.txt" "secret"}}]]
    ;; parts
@@ -150,6 +156,10 @@
 (defn same-out? [want got]
   (if (.endswith want "...") (.startswith got (subs want 0 (- (count want) 3))) (= want got)))
 
+;; on Linux two lines for machines come before the sentence about another capability (docs/static-not-granted.md)
+(defn same-err? [want got]
+  (or (= want got) (and (not mac?) (str/starts-with? want "program stopped: it asked for :") (.endswith got (str "\n" want)))))
+
 (defn run-step [amu bin work [n [name program options args code out err more]]]
   (vec (for [how (if (and mac? (= program "network")) ["run"] ["run" "compiled"])]
          (let [d (.joinpath work (str n "-" how))
@@ -164,7 +174,7 @@
                              (get more :after {}))
                modes (every? (fn [[f m]] (= m (bit-and 511 (.-st_mode (.stat (.joinpath d f)))))) (get more :mode {}))
                clean (not (some #(.startswith % ".") left))
-               ok (and (= c code) (same-out? out o) (or (nil? err) (= err e)) files modes clean)]
+               ok (and (= c code) (same-out? out o) (or (nil? err) (same-err? err e)) files modes clean)]
            (shutil/rmtree d)
            {:name (str name " (" how ")") :ok ok :got (str "exit " c " " (pr-str (subs o 0 (min 300 (count o)))) " " (pr-str e) " files " files " modes " modes " in d " (pr-str left))}))))
 
@@ -220,6 +230,24 @@
                       r (run (concat [(.joinpath d "folder")] options ["--"] args) :cwd w)
                       after [(.read_text (.joinpath w "d/a")) (.read_text (.joinpath w "secret")) (sort (map str (os/listdir (.joinpath w "d"))))]]
                   (result name (and (= after ["kept" "hidden" ["a"]]) (not (str/includes? (second r) "kept")) (not (str/includes? (second r) "hidden"))) [r after])))
+        ;; a pipe that never waits (O_NONBLOCK): the tool waits itself, without using the processor. late: what comes in after a second
+        unready (fn [name late]
+                  (let [[r w] (os/pipe) end (if late r w) _ (fcntl/fcntl end fcntl/F_SETFL (bit-or (fcntl/fcntl end fcntl/F_GETFL) os/O_NONBLOCK))
+                        in (operator/mul #b "0123456789abcde\n" 100000)
+                        p (subprocess/Popen (python/list [(str (.joinpath bin "tool")) "all"]) ** :stdin (if late r subprocess/PIPE) :stdout (if late subprocess/PIPE w) :stderr subprocess/PIPE)
+                        _ (os/close end)
+                        writer (threading/Thread ** :target (fn [] (when late (time/sleep 1)) (if late (do (os/write w late) (os/close w)) (do (.write (.-stdin p) in) (.close (.-stdin p))))))
+                        _ (.start writer) _ (time/sleep 1)
+                        out (.read (if late (.-stdout p) (python/open r "rb"))) e (.read (.-stderr p)) c (.wait p ** :timeout 60)]
+                    (.join writer)
+                    (result name (and (= 0 c) (= e #b "") (= out (or late in))) [c (count out) (str e)])))
+        group (fn [name]
+                (let [w (.joinpath d "group") _ (.mkdir w) f (.joinpath w "f") _ (.write_text f "old")
+                      other (if (= 0 (os/geteuid)) 12345 (first (remove #(= % (.-st_gid (.stat f))) (os/getgroups))))
+                      _ (when other (os/chown (str f) -1 other)) _ (.chmod f 436)
+                      r (run [(.joinpath bin "tool") "--allow-write" "." "--" "write" "f" "new"] :cwd w)
+                      st (.stat f) mode (bit-and 511 (.-st_mode st))]
+                  (result name (and (= 0 (first r)) (= "new" (.read_text f)) (= mode (if (or (nil? other) (= other (.-st_gid st))) 436 420))) [r mode other (.-st_gid st)])))
         ;; as an ordinary user: the superuser may raise a limit of the system again
         limited (fn [name which n argv expected]
                   (let [_ (.write_text (.joinpath d "small.txt") "small")
@@ -228,7 +256,7 @@
                         got [(.-returncode r) (.decode (.-stdout r)) (.decode (.-stderr r))]]
                     (result name (= got expected) [got expected])))
         _ (run [amu "compile" (src "folder") "--runtime-profile" "amu-command-fs35" "-o" "folder"] :cwd d)
-        want (fn [name argv expected] (let [r (run argv :cwd d)] (result name (= r expected) [r expected])))
+        want (fn [name argv expected] (let [r (run argv :cwd d)] (result name (and (= (take 2 r) (take 2 expected)) (same-err? (nth expected 2) (nth r 2))) [r expected])))
         starts (fn [name argv code part] (let [r (run argv :cwd d)] (result name (and (= code (first r)) (= "" (second r)) (str/includes? (nth r 2) part)) [r part])))
         number "amu: --time-limit needs a whole number of seconds from 1 to 86400\n"]
     (pmap* (fn [f] (f))
@@ -239,6 +267,9 @@
        #(early "nobody reads the output (compiled)" [(.joinpath bin "tool") "lines"])
        #(closed "closed output" 1 [(.joinpath bin "tool") "--allow-write" "f" "--" "errors"] (fn [r] (= 5 (.-returncode r))))
        #(closed "closed output (run)" 1 [amu "run" (src "tool") "--allow-write" "f" "--" "errors"] (fn [_] true))
+       #(closed "compile with a closed output" 1 [amu "compile" (src "plain") "-o" "made"]
+                (fn [r] (let [made (first (python/list (.glob d "closed-1-*/made")))]
+                          (and (= 0 (.-returncode r)) made (= 0 (.-returncode (subprocess/run (python/list [(str made)]) ** :capture_output true)))))))
        #(closed "closed error output" 2 [(.joinpath bin "tool") "--allow-write" "f" "--" "read" "nope"] (fn [r] (= 126 (.-returncode r))))
        #(closed "closed input" 0 [(.joinpath bin "tool") "--allow-read" "f" "--" "all"] (fn [r] (and (= 0 (.-returncode r)) (= #b "" (.-stdout r)))))
        #(limited "the system allows less time" resource/RLIMIT_CPU 1 [amu "run" (src "tool") "--time-limit" "100" "--" "forever"]
@@ -246,6 +277,13 @@
        #(limited "the system allows less time, enough" resource/RLIMIT_CPU 3 [amu "run" (src "tool") "--" "exit" "7"] [7 "" ""])
        #(limited "the system allows few open files" resource/RLIMIT_NOFILE (if mac? 14 3) [(.joinpath bin "tool") "--allow-read" "." "--" "read" "small.txt"]
                  [2 "" (stop "--allow-read names ., which cannot be opened: the system allows this program too few open files (ulimit -n)")])
+       #(unready "output to a slow reader that does not wait" nil)
+       #(unready "input that is not there yet" #b "late\n")
+       #(group "a replaced file gives its new group no more than everybody")
+       #(if mac? (result "a full disk" true nil)
+          (with-open [f (python/open "/dev/full" "w")]
+            (let [r (subprocess/run (python/list [(str (.joinpath bin "tool")) "errors"]) ** :stdout f :stderr subprocess/PIPE :stdin subprocess/DEVNULL :timeout 60)]
+              (result "a full disk" (and (= 1 (.-returncode r)) (.endswith (.decode (.-stderr r)) (stop "its output cannot be written: the disk is full"))) [(.-returncode r) (str (.-stderr r))]))))
        #(result "the tool with one folder exists" (.exists (.joinpath d "folder")) nil)
        #(apart "reading allows no writing by folder" ["--allow-read" "d"] ["/aWRITE_SEPEVIL"])
        #(apart "reading allows no new name by folder" ["--allow-read" "d"] ["/aRENAME_SEP/moved"])
@@ -258,7 +296,16 @@
        #(starts "an option without a path" [amu "run" (src "tool") "--allow-read"] 2 "usage: amu check")
        #(want "compiled: an option without a path" [(.joinpath bin "tool") "--allow-read"] [2 "" (stop "--allow-read needs a path after it")])
        #(want "compiled: options without --" [(.joinpath bin "tool") "--allow-read" "." "exit" "0"]
-              [2 "" (stop "after --allow-read and --allow-write, write -- before the arguments of the program")])
+              [2 "" (stop "exit is neither --allow-read nor --allow-write. Write -- before the arguments of the program")])
+       #(want "compiled: a word that is almost an option" [(.joinpath bin "tool") "--allow-reed" "x" "--"]
+              [2 "" (stop "--allow-reed is not an option. The options are --allow-read PATH and --allow-write PATH, and what follows -- is for the program")])
+       #(want "compiled: = without a path" [(.joinpath bin "tool") "--allow-read=" "--"] [2 "" (stop "--allow-read needs a path after it")])
+       #(want "a file name without --" [amu "run" (src "tool") "--allow-read" "d" "words.txt"]
+              [2 "" (str "amu: write -- before the arguments of the program: amu run " (src "tool") " --allow-read d -- words.txt\n")])
+       #(want "a word that is almost an option" [amu "run" (src "tool") "--allow-reed" "x" "--"]
+              [2 "" "amu: --allow-reed is not an option of amu run, which has --allow-read, --allow-write and --time-limit. Write -- before the arguments of the program\n"])
+       #(want "the time with =" [amu "run" (src "tool") "--time-limit=0" "--" "exit" "7"] [2 "" number])
+       #(want "all options with =" [amu "run" (src "tool") "--time-limit=9" "--allow-read=." "--" "exit" "7"] [7 "" ""])
        #(want "a plain program keeps its arguments" [amu "run" (src "plain") "--allow-read" "." "--" "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
        #(want "a plain compiled program keeps its arguments" [(.joinpath bin "plain") "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
        #(want "check says what it needs" [amu "check" (src "wc")]

@@ -2269,13 +2269,18 @@
     (if (>= fd 1024) 0
       (let [z (if (= fd keep) 0 (kxrt-syscall 3 fd 0 0 0 0 0))] (recur (inc fd))))))
 ;; ---- the options of amu run: --allow-read PATH, --allow-write PATH, --time-limit SECONDS, in any order ----
-;; which option s is: 1, 2, 3; 0 none
+;; which option s is: 1, 2, 3; 5, 6, 7 the same with = and the value; 0 none
+(defn- kxrt-o-is [s :i64 w0 :i64 w1 :i64 n :i64 k :i64] :i64
+  (let [l (kxrt-cstrlen s)]
+    (cond (or (< l n) (not (kxrt-tok-at s w0 w1 n))) 0 (= l n) k (= (kxrt-load8 (+ s n)) 61) (+ k 4) :else 0)))
 (defn- kxrt-o-kind [s :i64] :i64
-  (cond (kxrt-cstr= s 0x2d776f6c6c612d2d 0x64616572 12) 1 (kxrt-cstr= s 0x2d776f6c6c612d2d 0x6574697277 13) 2
-        (kxrt-cstr= s 0x6c2d656d69742d2d 0x74696d69 12) 3 :else 0))
+  (+ (kxrt-o-is s 0x2d776f6c6c612d2d 0x64616572 12 1) (kxrt-o-is s 0x2d776f6c6c612d2d 0x6574697277 13 2)
+     (kxrt-o-is s 0x6c2d656d69742d2d 0x74696d69 12 3)))
+(defn- kxrt-o-step [k :i64] :i64 (if (> k 4) 1 2))
 ;; the first argument from i that is not an option or its value (argc + 1 when a value is missing)
 (defn- kxrt-o-end [sp :i64 argc :i64 i :i64] :i64
-  (if (or (>= i argc) (= (kxrt-o-kind (kxrt-h-arg sp i)) 0)) i (if (>= (inc i) argc) (+ argc 1) (kxrt-o-end sp argc (+ i 2)))))
+  (let [k (if (>= i argc) 0 (kxrt-o-kind (kxrt-h-arg sp i))) j (+ i (kxrt-o-step k))]
+    (cond (= k 0) i (> j argc) (+ argc 1) :else (kxrt-o-end sp argc j))))
 ;; the options and -- fill the arguments from i to the program's own: its result is the position of --, or argc, or -1
 (defn- kxrt-o-dash [sp :i64 argc :i64 i :i64] :i64
   (let [e (kxrt-o-end sp argc i)] (if (or (= e argc) (and (< e argc) (kxrt-cstr= (kxrt-h-arg sp e) 0x2d2d 0 2))) e -1)))
@@ -2283,9 +2288,26 @@
 (defn- kxrt-o-limit [sp :i64 i :i64 e :i64] :i64
   (loop [j i n 5]
     (if (>= j e) n
-      (let [v (kxrt-h-arg sp (inc j))]
-        (recur (+ j 2) (if (= (kxrt-o-kind (kxrt-h-arg sp j)) 3)
+      (let [o (kxrt-o-kind (kxrt-h-arg sp j)) v (if (> o 4) (+ (kxrt-h-arg sp j) 13) (kxrt-h-arg sp (inc j)))]
+        (recur (+ j (kxrt-o-step o)) (if (= (bit-and o 3) 3)
           (let [k (if (kxrt-digits? v (kxrt-cstrlen v)) (if (> (kxrt-cstrlen v) 9) -1 (kxrt-parse v (kxrt-cstrlen v))) -1)] (if (or (< k 1) (> k 86400)) -1 k)) n))))))
+;; what stands where an option or -- was expected: most likely the first argument of the program
+(defn- kxrt-o-strange [sp :i64 argc :i64] :i64
+  (let [e (kxrt-o-end sp argc (kxrt-m-end sp argc)) a (if (< e argc) (kxrt-h-arg sp e) 0) b (kxrt-map 4096)]
+    (cond (or (= a 0) (kxrt-tok-at a 0x656372756f732d2d 0x2d 9) (kxrt-tok-at a 0x6d69746e75722d2d 0 8) (kxrt-cstr= a 0x2d2d 0 2)) (kxrt-h-usage)
+          (= (kxrt-load8 a) 45)
+            (let [x (kxrt-h-say b (kxrt-w b 0 0x203a756d61 5) 0) y (kxrt-write-all 2 a (kxrt-cstrlen a))]
+              (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x20746f6e20736920 8) 0x6f6974706f206e61 8) 0x756d6120666f206e 8) 0x6877202c6e757220 8) 0x2073616820686369 8) 0x2d776f6c6c612d2d 8) 0x2d2d202c64616572 8) 0x72772d776f6c6c61 8) 0x20646e6120657469 8) 0x6c2d656d69742d2d 8) 0x7257202e74696d69 8) 0x62202d2d20657469 8) 0x68742065726f6665 8) 0x656d756772612065 8) 0x7420666f2073746e 8) 0x72676f7270206568 8) 0xa6d61 3) 2))
+          :else
+            (let [x (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x697277203a756d61 8) 0x6562202d2d206574 8) 0x6568742065726f66 8) 0x6e656d7567726120 8) 0x687420666f207374 8) 0x6172676f72702065 8) 0x756d61203a6d 6) 0) z (kxrt-store8 b 32)
+                  w (loop [i 1] (if (>= i e) 0 (let [u (kxrt-write-all 2 b 1) v (kxrt-write-all 2 (kxrt-h-arg sp i) (kxrt-cstrlen (kxrt-h-arg sp i)))] (recur (inc i)))))
+                  y (kxrt-h-say b (kxrt-w b 0 0x202d2d20 4) 0) u (kxrt-write-all 2 a (kxrt-cstrlen a))]
+              (kxrt-h-say b (kxrt-w b 0 0xa 1) 2)))))
+;; a compiled program is not started by amu on Linux
+(defn- kxrt-o-compiled [a :i64] :i64
+  (let [b (kxrt-map 4096) x (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x756d61203a756d61 8) 0x6b6174206e757220 8) 0x6f6b2e2061207365 8) 0x6c69662061626f74 8) 0x202e657265682065 8) 0x2061207472617453 8) 0x64656c69706d6f63 8) 0x6d6172676f727020 8) 0x2073746920796220 8) 0x656d616e206e776f 8) 0x203a 2) 0)
+        y (kxrt-write-all 2 a (kxrt-cstrlen a))]
+    (kxrt-h-say b (kxrt-w b 0 0xa 1) 2)))
 (defn- kxrt-o-bad-limit [] :i64
   (let [b (kxrt-map 4096) w (kxrt-write-all 2 b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x742d2d203a756d61 8) 0x696d696c2d656d69 8) 0x20736465656e2074 8) 0x20656c6f68772061 8) 0x6f207265626d756e 8) 0x646e6f6365732066 8) 0x31206d6f72662073 8) 0x30343638206f7420 8) 0xa30 2))] 2))
 ;; Start the program at fd with its own name, then the options that allow files and --, then its arguments. A program that
@@ -2302,7 +2324,8 @@
         k0 (if (not tool) 1
              (loop [i i0 k 1]
                (cond (>= i dash) (let [d (kxrt-store64 hd 0x2d2d) z (kxrt-store64 (+ av (* 8 k)) hd)] (inc k))
-                     (= (kxrt-o-kind (kxrt-h-arg sp i)) 3) (recur (+ i 2) k)
+                     (= (bit-and (kxrt-o-kind (kxrt-h-arg sp i)) 3) 3) (recur (+ i (kxrt-o-step (kxrt-o-kind (kxrt-h-arg sp i)))) k)
+                     (> (kxrt-o-kind (kxrt-h-arg sp i)) 4) (let [z (kxrt-store64 (+ av (* 8 k)) (kxrt-h-arg sp i))] (recur (inc i) (inc k)))
                      :else (let [z (kxrt-store64 (+ av (* 8 k)) (kxrt-h-arg sp i)) y (kxrt-store64 (+ av (* 8 (inc k))) (kxrt-h-arg sp (inc i)))] (recur (+ i 2) (+ k 2))))))
         n (loop [i (inc dash) k k0]
             (if (>= i argc) k
@@ -2317,7 +2340,10 @@
 (defn- kxrt-h-do-run [sp :i64 argc :i64 envp :i64 page :i64] :i64
   (if (or (< argc 3) (not (kxrt-h-ends? (kxrt-h-arg sp 2) 0x61626f746f6b2e 7))
           (< (kxrt-o-dash sp argc 3) 0))
-    (kxrt-h-usage)
+    (cond (< argc 3) (kxrt-h-usage)
+          (kxrt-h-ends? (kxrt-h-arg sp 2) 0x61626f746f6b2e 7) (kxrt-o-strange sp argc)
+          (and (not= (kxrt-load8 (kxrt-h-arg sp 2)) 45) (>= (kxrt-syscall 21 (kxrt-h-arg sp 2) 1 0 0 0 0) 0)) (kxrt-o-compiled (kxrt-h-arg sp 2))
+          :else (kxrt-h-usage))
     (if (< (kxrt-o-limit sp 3 (kxrt-o-dash sp argc 3)) 0) (kxrt-o-bad-limit)
     (let [cwd page cw (kxrt-syscall 79 cwd 4096 0 0 0 0)
           cl (if (and (> cw 1) (= (kxrt-load8 cwd) 47)) (kxrt-cstrlen cwd) 0)
@@ -2579,8 +2605,16 @@
                       x (if (and (= form 3) (= rc 0)) (kxrt-m-start sp argc envp page out e dir) r)
                       u2 (if work (kxrt-syscall 84 dir 0 0 0 0 0) 0)]
                   x))))))
+;; a standard input or output that is closed becomes /dev/null: otherwise the program amu writes would get its number, and
+;; what amu prints would go into it
+(defn- kxrt-h-standard [] :i64
+  (let [p (kxrt-map 4096) z (kxrt-store8 (+ p (kxrt-w p (kxrt-w p 0 0x6c756e2f7665642f 8) 0x6c 1)) 0)]
+    (loop [k 0]
+      (cond (= k 3) (kxrt-syscall 11 p 4096 0 0 0 0)
+            (= (kxrt-syscall 72 k 1 0 0 0 0) -9) (if (= (kxrt-syscall 2 p 2 0 0 0 0) k) (recur (inc k)) (kxrt-syscall 231 70 0 0 0 0 0))
+            :else (recur (inc k))))))
 (defn- kxrt-start [sp :i64] :i64
-  (let [argc (kxrt-load64 sp) envp (+ sp (* 8 (+ argc 2)))
+  (let [nul (kxrt-h-standard) argc (kxrt-load64 sp) envp (+ sp (* 8 (+ argc 2)))
         has-sc (not= (kxrt-h-env-find envp 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22) 0)
         cmd (if (>= argc 2) (kxrt-h-arg sp 1) 0) form (kxrt-m-form sp argc has-sc) st (kxrt-syscall 9 0 4096 3 16418 -1 0)]
     (cond (= form 4) (kxrt-syscall 231 (kxrt-h-usage) 0 0 0 0 0)
@@ -3403,6 +3437,18 @@
 (defn- kxrt-t-same [a :i64 b :i64 n :i64] :bool
   (loop [i 0] (cond (>= i n) true (not= (kxrt-load8 (+ a i)) (kxrt-load8 (+ b i))) false :else (recur (inc i)))))
 (defn- kxrt-t-len [a :i64] :i64 (loop [i 0] (if (= (kxrt-load8 (+ a i)) 0) i (recur (inc i)))))
+;; Input or output that would have to wait can answer with the error EAGAIN instead (O_NONBLOCK, set by another program that shares it):
+;; wait until it is ready, 1 to read, 4 to write. A descriptor that cannot be waited for is tried again after 10 ms.
+(defn- kxrt-t-wait [fd :i64 events :i64] :i64
+  (let [p (+ (kxrt-q-state) 38944) z (kxrt-store64 p (+ fd (* events 4294967296))) r (kxrt-q 6 p 1 -1 0 0 0)]
+    (if (= (bit-and (u64-shift-right (kxrt-load64 p) 48) 32) 0) 0 (kxrt-q 6 0 0 10 0 0 0))))
+;; all of [c, c+cn) at the offset (or, off -1, where the descriptor stands): 0 or the error
+(defn- kxrt-t-put [fd :i64 c :i64 cn :i64 off :i64] :i64
+  (loop [k 0]
+    (if (>= k cn) 0
+      (let [r (if (< off 0) (kxrt-q 1 fd (+ c k) (- cn k) 0 0 0) (kxrt-q 12 fd (+ c k) (- cn k) (+ off k) 0 0))]
+        (cond (= r -4) (recur k) (= r (- 0 (kxrt-q-again))) (let [z (kxrt-t-wait fd 4)] (recur k))
+              (< r 0) r (= r 0) -28 :else (recur (+ k r)))))))
 ;; ---- the message ----
 (defn- kxrt-t-c [c :i64] :i64
   (let [m (kxrt-t-g 8)]
@@ -3444,11 +3490,13 @@
   (let [m (kxrt-t-g 8) b (+ (kxrt-q-state) 8192)]
     (if (and (= try 1) (> (kxrt-q-room) 20000))
       (let [p (kxrt-q-top) z (kxrt-store8 p 49) y (kxrt-t-copy (inc p) (+ b 17) (- m 17))] (kxrt-q-take 0 (- m 16)))
-      (let [z (kxrt-t-c 10) f (kxrt-q-flush)
-            w (loop [i 0] (if (>= i (inc m)) 0
-                            (let [r (kxrt-q 1 2 (+ b i) (- (inc m) i) 0 0 0)]
-                              (cond (= r -4) (recur i) (<= r 0) 0 :else (recur (+ i r))))))]
-        (kxrt-q-exit code)))))
+      (let [z (kxrt-t-c 10) f (kxrt-q-flush) w (kxrt-t-put 2 b (inc m) -1)] (kxrt-q-exit code)))))
+;; what the program printed did not arrive
+(defn- kxrt-t-out-error [e :i64] :i64
+  (let [z (+ (kxrt-t-begin) `its output cannot be written: `)
+        y (cond (= e -28) `the disk is full` (= e -32) `nobody reads it any more`
+                :else (+ `the system reported error ` (kxrt-t-dec (- 0 e))))]
+    (kxrt-t-refuse 0 1)))
 (defn- kxrt-t-room [try :i64] :i64
   (let [z (+ (kxrt-t-begin) `there is no room left for this text. A program can hold 256 MiB of text`)] (kxrt-t-refuse try 1)))
 ;; ---- UTF-8 ----
@@ -3499,6 +3547,12 @@
 (defn- kxrt-t-in-large [] :i64
   (let [z (+ (kxrt-t-begin) `the input is larger than 64 MiB, the most that can be read at once. Read it with read-line or read-input`)]
     (kxrt-t-refuse 0 1)))
+;; read(2) of standard input: the bytes read, 0 at the end
+(defn- kxrt-t-in-read [p :i64 n :i64] :i64
+  (loop [i 0]
+    (let [r (kxrt-q 0 0 p n 0 0 0)]
+      (cond (= r -4) (recur i) (= r (- 0 (kxrt-q-again))) (let [z (kxrt-t-wait 0 1)] (recur i))
+            (< r 0) (kxrt-t-in-error r) :else r))))
 (defn- kxrt-t-in-buf [] :i64 (+ (kxrt-q-state) 1048576 (kxrt-t-g 32)))
 ;; the bytes waiting in the input buffer after filling it when it is empty; 0 at the end. What the program wrote is
 ;; shown before it waits.
@@ -3511,11 +3565,8 @@
             (= (kxrt-t-g 48) 1) 0
             :else
             (let [f (kxrt-q-flush) z (kxrt-t-p 32 0) y (kxrt-t-p 40 0)
-                  r (kxrt-q 0 0 (+ (kxrt-q-state) 1048576) 65536 0 0 0)]
-              (cond (= r -4) (recur i)
-                    (< r 0) (kxrt-t-in-error r)
-                    (= r 0) (kxrt-t-p 48 1)
-                    :else (let [x (kxrt-t-p 40 r)] (recur i))))))))
+                  r (kxrt-t-in-read (+ (kxrt-q-state) 1048576) 65536)]
+              (if (= r 0) (kxrt-t-p 48 1) (let [x (kxrt-t-p 40 r)] (recur i))))))))
 (defn- kxrt-t-in-all [] :i64
   (let [room (kxrt-q-room) want (if (> room 67108866) 67108866 room) p (kxrt-q-top) a (kxrt-t-in)]
     (cond (= a 0) (kxrt-q-take 0 0)
@@ -3524,8 +3575,8 @@
           (let [z (kxrt-t-copy p (kxrt-t-in-buf) a) y (kxrt-t-p 32 (kxrt-t-g 40))
                 k (loop [k a]
                     (if (>= k want) k
-                      (let [r (kxrt-q 0 0 (+ p k) (if (> (- want k) 1048576) 1048576 (- want k)) 0 0 0)]
-                        (cond (= r -4) (recur k) (< r 0) (kxrt-t-in-error r) (= r 0) k :else (recur (+ k r))))))
+                      (let [r (kxrt-t-in-read (+ p k) (if (> (- want k) 1048576) 1048576 (- want k)))]
+                        (if (= r 0) k (recur (+ k r))))))
                 e (kxrt-t-p 48 1)]
             (cond (> k 67108864) (kxrt-t-in-large)
                   (>= k want) (kxrt-t-room 0)
@@ -3631,11 +3682,19 @@
 (defn- kxrt-t-verb [want :i64] :i64 (if (= want 1) `read ` `write `))
 (defn- kxrt-t-any? [want :i64] :bool
   (loop [i 0] (cond (>= i (kxrt-t-g 0)) false (= (kxrt-load64 (kxrt-t-grant i)) want) true :else (recur (inc i)))))
+;; is one of the options that allow files among the arguments of the program? Then it was written behind the --, or without one.
+(defn- kxrt-t-misplaced? [] :bool
+  (loop [i 0]
+    (let [k (if (>= i (kxrt-q-argc)) -1 (kxrt-t-kind (kxrt-load64 (+ (kxrt-q-argv) (* 8 i)))))]
+      (cond (< k 0) false (or (= k 0) (= k 3)) (recur (inc i)) :else true))))
 (defn- kxrt-t-deny [want :i64 a :i64 n :i64] :i64
   (let [out (and (kxrt-t-any? want) (or (= (kxrt-load8 a) 47) (and (>= n 2) (= (kxrt-load8 a) 46) (= (kxrt-load8 (inc a)) 46))))
         z (+ (kxrt-t-begin) `it asked to ` (kxrt-t-verb want) (kxrt-t-path a n))
-        y (if out `, which is outside what was allowed. To allow it, add ` `, which is not allowed. To allow it, add `)]
-    (+ 126 (kxrt-t-option want) (kxrt-t-path a n))))
+        wrong (kxrt-t-misplaced?) given (> (kxrt-t-g 0) 0)
+        y (cond out `, which is outside what was allowed. ` :else `, which is not allowed. `)
+        x (cond wrong `Its arguments contain an option that belongs in front of them. Write ` given `To allow it, add ` :else `To allow it, start it with `)
+        w (+ (kxrt-t-option want) (kxrt-t-path a n))]
+    (+ 126 (if (and given (not wrong)) 0 ` -- before its arguments`))))
 ;; is the grant x, a file by its name, the file that the folder grant g reaches with the rest of the path from r, no link between?
 (defn- kxrt-t-same-file [g :i64 r :i64 x :i64 m :i64] :bool
   (let [n (kxrt-load64 (+ g 48)) a (kxrt-load64 (+ x 40))]
@@ -3677,7 +3736,7 @@
           (= e -21) (+ 1 (kxrt-t-path a n) ` is a directory, not a file`)
           (= e -28) (+ 1 (kxrt-t-path a n) ` cannot be written: the disk is full`)
           (= e -24) (+ 1 (kxrt-t-path a n) ` cannot be opened: the system allows this program too few open files (ulimit -n)`)
-          (= e -6) (+ 1 (kxrt-t-path a n) ` is not a regular file`)   ; a FIFO nobody reads, a socket
+          (or (= e -6) (= e -102)) (+ 1 (kxrt-t-path a n) ` is not a regular file`)   ; a FIFO nobody reads, a socket
           :else
           (let [y (+ (kxrt-t-path a n) (if (= want 1) ` cannot be read: ` ` cannot be written: `))]
             (if (or (= e -1) (= e -13) (= e -30)) (+ 1 `the system refused it`)
@@ -3739,12 +3798,6 @@
                   (not (kxrt-t-utf8? p (+ k m))) (kxrt-t-refuse 0 (kxrt-t-not-text a n))
                   :else (kxrt-q-take 0 (+ k m)))))))
 ;; ---- writing ----
-;; all of [c, c+cn) at the offset (or, off -1, where the descriptor stands): 0 or the error
-(defn- kxrt-t-put [fd :i64 c :i64 cn :i64 off :i64] :i64
-  (loop [k 0]
-    (if (>= k cn) 0
-      (let [r (if (< off 0) (kxrt-q 1 fd (+ c k) (- cn k) 0 0 0) (kxrt-q 12 fd (+ c k) (- cn k) (+ off k) 0 0))]
-        (cond (= r -4) (recur k) (< r 0) r (= r 0) -28 :else (recur (+ k r)))))))
 (defn- kxrt-t-done [try :i64] :i64
   (cond (< (kxrt-q-room) 16) (kxrt-t-room 0)
         (= try 1) (let [z (kxrt-store8 (kxrt-q-top) 48)] (kxrt-q-take 0 1))
@@ -3768,13 +3821,18 @@
         w (kxrt-t-copy d (+ (kxrt-q-state) 8192) n) v (kxrt-store8 (+ d n) 0) u (kxrt-t-p 8 m)]
     d))
 ;; write a new file in the open folder dir and give it the name base, so that the old text or the new one is
-;; there at every moment: 0 or the error. mode is that of the file it replaces, -1 when there is none.
-(defn- kxrt-t-replace [dir :i64 base :i64 mode :i64 c :i64 cn :i64] :i64
+;; there at every moment: 0 or the error. mode and grp are those of the file it replaces, mode -1 when there is none. A new
+;; file can belong to another group than the old one; then the group may do no more than everybody.
+(defn- kxrt-t-mode [fd :i64 mode :i64 grp :i64] :i64
+  (let [st (+ (kxrt-q-state) 36864) r (kxrt-q 3 fd st 0 0 0 0)]
+    (if (and (>= r 0) (= (kxrt-q-group st) grp)) (bit-and mode 511)
+      (bit-and mode (+ 455 (* 8 (bit-and mode 7)))))))
+(defn- kxrt-t-replace [dir :i64 base :i64 mode :i64 grp :i64 c :i64 cn :i64] :i64
   (let [fd (loop [i 0]
              (let [r (kxrt-q 5 dir (kxrt-t-temporary) (kxrt-q-flag 3) (if (< mode 0) 438 384) 0 0)]
                (if (and (= r -17) (< i 100)) (recur (inc i)) r))) tmp (+ (kxrt-q-state) 37888)]
     (if (< fd 0) fd
-      (let [p (if (< mode 0) 0 (kxrt-q 9 fd (bit-and mode 511) 0 0 0 0))
+      (let [p (if (< mode 0) 0 (kxrt-q 9 fd (kxrt-t-mode fd mode grp) 0 0 0 0))
             w (if (< p 0) p (kxrt-t-put fd c cn -1)) z (kxrt-q 2 fd 0 0 0 0 0) x (if (< w 0) w z)
             r (if (< x 0) x (kxrt-q 7 dir tmp dir base 0 0))
             u (if (< r 0) (kxrt-q 8 dir tmp 0 0 0 0) 0)]
@@ -3792,6 +3850,7 @@
   (let [g (kxrt-load64 (+ (kxrt-t-g 64) 8)) d (+ (kxrt-q-state) 24576) rest (+ d (kxrt-t-g 72))
         old (kxrt-q-below g rest (kxrt-q-flag (if add 4 2)) (if add 438 0))
         k (if (< old 0) 0 (kxrt-t-regular old a n)) mode (if (< old 0) -1 (kxrt-q-mode (+ (kxrt-q-state) 36864)))
+        grp (if (< old 0) 0 (kxrt-q-group (+ (kxrt-q-state) 36864)))
         w (if (and add (>= old 0) (= k 0)) (kxrt-t-put old c cn -1) 0) y (if (>= old 0) (kxrt-q 2 old 0 0 0 0 0) 0)]
     (cond (> k 0) (kxrt-t-refuse try k)
           (and (< old 0) (or add (not= old -2))) (kxrt-t-fail-write try a n old)
@@ -3802,7 +3861,7 @@
           (let [sl (loop [i (dec (kxrt-t-g 88)) ] (if (= (kxrt-load8 (+ d i)) 47) i (recur (dec i))))
                 own (< sl (kxrt-t-g 72)) z (if own 0 (kxrt-store8 (+ d sl) 0))
                 dir (if own g (kxrt-q-below g rest (kxrt-q-flag 1) 0))
-                r (if (< dir 0) dir (kxrt-t-replace dir (+ d sl 1) mode c cn))
+                r (if (< dir 0) dir (kxrt-t-replace dir (+ d sl 1) mode grp c cn))
                 v (if (or own (< dir 0)) 0 (kxrt-q 2 dir 0 0 0 0 0)) q (if own 0 (kxrt-store8 (+ d sl) 47))
                 x (if (< r 0) 0 (kxrt-t-renew (kxrt-t-g 64) (kxrt-t-g 72) (kxrt-t-g 88)))]
             (if (< r 0) (kxrt-t-fail-write try a n r) (kxrt-t-done try))))))
@@ -3826,9 +3885,10 @@
             (and (= wire 49) (= k 98)) (kxrt-t-write 1 true a n r rn)
             :else (let [z (+ (kxrt-t-begin) `it asked for a file in a way that is not known`)] (kxrt-t-refuse 0 1))))))
 ;; ---- the start: --allow-read PATH and --allow-write PATH before --, given by the person who starts the program ----
-(defn- kxrt-t-word? [a :i64 w0 :i64 w1 :i64 n :i64] :bool
-  (and (= (kxrt-t-len a) n) (loop [i 0] (cond (= i n) true
-    (not= (kxrt-load8 (+ a i)) (bit-and (u64-shift-right (if (< i 8) w0 w1) (* 8 (bit-and i 7))) 255)) false :else (recur (inc i))))))
+(defn- kxrt-t-starts? [a :i64 w0 :i64 w1 :i64 n :i64] :bool
+  (loop [i 0] (cond (= i n) true
+    (not= (kxrt-load8 (+ a i)) (bit-and (u64-shift-right (if (< i 8) w0 w1) (* 8 (bit-and i 7))) 255)) false :else (recur (inc i)))))
+(defn- kxrt-t-word? [a :i64 w0 :i64 w1 :i64 n :i64] :bool (and (kxrt-t-starts? a w0 w1 n) (= (kxrt-load8 (+ a n)) 0)))
 (defn- kxrt-t-start-stop [] :i64 (kxrt-t-refuse 0 2))
 (defn- kxrt-t-start-error [want :i64 a :i64 e :i64] :i64
   (let [n (kxrt-t-len a) z (+ (kxrt-t-begin) (kxrt-t-option want) `names ` (kxrt-t-path a n))
@@ -3872,33 +3932,48 @@
             (cond (< r 0) (kxrt-t-start-error want a r)
                   (not= (bit-and (kxrt-q-mode st) 61440) 32768) (kxrt-t-start-error want a 0)
                   :else (kxrt-t-keep i want a fd 0))))))
-;; which option argument a is: 1 --allow-read, 2 --allow-write, 3 --, 0 none
+;; which option argument a is: 1 --allow-read, 2 --allow-write, 5 and 6 the same with = and the path, 3 --, 0 none
 (defn- kxrt-t-kind [a :i64] :i64
-  (cond (kxrt-t-word? a 3276209765400784173 1684104562 12) 1
-        (kxrt-t-word? a 3276209765400784173 435744764535 13) 2
-        (kxrt-t-word? a 11565 0 2) 3 :else 0))
+  (let [n (cond (kxrt-t-starts? a 3276209765400784173 1684104562 12) 12
+                (kxrt-t-starts? a 3276209765400784173 435744764535 13) 13 :else 0)
+        c (kxrt-load8 (+ a n))]
+    (cond (kxrt-t-word? a 11565 0 2) 3
+          (= n 0) 0
+          (= c 0) (- n 11)
+          (= c 61) (- n 7)
+          :else 0)))
+;; a word that is no option where one was expected
+(defn- kxrt-t-strange [a :i64 first :bool] :i64
+  (let [z (+ (kxrt-t-begin) (kxrt-t-path a (kxrt-t-len a)))
+        y (if first ` is not an option. The options are --allow-read PATH and --allow-write PATH, and what follows -- is for the program`
+            ` is neither --allow-read nor --allow-write. Write -- before the arguments of the program`)]
+    (kxrt-t-start-stop)))
 ;; take the options off the arguments [av, av + 8 argc): the number of arguments taken
 (defn- kxrt-t-options [argc :i64 av :i64] :i64
   (loop [i 0]
-    (let [k (if (>= i argc) 0 (kxrt-t-kind (kxrt-load64 (+ av (* 8 i)))))]
+    (let [a (if (>= i argc) 0 (kxrt-load64 (+ av (* 8 i)))) k (if (= a 0) 0 (kxrt-t-kind a))]
       (cond (= k 3) (inc i)
-            (= k 0)
-              (if (or (= i 0) (>= i argc)) i
-                (let [z (+ (kxrt-t-begin) `after --allow-read and --allow-write, write -- before the arguments of the program`)] (kxrt-t-start-stop)))
-            (>= (inc i) argc) (let [z (+ (kxrt-t-begin) (kxrt-t-option k) `needs a path after it`)] (kxrt-t-start-stop))
+            (= a 0) i
+            (= k 0) (cond (kxrt-t-starts? a 3276209765400784173 0 8) (kxrt-t-strange a true) (= i 0) 0 :else (kxrt-t-strange a false))
+            (and (> k 4) (not= (kxrt-load8 (+ a k 8)) 0)) (let [z (kxrt-t-allow (- k 4) (+ a k 8))] (recur (inc i)))
+            (or (> k 4) (>= (inc i) argc)) (let [z (+ (kxrt-t-begin) (kxrt-t-option (bit-and k 3)) `needs a path after it`)] (kxrt-t-start-stop))
             :else (let [z (kxrt-t-allow k (kxrt-load64 (+ av (* 8 (inc i)))))] (recur (+ i 2)))))))
 ")
 
 ;; ---- what differs: Linux x86-64, inside the static runtime above ----
 ;; system calls by operation: 0 read 1 write 2 close 3 fstat 4 pread 5 openat 7 renameat 8 unlinkat 9 fchmod
-;; 10 ftruncate 11 getpid 12 pwrite; flags: 0 read 1 folder 2 write 3 a new file 4 add at the end
+;; 10 ftruncate 11 getpid 12 pwrite 6 poll; flags: 0 read 1 folder 2 write 3 a new file 4 add at the end
 (defn- tl-linux [] :string
 "
 (defn- kxrt-q-state [] :i64 (kxrt-gl 800))
 (defn- kxrt-q [op :i64 a :i64 b :i64 c :i64 d :i64 e :i64 f :i64] :i64
-  (kxrt-syscall (case op 0 0 1 1 2 3 3 5 4 17 5 257 7 264 8 263 9 91 10 77 11 39 12 18 -1) a b c d e f))
+  (kxrt-syscall (case op 0 0 1 1 2 3 3 5 4 17 5 257 7 264 8 263 9 91 10 77 11 39 12 18 6 7 -1) a b c d e f))
 (defn- kxrt-q-flag [k :i64] :i64 (case k 0 526592 1 2686976 2 526593 3 524481 4 527681 0))
 (defn- kxrt-q-loop [] :i64 40)
+(defn- kxrt-q-again [] :i64 11)
+(defn- kxrt-q-group [st :i64] :i64 (bit-and (kxrt-load64 (+ st 32)) 4294967295))
+(defn- kxrt-q-argc [] :i64 (kxrt-gl 72))
+(defn- kxrt-q-argv [] :i64 (kxrt-gl 80))
 (defn- kxrt-q-mode [st :i64] :i64 (bit-and (kxrt-load64 (+ st 24)) 4294967295))
 (defn- kxrt-q-length [st :i64] :i64 (kxrt-load64 (+ st 48)))
 (defn- kxrt-q-open [p :i64 flags :i64] :i64 (kxrt-q 5 -100 p flags 0 0 0))
@@ -3927,8 +4002,8 @@
         n (kxrt-t-options (kxrt-gl 72) (kxrt-gl 80)) x (kxrt-gs 72 (- (kxrt-gl 72) n))]
     (kxrt-gs 80 (+ (kxrt-gl 80) (* 8 n)))))
 (defn- kxrt-t-allow-calls [p :i64 i :i64] :i64
-  (if (= (kxrt-t-g 0) 0) (kxrt-allow-read-fd p i 0)
-    (-> i (kxrt-allow-nr-at p 0) (kxrt-allow-nr-at p 3) (kxrt-allow-nr-at p 5) (kxrt-allow-nr-at p 17) (kxrt-allow-nr-at p 18)
+  (if (= (kxrt-t-g 0) 0) (kxrt-allow-read-fd p (kxrt-allow-nr-at i p 7) 0)
+    (-> i (kxrt-allow-nr-at p 7) (kxrt-allow-nr-at p 0) (kxrt-allow-nr-at p 3) (kxrt-allow-nr-at p 5) (kxrt-allow-nr-at p 17) (kxrt-allow-nr-at p 18)
         (kxrt-allow-nr-at p 77) (kxrt-allow-nr-at p 91) (kxrt-allow-nr-at p 257) (kxrt-allow-nr-at p 263) (kxrt-allow-nr-at p 264)
         (kxrt-allow-nr-at p 437))))
 ")
@@ -3940,9 +4015,13 @@
 (defn- kxrt-w8 [k :i64] :i64 (kxrt-load64 (+ (kxrt-ctx) k)))
 (defn- kxrt-q-state [] :i64 (kxrt-w8 432))
 (defn- kxrt-q [op :i64 a :i64 b :i64 c :i64 d :i64 e :i64 f :i64] :i64
-  (kxrt-syscall (case op 0 3 1 4 2 6 3 339 4 153 5 463 7 465 8 472 9 124 10 201 11 20 12 154 0) a b c d e f))
+  (kxrt-syscall (case op 0 3 1 4 2 6 3 339 4 153 5 463 7 465 8 472 9 124 10 201 11 20 12 154 6 230 0) a b c d e f))
 (defn- kxrt-q-flag [k :i64] :i64 (case k 0 16908292 1 17825792 2 16908293 3 16779777 4 16908813 0))
 (defn- kxrt-q-loop [] :i64 62)
+(defn- kxrt-q-again [] :i64 35)
+(defn- kxrt-q-group [st :i64] :i64 (u64-shift-right (kxrt-load64 (+ st 16)) 32))
+(defn- kxrt-q-argc [] :i64 (dec (kxrt-w8 416)))
+(defn- kxrt-q-argv [] :i64 (+ (kxrt-w8 424) 8))
 (defn- kxrt-q-mode [st :i64] :i64 (bit-and (u64-shift-right (kxrt-load64 st) 32) 65535))
 (defn- kxrt-q-length [st :i64] :i64 (kxrt-load64 (+ st 96)))
 (defn- kxrt-q-open [p :i64 flags :i64] :i64 (kxrt-q 5 -2 p flags 0 0 0))
@@ -3986,10 +4065,19 @@
         x (kxrt-store64 (+ (kxrt-ctx) 424) (+ av (* 8 n))) h (kxrt-t-p 24 (kxrt-w8 128)) g (kxrt-t-p 112 (kxrt-w8 144))
         s (kxrt-store64 (+ (kxrt-ctx) 144) (+ (kxrt-w8 440) 16))]
     (kxrt-store64 (+ (kxrt-ctx) 128) (kxrt-w8 440))))
+;; wires 37 and 39, the text h to standard output or error: its length in bytes, in decimal digits. The function of the image
+;; gives up when the other side does not take the text at once.
+(defn- kxrt-t-print [fd :i64 h :i64] :i64
+  (let [n (kxrt-q-size h) r (kxrt-t-put fd (kxrt-q-text h) n -1)]
+    (cond (< r 0) (kxrt-t-out-error r)
+          (< (kxrt-q-room) 32) (kxrt-t-room 0)
+          :else (let [z (kxrt-t-p 8 0) y (kxrt-t-dec n) m (kxrt-t-g 8) x (kxrt-t-copy (kxrt-q-top) (+ (kxrt-q-state) 8192) m)]
+                  (kxrt-q-take 0 m)))))
 (defn- kxrt-slot-128 [c :i64 wire :i64 rk :i64 sk :i64 h :i64] :i64
   (cond (or (not= rk 1) (not= sk 1)) (kxrt-call (kxrt-t-g 24) wire rk sk h)
         (= wire 41) (kxrt-t-stdin h)
         (or (= wire 48) (= wire 49)) (kxrt-t-file wire h)
+        (and (or (= wire 37) (= wire 39)) (= (bit-and (u64-shift-right (kxrt-w8 16) wire) 1) 1)) (kxrt-t-print (if (= wire 37) 1 2) h)
         :else (kxrt-call (kxrt-t-g 24) wire rk sk h)))
 ;; string-code-point-at where the code itself has no answer (seed/41 gn-rt-cpa). The function of the image reads the whole
 ;; text again for every character that is not ASCII, which takes minutes for a text of some MiB; a text it has found to be
@@ -4022,6 +4110,9 @@
     (if (< i 0) "" (string-concat (string-substring s 0 i) (string-concat b (string-substring s k (string-length s)))))))
 (defn- tl-core [c :string] :string
   (-> c (tl-swap "41 (kxrt-io-read req)" "41 (kxrt-t-stdin req) 48 (kxrt-t-file 48 req) 49 (kxrt-t-file 49 req)")
+        (tl-swap "(<= w 0) 0" "(= w -11) (let [y (kxrt-t-wait fd 4)] (recur i)) (and (<= w 0) (= fd 1)) (kxrt-t-out-error w) (<= w 0) 0")
+        (tl-swap "(if (and (= (kxrt-flush) 1) (= (kxrt-write-all 2 a n) 1)) (kxrt-intern-dec n) (kxrt-fail))"
+                 "(let [f (kxrt-flush) r (kxrt-t-put 2 a n -1)] (if (< r 0) (kxrt-t-out-error r) (kxrt-intern-dec n)))")
         (tl-swap "(if (kxrt-admitted? 41) (kxrt-allow-read-fd p i6 0) i6)" "(kxrt-t-allow-calls p i6)")))
 (defn- tl-start [t :string] :string
   (-> t (tl-swap "sk (kxrt-spawn-start)" "sk (kxrt-spawn-start) tt (kxrt-t-start)")

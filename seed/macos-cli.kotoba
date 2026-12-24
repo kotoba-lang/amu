@@ -608,7 +608,8 @@
     (loop [r 2 out ""]
       (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)]
         (cond (string=? s "--") out
-              (or (= k 0) (>= (+ r 1) n)) (recur (+ r 1) out)
+              (or (= k 0) (> (+ r (hc-step k)) n)) (recur (+ r 1) out)
+              (> k 4) (recur (+ r 1) (if (= k 7) out (str out (mc-argv s))))
               :else (recur (+ r 2) (if (= k 3) out (str out (mc-argv s) (mc-argv (hc-raw-arg (+ r 1)))))))))))
 (defn- mo-fields [s :string] :i64
   (let [v (hc-bytes s)] (loop [i 0 n 0] (if (= i (vector-count v)) n (recur (+ i 1) (if (= (vector-at v i) 0) (+ n 1) n))))))
@@ -625,7 +626,8 @@
     (loop [r 2 out 5]
       (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)]
         (cond (string=? s "--") out
-              (or (= k 0) (>= (+ r 1) n)) (recur (+ r 1) out)
+              (or (= k 0) (> (+ r (hc-step k)) n)) (recur (+ r 1) out)
+              (> k 4) (recur (+ r 1) (if (= k 7) (mo-seconds (string-substring s 13 (string-length s))) out))
               :else (recur (+ r 2) (if (= k 3) (mo-seconds (hc-raw-arg (+ r 1))) out)))))))
 ;; the processor time of the program that is started next. The second byte of the answer is 1 when the system allows less.
 (defn- mo-set-limit [limit :i64] :vector-i64
@@ -1849,6 +1851,20 @@
       (string=? command "package-macos") (string=? command "test")))
 (defn- mc-usage [] :i64
   (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] (cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
+;; `amu run FILE words.txt`: what stands where an option or -- was expected, most likely the first argument of the program
+(defn- mo-wrong [] :i64
+  (let [n (hc-raw-argc)]
+    (loop [r 2 line "amu run" file true]
+      (let [s (if (< r n) (hc-raw-arg r) "--") k (hc-option s)
+            pair (or (string=? s "--source-path") (string=? s "--source-lock") (string=? s "--receipt") (string=? s "--cache-dir")
+                     (string=? s "--cache-domain") (and (> k 0) (< k 4)))
+            so (if file (str "amu run " (hc-raw-arg 1)) line)]
+        (cond (or (string=? s "--") (string=? s "--runtime-profile") (and pair (>= (+ r 1) n))) (mc-usage)
+              pair (recur (+ r 2) (str so " " s " " (hc-raw-arg (+ r 1))) false)
+              (or (> k 4) (string=? s "--no-cache") (string=? s "--cache-stats")) (recur (+ r 1) (str so " " s) false)
+              (= (string-index-of s "-") 0)
+                (mc-error (str s " is not an option of amu run, which has --allow-read, --allow-write and --time-limit. Write -- before the arguments of the program") 2)
+              :else (mc-error (str "write -- before the arguments of the program: " so " -- " s) 2))))))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -2399,4 +2415,5 @@
             (mc-error "EHOST cannot resolve native host context" 70)))
       (mc-removed? command)
         (mc-error (string-concat "EREMOVED " (string-concat command " was removed with the C loader (docs/c-loader-removal.md)")) 2)
+      (and (string=? command "run") (= (hc-option source) 0)) (mo-wrong)
       :else (mc-usage))))

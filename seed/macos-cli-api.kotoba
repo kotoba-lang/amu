@@ -60,21 +60,27 @@
   (let [s (hc-bytes (typed-cap-call :cli/args :string :string ""))]
     (loop [i 0 n 0]
       (if (= i (vector-count s)) n (recur (+ i 1) (+ (* n 10) (- (vector-at s i) 48)))))))
-;; 1 --allow-read, 2 --allow-write, 3 --time-limit, 0 another argument
+;; 1 --allow-read, 2 --allow-write, 3 --time-limit, 5 6 7 the same with = and the value, 0 another argument
+(defn- hc-option-is [s :string name :string k :i64] :i64
+  (let [n (string-length name)]
+    (cond (string=? s name) k
+          (and (> (string-length s) n) (string=? (string-substring s 0 n) name) (string=? (string-substring s n (+ n 1)) "=")) (+ k 4)
+          :else 0)))
 (defn- hc-option [s :string] :i64
-  (cond (string=? s "--allow-read") 1 (string=? s "--allow-write") 2 (string=? s "--time-limit") 3 :else 0))
-;; the place of argument `want` among all arguments; -1 - (the number of options) when want is -1
+  (+ (hc-option-is s "--allow-read" 1) (+ (hc-option-is s "--allow-write" 2) (hc-option-is s "--time-limit" 3))))
+(defn- hc-step [k :i64] :i64 (if (> k 4) 1 2))
+;; the place of argument `want` among all arguments; -1 - (the arguments that options take) when want is -1
 (defn- hc-place [want :i64] :i64
   (let [n (hc-raw-argc) run? (and (> n 2) (string=? (hc-raw-arg 0) "run"))]
     (loop [r 2 v 2]
       (let [s (if (and run? (< r n)) (hc-raw-arg r) "--")]
         (cond (and (>= want 0) (< want 2)) want
-              (string=? s "--") (if (< want 0) (- -1 (quot (- r v) 2)) (+ r (- want v)))
-              (and (> (hc-option s) 0) (< (+ r 1) n)) (recur (+ r 2) v)
+              (string=? s "--") (if (< want 0) (- -1 (- r v)) (+ r (- want v)))
+              (and (> (hc-option s) 0) (<= (+ r (hc-step (hc-option s))) n)) (recur (+ r (hc-step (hc-option s))) v)
               (= v want) r
               :else (recur (+ r 1) (+ v 1)))))))
 (defn- hc-arg [i :i64] :string (hc-raw-arg (hc-place i)))
-(defn- hc-argc [] :i64 (- (hc-raw-argc) (* 2 (- -1 (hc-place -1)))))
+(defn- hc-argc [] :i64 (- (hc-raw-argc) (- -1 (hc-place -1))))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]
     (if (or (>= i (vector-count v)) (= (vector-at v i) 0)) i (recur (+ i 1)))))

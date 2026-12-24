@@ -25,8 +25,11 @@
                                        " :string :string " (json/dumps request ** :ensure_ascii false) ")] 42))"))]
             (run (str name "-check") ["check" (.-name file)] :expected (u/geti without-grants "checkExit")
                  :stdout (b (str "ok\n" capability " is used in " (.-name file) ", line 2. amu run does not grant it.\n")))
-            (run (str name "-compile") ["compile" (.-name file) "-o" name] :expected (u/geti without-grants "compileExit"))
-            (run name ["run" name] :expected (u/geti without-grants "runExit")
+            (run (str name "-compile") ["compile" (.-name file) "-o" name] :expected (u/geti without-grants "compileExit")
+                 :stdout (b "")
+                 :stderr (b (str "amu: this program asks for " capability ", which a compiled program cannot have on macOS\n")))
+            (u/chk (not (.exists (.joinpath out name))) "a refused compile left a program")
+            (run name ["run" (.-name file)] :expected (u/geti without-grants "runExit")
                  :stdout (b (u/geti without-grants "stdout"))
                  :stderr (b (str "program stopped: it asked for " capability ", which is not allowed\n")))))
         (let [[ready] (select/select [peer] [] [] 0)]
