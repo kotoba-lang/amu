@@ -236,6 +236,9 @@
         made (map (fn [p r] (result (str "compile " p) (if (and mac? (= p "network"))
                                                        (= r [1 "" "amu: this program asks for :net/dial, which a compiled program cannot have on macOS\n"])
                                                        (= 0 (first r))) r)) programs built)
+        _ (doseq [p programs] ; a program that could not be compiled fails its steps, it does not end the check
+            (when-not (.exists (.joinpath bin p))
+              (.write_text (.joinpath bin p) "#!/bin/false\n") (.chmod (.joinpath bin p) 448)))
         table (apply concat (pmap* (fn [s] (run-step amu bin work s)) chosen))
         results (vec (concat made table (when (nil? only) (concat (count-steps amu bin work) (command-steps amu bin work)))))
         bad (remove :ok results)

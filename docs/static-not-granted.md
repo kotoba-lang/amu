@@ -8,6 +8,9 @@ KEXE_CAP {:wire 41 :refused :not-granted}
 KEXE_TRAP {:kind :signal :signal :SIGILL}
 ```
 
+Programs built by the public `amu` command say it as a sentence since KOTOBA-1073 and end with exit code 126
+([small tools](small-tools.md)). The rest of this page is about images built by the compiler itself.
+
 The change is in `kxrt-typed-cap-call` of `seed/76-x86_64-static-rt.kotoba`
 and `seed/77-aarch64-static-rt.kotoba`. Its first branch, `(not
 (kxrt-admitted? id))`, called `kxrt-fail`, the generic trap that every
