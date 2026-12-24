@@ -109,7 +109,7 @@
           (full-mapped-source? source)
           ;; JUN-579: a lone `check FILE.cljk` reads input sugar through the same frontend. Compile and every locked
           ;; or project route stay canonical-only.
-          (and (string=? (io-arg 0) "check") (= (io-argc) 2) (dsr-suffix? source ".cljk")))) true))
+          (and (string=? (io-arg 0) "check") (= (io-argc) (if (drv-caps-list?) 3 2)) (dsr-suffix? source ".cljk")))) true))
 (defn- full-canonical-source? [source :string] :bool
   (dsr-suffix? source ".kotoba"))
 (defn- full-lock-ok? [] :bool

@@ -1662,25 +1662,26 @@
     (cond (= hd HD-TYPED-CAP-CALL) (if (= (pj-kind M w) ND-INT) (pj-nf M w NF-AUX) (ck-kw-wire (nm-head-of M w)))
           (= hd HD-PERFORM) (ck-kw-wire (nm-head-of M w))
           :else -1)))
+(def pj-w-n 56)   ; wires 0 .. 55: every table and loop over the wires ends here (an effect mask has bits 0..55, ck-wire-bit)
 (defn- pj-caps-sites [M :vector-i64 n0 :i64] :vector-i64
-  (let [V (loop [n 1 V (vector-alloc 48)]
+  (let [V (loop [n 1 V (vector-alloc pj-w-n)]
             (if (>= n (vector-at M MM-NODE-N)) V
               (let [w (pj-caps-node-wire M n)]
-                (if (or (< w 0) (> w 47)) (recur (+ n 1) V)
+                (if (or (< w 0) (>= w pj-w-n)) (recur (+ n 1) V)
                   (let [p (pj-a M n) old (vector-at V w)]
                     (recur (+ n 1) (cond (and (>= p 0) (< p n0) (or (<= old 0) (< p (- old 1)))) (vector-assoc! V w (+ p 1))
                                          (= old 0) (vector-assoc! V w -1)
                                          :else V)))))))]
     (loop [w 0 V V]
-      (cond (>= w 48) V
+      (cond (>= w pj-w-n) V
             (and (= (vector-at V w) 0) (not= (bit-and (vector-at M MM-CAPS) (ck-wire-bit w)) 0)) (recur (+ w 1) (vector-assoc! V w -1))
             :else (recur (+ w 1) V)))))
 (defn- pj-caps-sites-mask [V :vector-i64] :i64
-  (loop [w 0 acc 0] (if (>= w 48) acc (recur (+ w 1) (if (= (vector-at V w) 0) acc (bit-or acc (ck-wire-bit w)))))))
+  (loop [w 0 acc 0] (if (>= w pj-w-n) acc (recur (+ w 1) (if (= (vector-at V w) 0) acc (bit-or acc (ck-wire-bit w)))))))
 ;; the first wire of V outside mask, in the order of the text; the ones without a place last; -1 when none
 (defn- pj-caps-beyond [V :vector-i64 mask :i64] :i64
   (loop [w 0 best -1]
-    (cond (>= w 48) best
+    (cond (>= w pj-w-n) best
           (or (= (vector-at V w) 0) (not= (bit-and mask (ck-wire-bit w)) 0)) (recur (+ w 1) best)
           (or (= best -1) (and (> (vector-at V w) 0) (or (< (vector-at V best) 0) (< (vector-at V w) (vector-at V best))))) (recur (+ w 1) w)
           :else (recur (+ w 1) best))))
@@ -1735,7 +1736,7 @@
               :else (recur (+ i w) ln (+ col 1)))))))
 (defn- pj-caps-note [L :vector-i64 S :string m :i64 V :vector-i64] :vector-i64
   (loop [w 0]
-    (if (>= w 48) L
+    (if (>= w pj-w-n) L
       (let [v (vector-at V w)
             at (+ pj-w-base (* w pj-w-w))
             old (vector-at L at)

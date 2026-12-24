@@ -490,7 +490,7 @@
 ;; a permission stop is SIGILL (132) and nothing else is (the gate of seed/macos-fs2-runtime-packager.kotoba); amu answers 133
 ;; for it, as before the gate
 (defn- mc-stopped [names :string] :i64
-  (mc-error (str "stopped: this program asked for " names ", which is not granted") 133))
+  (let [said (hc-err (str "program stopped: it asked for " names ", which is not allowed\n"))] 133))
 (defn- mc-refused? [status :i64] :bool (= status 132))
 (defn- mc-signal [status :i64] :i64
   (mc-error (string-concat "program stopped (signal " (string-concat (hc-dec (- status 128)) ")")) status))

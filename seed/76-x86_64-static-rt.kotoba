@@ -2033,10 +2033,10 @@
         (= id 46) (kxrt-w b (kxrt-w b j 0x6165722f74656e3a 8) 0x64 1)
         (= id 47) (kxrt-w b (kxrt-w b j 0x6972772f74656e3a 8) 0x6574 2)
         :else (+ j (kxrt-dec (+ b j) id))))
-;; `amu: stopped: this program asked for NAME, which is not granted` (the machine line KEXE_CAP follows)
+;; `program stopped: it asked for NAME, which is not allowed` (the machine line KEXE_CAP follows)
 (defn- kxrt-say-not-granted [b :i64 id :i64] :i64
-  (let [j (kxrt-cap-name b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6f7473203a756d61 8) 0x6874203a64657070 8) 0x72676f7270207369 8) 0x64656b7361206d61 8) 0x20726f6620 5) id)]
-    (kxrt-err-text b (kxrt-w b (kxrt-w b (kxrt-w b j 0x206863696877202c 8) 0x6720746f6e207369 8) 0xa6465746e6172 7))))
+  (let [j (kxrt-cap-name b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x206d6172676f7270 8) 0x3a646570706f7473 8) 0x656b736120746920 8) 0x20726f662064 6) id)]
+    (kxrt-err-text b (kxrt-w b (kxrt-w b (kxrt-w b j 0x206863696877202c 8) 0x6120746f6e207369 8) 0xa6465776f6c6c 7))))
 ")
 (defn- xs-rt-public-rt [profile :i64] :string
   (let [C0 (xs-rt-core-profile profile)

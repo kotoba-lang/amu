@@ -74,7 +74,7 @@
         ungranted (fn [file line] (str "ok\n:net/dial is used in " file ", line " line ". amu run does not grant it.\n"))
         stopped (fn [name [code out err]]
                   (u/chk (and (not= 0 code) (= "" out)
-                              (.startswith err "amu: stopped: this program asked for :net/dial, which is not granted\n"))
+                              (.startswith err "program stopped: it asked for :net/dial, which is not allowed\n"))
                          (str name " " code " " (pr-str out) " " (pr-str err))))
         single (fn [clause body] (str "(ns p (:export [main])" clause ")\n" body "\n"))]
 
@@ -104,7 +104,7 @@
                            [code out err] (amu-in d "check" "p.kotoba" "--capabilities")
                            run (amu-in d "run" "p.kotoba")]
                        (u/chk (and (= 0 code) (= "" err) (.startswith out (str cap " p.kotoba:2:")) (= 1 (.count out "\n"))) (str cap " " code out err))
-                       (u/chk (.startswith (nth run 2) (str "amu: stopped: this program asked for " cap ", which is not granted\n")) (str cap run))
+                       (u/chk (.startswith (nth run 2) (str "program stopped: it asked for " cap ", which is not allowed\n")) (str cap run))
                        1))
                    (concat (map-indexed (fn [i cap] [i cap (str "(string-length (typed-cap-call " cap " :string :string \"x\"))")]) other)
                            [["perform" ":clock/now" "(perform :clock/now 0)"]]))]

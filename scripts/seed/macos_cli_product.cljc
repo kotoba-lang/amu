@@ -23,11 +23,12 @@
                 request (.replace (.replace (u/geti case "request") "{port}" (str port)) "{marker}" (str marker))
                 file (source name (str "(defn main [] :i64 (let [r (typed-cap-call " capability
                                        " :string :string " (json/dumps request ** :ensure_ascii false) ")] 42))"))]
-            (run (str name "-check") ["check" (.-name file)] :expected (u/geti without-grants "checkExit") :stdout (b "ok\n"))
+            (run (str name "-check") ["check" (.-name file)] :expected (u/geti without-grants "checkExit")
+                 :stdout (b (str "ok\n" capability " is used in " (.-name file) ", line 2. amu run does not grant it.\n")))
             (run (str name "-compile") ["compile" (.-name file) "-o" name] :expected (u/geti without-grants "compileExit"))
             (run name ["run" name] :expected (u/geti without-grants "runExit")
                  :stdout (b (u/geti without-grants "stdout"))
-                 :stderr (b (str "amu: stopped: this program asked for " capability ", which is not granted\n")))))
+                 :stderr (b (str "program stopped: it asked for " capability ", which is not allowed\n")))))
         (let [[ready] (select/select [peer] [] [] 0)]
           (u/chk (zero? (python/len ready)) "ungranted guest connected to the loopback peer"))))
     (u/chk (not (.exists marker)) "ungranted guest launched the marker child")))

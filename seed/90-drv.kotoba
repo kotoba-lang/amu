@@ -508,12 +508,12 @@
         named (loop [i 0 acc ""] (if (>= i n) acc (recur (+ i 1) (string-concat acc (drv-caps-line L P path (vector-at drv-caps-order i) list?)))))]
     ;; a wire that is not in the order (none today) is still printed, by its number
     (loop [w 0 acc named]
-      (cond (>= w 48) acc
+      (cond (>= w pj-w-n) acc
             (loop [i 0] (cond (>= i n) false (= (vector-at drv-caps-order i) w) true :else (recur (+ i 1)))) (recur (+ w 1) acc)
             :else (recur (+ w 1) (string-concat acc (drv-caps-line L P path w list?)))))))
 ;; the places of a program of one file: M = its checked module, S its text
 (defn- drv-caps-single [M :vector-i64 S :string] :vector-i64
-  (pj-caps-note (vector-alloc (+ pj-w-base (* 48 pj-w-w))) S 0 (pj-caps-sites M (string-length S))))
+  (pj-caps-note (vector-alloc (+ pj-w-base (* pj-w-n pj-w-w))) S 0 (pj-caps-sites M (string-length S))))
 (defn- drv-caps-text [L :vector-i64 P :string path :string list? :bool] :string
   (if list? (drv-caps-lines L P path true) (string-concat "ok\n" (drv-caps-lines L P path false))))
 (defn- drv-caps-ok [L :vector-i64 P :string path :string] :i64
@@ -1339,7 +1339,7 @@
     :else ""))
 
 (def drv-r5b-m24 16777215)
-(def drv-r5b-m47 422212465065983)   ; bits 0..46 plus extension bit 48; bit 47 remains :state
+(def drv-r5b-m47 71916856549572607)   ; bits 0..46 and 48..55 (wire 47 is bit 48, ck-wire-bit); bit 47 remains :state
 (def drv-r5b-state 140737488355328)
 
 ;; the catalogue name of capability wire w
@@ -1365,8 +1365,8 @@
 (defn- drv-r5b-item [x :string pre :string post :string] :string
   (perform :state/put (string-concat (if (= (string-byte-length (perform :state/get)) 2) "" " ") (string-concat pre (string-concat x post)))))
 (defn- drv-r5b-items [m :i64 w :i64 pre :string post :string] :i64
-  (cond (>= w 48) 0
-        (= (bit-and m (if (= w 47) 281474976710656 (i64-shift-left 1 w))) 0) (drv-r5b-items m (inc w) pre post)
+  (cond (>= w pj-w-n) 0
+        (= (bit-and m (ck-wire-bit w)) 0) (drv-r5b-items m (inc w) pre post)
         :else (do (drv-r5b-item (drv-r5b-wname w) pre post) (drv-r5b-items m (inc w) pre post))))
 (defn- drv-r5b-set [m :i64 pre :string post :string] :string
   (handle (do (if (= (bit-and m drv-r5b-state) 0) "" (drv-r5b-item ":state" pre post))
@@ -1398,7 +1398,7 @@
   (let [n (vector-at M MM-ERR-N)
         a (vector-at M MM-ERR-A)
         b (vector-at M MM-ERR-B)
-        op (bit-and (u64-shift-right n (if (= (vector-at M MM-ERR) 2153) 49 48)) 3)   ; E2153 carries an effect mask: bit 48 is :net/write
+        op (bit-and (u64-shift-right n (if (= (vector-at M MM-ERR) 2153) 56 48)) 3)   ; E2153 carries an effect mask in bits 0..55
         t1 (bit-and n drv-r5b-m24)
         t2 (bit-and (u64-shift-right n 24) drv-r5b-m24)]
     (cond (string=? key "name") (drv-slice path a b)
