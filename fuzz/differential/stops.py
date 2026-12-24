@@ -69,8 +69,13 @@ def said(t):
     if m: return m[1]
     m=re.search(r":status :ok :result (-?\d+)",t) or re.fullmatch(r"\s*(-?\d+)\s*",t)
     return int(m[1]) if m else "? "+t[-200:]
+def tables(path,names):
+    t=open(os.path.join(H,"../..",path)).read()
+    return [re.findall(r'\n    (\d+) ("[^"]*")',re.search(rf"\(defn- {x} .*?\n\(defn",t,re.S)[0]) for x in names]
 def main():
     o=A.parse_args(); bad=n=0
+    if os.path.exists(H+"/../../seed/02-io.kotoba") and tables("seed/02-io.kotoba",["io-stop-text","io-stop-op","io-stop-why"])!=tables("seed/macos-fs2-runtime-packager.kotoba",["mh-stop-text","mh-stop-op","mh-stop-why"]):
+        bad+=1; print("DIFFER the sentences of seed/02-io.kotoba and of the macOS packager")
     if o.macos: C.update(MACOS)
     with tempfile.TemporaryDirectory(prefix="amu-stops-") as D, cf.ThreadPoolExecutor(8 if o.compiler else 2) as ex:
         D=os.path.realpath(D)

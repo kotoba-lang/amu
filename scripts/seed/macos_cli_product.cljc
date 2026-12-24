@@ -68,6 +68,21 @@
         run-ok (fn [name args out-bytes] (run name args :stdout out-bytes))
         hello (source "hello" "(defn main [] :i64 42)")]
     (run-ok "check" ["check" (.-name hello)] (b "ok\n"))
+    ;; KOTOBA-1080 (ADR 0430): a program that stops says why on stderr and exits with 120
+    (doseq [[name body sentence]
+            [["position" "(defn- p [] :i64 7)\n(defn main [] :i64 (vector-at [1 2 3] (p)))" "position outside a vector, list or string"]
+             ["divide" "(defn- p [] :i64 0)\n(defn main [] :i64 (quot 5 (p)))" "division by zero"]
+             ["recursion" "(defn- deep [n :i64] :i64 (+ 1 (deep (+ n 1))))\n(defn main [] :i64 (deep 0))" "recursion too deep"]
+             ["map" "(defn main [] :i64 (loop [m {0 0} i 1] (if (= i 40) (count m) (recur (assoc m i i) (+ i 1)))))" "a map can hold at most 31 entries"]
+             ["memory" "(defn main [] :i64 (vector-count (loop [v [0] n 0] (if (> n 40000) v (recur (conj v n) (+ n 1))))))" "out of memory"]
+             ["document" "(defn main [] :i64 (document-count (document-edn-read \"[1 2\")))" "document-edn-read: the text ends too early"]]]
+      (let [file (source (str "stop-" name) body) said (b (str "program stopped: " sentence "\n"))]
+        (run-ok (str "stop-" name "-check") ["check" (.-name file)] (b "ok\n"))
+        (run (str "stop-" name "-run") ["run" (.-name file)] :expected 120 :stdout (b "") :stderr said)
+        (run (str "stop-" name "-compile") ["compile" (.-name file) "-o" (str "stop-" name)])
+        (run (str "stop-" name "-program") [] :image (.joinpath out (str "stop-" name)) :expected 120 :stdout (b "") :stderr said)))
+    (let [deep (source "deep-enough" "(defn- deep [n :i64] :i64 (if (= n 0) 0 (+ 1 (deep (- n 1)))))\n(defn main [] :i64 (deep 300000))")]
+      (run-ok "deep-enough" ["run" (.-name deep)] (b "300000\n")))
     ;; JUN-579: a lone `check` reads `.cljk` input sugar; compile and the retired extensions refuse.
     (let [sugar (.joinpath out "hello-sugar.cljk")]
       (.write_text sugar (.read_text hello))

@@ -16,3 +16,6 @@ python3 fuzz/differential/systems.py --compiler F --generator fixed,documents,na
 
 `entry.py` checks that every route (`check`, `compile`, `run`, single file, project, public Linux command) answers a right
 or wrong `main` with the same sentence.
+
+`stops.py` runs programs that stop and compares the sentence that says why (ADR 0430): on Linux, Wasm and JS with `--compiler`, on
+macOS with `--macos bin/amu`. It also compares the two copies of the table of sentences.
