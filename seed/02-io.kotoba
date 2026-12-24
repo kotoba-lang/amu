@@ -12,12 +12,20 @@
 (defn- io-err [s :string] :i64
   (let [r (typed-cap-call :io/write-error :string :string s)] 0))
 
-(defn- io-argc [] :i64
+;; --old-vector-names (KOTOBA-1085, for old files that must keep their bytes) may stand anywhere before "--". It is read at this
+;; one place (30-lower lw-vu-run asks for it); io-argc and io-arg show the other arguments as if it were not written.
+(defn- io-raw-argc [] :i64
   (let [s (typed-cap-call :cli/args :string :string "")]
     (mem-parse-dec s 0 (string-length s))))
-
-(defn- io-arg [i :i64] :string
+(defn- io-raw-arg [i :i64] :string
   (typed-cap-call :cli/args :string :string (mem-u2dec i)))
+(defn- io-old-names [] :i64   ; its place, or the number of arguments
+  (let [n (io-raw-argc)]
+    (loop [i 1] (cond (>= i n) n (string=? (io-raw-arg i) "--") n (string=? (io-raw-arg i) "--old-vector-names") i :else (recur (+ i 1))))))
+(defn- io-argc [] :i64
+  (let [n (io-raw-argc)] (if (< (io-old-names) n) (- n 1) n)))
+(defn- io-arg [i :i64] :string
+  (io-raw-arg (if (>= i (io-old-names)) (+ i 1) i)))
 
 ;; first byte of the answer is '1' (49)
 (defn- io-first-is-one [s :string] :i64

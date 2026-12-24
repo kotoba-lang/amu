@@ -3071,7 +3071,7 @@
         (and (= (lw-ff M f FF-KIND) FK-DEF) (= (vector-at M (+ MM-SYM-BASE (* (lw-ff M f FF-SYM) MM-SYM-W) SF-HASH)) (nm-hash "seed-vectors-shared" 0 19))) true
         :else (lw-vu-own? M (inc f))))
 (defn- lw-vu-run [M :vector-i64] :vector-i64
-  (if (or (not= (vector-at M MM-ERR) 0) (lw-sx-mode? M) (not (lw-vu-any? M 1)) (lw-vu-own? M 1)) M
+  (if (or (not= (vector-at M MM-ERR) 0) (lw-sx-mode? M) (not (lw-vu-any? M 1)) (lw-vu-own? M 1) (< (io-old-names) (io-raw-argc))) M
     (loop [A (vector-alloc (+ (lw-vu-lab M (vector-at M MM-LABEL-N)) lw-vu-room)) f 1 rnd 1 news 0]
       (cond (>= f (vector-at M MM-FN-N)) (if (= news 0) M (recur A 1 (inc rnd) 0))
             (or (= (lw-ff M f FF-SIR) 0) (not (lw-vu-want? M A f (lw-ff M f FF-SIR) rnd))) (recur A (inc f) rnd news)

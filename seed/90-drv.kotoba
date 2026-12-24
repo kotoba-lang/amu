@@ -570,8 +570,8 @@
   (loop [x x0] (let [p (drv-prev M x)]
     (if (> p 0) (recur p) (loop [i (dec (vector-at M MM-NODE-N))] (cond (< i 1) 0 (= (lw-first M i) x) i :else (recur (dec i))))))))
 (defn- drv-new-name [M :vector-i64 src :string n :i64] :string
-  (loop [x (loop [i (dec (vector-at M MM-NODE-N))] (cond (< i 1) 0 (and (= (lw-pos M i) n) (= (lw-nf M i NF-KIND) NK-LIST)) i :else (recur (dec i)))) k 0]
-    (let [p (if (or (= x 0) (= k 16)) 0 (drv-prev M x)) up (if (= p 0) 0 (drv-up M x)) let? (and (> up 0) (= (lw-nf M up NF-KIND) NK-VEC) (= (lw-nf M p NF-KIND) NK-SYM))]
+  (loop [x (loop [i (dec (vector-at M MM-NODE-N))] (cond (< i 1) 0 (not= (lw-pos M i) n) (recur (dec i)) (= (lw-nf M i NF-KIND) ND-LIST) i (= (lw-nf M i NF-KIND) ND-SYM) (drv-up M i) :else (recur (dec i)))) k 0]   ; a call of a function has the place of its name
+    (let [p (if (or (= x 0) (= k 16)) 0 (drv-prev M x)) up (if (= p 0) 0 (drv-up M x)) let? (and (> up 0) (= (lw-nf M up NF-KIND) ND-VEC) (= (lw-nf M p NF-KIND) ND-SYM))]
       (cond (= p 0) ""
             let? (let [t (+ MM-TOK-BASE (* (lw-nf M p NF-TOK) MM-TOK-W))] (drv-slice-src src (vector-at M (+ t TF-START)) (vector-at M (+ t TF-END))))
             (and (> up 0) (= (lw-nf M up NF-RES) HD-VECTOR-ASSOC-BANG) (= (lw-nth M (lw-first M up) 1) x)) (recur up (inc k))
