@@ -265,7 +265,7 @@
                 entry? (= fi entry-idx)
                 prof (if entry? "kseedo1-entry-v1" "kseedo1-lib-v1")
                 key (mc-mod-key domain nm fhash entry? rt-ver)
-                rd (if (> (string-length key) 0) (hc-read (kpc-mod-path dom-dir key)) [1 2 0])
+                rd (if (> (string-length key) 0) (kpc-read-clean (kpc-mod-path dom-dir key)) [1 2 0])
                 payload (if (hc-ok? rd)
                           (kpc-decode-verify (mc-read-data rd) key domain MC-COMPILER-SHA256 "none"
                             "aarch64-macos-kseedo1-v1" prof KPC-DIALECT-KOTOBA imeta fhash
@@ -306,7 +306,7 @@
             entry-idx (mc-ksl2-entry-idx parsed)
             imeta (kpc-inline-meta-current)
             idx-path (mc-join dom-dir KPC-MOD-INDEX-NAME)
-            ird (hc-read idx-path)
+            ird (kpc-read-clean idx-path)
             old-idx (if (and (hc-ok? ird) (<= (vector-count ird) KPC-MAX-INDEX-BYTES) (ksl-utf8? (mc-read-data ird)))
                       (hc-text (mc-read-data ird)) "")]
         (loop [at 0 stored 0 big "" small ""]
@@ -1040,7 +1040,7 @@
                                                        "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
                                                        (kpc-inline-meta-current) lock-sha "unverified-defcid:source-lock-only"
                                                        img-data rand-hex)
-                                                  ex (if (string=? sr "store")
+                                                  ex (if (and (string=? sr "store") (= (kpc-file-state dom-dir) 0))
                                                        (kpc-atomic-write-exec dom-dir (kpc-exec-path dom-dir key) img-data rand-hex "exec.tmp")
                                                        false)] 0)
                                             0))

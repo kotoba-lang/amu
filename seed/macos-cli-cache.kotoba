@@ -516,9 +516,20 @@
             (recur (+ nl 1) out)))))))
 
 ;; ---- Public high-level operations ----
+;; Check cache file state via AMUH op 64: refuses com.apple.quarantine and reports MNT_NOEXEC.
+;; Returns 0 (clean, exec allowed), 1 (clean, noexec volume), or -1 (missing/error/quarantined).
+(defn- kpc-file-state [path :string] :i64
+  (let [r (hc-path-call 64 path)]
+    (if (and (hc-ok? r) (= (vector-count r) 2)) (vector-at r 1) -1)))
+
+;; Read a cache file only if AMUH op 64 confirms it does not carry com.apple.quarantine.
+(defn- kpc-read-clean [path :string] :vector-i64
+  (let [st (hc-path-call 64 path)]
+    (if (hc-ok? st) (hc-read path) st)))
+
 ;; Lookup returns [status, ...payload] where status:
 ;;   0 = hit (payload starts at index 1)
-;;   1 = miss (absent)
+;;   1 = miss (absent or quarantined)
 ;;   2 = corrupt/tampered/expired/mismatched (fail-closed miss; caller should rebuild)
 ;;   3 = insecure dir (symlink, wrong mode, wrong owner)
 (defn- kpc-lookup [cache-root :string domain :string key :string compiler :string packager :string
@@ -532,9 +543,13 @@
             (if (= (hc-errno (hc-path-call 40 dom-dir)) KPC-ERRNO-ENOENT) [1] [3])
           :else
             (let [path (kpc-entry-path dom-dir key)
-                  rd (hc-read path)]
+                  ep (kpc-exec-path dom-dir key)
+                  ep-st (hc-path-call 64 ep)
+                  rd (if (and (not (hc-ok? ep-st)) (not= (hc-errno ep-st) KPC-ERRNO-ENOENT))
+                       [1 KPC-ERRNO-ENOENT 0]
+                       (kpc-read-clean path))]
               (cond (not (hc-ok? rd))
-                      (if (= (hc-errno rd) KPC-ERRNO-ENOENT) [1] [2])
+                      (if (or (= (hc-errno rd) KPC-ERRNO-ENOENT) (= (hc-errno rd) 13)) [1] [2])
                     :else
                       (let [now (kpc-now)
                             raw (mc-read-data rd)
@@ -575,7 +590,7 @@
             (not (hc-ok? (hc-path-call 40 cache-root)))
             (not (hc-ok? (hc-path-call 40 dom-dir))))
       ""
-      (let [rd (hc-read (mc-join dom-dir KPC-PIN-NAME))]
+      (let [rd (kpc-read-clean (mc-join dom-dir KPC-PIN-NAME))]
         (if (or (not (hc-ok? rd)) (> (vector-count rd) (+ KPC-MAX-PIN-BYTES 1)))
           ""
           (let [pbytes (mc-read-data rd)]
@@ -709,7 +724,7 @@
                     (not (kpc-atomic-write dom-dir dst env rand-hex "entry.tmp")))
               "error"
               (let [idx-path (mc-join dom-dir KPC-INDEX-NAME)
-                    ird (hc-read idx-path)
+                    ird (kpc-read-clean idx-path)
                     old-idx (if (and (hc-ok? ird) (<= (vector-count ird) KPC-MAX-INDEX-BYTES) (ksl-utf8? (mc-read-data ird)))
                               (hc-text (mc-read-data ird)) "")
                     now0 (if (>= now 0) now 0)
@@ -758,13 +773,24 @@
         ""
         (let [dst (kpc-exec-path dom-dir key)
               want (kpc-sha256-bytes payload)
-              er (hc-read dst)]
-          (if (and (hc-ok? er) (string=? (kpc-sha256-bytes (mc-read-data er)) want) (hc-ok? (hc-path-call 6 dst)))
-            dst
-            (let [lk (kpc-try-lock dom-dir)]
-              (if (not= lk 0) ""
-                (if (kpc-atomic-write-exec dom-dir dst payload rand-hex "exec.tmp")
-                  dst "")))))))))
+              dst-st (kpc-file-state dom-dir)]
+          (if (not= dst-st 0)
+            ""
+            (let [er-st (hc-path-call 64 dst)]
+              (cond (and (hc-ok? er-st) (= (vector-at er-st 1) 0))
+                      (let [er (hc-read dst)]
+                        (if (and (hc-ok? er) (string=? (kpc-sha256-bytes (mc-read-data er)) want) (hc-ok? (hc-path-call 6 dst)))
+                          dst
+                          (let [lk (kpc-try-lock dom-dir)]
+                            (if (not= lk 0) ""
+                              (if (kpc-atomic-write-exec dom-dir dst payload rand-hex "exec.tmp")
+                                dst "")))))
+                    (= (hc-errno er-st) KPC-ERRNO-ENOENT)
+                      (let [lk (kpc-try-lock dom-dir)]
+                        (if (not= lk 0) ""
+                          (if (kpc-atomic-write-exec dom-dir dst payload rand-hex "exec.tmp")
+                            dst "")))
+                    :else ""))))))))
 
 ;; Store returns status string: "store" | "contended" | "insecure" | "oversized" | "error"
 ;; On corrupt-regen, caller may have already received status 2 from kpc-lookup;
