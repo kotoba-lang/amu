@@ -397,7 +397,9 @@
         (recur (inc i)))))))
 (defn- kxrt-vector-alloc [n :i64] :i64
   (let [u (kxrt-gl 64)]
-    (if (or (< n 0) (> n KXRT-VECTOR-MAX) (> n (- KXRT-ITEMS u))) (kxrt-stop (if (< n 0) 23 4))
+    (cond (or (< n 0) (> n KXRT-VECTOR-MAX)) (kxrt-stop (if (< n 0) 23 4))
+          (> n (- KXRT-ITEMS u)) (kxrt-arena 3)
+          :else
       (let [high (kxrt-gl 760) stop (if (< high (+ u n)) high (+ u n))
             count (if (> stop u) (- stop u) 0)
             base (kxrt-item u 0) byte-end (+ base (* 8 count))
@@ -421,7 +423,7 @@
       (let [vecs (kxrt-load64 (+ g 40)) p (+ vecs (* (dec h) 16))
             off (kxrt-load64 p) n (kxrt-load64 (+ p 8)) u (kxrt-load64 (+ g 64))]
         (cond (or (< i 0) (>= i n)) (kxrt-stop 1)
-              (> n (- KXRT-ITEMS u)) (kxrt-stop 4)
+              (> n (- KXRT-ITEMS u)) (kxrt-arena 3)
               (>= vu KXRT-VECTORS) (let [z (kxrt-icopy u off n) y (kxrt-store64 (+ (kxrt-load64 (+ g 56)) (* 8 (+ u i))) x) w (kxrt-store64 (+ g 64) (+ u n))] (kxrt-arena 2))
               :else
               (let [items (kxrt-load64 (+ g 56)) dst (+ items (* 8 u)) src (+ items (* 8 off))
