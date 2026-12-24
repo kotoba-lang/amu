@@ -7,6 +7,9 @@ program and compares. It checks results, not speed, and it only finds errors in 
 # Linux x86-64
 python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64-linux \
   --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
+# Linux ARM64
+python3 fuzz/differential/run.py --compiler seed/bootstrap/aarch64-linux-static-root.elf --target aarch64-linux \
+  --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
 # macOS (ARM64)
 python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamond --count 100 --cases fuzz/differential/cases
 ```
@@ -19,6 +22,9 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
 
 Not generated: floats, strings, records, documents, maps and closures.
+
+`.github/workflows/differential.yml` runs both Linux commands with these fixed seeds on every change, and 8,000 programs
+per mode with new seeds every night. A failed night opens an issue, or adds a comment if that issue is already open.
 
 A mode and a seed always give the same program, so `WRONG diamond 13` can be repeated with `--mode diamond --seed 13
 --count 1 --keep DIR`. When a wrong result is found, reduce it by hand or with a script, and add the small program to
