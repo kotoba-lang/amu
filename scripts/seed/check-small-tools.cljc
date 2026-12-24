@@ -257,8 +257,10 @@
                   first-time (one) again (one)
                   ;; a program in the cache that is not the one that was built is replaced, not started
                   images (vec (.rglob c "*.macho")) _ (doseq [f images] (.chmod f 448) (.write_bytes f (.read_bytes (pathlib/Path "/usr/bin/true"))))
-                  changed (one)]
-              (result name (and (= first-time again changed) (= [0 126 7] (mapv first again)) (seq images)) [first-time again changed (count images)]))))
+                  changed (one)
+                  ;; as after a copy or a restore: the right program, but nobody may start it
+                  _ (doseq [f images] (.chmod f 384)) not-startable (one)]
+              (result name (and (= first-time again changed not-startable) (= [0 126 7] (mapv first again)) (seq images)) [first-time again changed not-startable (count images)]))))
         ;; as an ordinary user: the superuser may raise a limit of the system again
         limited (fn [name which n argv expected]
                   (let [_ (.write_text (.joinpath d "small.txt") "small")
