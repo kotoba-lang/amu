@@ -452,11 +452,13 @@
   (let [lit (vector-at M MM-LIT-N)
         m (lw-count M (lw-first M w))]
     (-> M (lw-tabdata w m) (lw-expr i t 0) (lw-emit OP-TAB t lit m))))
-;; a runtime head over the operands from a
-(defn- lw-rtcall [M :vector-i64 a :i64 t :i64 rt :i64] :vector-i64
+;; a runtime head over the operands from a (emit-rt allows compile-time origin markers rewritten back by lw-ar)
+(defn- lw-rtcall-m [M :vector-i64 a :i64 t :i64 rt :i64 emit-rt :i64] :vector-i64
   (option-match [:option :i64] (lw-tabsel M a rt)
-    (-> M (lw-args a t) (lw-emit OP-RT rt t (lw-count M a)))
+    (-> M (lw-args a t) (lw-emit OP-RT emit-rt t (lw-count M a)))
     w (lw-tab M w (lw-next M a) t)))
+(defn- lw-rtcall [M :vector-i64 a :i64 t :i64 rt :i64] :vector-i64
+  (lw-rtcall-m M a t rt rt))
 
 ;; ---- R1: do, trap, records (seed/HEADS HD-DO HD-TRAP HD-RECORD-*: pair chains pair(f0, pair(f1, .. 0))) ----
 ;; (do e1 .. en): every ei into t, only en with the context k
@@ -701,7 +703,10 @@
       (>= hd ck-fl-base) (lw-fl M a t hd)   ; FLOAT
       (pos? bop) (let [nx (lw-next M a)] (lw-fold (lw-expr M a t 0) nx t bop))
       (pos? cc) (-> M (lw-args a t) (lw-emit OP-CMP cc t))
-      (pos? rt) (lw-rtcall M a t rt)
+      (pos? rt) (let [mk (cond (or (= hd HD-STRING-LENGTH) (= hd HD-STRING-BYTE-LENGTH)) lw-ar-strlen
+                                (= hd HD-BYTES-AT) lw-ar-bytes-at
+                                :else rt)]
+                  (lw-rtcall-m M a t rt mk))
       :else (lw-list2 M n hd t k))))
 
 (defn- lw-sym [M :vector-i64 n :i64 t :i64] :vector-i64
@@ -804,7 +809,7 @@
           (lw-tmpl? M f) (lw-fns M (inc f))   ; R5B: a stateful defn has no code of its own (its specializations do)
           :else (lw-fns (lw-fn M f) (inc f)))))
 
-(defn- lw-run-raw [M :vector-i64] :vector-i64
+(defn- lw-run-core [M :vector-i64] :vector-i64
   (let [M1 (lw-fns (lw-sx-exports M 1) 1)   ; SEEDFIX: late exports of the KIR route
         nl (vector-at M1 MM-LABEL-N)
         ns (vector-at M1 MM-SIR-N)]
@@ -812,14 +817,17 @@
         (lw-put MM-R0 (dec ns))
         (cond-> (>= nl MM-LABEL-CAP) (lw-fail E-LOWER-FULL -1 0)))))
 
+(defn- lw-run-raw [M :vector-i64] :vector-i64
+  (lw-ar-strip-rt (lw-run-core M)))
+
 (defn- lw-run [M :vector-i64] :vector-i64
-  (let [M1 (lw-run-raw M)
+  (let [M1 (lw-run-core M)
         M2 (if (= (vector-at M1 MM-ERR) 0)
              (lw-sfa-run M1)
              M1)
         M3 (if (= (vector-at M2 MM-ERR) 0)
              (lw-ar-run M2)
-             M2)]
+             (lw-ar-strip-rt M2))]
     (lw-put M3 MM-R0 (dec (vector-at M3 MM-SIR-N)))))
 
 ;; ============================================================================================================
@@ -2123,6 +2131,8 @@
 (def lw-ar-lenter 224000000)
 (def lw-ar-lleave 232000000)
 (def lw-ar-lspan 1000000)
+(def lw-ar-strlen 720000000)
+(def lw-ar-bytes-at 176000000)
 (def lw-ar-max-depth 64)
 
 (defn- lw-ar-scalar-ty? [ty :i64] :bool
@@ -2139,7 +2149,8 @@
   (or (lw-ar-alloc-rt? slot)
       (= slot 64) (= slot 72) (= slot 88) (= slot 104) (= slot 112)
       (= slot 144) (= slot 168) (= slot 176) (= slot 208) (= slot 216) (= slot 240)
-      (= slot 224) (= slot 232)))
+      (= slot 224) (= slot 232)
+      (= slot lw-ar-strlen) (= slot lw-ar-bytes-at)))
 
 (defn- lw-ar-binders-scalar? [M :vector-i64 b :i64] :bool
   (if (zero? b)
@@ -2232,12 +2243,277 @@
     (or (and (< nx e) (= (lw-sir M nx IF-OP) OP-BR))
         (and (< (+ nx 1) e) (= (lw-sir M nx IF-OP) OP-FUEL) (= (lw-sir M (+ nx 1) IF-OP) OP-BR)))))
 
+;; ---- Value-origin / handle-taint abstract interpretation (KOTOBA-1071 soundness fix) ----
+;; Abstract lattice (16-bit mask, bitwise-OR join, monotone):
+;;   bit 0   (1)      = LOCAL-MAYBE-HANDLE  may be a heap handle created/extracted inside this scope (or derived from one)
+;;   bit k   (1 << k) = PARAM-k (1..15)     derived from caller's k-th parameter (safe to read; flows back to caller precisely)
+;;   0                = PURE-NUM            proven plain i64 / bool / f64 (cannot be or hold a heap handle)
+;; Fail-closed: any unknown opcode/RT slot, indirect call, closure, capability, global-table write,
+;; OP-RT 208 (vector-assoc-in-place) with non-zero stored value taint, oversized frame/label span,
+;; or non-converging fixed point marks the function unsafe and keeps zero scopes in it.
+(def lw-ar-max-w 512)
+(def lw-ar-max-lab 4096)
+(def lw-ar-max-labmem 65536)
+(def lw-ar-max-iter 16)
+
+(defn- lw-ar-real-rt [slot :i64] :i64
+  (cond (= slot lw-ar-strlen) 72
+        (= slot lw-ar-bytes-at) 176
+        :else slot))
+
+(defn- lw-ar-strip-rt [M :vector-i64] :vector-i64
+  (let [n0 (vector-at M MM-SIR-N)
+        nf (vector-at M MM-FN-N)]
+    (if (<= n0 1)
+      M
+      (loop [i 1 j 1 m M]
+        (if (>= i n0)
+          (lw-put m MM-SIR-N j)
+          (let [op (lw-sir m i IF-OP)
+                a (lw-sir m i IF-A)
+                b (lw-sir m i IF-B)
+                c (lw-sir m i IF-C)]
+            (cond (or (lw-ar-lenter? op a) (lw-ar-lleave? op a))
+                    (recur (inc i) j m)
+                  (and (= op OP-RT) (or (= a lw-ar-strlen) (= a lw-ar-bytes-at)))
+                    (recur (inc i) (inc j) (lw-ar-write m j OP-RT (lw-ar-real-rt a) b c))
+                  (and (= op OP-FN) (> a 0) (< a nf))
+                    (recur (inc i) (inc j) (lw-set-ff (lw-ar-copy m i j) a FF-SIR j))
+                  :else (recur (inc i) (inc j) (lw-ar-copy m i j)))))))))
+
+(defn- lw-ar-rt-pure? [slot :i64] :bool
+  (or (= slot 112) (= slot 144) (= slot 168) (= slot 216) (= slot 240)
+      (= slot lw-ar-strlen) (= slot lw-ar-bytes-at)))
+
+(defn- lw-ar-rt-handle? [slot :i64] :bool
+  (or (= slot 56) (= slot 64) (= slot 72) (= slot 88) (= slot 104)
+      (= slot 120) (= slot 136) (= slot 152) (= slot 160) (= slot 176)
+      (= slot 184) (= slot 192) (= slot 200)
+      (= slot 352) (= slot 360) (= slot 368) (= slot 376)
+      (= slot 448) (= slot 456) (= slot 464) (= slot 472)))
+
+(defn- lw-ar-rt-ok? [slot :i64] :bool
+  (or (lw-ar-rt-pure? slot) (lw-ar-rt-handle? slot)
+      (= slot 208) (= slot 224) (= slot 232)))
+
+(defn- lw-ar-join-into [dst :vector-i64 doff :i64 src :vector-i64 w :i64] :i64
+  (loop [k 0 ch 0]
+    (if (>= k w)
+      ch
+      (let [old (vector-at dst (+ doff k))
+            nv (bit-or old (vector-at src k))]
+        (if (not= nv old)
+          (let [z (vector-assoc! dst (+ doff k) nv)] (recur (inc k) 1))
+          (recur (inc k) ch))))))
+
+(defn- lw-ar-copy-from [dst :vector-i64 src :vector-i64 soff :i64 w :i64] :i64
+  (loop [k 0]
+    (if (>= k w)
+      0
+      (let [z (vector-assoc! dst k (vector-at src (+ soff k)))] (recur (inc k))))))
+
+;; Compute (nloc, ntmp, lmin, lmax) and check direct safety for function f in [s, e).
+;; Writes results into dims[0..4]: [nloc, ntmp, lmin, lmax, ok].
+(defn- lw-ar-scan-fn [M :vector-i64 f :i64 s :i64 e :i64 nf :i64 dims :vector-i64] :i64
+  (let [np (lw-ff M f FF-NPARAMS)
+        r (loop [i (inc s) nloc (inc np) ntmp 1 lmin 2147483647 lmax -1 ok 1]
+            (if (>= i e)
+              (let [z0 (vector-assoc! dims 0 nloc)
+                    z1 (vector-assoc! dims 1 ntmp)
+                    z2 (vector-assoc! dims 2 lmin)
+                    z3 (vector-assoc! dims 3 lmax)
+                    z4 (vector-assoc! dims 4 ok)]
+                ok)
+              (let [op (lw-sir M i IF-OP)
+                    a (lw-sir M i IF-A)
+                    b (lw-sir M i IF-B)
+                    c (lw-sir M i IF-C)]
+                (cond (or (lw-ar-lenter? op a) (lw-ar-lleave? op a))
+                        (recur (inc i) nloc (lw-max ntmp (inc b)) lmin lmax ok)
+                      (or (= op OP-CAP) (= op OP-CALLI) (= op OP-FADDR)
+                          (= op OP-RET2) (= op OP-RES2))
+                        (recur (inc i) nloc ntmp lmin lmax 0)
+                      (= op OP-RT)
+                        (let [hi (lw-hi op a b c)]
+                          (recur (inc i) nloc (if (>= hi 0) (lw-max ntmp (inc hi)) ntmp)
+                                 lmin lmax (if (lw-ar-rt-ok? a) ok 0)))
+                      (= op OP-CALL)
+                        (let [hi (lw-hi op a b c)
+                              cok (if (and (> a 0) (< a nf)) ok 0)]
+                          (recur (inc i) nloc (if (>= hi 0) (lw-max ntmp (inc hi)) ntmp)
+                                 lmin lmax cok))
+                      (= op OP-LGET)
+                        (recur (inc i) (lw-max nloc (inc b)) (lw-max ntmp (inc a)) lmin lmax ok)
+                      (= op OP-LSET)
+                        (recur (inc i) (lw-max nloc (inc a)) (lw-max ntmp (inc b)) lmin lmax ok)
+                      (or (= op OP-LABEL) (= op OP-BR))
+                        (recur (inc i) nloc ntmp (if (< a lmin) a lmin) (lw-max lmax a) ok)
+                      (or (= op OP-BRZ) (= op OP-BRNZ))
+                        (recur (inc i) nloc (lw-max ntmp (inc a)) (if (< b lmin) b lmin) (lw-max lmax b) ok)
+                      :else
+                        (let [hi (lw-hi op a b c)]
+                          (recur (inc i) nloc (if (>= hi 0) (lw-max ntmp (inc hi)) ntmp)
+                                 lmin lmax ok))))))]
+    r))
+
+;; Forward flow-sensitive taint analysis on function f in [s, e).
+;; Updates ret_st[f] (bit 0 = may return local/unknown handle, bit 1 = may return param).
+;; If mark-loops? is true, marks lbad[lh] = 1 for any loop lh where a carried slot at recur-leave
+;; or the exit result temp may hold a local/unknown handle (bit 0).
+;; Returns 1 if safe & converged, 0 if fail-closed (unsafe/overflow/non-converged).
+(defn- lw-ar-taint-fn [M :vector-i64 f :i64 s :i64 e :i64 nf :i64 ret-st :vector-i64
+                       lbad :vector-i64 mark-loops? :i64
+                       dims :vector-i64 cur :vector-i64 lab-in :vector-i64 lab-seen :vector-i64] :i64
+  (let [sok (lw-ar-scan-fn M f s e nf dims)
+        nloc (vector-at dims 0)
+        ntmp (vector-at dims 1)
+        lmin (vector-at dims 2)
+        lmax (vector-at dims 3)
+        w (+ nloc ntmp)
+        lspan (if (>= lmax lmin) (inc (- lmax lmin)) 0)]
+    (if (or (zero? sok) (> w lw-ar-max-w) (> lspan lw-ar-max-lab) (> (* lspan w) lw-ar-max-labmem))
+      (let [z (vector-assoc! ret-st f 3)] 0)
+      (let [np (lw-ff M f FF-NPARAMS)
+            _ (loop [k 0]
+                (if (>= k (* lspan w)) 0 (let [z (vector-assoc! lab-in k 0)] (recur (inc k)))))
+            _ (loop [k 0]
+                (if (>= k lspan) 0 (let [z (vector-assoc! lab-seen k 0)] (recur (inc k)))))
+            res (loop [it 0]
+                  (if (>= it lw-ar-max-iter)
+                    -1
+                    (let [_ (loop [k 0]
+                              (if (>= k w) 0
+                                (let [v (cond (and (>= k 1) (<= k np))
+                                                (if (<= k 15) (i64-shift-left 1 k) 1)
+                                              (< k nloc) 1
+                                              :else 0)
+                                      z (vector-assoc! cur k v)]
+                                  (recur (inc k)))))
+                          step (loop [i (inc s) live 1 ch 0 bad 0 retv (vector-at ret-st f)]
+                                 (if (>= i e)
+                                   (+ bad (* 2 ch) (* 4 retv))
+                                   (let [op (lw-sir M i IF-OP)
+                                         a (lw-sir M i IF-A)
+                                         b (lw-sir M i IF-B)
+                                         c (lw-sir M i IF-C)]
+                                     (cond (= op OP-LABEL)
+                                             (let [li (- a lmin)
+                                                   off (* li w)
+                                                   seen (vector-at lab-seen li)
+                                                   jc (if (= live 1) (lw-ar-join-into lab-in off cur w) 0)
+                                                   z1 (if (= live 1) (vector-assoc! lab-seen li 1) lab-seen)
+                                                   nlive (if (or (= live 1) (= seen 1)) 1 0)
+                                                   z2 (if (= nlive 1) (lw-ar-copy-from cur lab-in off w) 0)]
+                                               (recur (inc i) nlive (bit-or ch jc) bad retv))
+                                           (= live 0)
+                                             (recur (inc i) 0 ch bad retv)
+                                           (lw-ar-lenter? op a)
+                                             (recur (inc i) 1 ch bad retv)
+                                           (lw-ar-lleave? op a)
+                                             (let [_ (if (= mark-loops? 1)
+                                                       (let [lh (- a lw-ar-lleave)]
+                                                         (if (lw-ar-recur-leave? M i e)
+                                                           (loop [q (dec i)]
+                                                             (if (and (> q s) (= (lw-sir M q IF-OP) OP-LSET))
+                                                               (let [ls (lw-sir M q IF-A)
+                                                                     z (if (not= (bit-and (vector-at cur ls) 1) 0)
+                                                                         (vector-assoc! lbad lh 1) lbad)]
+                                                                 (recur (dec q)))
+                                                               0))
+                                                           (let [rt (dec b)]
+                                                             (if (and (>= rt 0) (< rt ntmp)
+                                                                      (not= (bit-and (vector-at cur (+ nloc rt)) 1) 0))
+                                                               (let [z (vector-assoc! lbad lh 1)] 0) 0))))
+                                                       0)]
+                                               (recur (inc i) 1 ch bad retv))
+                                           (= op OP-BR)
+                                             (let [li (- a lmin)
+                                                   off (* li w)
+                                                   was (vector-at lab-seen li)
+                                                   jc (lw-ar-join-into lab-in off cur w)
+                                                   z1 (vector-assoc! lab-seen li 1)]
+                                               (recur (inc i) 0 (bit-or ch (if (= was 0) 1 jc)) bad retv))
+                                           (or (= op OP-BRZ) (= op OP-BRNZ))
+                                             (let [li (- b lmin)
+                                                   off (* li w)
+                                                   was (vector-at lab-seen li)
+                                                   jc (lw-ar-join-into lab-in off cur w)
+                                                   z1 (vector-assoc! lab-seen li 1)]
+                                               (recur (inc i) 1 (bit-or ch (if (= was 0) 1 jc)) bad retv))
+                                           (= op OP-TRAP)
+                                             (recur (inc i) 0 ch bad retv)
+                                           (= op OP-RET)
+                                             (let [nv (bit-or retv (vector-at cur (+ nloc a)))]
+                                               (recur (inc i) 0 ch bad nv))
+                                           (or (= op OP-CONST) (= op OP-TAB))
+                                             (let [z (vector-assoc! cur (+ nloc a) 0)]
+                                               (recur (inc i) 1 ch bad retv))
+                                           (= op OP-LGET)
+                                             (let [z (vector-assoc! cur (+ nloc a) (vector-at cur b))]
+                                               (recur (inc i) 1 ch bad retv))
+                                           (= op OP-LSET)
+                                             (let [z (vector-assoc! cur a (vector-at cur (+ nloc b)))]
+                                               (recur (inc i) 1 ch bad retv))
+                                           (= op OP-BIN)
+                                             (let [tv (bit-or (vector-at cur (+ nloc b)) (vector-at cur (+ nloc (inc b))))
+                                                   z (vector-assoc! cur (+ nloc b) tv)]
+                                               (recur (inc i) 1 ch bad retv))
+                                           (= op OP-CMP)
+                                             (let [z (vector-assoc! cur (+ nloc b) 0)]
+                                               (recur (inc i) 1 ch bad retv))
+                                           (= op OP-UN)
+                                             (let [tv (if (= a UOP-NOT) 0 (vector-at cur (+ nloc b)))
+                                                   z (vector-assoc! cur (+ nloc b) tv)]
+                                               (recur (inc i) 1 ch bad retv))
+                                           (or (= op OP-STR) (= op OP-VEC) (= op OP-VECP))
+                                             (let [z (vector-assoc! cur (+ nloc a) 1)]
+                                               (recur (inc i) 1 ch bad retv))
+                                           (= op OP-RT)
+                                             (cond (or (= a 224) (= a 232))
+                                                     (recur (inc i) 1 ch bad retv)
+                                                   (= a 208)
+                                                     (let [nbad (if (not= (vector-at cur (+ nloc (+ b 2))) 0) 1 bad)]
+                                                       (recur (inc i) 1 ch nbad retv))
+                                                   (lw-ar-rt-pure? a)
+                                                     (let [z (vector-assoc! cur (+ nloc b) 0)]
+                                                       (recur (inc i) 1 ch bad retv))
+                                                   (lw-ar-rt-handle? a)
+                                                     (let [z (vector-assoc! cur (+ nloc b) 1)]
+                                                       (recur (inc i) 1 ch bad retv))
+                                                   :else
+                                                     (let [z (vector-assoc! cur (+ nloc b) 1)]
+                                                       (recur (inc i) 1 ch 1 retv)))
+                                           (= op OP-CALL)
+                                             (let [gs (vector-at ret-st a)
+                                                   rv (loop [k 0 acc (bit-and gs 1)]
+                                                        (if (>= k c)
+                                                          acc
+                                                          (let [av (vector-at cur (+ nloc (+ b k)))]
+                                                            (cond (>= k 15)
+                                                                    (recur (inc k) (if (not= gs 0) (bit-or acc av) acc))
+                                                                  (not= (bit-and gs (i64-shift-left 1 (inc k))) 0)
+                                                                    (recur (inc k) (bit-or acc av))
+                                                                  :else (recur (inc k) acc)))))
+                                                   z (vector-assoc! cur (+ nloc b) rv)]
+                                               (recur (inc i) 1 ch bad retv))
+                                           :else
+                                             (recur (inc i) 1 ch bad retv)))))
+                          bad (bit-and step 1)
+                          ch (bit-and (u64-shift-right step 1) 1)
+                          retv (u64-shift-right step 2)
+                          z (vector-assoc! ret-st f retv)]
+                      (if (= bad 1)
+                        0
+                        (if (= ch 0) 1 (recur (inc it)))))))
+            ]
+        (if (= res 1) 1 (let [z (vector-assoc! ret-st f 3)] 0))))))
+
 (defn- lw-ar-run [M :vector-i64] :vector-i64
   (let [n0 (vector-at M MM-SIR-N)
         nf (vector-at M MM-FN-N)
         nl (vector-at M MM-LABEL-N)]
     (if (or (<= n0 1) (<= nf 1) (> nl MM-LABEL-CAP))
-      M
+      (lw-ar-strip-rt M)
       (let [fstart (vector-alloc nf)
             fend (vector-alloc nf)
             safe (vector-alloc nf)
@@ -2246,17 +2522,23 @@
             fdepth (vector-alloc nf)
             kfn (vector-alloc nf)
             lkeep (vector-alloc (inc nl))
+            lbad (vector-alloc (inc nl))
+            ret-st (vector-alloc nf)
+            dims (vector-alloc 6)
+            cur (vector-alloc lw-ar-max-w)
+            lab-in (vector-alloc lw-ar-max-labmem)
+            lab-seen (vector-alloc lw-ar-max-lab)
             ;; Pass 0: map [fstart[f], fend[f]) for every OP-FN .. OP-END
-            _ (loop [i 1 cur 0]
+            _ (loop [i 1 curf 0]
                 (if (>= i n0)
                   0
                   (let [op (lw-sir M i IF-OP)
                         a (lw-sir M i IF-A)]
                     (cond (and (= op OP-FN) (> a 0) (< a nf))
                             (let [z (vector-assoc! fstart a i)] (recur (inc i) a))
-                          (and (= op OP-END) (= a cur) (> a 0) (< a nf))
+                          (and (= op OP-END) (= a curf) (> a 0) (< a nf))
                             (let [z (vector-assoc! fend a i)] (recur (inc i) 0))
-                          :else (recur (inc i) cur)))))
+                          :else (recur (inc i) curf)))))
             ;; Direct safety and allocation scan per function
             _ (loop [f 1]
                 (if (>= f nf)
@@ -2269,7 +2551,7 @@
                                  (not (lw-aborts? M f))
                                  (not (lw-spec? M f)))]
                     (if (not ok0)
-                      (recur (inc f))
+                      (let [zr (vector-assoc! ret-st f 3)] (recur (inc f)))
                       (let [res (loop [i (inc s) ok 1 al 0]
                                   (if (>= i e)
                                     (+ ok (* 2 al))
@@ -2293,6 +2575,36 @@
                             z1 (vector-assoc! safe f (bit-and res 1))
                             z2 (vector-assoc! alloc f (u64-shift-right res 1))]
                         (recur (inc f)))))))
+            ;; Interprocedural value-origin / handle-taint fixed point (monotone increasing on ret-st)
+            _ (loop [r 0]
+                (if (>= r lw-ar-max-iter)
+                  (loop [f 1]
+                    (if (>= f nf) 0
+                      (let [z1 (vector-assoc! ret-st f 3) z2 (vector-assoc! safe f 0)] (recur (inc f)))))
+                  (let [ch (loop [f 1 c 0]
+                             (if (>= f nf)
+                               c
+                               (let [s (vector-at fstart f)
+                                     e (vector-at fend f)]
+                                 (if (or (<= s 0) (<= e s) (zero? (vector-at safe f)))
+                                   (let [zr (vector-assoc! ret-st f 3)] (recur (inc f) c))
+                                   (let [old (vector-at ret-st f)
+                                         ok (lw-ar-taint-fn M f s e nf ret-st lbad 0 dims cur lab-in lab-seen)
+                                         nv (vector-at ret-st f)
+                                         z (if (= ok 0) (vector-assoc! safe f 0) safe)]
+                                     (recur (inc f) (if (or (not= nv old) (= ok 0)) 1 c)))))))]
+                    (if (= ch 1) (recur (inc r)) 0))))
+            ;; Final taint pass marking lbad[lh] for every safe function
+            _ (loop [f 1]
+                (if (>= f nf)
+                  0
+                  (let [s (vector-at fstart f)
+                        e (vector-at fend f)]
+                    (if (and (> s 0) (> e s) (= (vector-at safe f) 1))
+                      (let [ok (lw-ar-taint-fn M f s e nf ret-st lbad 1 dims cur lab-in lab-seen)
+                            z (if (= ok 0) (vector-assoc! safe f 0) safe)]
+                        (recur (inc f)))
+                      (recur (inc f))))))
             ;; Transitive safety fixpoint (monotone decreasing)
             _ (loop [r 0]
                 (if (>= r 64)
@@ -2407,7 +2719,7 @@
                                                                                  :else (recur (inc q) lal lsub ldep)))))
                                                                 lal (bit-and lres 1)
                                                                 lsub (u64-shift-right lres 1)
-                                                                keep (and (= lal 1) (<= (+ d 1 lsub) lw-ar-max-depth))
+                                                                keep (and (= lal 1) (zero? (vector-at lbad lh)) (<= (+ d 1 lsub) lw-ar-max-depth))
                                                                 z (if keep (vector-assoc! lkeep lh 1) lkeep)
                                                                 nd (if keep (inc d) d)]
                                                             (recur (inc i) nd (lw-max maxd (+ nd lsub))))
@@ -2431,6 +2743,7 @@
                                        has-ret (and (> e (+ s 1)) (= (lw-sir M (dec e) IF-OP) OP-RET)
                                                     (= (lw-sir M (dec e) IF-A) 0))
                                        fn-ok (and (= (vector-at alloc f) 1)
+                                                  (zero? (vector-at ret-st f))
                                                   (lw-ar-scalar-ty? (lw-ff M f FF-RTYPE))
                                                   has-lbl has-ret
                                                   (<= (inc info) lw-ar-max-depth))
@@ -2447,7 +2760,8 @@
                    (lw-put m MM-SIR-N j)
                    (let [op (lw-sir m i IF-OP)
                          a (lw-sir m i IF-A)
-                         b (lw-sir m i IF-B)]
+                         b (lw-sir m i IF-B)
+                         c (lw-sir m i IF-C)]
                      (cond (lw-ar-lenter? op a)
                              (if (= (vector-at lkeep (- a lw-ar-lenter)) 1)
                                (recur (inc i) (inc j) (lw-ar-write m j OP-RT 224 b 0))
@@ -2456,6 +2770,8 @@
                              (if (= (vector-at lkeep (- a lw-ar-lleave)) 1)
                                (recur (inc i) (inc j) (lw-ar-write m j OP-RT 232 b 0))
                                (recur (inc i) j m))
+                           (and (= op OP-RT) (or (= a lw-ar-strlen) (= a lw-ar-bytes-at)))
+                             (recur (inc i) (inc j) (lw-ar-write m j OP-RT (lw-ar-real-rt a) b c))
                            (and (= op OP-FN) (> a 0) (< a nf))
                              (let [z1 (vector-assoc! fstart a j)]
                                (recur (inc i) (inc j) (lw-set-ff (lw-ar-copy m i j) a FF-SIR j)))
