@@ -463,7 +463,13 @@
                    ["check" hello])
                  :expected 70 :diagnostic (b "EPROVENANCE") :image isolated-cli)
             (shutil/copy2 (.joinpath cli-dir name) (.joinpath isolated name))))))
-    (u/chk (u/deq (tmp-amu) before-tmp) "private CLI directories leaked")
+    ;; a leak is a new directory that stays; another amu on this machine may have its own open for a moment
+    (loop [tries 20]
+      (let [left (.difference (tmp-amu) before-tmp)]
+        (when (pos? (python/len left))
+          (u/chk (pos? tries) (str "private CLI directories leaked " left))
+          (time/sleep 1)
+          (recur (dec tries)))))
     (let [result (u/pydict "schema" "amu.macos-cli-product-observation.v1" "status" "PASS_ORDINARY_MACOS_CLI"
                            "cli" (mac/pin cli) "calls" calls "manualFD3" false "hostedFallback" false
                            "guestCapabilityFixture" (mac/pin security-fixture)
