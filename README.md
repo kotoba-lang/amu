@@ -4,46 +4,44 @@
 In Lisp, programs are data: Amu compiles canonical `.kotoba` forms directly to
 native AArch64, x86-64, and Wasm code without a JVM, Node.js, or C compiler.
 
-## Quick start (preview `v0.1.0-preview.1`, no 2.2 GB clone)
+## Quick start (preview `v0.1.0-preview.2`, no 2.2 GB clone)
 
-Preview binaries are built from commit
-[`a4c3bed6b`](https://github.com/kotoba-lang/amu/commit/a4c3bed6b514118c4d36fe0cd93f20ee3281f035)
-and distributed as **prerelease, SHA-256 only (unsigned)** with
-[`provenance.json`](https://github.com/kotoba-lang/amu/releases/tag/v0.1.0-preview.1).
+Preview binaries are distributed as **prerelease, SHA-256 only (unsigned)** with
+commit mapping and checksums in
+[`provenance.json`](https://github.com/kotoba-lang/amu/releases/tag/v0.1.0-preview.2).
 
-### Apple Silicon macOS (arm64, ~2.0 MB download)
-
-```sh
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.1/amu-v0.1.0-preview.1-aarch64-macos.tar.gz
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.1/SHA256SUMS
-grep aarch64-macos SHA256SUMS | shasum -a 256 -c -
-tar -xzf amu-v0.1.0-preview.1-aarch64-macos.tar.gz
-./amu-v0.1.0-preview.1-aarch64-macos/amu run ./amu-v0.1.0-preview.1-aarch64-macos/examples/hello.kotoba
-```
-
-Or install via Homebrew (macOS arm64 and Linux x86_64):
+### Homebrew (macOS arm64 and Linux x86_64)
 
 ```sh
 brew install kotoba-lang/kotoba/amu
 ```
 
 (On Homebrew 6, run `brew tap kotoba-lang/kotoba && brew trust kotoba-lang/kotoba && brew install kotoba-lang/kotoba/amu`.)
-The macOS binary is ad-hoc signed, not notarized by Apple; downloading via
-`curl` or Homebrew avoids browser quarantine warnings.
+Nothing to install: [run it in your browser](https://kotoba-lang.org/play/#code=KG5zIGhlbGxvICg6ZXhwb3J0IFttYWluXSkpCgooZGVmbiBtYWluIFtdIDppNjQKICAoKyA0MCAyKSkK).
+
+### Apple Silicon macOS (arm64, ~2.0 MB download)
+
+```sh
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/amu-v0.1.0-preview.2-aarch64-macos.tar.gz
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/SHA256SUMS
+grep aarch64-macos SHA256SUMS | shasum -a 256 -c -
+tar -xzf amu-v0.1.0-preview.2-aarch64-macos.tar.gz
+./amu-v0.1.0-preview.2-aarch64-macos/amu run ./amu-v0.1.0-preview.2-aarch64-macos/examples/hello.kotoba
+```
 
 ### Linux x86_64 (static ELF64, ~1.7 MB download)
 
 ```sh
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.1/amu-v0.1.0-preview.1-x86_64-linux.tar.gz
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.1/SHA256SUMS
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/amu-v0.1.0-preview.2-x86_64-linux.tar.gz
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/SHA256SUMS
 grep x86_64-linux SHA256SUMS | sha256sum -c -
-tar -xzf amu-v0.1.0-preview.1-x86_64-linux.tar.gz
-cd amu-v0.1.0-preview.1-x86_64-linux
-KEXE_ALLOW=35,37,38,39 KEXE_CAP_RESOURCES_35="$PWD" KEXE_STACK_BYTES=8388608 ./amu compile "$PWD/examples/hello.kotoba" --output "$PWD/hello" --format static
-chmod +x ./hello && KEXE_ALLOW=- KEXE_FUEL=1000000 KEXE_STRUCTURED_REPORT=1 ./hello
+tar -xzf amu-v0.1.0-preview.2-x86_64-linux.tar.gz
+./amu-v0.1.0-preview.2-x86_64-linux/amu run ./amu-v0.1.0-preview.2-x86_64-linux/examples/hello.kotoba
 ```
 
-Expected output: `{:status :ok :result 42 :fuel {:initial 1000000 :remaining 1000000}}` (exit `0`). Running `./hello` without `KEXE_STRUCTURED_REPORT=1` exits with status `42`.
+Expected output on both platforms: `42` (exit `0`). No environment variables are required.
+The macOS binary is ad-hoc signed, not notarized by Apple; downloading via
+`curl` or Homebrew avoids browser quarantine warnings.
 
 Windows and Linux ARM64 are not included in this preview. Independent
 third-party release qualification is incomplete.
@@ -57,9 +55,12 @@ third-party release qualification is incomplete.
   (+ 40 2))
 ```
 
-Save as `hello.kotoba`, then on Apple Silicon macOS:
+Nothing to install: [run it in your browser](https://kotoba-lang.org/play/#code=KG5zIGhlbGxvICg6ZXhwb3J0IFttYWluXSkpCgooZGVmbiBtYWluIFtdIDppNjQKICAoKyA0MCAyKSkK).
+
+Save as `hello.kotoba`, then on macOS arm64 or Linux x86_64:
 
 ```sh
+amu --version
 amu check hello.kotoba
 amu compile hello.kotoba -o hello
 amu run hello.kotoba
@@ -67,13 +68,19 @@ amu run hello.kotoba
 ```
 
 `check` prints `ok`, and both runs print `42`. Change `(+ 40 2)` to `(+ 40 3)`,
-recompile to a new output path, and run again to print `43`. The Mac host
-accepts a single canonical `.kotoba` file up to 1 MiB (`.cljk` for `check`
-only) with one exported `main [] :i64` and a 5-second `run` timeout.
+recompile to a new output path, and run again to print `43`. All bundled
+examples work as-is: `hello.kotoba` (`42`), `sum.kotoba` (`55`),
+`primes.kotoba` (`1229`), and `printing.kotoba` (3 lines + `0`).
+
+Errors print file, line, column, and a caret pointing at the location.
+The preview CLI accepts a single canonical `.kotoba` file up to 1 MiB (`.cljk`
+for `check` only) with one exported `main [] :i64` and a 5-second `run`
+timeout. Compiled programs receive only stdout, stderr, and argv by default
+(no file, process, or network access).
 
 ## Performance (published benchmarks, including slower cases)
 
-Measured on earlier snapshots (not the `a4c3bed6b` preview commit). Reproduce
+Measured on earlier snapshots (not the `v0.1.0-preview.2` commit). Reproduce
 from the linked directories with raw data and SHA-256 sums:
 
 | Condition (Apple M4, median) | Amu | Apple Clang 17 | rustc 1.95 | Source |

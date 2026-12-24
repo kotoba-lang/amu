@@ -1,0 +1,11 @@
+;; expect: 7
+;; amu#2002 case 1: the second arm reads a parameter that recur does not replace
+(ns t (:export [main]))
+(defn- f [n :i64 p :i64] :i64
+  (loop [i 0 c 0]
+    (if (>= i 1)
+      p
+      (if (<= n 0)
+        (recur (+ i 1) c)
+        (recur (+ i 1) p)))))
+(defn main [] :i64 (f 0 7))

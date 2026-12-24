@@ -60,13 +60,24 @@
     (u/chk (and (= 19 (count core)) (= 19 (count (set core))) (contains? (set core) "seed/19-decimal.kotoba")))
     core))
 
+(defn cli-version []
+  (.strip (.read_text (.joinpath u/root "VERSION"))))
+
+(defn cli-source-sha12 []
+  (let [d (u/read-json mac/root-descriptor)]
+    (subs (u/geti (u/geti d "fullSource") "sha256") 0 12)))
+
 (defn cli-pins
   ([compiler-digest packager-digest] (cli-pins compiler-digest packager-digest "" ""))
   ([compiler-digest packager-digest peer-digest peer-cdhash]
+   (cli-pins compiler-digest packager-digest peer-digest peer-cdhash (cli-version) (cli-source-sha12)))
+  ([compiler-digest packager-digest peer-digest peer-cdhash version source-sha12]
    (str "(def MC-COMPILER-SHA256 \"" compiler-digest "\")\n"
         "(def MC-PACKAGER-SHA256 \"" packager-digest "\")\n"
         "(def MC-RESIDENT-PEER-SHA256 \"" peer-digest "\")\n"
-        "(def MC-RESIDENT-PEER-CDHASH \"" peer-cdhash "\")\n")))
+        "(def MC-RESIDENT-PEER-CDHASH \"" peer-cdhash "\")\n"
+        "(def MC-VERSION \"" version "\")\n"
+        "(def MC-SOURCE-SHA12 \"" source-sha12 "\")\n")))
 
 (defn resident-peer [compiler packager out & {:keys [body] :or {body nil}}]
   (let [api (.read_text (.joinpath u/root (first cli-sources)))
