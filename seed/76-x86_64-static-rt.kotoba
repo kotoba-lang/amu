@@ -481,7 +481,7 @@
                           (let [z (kxrt-store64 (kxrt-item fill 0) x) w (kxrt-store64 p (inc fill)) t (kxrt-count 712 1)
                                 v (kxrt-vnew off (inc n))] (kxrt-joined h v id m))
                         :else (kxrt-conj-regular h off n x m))))))
-;; k = -1: the vector is given, -2: a call borrows it, -3: that call is over, -4: it is not given.
+;; k = -1: the vector is given, -2: a call borrows it, -3: that call is over, -4: it is not given, -7: the same if no call borrows it.
 ;; -5 and -6 are the same as -2 and -3 for a vector whose items a newer one may have as well, without a mark: bit 32 is set for
 ;; the time of the call, and what it was before goes on a stack of bits from 48 on (1, then a bit per call; 32767 = too deep, then it stays set).
 (defn- kxrt-hand [h :i64 k :i64] :i64
@@ -493,6 +493,7 @@
                      (kxrt-rattach h (+ 17179869184 (bit-or (bit-or (bit-and w 281474976710655) 4294967296) (* q 281474976710656)))))
           (= k -6) (let [p (u64-shift-right w 48) deep (= p 32767) q (cond deep p (<= p 3) 0 :else (quot p 2)) s (if deep 1 (bit-and p 1))]
                      (kxrt-rattach h (+ (bit-and (- w 17179869184) (if (= s 1) 281474976710655 281470681743359)) (* q 281474976710656))))
+          (= k -7) (if (= (bit-and w 281457796841472) 0) (kxrt-rattach h (bit-and w -8589934593)) h)
           (= k -4) (kxrt-rattach h (bit-and w -8589934593))
           :else (kxrt-fail))))
 (defn- kxrt-drop [h :i64 k :i64] :i64

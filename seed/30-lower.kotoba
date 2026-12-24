@@ -2617,17 +2617,53 @@
 (defn- lw-ow-handf [Q0 :vector-i64 s :i64 j0 :i64 t :i64 v :i64] :vector-i64   ; the same for field j of the record in slot s
   (loop [Q (lw-ow-q Q0 OP-LGET t s 0) j j0]
     (if (= j 0) (lw-ow-hand (lw-ow-q Q OP-RT RT-PAIR-FIRST t 1) t v) (recur (lw-ow-q Q OP-RT RT-PAIR-SECOND t 1) (dec j)))))
+(defn- lw-ow-held? [A :vector-i64 d :i64] :bool   ; does somebody here, or the caller, use the value of d after its call?
+  (let [q (+ (vector-at A lw-ow-wa) d) me (vector-at A (+ q (* 3 (lw-ow-many A))))]
+    (or (>= (vector-at A q) 1099511627776) (and (> me 0) (= (bit-and (vector-at A (+ (vector-at A lw-ow-kf) me)) 2) 2)))))
 ;; the note for field j of the value of d on its way to another module, 0 none: borrowed when somebody here still uses it, or when
-;; that is not known; given when it is a vector of this module alone. One that came from another module keeps the note it has
+;; that is not known (-7, for good); given when it is a vector of this module alone. One that came from another module keeps the note it has
 (defn- lw-ow-way [M :vector-i64 A :vector-i64 d :i64 j :i64] :i64
   (let [n (lw-ow-many A) q (+ (vector-at A lw-ow-wa) d) w (vector-at A q) y (lw-ow-leaf A (vector-at A (+ q n)) (dec (bit-and w 4194303)) j)
-        me (vector-at A (+ q (* 3 n))) held (or (>= w 1099511627776) (and (> me 0) (= (bit-and (vector-at A (+ (vector-at A lw-ow-kf) me)) 2) 2)))]
-    (cond (or (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A y) 0)) -2
+        held (lw-ow-held? A d) z (lw-ow-bits A y)]
+    (cond (or (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A y) 0)) -7
           (>= w 3298534883328) -5
-          (= (bit-and (lw-ow-bits A y) 64) 64) (if held -2 0)
+          (= (bit-and z 64) 64) (if (and held (= (bit-and z 1024) 1024)) -2 0)
           :else (if held 0 -1))))
+(defn- lw-ow-lent? [v :i64] :bool (or (= v -2) (= v -5)))   ; the call only borrows it, so there is a step after the call too
 (defn- lw-ow-lends? [M :vector-i64 A :vector-i64 d :i64 ty :i64] :bool
-  (loop [j (lw-ow-next M ty 0)] (cond (= j 32) false (< (lw-ow-way M A d j) -1) true :else (recur (lw-ow-next M ty (inc j))))))
+  (loop [j (lw-ow-next M ty 0)] (cond (= j 32) false (lw-ow-lent? (lw-ow-way M A d j)) true :else (recur (lw-ow-next M ty (inc j))))))
+;; Two notes for the class of a vector that may come from another module: 1024 = it matters here whether it was given (it meets a
+;; conj, goes on to another module or to the caller, or is the answer of another module), 2048 = another module borrows it. With 2048
+;; alone one step at the start of the function is enough (lw-ow-starts), and a loop that only reads has no step in every round
+(defn- lw-ow-notel [M :vector-i64 A0 :vector-i64 x :i64 ty :i64 v :i64] :vector-i64
+  (loop [A A0 j (lw-ow-next M ty 0)]
+    (if (= j 32) A (recur (lw-ow-note A (lw-ow-root A (lw-ow-leaf A x ty j)) v) (lw-ow-next M ty (inc j))))))
+(defn- lw-ow-matters [M :vector-i64 A0 :vector-i64] :vector-i64
+  (if (= (vector-at A0 lw-ow-wa) 0) A0
+    (let [n (lw-ow-many A0) wa (vector-at A0 lw-ow-wa)]
+      (loop [A A0 i 1 f 0]
+        (if (>= i n) A
+          (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) w (vector-at A (+ wa i))
+                B (if (> w 0) (lw-ow-notel M A (vector-at A (+ wa n i)) (dec (bit-and w 4194303)) (if (lw-ow-held? A i) 2048 1024)) A)]
+            (recur (cond (and (= op OP-RT) (= a RT-VECTOR-CONJ)) (lw-ow-note B (lw-ow-root B i) 1024)
+                         (and (lw-ow-else? M B i) (= (lw-ow-rkind M a) 1)) (lw-ow-notel M B i (lw-ff M a FF-RTYPE) 1024)
+                         (and (= op OP-FN) (= (lw-ow-rkind M a) 1) (not (lw-ow-stub? M a))) (lw-ow-notel M B (vector-at B (+ (vector-at B lw-ow-fn) a)) (lw-ff M a FF-RTYPE) 1024)
+                         :else B)
+                   (inc i) (if (= op OP-FN) a f))))))))
+(defn- lw-ow-starts [M :vector-i64 A :vector-i64 Q0 :vector-i64 f :i64] :vector-i64
+  (if (or (lw-ow-stub? M f) (= (vector-at A lw-ow-odd) 1)) Q0
+    (loop [Q Q0 k 0]
+      (if (>= k (lw-ff M f FF-NPARAMS)) Q
+        (let [ty (lw-ow-ptype M f k)]
+          (recur (if (= (lw-ow-kind M ty 3) 1)
+                   (loop [Q Q j (lw-ow-next M ty 0)]
+                     (if (= j 32) Q
+                       (let [y (lw-ow-leaf A (lw-ow-param A f (inc k)) ty j)]
+                         (recur (cond (or (= (lw-ow-root A y) 0) (not= (bit-and (lw-ow-bits A y) 3136) 2112)) Q
+                                      (= ty TY-VEC) (lw-ow-hand (lw-ow-q Q OP-LGET 0 (inc k) 0) 0 -7)
+                                      :else (lw-ow-handf Q (inc k) j 0 -7))
+                                (lw-ow-next M ty (inc j)))))) Q)
+                 (inc k)))))))
 ;; after the call at i: what it borrowed is ours again
 (defn- lw-ow-back [M :vector-i64 A :vector-i64 Q0 :vector-i64 i :i64 f :i64] :vector-i64
   (let [wa (vector-at A lw-ow-wa) n2 (* 2 (lw-ow-many A)) u (inc (lw-sir M i IF-B))]
@@ -2637,7 +2673,7 @@
           (recur (loop [Q Q j (lw-ow-next M ty 0)]
                    (let [v (if (= j 32) 0 (lw-ow-way M A d j))]
                      (cond (= j 32) Q
-                           (>= v -1) (recur Q (lw-ow-next M ty (inc j)))
+                           (not (lw-ow-lent? v)) (recur Q (lw-ow-next M ty (inc j)))
                            (= ty TY-VEC) (recur (lw-ow-hand (lw-ow-q Q OP-LGET u s 0) u (dec v)) 32)
                            :else (recur (lw-ow-handf Q s j u (dec v)) (lw-ow-next M ty (inc j))))))
                  (vector-at A (+ wa n2 d))))))))
@@ -2650,7 +2686,7 @@
                       (-> Q (lw-ow-p 1 (lw-max (vector-at Q 1) (inc t))) (lw-ow-q OP-CONST (inc t) (if (= (bit-and (lw-ow-bits A i) 64) 64) 8589934592 4294967296) 0) (lw-ow-q OP-BIN BOP-ADD t 0))))
           :else (let [ty (dec (bit-and w 4194303)) t (bit-and (quot w 4194304) 4095) s (lw-ow-slot M f t)]
                   (if (= ty TY-VEC)
-                    (let [v (lw-ow-way M A d 0)] (cond (= v 0) Q (< v -1) (lw-ow-q (lw-ow-hand Q t v) OP-LSET s t 0) :else (lw-ow-hand Q t v)))
+                    (let [v (lw-ow-way M A d 0)] (cond (= v 0) Q (lw-ow-lent? v) (lw-ow-q (lw-ow-hand Q t v) OP-LSET s t 0) :else (lw-ow-hand Q t v)))
                     (loop [Q1 Q j (lw-ow-next M ty 0) kept (lw-ow-lends? M A d ty)]
                       (if (= j 32) Q1
                         (let [v (lw-ow-way M A d j) Q2 (if (or kept (and (not= v 0) (= (vector-at Q1 0) (vector-at Q 0)))) (lw-ow-q Q1 OP-LSET s t 0) Q1)]
@@ -2669,7 +2705,7 @@
 (defn- lw-ow-before [M :vector-i64 A :vector-i64 Q0 :vector-i64 p :i64 f :i64] :vector-i64
   (let [Q (lw-ow-p (lw-ow-p Q0 0 0) 1 0) op (lw-sir M p IF-OP) d (if (and (> p 3) (= (lw-sir M (dec p) IF-OP) OP-LSET) (= (lw-sir M (- p 2) IF-OP) OP-RES2)) (- p 3) (dec p))]
     (if (or (= (vector-at A lw-ow-wa) 0) (< d 1) (= op OP-RES2) (= op OP-FN)) Q
-      (let [Q1 (lw-ow-notes M A (if (lw-ow-else? M A d) (lw-ow-back M A Q d f) Q) d f)]
+      (let [Q1 (if (= (lw-sir M d IF-OP) OP-FN) (lw-ow-starts M A Q (lw-sir M d IF-A)) (lw-ow-notes M A (if (lw-ow-else? M A d) (lw-ow-back M A Q d f) Q) d f))]
         (if (= op OP-RET) (lw-ow-gives M A Q1 p f) Q1)))))
 (defn- lw-ow-slots? [Q :vector-i64 k :i64] :bool (cond (= k (vector-at Q 0)) false (= (vector-at Q (+ 2 (* 4 k))) OP-LSET) true :else (lw-ow-slots? Q (inc k))))
 (defn- lw-ow-deep [M :vector-i64 f :i64 t :i64] :vector-i64   ; f uses temp t
@@ -2706,7 +2742,7 @@
                (dec i) (- e k) (if (or (= w -1) (= at1 i)) 0 at1) (if (or (= w -1) (= at1 i)) 0 t1) f)))))
 (defn- lw-ow-run [M :vector-i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (not (or (lw-ow-proj? M) (lw-ow-shares? M 1)))) M
-    (let [A (lw-ow-classes M) Q (vector-alloc (if (lw-ow-proj? M) 65536 2)) M1 (lw-ow-count M A Q) n (vector-at M1 MM-SIR-N) x (vector-at M1 MM-R0)]
+    (let [A (lw-ow-matters M (lw-ow-classes M)) Q (vector-alloc (if (lw-ow-proj? M) 65536 2)) M1 (lw-ow-count M A Q) n (vector-at M1 MM-SIR-N) x (vector-at M1 MM-R0)]
       (cond (= x 0) M1
             (>= (+ n x) MM-SIR-CAP) (lw-fail M1 E-LOWER-FULL -1 0)
             :else (lw-ow-move M1 A Q n x)))))
