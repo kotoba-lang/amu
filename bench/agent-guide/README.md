@@ -19,7 +19,7 @@ We use it to decide which names the language needs first, and which errors need 
   > There is no guide. Kotoba is a statically typed Lisp with a syntax close to Clojure. A program defines a function main without parameters, and amu run prints what main returns after the program ends.
 
 - **With guide** means the quickstart that belongs to that compiler. After this change it is
-  [`guides/agent-quickstart-next.md`](guides/agent-quickstart-next.md). The one used before is the second version of the preview.2 quickstart
+  [`guides/agent-quickstart-next.md`](guides/agent-quickstart-next.md), kept here exactly as it was measured. The one used before is the second version of the preview.2 quickstart
   (SHA-256 starts with `feecb2cf`).
 
 ## Results, 2026-12-24 and 2026-12-25
@@ -60,7 +60,7 @@ Raw results: [`results/`](results) has one file for each row and set, with every
 - **Most first programs without a guide still fail.** The change helps most when the model can read the error and try again.
 - **The samples are small.** Qwen wrote three answers for each task at temperature 0.4. A difference of a few answers between two rows can be chance.
 - **Claude Haiku wrote each program once per run (three runs without a guide, one with it) and never saw a compiler error,** so there is no "within 3" for it. The same Haiku programs were scored with both compilers.
-- The Qwen rows were measured shortly before the last fix of this change (`option-some?` and `option-value` on every optional value, and two hint texts). One of the answers with the guide failed for that reason.
+- All rows were measured shortly before the last fixes of this change (`option-some?` on every optional value, the findings of an independent review, and some hint texts). One of the Qwen answers with the guide failed because `option-some?` was not fixed yet.
 - Only two models were tested. The test says nothing about people, larger programs, speed, or programs that use files or the network.
 - Correct means that the printed text is right for one fixed input. Nobody judged the style of the programs.
 
