@@ -2294,5 +2294,7 @@
           (and (or (= (io-argc) 10) (= (io-argc) 12)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "packed")) (xs-command 2)
           (and (or (= (io-argc) 8) (= (io-argc) 10)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "launcher")) (xs-command 4)
           (and (= (io-argc) 8) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "b2")) (xs-command 5)
-          (and (= (io-argc) 8) (string=? (io-arg 6) "--format") (>= (xs-public-kind (io-arg 7)) 0)) (xs-command 7)
+          ;; KOTOBA-1089: --shown-paths FILE, from the macOS command, which compiles a copy of the file
+          (and (or (= (io-argc) 8) (and (= (io-argc) 10) (string=? (io-arg 8) "--shown-paths")))
+               (string=? (io-arg 6) "--format") (>= (xs-public-kind (io-arg 7)) 0)) (xs-command 7)
           :else (xg-command)) (xg-default)))

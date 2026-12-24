@@ -52,12 +52,28 @@
   (case n 0 "0" 1 "1" 2 "2" 3 "3" 4 "4" 5 "5" 6 "6" 7 "7" 8 "8" "9"))
 (defn- hc-dec [n :i64] :string
   (if (< n 10) (hc-digit n) (string-concat (hc-dec (quot n 10)) (hc-digit (rem n 10)))))
-(defn- hc-arg [i :i64] :string
+(defn- hc-raw-arg [i :i64] :string
   (typed-cap-call :cli/args :string :string (hc-dec i)))
-(defn- hc-argc [] :i64
+(defn- hc-raw-argc [] :i64
   (let [s (hc-bytes (typed-cap-call :cli/args :string :string ""))]
     (loop [i 0 n 0]
       (if (= i (vector-count s)) n (recur (+ i 1) (+ (* n 10) (- (vector-at s i) 48)))))))
+;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target, or 0
+(defn- hc-target-at [] :i64
+  (if (not (string=? (hc-raw-arg 0) "compile")) 0
+    (let [n (hc-raw-argc)]
+      (loop [i 2] (cond (>= (+ i 1) n) 0 (string=? (hc-raw-arg i) "--target") i :else (recur (+ i 1)))))))
+(defn- hc-public-target? [t :string] :bool
+  (or (string=? t "aarch64-macos") (string=? t "x86_64-linux") (string=? t "wasm32-wasi")))
+;; the target a person can name in any form of compile, or ""
+(defn- hc-target [] :string
+  (let [i (hc-target-at) t (if (> i 0) (hc-raw-arg (+ i 1)) "")] (if (hc-public-target? t) t "")))
+;; the arguments as the forms of compile know them: without that pair
+(defn- hc-arg [i :i64] :string
+  (if (or (< i 2) (= (string-length (hc-target)) 0)) (hc-raw-arg i)
+    (hc-raw-arg (if (>= i (hc-target-at)) (+ i 2) i))))
+(defn- hc-argc [] :i64
+  (- (hc-raw-argc) (if (= (string-length (hc-target)) 0) 0 2)))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]
     (if (or (>= i (vector-count v)) (= (vector-at v i) 0)) i (recur (+ i 1)))))

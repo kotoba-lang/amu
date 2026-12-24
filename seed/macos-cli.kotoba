@@ -1990,6 +1990,76 @@
                                                          (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
                                         clean (mc-clean dir)]
                                     st))))))))))
+;; compile for another system (KOTOBA-1089): x86_64-linux or wasm32-wasi. The compiler gets a private copy of the program, as in the
+;; other routes, and names the user's own files in its messages (--shown-paths). lock-path or roots or neither: the FORM of the
+;; program. There is no cache for these targets yet: every build is a full one.
+(defn- mc-cross-format [target :string profile :string] :string
+  (cond (string=? profile "amu-program") "public"
+        (not (string=? target "x86_64-linux")) ""
+        (string=? profile "amu-program-fs35") "public-fs35"
+        (string=? profile "amu-command") "public-command"
+        (string=? profile "amu-command-fs35") "public-command-fs35"
+        :else ""))
+(defn- mc-cross-lock [entry :string lock-path :string] :string
+  (let [reply (hc-read lock-path) bytes (if (hc-ok? reply) (mc-read-data reply) [])
+        text (if (and (<= (vector-count bytes) 1048576) (ksl-utf8? bytes)) (hc-text bytes) "")
+        parsed (if (> (string-length text) 0) (mc-ksl2-parse text) [])]
+    (cond (not (hc-ok? reply)) (mc-sp-fail "EINPUT expected a bounded regular source lock (symlinks are refused)")
+          (= (vector-count parsed) 0) (mc-sp-fail "ELOCK expected a valid bounded KSL2 source lock")
+          (not (string=? entry (mc-ksl2-file-path text parsed (mc-ksl2-entry-idx parsed)))) (mc-sp-fail "ELOCK entry does not match the locked project")
+          :else text)))
+(defn- mc-cross-build [dir :string compiler :string target :string format :string source :vector-i64 text :string name :string output :string] :i64
+  (let [one (= (string-length text) 0)
+        rewritten (if one "" (mc-project-lock text))
+        made (if one [0] (hc-path-call 3 (mc-join dir "project")))
+        staged (cond one (if (hc-ok? (hc-write (mc-join dir "source.kotoba") source)) 0 2)
+                     (not (hc-ok? made)) 2
+                     (not= (mc-stage-project-files text dir 0 0) 0) 1
+                     (not (ksl-valid? rewritten)) 3
+                     (hc-ok? (hc-write (mc-join dir "source.ksl") (hc-bytes rewritten))) 0
+                     :else 2)
+        shown (mc-shown-write dir text)]
+    (cond (= staged 1) (mc-error "EINPUT a locked project source is missing, oversized, or changed" 1)
+          (= staged 2) (mc-error "EHOST cannot stage private source snapshot" 70)
+          (= staged 3) (mc-error "ELOCK cannot construct a bounded project lock" 1)
+          :else
+            (let [rc (mc-exit (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if one 11 15)
+                       (str (mc-argv "amu-bootstrap") (mc-argv "compile") (mc-argv (if one "/source.kotoba" (ksl-entry rewritten)))
+                            (mc-argv "--target") (mc-argv target) (mc-argv "--output") (mc-argv "program.out")
+                            (mc-argv "--format") (mc-argv format)
+                            (if one "" (str (mc-argv "--source-lock") (mc-argv "source.ksl")
+                                            (mc-argv "--source-lock-sha256") (mc-argv (sh-text rewritten))))
+                            (mc-shown-argv))))
+                  image (if (= rc 0) (hc-read (mc-join dir "program.out")) [1 22 0])]
+              (cond (not= rc 0) (let [w (mc-log-error (mc-join dir "compile.log"))] rc)
+                    (not (hc-ok? image)) (mc-error "EHOST the compiled program is missing" 70)
+                    (if (string=? target "wasm32-wasi") (hc-ok? (hc-write output (mc-read-data image)))
+                      (mc-cache-write-exec output (mc-read-data image)))
+                      (hc-out (mc-cache-compiled-line name false "disabled" ""))
+                    :else (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))
+(defn- mc-cross-work [target :string source-path :string lock-path :string roots :string profile :string name :string info :vector-i64] :i64
+  (let [cwd (hc-info-cwd info) compiler (mc-join (mc-parent (hc-info-exe info)) "amu-full-root.macho")
+        entry (mc-canonical cwd source-path) output (mc-canonical cwd name) format (mc-cross-format target profile)
+        reply (if (= (string-length format) 0) [1 22 0] (hc-read entry)) source (if (hc-ok? reply) (mc-read-data reply) [])]
+    (cond (= (string-length format) 0)
+            (mc-error (if (string=? target "wasm32-wasi")
+                        "ETARGET this runtime profile is for a native program; leave --runtime-profile out with --target wasm32-wasi"
+                        "ETARGET this runtime profile needs macOS") 1)
+          (not (hc-ok? reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
+          (or (= (vector-count source) 0) (> (vector-count source) 1048576) (not (ksl-utf8? source)))
+            (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
+          (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
+          (hc-ok? (hc-read output)) (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)
+          :else
+            (let [one (and (= (string-length lock-path) 0) (= (string-length roots) 0))
+                  text (cond one "" (> (string-length roots) 0) (mc-sp-derive entry source roots)
+                             :else (mc-cross-lock entry (mc-canonical cwd lock-path)))
+                  dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
+              (cond (and (not one) (= (string-length text) 0)) 1
+                    (and (not one) (= (vector-count (mc-ksl2-parse text)) 0)) (mc-error "ELOCK project files must use canonical .kotoba paths" 1)
+                    (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
+                    :else (let [status (mc-cross-build dir compiler target format source text name output)
+                                clean (mc-clean-n dir (if one 0 (ksl-file-count text)))] status))))))
 (defn- mc-defcid-work [source-path :string groups? :bool info :vector-i64] :i64
   (let [root (mc-parent (hc-info-exe info)) compiler (mc-join root "amu-full-root.macho")
         input-reply (hc-read (mc-absolute (hc-info-cwd info) source-path))]
@@ -2270,8 +2340,25 @@
                      project-compile? (mc-default-output source)
                      (and simple-profile-output? (= n 6)) (hc-arg 5)
                      output-flag (hc-arg 3) :else (mc-default-output source))
-        guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)]
-    (cond (string=? command "compile-dev")
+        guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)
+        target (hc-target)
+        cross? (and (> (string-length target) 0) (not (string=? target "aarch64-macos")))
+        roots? (and cross? (= (mc-sp-mode command n) 2))]
+    (cond (and (> (hc-target-at) 0) (= (string-length target) 0) (not (mc-target-name? (hc-raw-arg (+ (hc-target-at) 1)))))
+            (mc-error (str "ETARGET cannot compile for " (hc-raw-arg (+ (hc-target-at) 1)) "; amu on macOS compiles for aarch64-macos, x86_64-linux and wasm32-wasi") 1)
+      (and (> (string-length target) 0) (mc-compile-has? "--target")) (mc-usage)
+      (and cross? (mc-path? source) (mc-ends? source ".kotoba")
+           (or roots? project-compile? (= n 2) output-flag simple-profile?))
+        (let [info (hc-call 0 []) e (mc-sp-end 2 n) at (if roots? (mc-sp-compile-tail e n) -1)
+              name (cond roots? (if (>= at 0) (hc-arg (+ at 1)) "")
+                         (or project-compile-output? output-flag simple-profile-output?) output :else "")]
+          (if (hc-ok? info)
+            (mc-cross-work target source (if project-compile? (hc-arg 3) "") (if roots? (mc-sp-roots (hc-info-cwd info) 2 e "") "")
+              (cond (not roots?) profile (mc-sp-tail-profile? e n) (hc-arg (+ e 1)) :else "amu-program")
+              (cond (> (string-length name) 0) name (string=? target "wasm32-wasi") (string-concat (mc-default-output source) ".wasm")
+                    :else (mc-default-output source)) info)
+            (mc-error "EHOST cannot resolve native host context" 70)))
+      (string=? command "compile-dev")
             (if (md-args? n)
               (let [info (hc-call 0 [])]
                 (if (hc-ok? info) (md-work info n) (mc-error "EHOST cannot resolve native host context" 70)))
