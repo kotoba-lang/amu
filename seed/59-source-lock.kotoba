@@ -11,15 +11,23 @@
   (and (>= (- end start) (string-length prefix))
        (loop [i 0]
          (if (= i (string-length prefix)) true
-           (and (= (string-code-point-at text (+ start i)) (string-code-point-at prefix i)) (recur (+ i 1)))))))
+           (and (= (string-code-point-at text (+ start i)) (string-code-point-at prefix i))
+                (recur (+ i (ksl-width (string-code-point-at prefix i)))))))))
+;; the last letter of text is a line end. KOTOBA-1094: found by a walk, the last byte can be a part of a letter
+(defn- ksl-ended? [text :string] :bool
+  (loop [i 0 last 0]
+    (if (>= i (string-length text)) (= last 10)
+      (let [c (string-code-point-at text i)] (recur (+ i (ksl-width c)) c)))))
+;; the space behind the name in the line `module NAME PATH`, end when the line is another one
+(defn- ksl-split [text :string index :i64 end :i64] :i64
+  (if (ksl-prefix? text index end "module ") (ksl-space text (+ index 7) end) end))
 (defn- ksl-path? [path :string] :bool
   (let [length (string-length path)]
     (and (> length 0) (<= length 4096) (= (string-code-point-at path 0) 47)
-         (or (= length 1) (not= (string-code-point-at path (- length 1)) 47))
          (loop [index 1 segment 1]
            (cond (= index length)
                  (let [part (string-substring path segment index)]
-                   (and (not (string=? part ".")) (not (string=? part ".."))))
+                   (and (or (= length 1) (> index segment)) (not (string=? part ".")) (not (string=? part ".."))))
                  (= (string-code-point-at path index) 47)
                  (let [part (string-substring path segment index)]
                    (and (> index segment) (not (string=? part ".")) (not (string=? part ".."))
@@ -37,7 +45,7 @@
        (string=? (string-substring path (- (string-length path) 7) (string-length path)) ".kotoba")))
 (defn- ksl-file? [text :string start :i64 end :i64] :bool
   (and (> (- end start) 70) (ksl-prefix? text start end "file ")
-       (= (string-code-point-at text (+ start 69)) 32) (ksl-hex? text (+ start 5))
+       (ksl-hex? text (+ start 5)) (= (string-code-point-at text (+ start 69)) 32)
        (ksl-source-path? (string-substring text (+ start 70) end))))
 (defn- ksl-root-seen? [text :string start :i64 stop :i64 path :string] :bool
   (loop [index start]
@@ -46,8 +54,8 @@
         (if (and (ksl-prefix? text index end "root ") (string=? (string-substring text (+ index 5) end) path))
           true (recur (+ end 1)))))))
 (defn- ksl-valid-v1? [text :string] :bool
-  (let [length (string-length text) entry-end (ksl-end text 5)]
-    (and (>= length 12) (<= length 1048576) (= (string-code-point-at text (- length 1)) 10)
+  (let [length (string-length text) entry-end (if (ksl-prefix? text 0 length "KSL1\n") (ksl-end text 5) 0)]
+    (and (>= length 12) (<= length 1048576) (ksl-ended? text)
          (ksl-prefix? text 0 length "KSL1\n") (ksl-prefix? text 5 entry-end "entry ")
          (ksl-source-path? (string-substring text 11 entry-end))
          (loop [index (+ entry-end 1) roots 0 files 0 previous ""]
@@ -131,20 +139,20 @@
 (defn- ksl-module-path [text :string wanted :string] :string
   (loop [index (+ (ksl-end text 5) 1)]
     (if (>= index (string-length text)) ""
-      (let [end (ksl-end text index) split (ksl-space text (+ index 7) end)]
+      (let [end (ksl-end text index) split (ksl-split text index end)]
         (if (and (ksl-prefix? text index end "module ") (< split end)
                  (string=? (string-substring text (+ index 7) split) wanted))
           (string-substring text (+ split 1) end) (recur (+ end 1)))))))
 (defn- ksl-path-mappings [text :string wanted :string] :i64
   (loop [index (+ (ksl-end text 5) 1) count 0]
     (if (>= index (string-length text)) count
-      (let [end (ksl-end text index) split (ksl-space text (+ index 7) end)]
+      (let [end (ksl-end text index) split (ksl-split text index end)]
         (recur (+ end 1)
           (if (and (ksl-prefix? text index end "module ") (< split end)
                    (string=? (string-substring text (+ split 1) end) wanted)) (+ count 1) count))))))
 (defn- ksl-valid-v2? [text :string] :bool
-  (let [length (string-length text) entry-end (ksl-end text 5)]
-    (and (>= length 12) (<= length 1048576) (= (string-code-point-at text (- length 1)) 10)
+  (let [length (string-length text) entry-end (if (ksl-mapped? text) (ksl-end text 5) 0)]
+    (and (>= length 12) (<= length 1048576) (ksl-ended? text)
          (ksl-mapped? text) (ksl-prefix? text 5 entry-end "entry ")
          (ksl-path-v2? (string-substring text 11 entry-end))
          (= (ksl-path-mappings text (string-substring text 11 entry-end)) 1)
@@ -152,7 +160,7 @@
            (if (>= index length) (and (> modules 0) (= modules files))
              (let [end (ksl-end text index)]
                (cond (ksl-prefix? text index end "module ")
-                 (let [split (ksl-space text (+ index 7) end)]
+                 (let [split (ksl-split text index end)]
                    (and (= files 0) (< modules 256) (< split end)
                         (ksl-module-name? text (+ index 7) split)
                         (> (string-compare (string-substring text (+ index 7) split) previous-name) 0)
@@ -161,7 +169,7 @@
                         (= (string-length (ksl-hash text (string-substring text (+ split 1) end))) 64)
                         (recur (+ end 1) (+ modules 1) files (string-substring text (+ index 7) split) previous-path)))
                  (and (> (- end index) 70) (ksl-prefix? text index end "file ")
-                      (= (string-code-point-at text (+ index 69)) 32) (ksl-hex? text (+ index 5)))
+                      (ksl-hex? text (+ index 5)) (= (string-code-point-at text (+ index 69)) 32))
                  (let [path (string-substring text (+ index 70) end)]
                    (and (< files 256) (ksl-path-v2? path) (> (string-compare path previous-path) 0)
                         (= (ksl-path-mappings text path) 1)

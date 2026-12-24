@@ -170,18 +170,27 @@
 
 ;; KOTOBA-1094: the first token that stands inside more than RD-DEPTH forms, -1 when there is none. The compiler walks
 ;; the forms with its own calls, so the text decides how deep its stack goes: without a limit such a file ended it.
-(defn- rd-deep [M :vector-i64] :i64
+;; A (fn ..) takes the stack of five other forms: w[d] = the weight of the d forms around token t.
+(defn- rd-deep [M :vector-i64 S :string] :i64
   (let [n (vector-at M MM-TOK-N)]
-    (loop [t 1 d 0 at 0]
+    (loop [t 1 d 0 at 0 w (vector-alloc (+ RD-DEPTH 2))]
       (if (>= t n) -1
-        (let [k (vector-at M (+ MM-TOK-BASE (* t MM-TOK-W) TF-KIND))]
-          (cond (> (+ d at) RD-DEPTH) t
-                (= k TK-AT) (recur (+ t 1) d (+ at 1))
-                (or (= k TK-LPAREN) (= k TK-LBRACK) (= k TK-LBRACE) (= k TK-HASH-BRACE) (= k TK-HASH-PAREN)) (recur (+ t 1) (+ d 1) at)
-                (rd-closer? k) (recur (+ t 1) (if (> d 0) (- d 1) 0) 0)
-                :else (recur (+ t 1) d 0)))))))
-(defn- rd-run2 [M :vector-i64] :vector-i64
-  (if (>= (rd-deep M) 0) (rd-fail-tok M E-READ-DEPTH (rd-deep M)) (rd-run3 M)))
+        (let [r (+ MM-TOK-BASE (* t MM-TOK-W))
+              k (vector-at M (+ r TF-KIND))]
+          (cond (> (+ (vector-at w d) at) RD-DEPTH) t
+                (= k TK-AT) (recur (+ t 1) d (+ at 1) w)
+                (or (= k TK-LPAREN) (= k TK-LBRACK) (= k TK-LBRACE) (= k TK-HASH-BRACE) (= k TK-HASH-PAREN))
+                  (recur (+ t 1) (+ d 1) at (vector-assoc! w (+ d 1) (+ (vector-at w d) (if (rd-fn? M S (+ t 1)) 5 1))))
+                (rd-closer? k) (recur (+ t 1) (if (> d 0) (- d 1) 0) 0 w)
+                :else (recur (+ t 1) d 0 w)))))))
+;; token t is the word fn
+(defn- rd-fn? [M :vector-i64 S :string t :i64] :bool
+  (let [r (+ MM-TOK-BASE (* t MM-TOK-W)) a (vector-at M (+ r TF-START))]
+    (and (< t (vector-at M MM-TOK-N)) (= (- (vector-at M (+ r TF-END)) a) 2)
+         (= (string-code-point-at S a) 102) (= (string-code-point-at S (+ a 1)) 110))))
+(defn- rd-run2 [M :vector-i64 S :string] :vector-i64
+  (let [t (if (= (vector-at M MM-ERR) 0) (rd-deep M S) -1)]
+    (if (>= t 0) (rd-fail-tok M E-READ-DEPTH t) (rd-run3 M))))
 (defn- rd-run3 [M :vector-i64] :vector-i64
   (if (= (vector-at M MM-ERR) 0)
     (let [root (vector-at M MM-R0)]
@@ -190,5 +199,5 @@
 
 (defn- rd-run [M :vector-i64 S :string] :vector-i64
   (if (= (vector-at M MM-ERR) 0)
-    (rd-run2 (rd-new M ND-ROOT 0 0))
+    (rd-run2 (rd-new M ND-ROOT 0 0) S)
     (rd-id M)))

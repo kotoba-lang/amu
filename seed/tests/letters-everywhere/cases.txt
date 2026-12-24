@@ -1,0 +1,879 @@
+## file-name
+$ check WORD.kotoba
+$ run WORD.kotoba
+$ compile WORD.kotoba -o out
+=== WORD.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## file-name-wrong-code
+$ check WORD.kotoba
+$ run WORD.kotoba
+$ compile WORD.kotoba -o out
+=== WORD.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ 1 q)
+  0)
+
+## file-name-cljk
+$ check WORD.cljk
+=== WORD.cljk
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## file-name-other-ending
+$ check WORD.txt
+$ run WORD
+$ compile WORD -o out
+=== WORD.txt
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== WORD
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## file-not-there
+$ check WORD.kotoba
+$ run WORD.kotoba
+$ compile WORD.kotoba -o out
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## folder
+$ check WORD/a.kotoba
+$ run WORD/a.kotoba
+$ compile WORD/a.kotoba -o WORD/out
+=== WORD/a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## folder-wrong-code
+$ check WORD/a.kotoba
+$ run WORD/a.kotoba
+=== WORD/a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ 1 q)
+  0)
+
+## output
+$ compile a.kotoba -o WORD
+$ compile a.kotoba -o none/WORD
+$ compile a.kotoba --output WORD.x
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## option
+$ check a.kotoba --WORD
+$ run a.kotoba --WORD
+$ compile a.kotoba --WORD x
+$ check a.kotoba WORD
+$ compile a.kotoba -o out --target WORD
+$ compile a.kotoba -o out --runtime-profile WORD
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## command
+$ WORD
+$ WORD a.kotoba
+$ --WORD
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## arguments
+$ run a.kotoba -- WORD --WORD
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## definition-cids
+$ definition-cids WORD.kotoba
+=== WORD.kotoba
+(ns WORD (:export [main]))
+(defn WORD [] :i64 1)
+(defn main [] :i64 (WORD))
+
+## capabilities
+$ check WORD.kotoba --capabilities
+=== WORD.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+
+## namespace
+$ check a.kotoba
+$ run a.kotoba
+$ compile a.kotoba -o out
+=== a.kotoba
+(ns WORD (:export [main]))
+(defn main [] :i64
+  (println "ok")
+  0)
+
+## names
+$ check a.kotoba
+$ run a.kotoba
+$ compile a.kotoba -o out
+=== a.kotoba
+(ns a.WORD (:export [main WORD]))
+; WORD
+(def d-WORD 3)
+(defn WORD [p-WORD :i64] :i64 (+ p-WORD d-WORD))
+(defn main [] :i64
+  (let [l-WORD (WORD 4) m {:WORD 5}]
+    (println l-WORD "WORD" (:WORD m) (str "<" "WORD" ">")) ;WORD
+    0))
+
+## keyword-and-map
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println (get {"WORD" 7} "WORD") (contains? #{"WORD"} "WORD") (contains? #{:WORD} :WORD) (string-join "+" (string-split "WORD,WORD" ",")) (string-replace-all "aWORDa" "WORD" "-") (string-starts-with? "WORDa" "WORD") (string-trim " WORD ") (string-index-of "WORD" "x"))
+  0)
+
+## wrong-unknown-name
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ WORD 1)
+  0)
+
+## wrong-unknown-call
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println (WORD 1))
+  0)
+
+## wrong-unknown-first
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (WORD)
+  0)
+
+## wrong-wrong-type
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ 1 "WORD")
+  0)
+
+## wrong-character
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println "\WORD")
+  0)
+
+## wrong-escape-later
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println "WORD\WORD")
+  0)
+
+## wrong-number
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ 1WORD 1)
+  0)
+
+## wrong-number-point
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ 1.5WORD 1)
+  0)
+
+## wrong-number-e
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ 1eWORD 1)
+  0)
+
+## wrong-tag
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println #WORD 1)
+  0)
+
+## wrong-tag-char
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println \WORD)
+  0)
+
+## wrong-quote
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println 'WORD)
+  0)
+
+## wrong-deref
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println @WORD)
+  0)
+
+## wrong-meta
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println ^WORD 1)
+  0)
+
+## wrong-unknown-keyword-use
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (:WORD 5)
+  0)
+
+## wrong-qualified
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (WORD/f 1)
+  0)
+
+## wrong-qualified-2
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (f/WORD 1)
+  0)
+
+## wrong-string-open
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println "WORD
+  0)
+
+## wrong-list-open
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println (WORD
+  0)
+
+## wrong-bracket
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println WORD])
+  0)
+
+## wrong-let-odd
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (let [WORD] 1)
+  0)
+
+## wrong-letter-in-core
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (clojure.core/WORD 1)
+  0)
+
+## wrong-letter-in-string-ns
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (clojure.string/WORD 1)
+  0)
+
+## wrong-wrong-if
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (if "WORD" 1 2)
+  0)
+
+## wrong-wrong-count
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println (string-length "WORD" 1))
+  0)
+
+## wrong-swap
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (swap! WORD inc)
+  0)
+
+## wrong-fn-type
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println ((fn [WORD :WORD] WORD) 1))
+  0)
+
+## wrong-loop
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (loop [WORD 0] (recur WORD WORD))
+  0)
+
+## wrong-column
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (do (println "WORD") (+ 1 q))
+  0)
+
+## wrong-column-comment
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  #_WORD (+ 1 q)
+  0)
+
+## wrong-number-dot
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ .WORD 1)
+  0)
+
+## wrong-minus
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ -WORD 1)
+  0)
+
+## wrong-percent
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ %WORD 1)
+  0)
+
+## document
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64
+  (println (document-edn-print (document-string "WORD")))
+  0)
+
+## top-type
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn f [x :WORD] :i64 1)
+(defn main [] :i64 0)
+
+## top-return-type
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn f [x :i64] :WORD 1)
+(defn main [] :i64 0)
+
+## top-no-type
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn WORD [WORD] :i64 WORD)
+(defn main [] :i64 (WORD "a"))
+
+## top-arguments
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn WORD [x :i64] :i64 x)
+(defn main [] :i64 (WORD 1 2))
+
+## top-twice
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn WORD [] :i64 1)
+(defn WORD [] :i64 1)
+(defn main [] :i64 0)
+
+## top-near
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn WORDab [] :i64 1)
+(defn main [] :i64 (WORDac))
+
+## top-export
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main WORD]))
+(defn main [] :i64 0)
+
+## top-no-main
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [WORD]))
+(defn WORD [] :i64 0)
+
+## top-top
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+WORD
+(defn main [] :i64 0)
+
+## top-top-call
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(WORD 1)
+(defn main [] :i64 0)
+
+## top-ns-open
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns WORD
+
+## top-ns-export
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export WORD))
+(defn main [] :i64 0)
+
+## top-ns-other
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:WORD [main]))
+(defn main [] :i64 0)
+
+## top-before-ns
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+WORD (ns t (:export [main]))
+(defn main [] :i64 0)
+
+## top-comment-only
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+;WORD
+
+## top-word-only
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+WORD
+
+## top-comment-line
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+;WORD
+(ns t (:export [main]))
+(defn main [] :i64
+  (+ 1 q)
+  0)
+
+## top-cap
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:capabilities [WORD]) (:export [main]))
+(defn main [] :i64 0)
+
+## top-record
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defrecord WORD [WORD :i64])
+(defn main [] :i64 (:x (->WORD 1)))
+
+## top-arrow
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (->WORD 1))
+
+## top-row
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn f [x :i64] [:result :i64 :WORD] (ok x))
+(defn main [] :i64 0)
+
+## top-extern
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main extern-WORD]))
+(defn extern-WORD [] :i64 0)
+(defn main [] :i64 0)
+
+## top-docstring
+$ check a.kotoba
+$ run a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn f "WORD" [] :i64 1)
+(def WORD "WORD" 1)
+(defn main [] :i64 (+ (f) q))
+
+## project
+$ check app.kotoba --source-path src
+$ run app.kotoba --source-path src
+$ run app.kotoba --source-path src
+$ compile app.kotoba --source-path src -o out
+=== app.kotoba
+(ns app (:require [WORD.lib :as WORD]) (:export [main]))
+(defn main [] :i64 (println (WORD/f 1)) 0)
+=== src/WORD/lib.kotoba
+(ns WORD.lib (:export [f]))
+(defn f [x :i64] :i64 (+ x 1))
+
+## project-path
+$ check app.kotoba --source-path WORD
+$ run app.kotoba --source-path WORD
+$ run app.kotoba
+=== app.kotoba
+(ns app (:require [my.lib :as l]) (:export [main]))
+(defn main [] :i64 (println (l/f 1)) 0)
+=== WORD/my/lib.kotoba
+(ns my.lib (:export [f]))
+(defn f [x :i64] :i64 (+ x 1))
+
+## project-no-module
+$ check app.kotoba --source-path src
+$ run app.kotoba --source-path src
+$ run app.kotoba
+=== app.kotoba
+(ns app (:require [WORD.lib :as WORD]) (:export [main]))
+(defn main [] :i64 (println (WORD/f 1)) 0)
+=== src/a.kotoba
+(ns WORD.lib (:export [f]))
+(defn f [x :i64] :i64 (+ x 1))
+
+## project-other-name
+$ check app.kotoba --source-path src
+$ run app.kotoba --source-path src
+=== app.kotoba
+(ns app (:require [WORD.lib :as WORD]) (:export [main]))
+(defn main [] :i64 (println (WORD/f 1)) 0)
+=== src/WORD/lib.kotoba
+(ns WORDq.lib (:export [f]))
+(defn f [x :i64] :i64 (+ x 1))
+
+## project-no-function
+$ check app.kotoba --source-path src
+$ run app.kotoba --source-path src
+=== app.kotoba
+(ns app (:require [WORD.lib :as WORD]) (:export [main]))
+(defn main [] :i64 (println (WORD/WORD 1)) 0)
+=== src/WORD/lib.kotoba
+(ns WORD.lib (:export [f]))
+(defn f [x :i64] :i64 (+ x 1))
+
+## project-wrong-module
+$ check app.kotoba --source-path src
+$ run app.kotoba --source-path src
+=== app.kotoba
+(ns app (:require [WORD.lib :as WORD]) (:export [main]))
+(defn main [] :i64 (println (WORD/f 1)) 0)
+=== src/WORD/lib.kotoba
+(ns WORD.lib (:export [f]))
+(defn f [x :i64] :i64 (+ x "WORD"))
+
+## project-alias
+$ check app.kotoba --source-path src
+=== app.kotoba
+(ns app (:require [WORD.lib :as WORD]) (:export [main]))
+(defn main [] :i64 (println (WORDq/f 1)) 0)
+=== src/WORD/lib.kotoba
+(ns WORD.lib (:export [f]))
+(defn f [x :i64] :i64 (+ x 1))
+
+## project-comment
+$ run app.kotoba --source-path src
+=== app.kotoba
+;WORD
+(ns ;WORD
+ app ;WORD
+ (:require ;WORD
+ [my.lib :as l]) (:export [main]))
+(defn main [] :i64 (l/f 1))
+=== src/my/lib.kotoba
+;WORD (ns q)
+(ns my.lib (:export [f]))
+(defn f [x :i64] :i64 (+ x 1))
+
+## lock-start
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+WORD
+
+## lock-start-2
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL1WORD
+
+
+## lock-entry
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL1
+entry WORD
+
+
+## lock-entry-2
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL1
+WORD /a.kotoba
+
+
+## lock-file
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL1
+entry /a.kotoba
+file WORD /a.kotoba
+
+
+## lock-digest
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL1
+entry /a.kotoba
+file 0000000000000000000000000000000000000000WORD
+
+
+## lock-path
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL1
+entry /a.kotoba
+file 0000000000000000000000000000000000000000000000000000000000000000 /WORD
+
+
+## lock-path-2
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL1
+entry /WORD.kotoba
+root /WORD
+file 0000000000000000000000000000000000000000000000000000000000000000 /WORD.kotoba
+
+
+## lock-end
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL2
+entry /a.kotoba
+module t /a.kotoba
+WORD
+
+## lock-line
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL2
+entry /a.kotoba
+module t /a.kotoba
+WORDqqqqqqqqqqq
+file 0000000000000000000000000000000000000000000000000000000000000000 /a.kotoba
+
+
+## lock-module
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL2
+entry /WORD.kotoba
+module WORD /WORD.kotoba
+file 0000000000000000000000000000000000000000000000000000000000000000 /WORD.kotoba
+
+
+## lock-magic
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL2WORD
+entry /a.kotoba
+
+
+## lock-file-2
+$ check a.kotoba --source-lock l.ksl
+$ run a.kotoba --source-lock l.ksl
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== l.ksl
+KSL2
+entry /a.kotoba
+module t /a.kotoba
+file 0WORD0000000000000000000000000000000000000000000000000000000000000000 /a.kotoba
+
+
+## lock-name
+$ check a.kotoba --source-lock WORD.ksl
+$ run WORD.kotoba --source-lock WORD
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== WORD.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println "ok") 0)
+=== WORD
+KSL1
+
+
+## definition-cids-text
+$ definition-cids WORD.kotoba
+=== WORD.kotoba
+(ns t (:export [main]))
+; WORD
+(defn f [x :i64] :i64 (+ x 1))
+(defn main [] :i64 (f 1))

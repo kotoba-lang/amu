@@ -6440,7 +6440,18 @@
 ;; the text appended to module source S ("" when it needs no library group)
 ;; R6D: the same with keyword table T ("" = S's own table; else T, and the keyword group is included)
 ;; KOTOBA-1086: the library groups of mask m. KOTOBA-1076: the names library after them; KOTOBA-1080: each between its marks
-(defn- ck-r6b-lib-n [S :string T :string m :i64] :string (string-concat (ck-nm-aside S (ck-r6b-lib-m S T m)) (nm-lib-wrap (ck-nm-lib S))))
+;; KOTOBA-1094: nothing when a text of S has no end: the library must not become a part of that text
+(defn- ck-r6b-lib-n [S :string T :string m :i64] :string
+  (if (ck-open-text? S) "" (string-concat (ck-nm-aside S (ck-r6b-lib-m S T m)) (nm-lib-wrap (ck-nm-lib S)))))
+(defn- ck-open-text? [S :string] :bool
+  (let [n (string-length S)]
+    (loop [i 0 in false]
+      (if (>= i n) in
+        (let [c (string-code-point-at S i)]
+          (cond in (if (and (= c 92) (< (+ i 1) n)) (recur (+ (+ i 1) (lx-cpw (string-code-point-at S (+ i 1)))) true) (recur (+ i (lx-cpw c)) (not= c 34)))
+                (= c 59) (recur (lx-eol S i) false)
+                (= c 92) (recur (ck-r6b-charend S i) false)
+                :else (recur (+ i (lx-cpw c)) (= c 34))))))))
 (defn- ck-r6b-lib-t [S :string T :string] :string
   (ck-r6b-lib-n S T (bit-or ck-mt-open-g (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw)))))   ; KOTOBA-1086: a module of a project
 (defn- ck-r6b-lib-m [S :string T :string m :i64] :string

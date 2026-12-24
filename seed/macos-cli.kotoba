@@ -3,6 +3,16 @@
 ;; Host privileges never become grants in an emitted ordinary program.
 (defn- mc-error [message :string code :i64] :i64
   (let [w (hc-err (string-concat "amu: " (string-concat message "\n")))] code))
+;; KOTOBA-1094: why the bytes of the file `path` are no source: which of the three it is, and where
+(defn- mc-bad-line [bytes :vector-i64] :i64
+  (let [n (vector-count bytes)]
+    (loop [at 0 ln 1]
+      (let [e (loop [i at] (if (or (>= i n) (= (vector-at bytes i) 10)) i (recur (+ i 1))))]
+        (if (or (>= e n) (not (ksl-utf8? (hc-slice bytes at (- e at))))) ln (recur (+ e 1) (+ ln 1)))))))
+(defn- mc-bad-source [path :string bytes :vector-i64] :i64
+  (mc-error (cond (= (vector-count bytes) 0) (str "EINPUT " path " is empty")
+                  (> (vector-count bytes) 1048576) (str "EINPUT " path " has more than 1 MiB. Large data belongs into a file that the program reads")
+                  :else (str "EINPUT " path ":" (hc-dec (mc-bad-line bytes)) ": the file is not UTF-8 text. Save it as UTF-8")) 1))
 (defn- mc-join [a :string b :string] :string (string-concat a (string-concat "/" b)))
 (defn- mc-parent [s :string] :string
   (let [v (hc-bytes s) at (loop [i 0 last 0]
@@ -168,8 +178,8 @@
                                         [-1 0]))
                                   (and (> (- end index) 70)
                                        (ksl-prefix? text index end "file ")
-                                       (= (string-code-point-at text (+ index 69)) 32)
-                                       (ksl-hex? text (+ index 5)))
+                                       (ksl-hex? text (+ index 5))
+                                       (= (string-code-point-at text (+ index 69)) 32))
                                     (let [fp (string-substring text (+ index 70) end)]
                                       (if (and (< fc 256) (ksl-path-v2? fp)
                                                (mc-ends? fp ".kotoba")
@@ -275,7 +285,7 @@
   (let [n (string-length keys)]
     (loop [at 0 count 0]
       (if (>= at n) count
-        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at keys j) 10)) j (recur (+ j 1))))
+        (let [nl (ksl-end keys at)
               k (string-substring keys at nl)
               p (kpc-mod-path dom-dir k)
               rm (if (> (string-length p) 0) (hc-path-call 4 p) [1 22 0])]
@@ -310,7 +320,7 @@
                   iw (if (> stored 0) (kpc-atomic-write dom-dir idx-path (hc-bytes cur-idx) rand-hex "midx.tmp") false)
                   sw (if (> stored 0) (mc-mod-sweep-orphans-locked dom-dir cur-idx) 0)]
               stored)
-            (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
+            (let [nl (ksl-end lst at)
                   nmh (string-substring lst at nl)
                   idx (if (kpc-digest? nmh) (mc-mod-find-by-hash text parsed nmh) -1)]
               (if (< idx 0) (recur (+ nl 1) stored big small)
@@ -354,7 +364,7 @@
                (let [lst (hc-text (mc-read-data el-r)) n (string-length lst)]
                  (loop [at 0]
                    (if (>= at n) 0
-                     (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
+                     (let [nl (ksl-end lst at)
                            nmh (string-substring lst at nl)
                            rm (if (kpc-digest? nmh)
                                 (hc-path-call 4 (mc-join objdir (string-concat nmh ".kso")))
@@ -747,7 +757,7 @@
 ;; each copy (seed/90-drv --shown-paths), relative to the current directory when it is below it.
 (defn- mc-shown-path [cwd :string path :string] :string
   (let [n (+ (string-length cwd) 1)]
-    (if (and (> (string-length path) n) (string=? (string-substring path 0 n) (string-concat cwd "/"))) (string-substring path n (string-length path)) path)))
+    (if (and (> (string-length path) n) (ksl-prefix? path 0 (string-length path) (string-concat cwd "/"))) (string-substring path n (string-length path)) path)))
 (defn- mc-shown-rows [cwd :string text :string] :string
   (if (= (string-length text) 0) (str "/source.kotoba " (hc-arg 1) "\n")
     (loop [i 0 out ""]
@@ -1643,7 +1653,7 @@
                    "")]
     (cond (not (hc-ok? read)) (mc-error "EINPUT expected a bounded regular source file (symlinks are refused)" 1)
           (or (<= (vector-count bytes) 0) (> (vector-count bytes) 1048576) (not (ksl-utf8? bytes)))
-            (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
+            (mc-bad-source entry bytes)
           (not (mc-ends? abs-entry ".kotoba")) (mc-error "ELOCK project files must use canonical .kotoba paths" 1)
           (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           (not (mc-pin-ok? pv)) (mc-error "EPROVENANCE native packager digest mismatch" 70)
@@ -1706,7 +1716,9 @@
       :else (let [input (mc-read-data input-reply) source (mc-source input artifact)
                   dir (string-concat "/private/tmp/amu-" (hc-info-random info))
                   project-artifact? (and artifact (mc-project-bundle? source))]
-        (cond (or (= (vector-count source) 0)
+        (cond (and (not artifact) (or (= (vector-count source) 0) (> (vector-count source) 1048576) (not (ksl-utf8? source))))
+                (mc-bad-source source-path source)
+              (or (= (vector-count source) 0)
                   (> (vector-count source) (if project-artifact? 10485760 1048576)))
                 (mc-error "EINPUT expected bounded Kotoba source or a locked Amu project artifact" 1)
           (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
@@ -1816,7 +1828,7 @@
           (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           :else (let [src (mc-read-data input-reply)]
                   (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
-                          (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
+                          (mc-bad-source source-path src)
                         :else
                           (let [flags (string-concat (if dwarf? "dwarf" "nodwarf") (string-concat "|artifact=" art))
                                 lock-sha (if use-cache? (kpc-sha256-text (string-concat "single-v1:" (kpc-sha256-bytes src))) "")
@@ -1945,7 +1957,7 @@
                         "ETARGET this runtime profile needs macOS") 1)
           (not (hc-ok? reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
           (or (= (vector-count source) 0) (> (vector-count source) 1048576) (not (ksl-utf8? source)))
-            (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
+            (mc-bad-source source-path source)
           (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           (hc-ok? (hc-read output)) (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)
           :else
@@ -1965,7 +1977,7 @@
           (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           :else (let [src (mc-read-data input-reply) dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
                   (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
-                          (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
+                          (mc-bad-source source-path src)
                         (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
                         :else (let [sfile (if (mc-ends? source-path ".cljk") "source.cljk" "source.kotoba")
                                     wrote (hc-write (mc-join dir sfile) src)
