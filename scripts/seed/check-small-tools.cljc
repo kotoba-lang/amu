@@ -321,15 +321,17 @@
        #(want "a plain program keeps its arguments" [amu "run" (src "plain") "--allow-read" "." "--" "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
        #(want "a plain compiled program keeps its arguments" [(.joinpath bin "plain") "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
        ;; letters of more than one byte at the places where an option name could end
-       #(let [n1 "日本語テスト.kotoba" n2 "aaaaaaaaaaaé.kotoba" text (.read_text (.joinpath sources "plain.kotoba"))]
-          (.write_text (.joinpath d n1) text) (.write_text (.joinpath d n2) text)
-          (let [got (vec (concat (for [n [n1 n2]] (run [amu "run" n "--" n] :cwd d))
+       #(let [n1 "日本語テスト.kotoba" n2 "aaaaaaaaaaaé.kotoba" n3 "aaaaaaaaé.kotoba" text (.read_text (.joinpath sources "plain.kotoba"))]
+          (.write_text (.joinpath d n1) text) (.write_text (.joinpath d n2) text) (.write_text (.joinpath d n3) text)
+          (let [got (vec (concat (for [n [n1 n2 n3]] (run [amu "run" n "--" n] :cwd d))
                                  [(run [amu "check" n1] :cwd d) (run [amu "run" n1 "--allow-readé" "x"] :cwd d) (run [amu "run" n1 "--time-limité=3"] :cwd d)
-                                  (run [amu "run" n1 "日本語テスト"] :cwd d)]))
+                                  (run [amu "run" n1 "日本語テスト"] :cwd d)
+                                  (vec (take 1 (run [amu "compile" n3 "-o" "aaaaaaaaé"] :cwd d))) (vec (take 1 (run [amu "compile" n3 "--target" "aaaé" "-o" "z"] :cwd d)))]))
                 strange (fn [w] [2 "" (str "amu: " w " is not an option of amu run, which has --allow-read, --allow-write and --time-limit. Write -- before the arguments of the program\n")])]
             (result "file names and arguments outside ASCII"
-                    (= got [[0 (str "1 " n1 "\n300\n") ""] [0 (str "1 " n2 "\n300\n") ""] [0 "ok\n" ""] (strange "--allow-readé") (strange "--time-limité=3")
-                            [2 "" (str "amu: write -- before the arguments of the program: amu run " n1 " -- 日本語テスト\n")]]) got)))
+                    (= got [[0 (str "1 " n1 "\n300\n") ""] [0 (str "1 " n2 "\n300\n") ""] [0 (str "1 " n3 "\n300\n") ""] [0 "ok\n" ""] (strange "--allow-readé") (strange "--time-limité=3")
+                            [2 "" (str "amu: write -- before the arguments of the program: amu run " n1 " -- 日本語テスト\n")]
+                            [0] [1]]) got)))
        ;; the second run takes the program from the cache of the macOS command: the same permissions and exit codes
        #(files-from-cache "from the cache" [])
        #(files-from-cache "from the cache, by --source-path" ["--source-path" (str sources)])

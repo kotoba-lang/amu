@@ -83,22 +83,34 @@
               (and (> (hc-option s) 0) (<= (+ r (hc-step (hc-option s))) n)) (recur (+ r (hc-step (hc-option s))) v)
               (= v want) r
               :else (recur (+ r 1) (+ v 1)))))))
-;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target, or 0
+;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target or --target=T, or 0
+;; no cut at a place that could be inside a letter
+(defn- hc-target-form? [a :string] :bool
+  (= (string-index-of a "--target=") 0))
+(defn- hc-target-find [] :i64
+  (let [n (hc-raw-argc)]
+    (loop [i 1] (cond (>= i n) 0 (string=? (hc-raw-arg i) "--") 0
+                      (or (string=? (hc-raw-arg i) "--target") (hc-target-form? (hc-raw-arg i))) i :else (recur (+ i 1))))))
 (defn- hc-target-at [] :i64
-  (if (not (string=? (hc-raw-arg 0) "compile")) 0
-    (let [n (hc-raw-argc)]
-      (loop [i 2] (cond (>= (+ i 1) n) 0 (string=? (hc-raw-arg i) "--target") i :else (recur (+ i 1)))))))
+  (if (string=? (hc-raw-arg 0) "compile") (hc-target-find) 0))
 (defn- hc-public-target? [t :string] :bool
   (or (string=? t "aarch64-macos") (string=? t "x86_64-linux") (string=? t "wasm32-wasi")))
+;; what is written after the first --target, or ""
+(defn- hc-target-word [] :string
+  (let [i (hc-target-at) a (if (> i 0) (hc-raw-arg i) "")]
+    (cond (= i 0) "" (hc-target-form? a) (string-substring a 9 (string-length a)) (< (+ i 1) (hc-raw-argc)) (hc-raw-arg (+ i 1)) :else "")))
 ;; the target a person can name in any form of compile, or ""
 (defn- hc-target [] :string
-  (let [i (hc-target-at) t (if (> i 0) (hc-raw-arg (+ i 1)) "")] (if (hc-public-target? t) t "")))
+  (let [t (hc-target-word)] (if (hc-public-target? t) t "")))
+(defn- hc-target-width [] :i64
+  (cond (= (string-length (hc-target)) 0) 0 (hc-target-form? (hc-raw-arg (hc-target-at))) 1 :else 2))
 ;; the place of argument i, and the number of arguments, as the forms of run and compile know them: without those options of
-;; run, and without that pair of compile
+;; run, and without that option of compile
 (defn- hc-arg [i :i64] :string
-  (hc-raw-arg (cond (or (< i 2) (= (string-length (hc-target)) 0)) (hc-place i) (>= i (hc-target-at)) (+ i 2) :else i)))
+  (let [w (if (< i 1) 0 (hc-target-width))]
+    (hc-raw-arg (cond (= w 0) (hc-place i) (>= i (hc-target-at)) (+ i w) :else i))))
 (defn- hc-argc [] :i64
-  (- (hc-raw-argc) (if (= (string-length (hc-target)) 0) (- -1 (hc-place -1)) 2)))
+  (let [w (hc-target-width)] (- (hc-raw-argc) (if (= w 0) (- -1 (hc-place -1)) w))))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]
     (if (or (>= i (vector-count v)) (= (vector-at v i) 0)) i (recur (+ i 1)))))
