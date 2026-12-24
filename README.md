@@ -133,7 +133,7 @@ the current preview release. [Read the October audit](https://kotoba-lang.org/bl
 
 ## Proofs and documentation
 
-- [Formal verification of `sir-i64-add` constant folding (`proofs/sir-i64-add/`)](proofs/sir-i64-add/) and [all compiler proofs](proofs/)
+- [Lean proof of one optimisation rule, checked against the compiler source (`proofs/sir-i64-add/`)](proofs/sir-i64-add/), and [ten more Lean proofs, with what each one does and does not cover](proofs/)
 - [Native product, compiler lineage, and CDCI details](docs/native-product-and-cdci.md) (moved verbatim from the previous README)
 - [Native public entry and `compile-dev` contract](docs/native-public-entry.md)
 - [Mac ARM64 first run (from checkout)](examples/foundation-starter/MACOS-ARM64.md) and [pinned Linux starter](examples/foundation-starter/README.md)

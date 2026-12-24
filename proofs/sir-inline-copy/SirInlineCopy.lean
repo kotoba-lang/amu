@@ -1,24 +1,18 @@
 namespace SirInlineCopy
 
 /-!
-# KOTOBA-964 / KOTOBA-1045 · Formal verification of SIR inlining, `cmov`, direct ALU, SSE2 copy, & linear `vector-assoc`
+# Facts used by inlining, register demotion and vector copy
 
-Pure Lean 4 Core formalization (complete constructive proofs, 0 custom axioms) covering five Wave 7
-optimizations in `seed/70-x86_64-linux.kotoba`:
+Hand-written models. They are not generated from the compiler source, and no check compares them with it.
 
-1. **SIR loop/call inlining disjointness & forwarding**: `ns_f + s_g` slot disjointness,
-   `cb + gt` temp disjointness, `c0` stack margin (`dpEff ≥ 48`, budget `≤ 46`), and
-   `Lmap` / `skip-lget?` immutable parameter forwarding.
-2. **`RAX`/`R10` demotion & single-use stack `OP-LSET + OP-LGET` fusion**: dead single-use
-   `let` stack-store elision (`wcnt = 1 ∧ rcnt = 1`).
-3. **Diamond A branchless `cmov`**: branchless conditional value selection equivalence.
-4. **Direct-to-`dlr` `OP-BIN + OP-LSET` fusion**: in-place register accumulation.
-5. **SSE2 32B/8B copy & linear `vector-assoc -> vector-assoc!` (`slot 184 -> slot 208`)**:
-   4-word + 1-word copy loop functional correctness and refcount-1 in-place update equivalence.
+1. Renumbered slots and temps of an inlined function do not collide with the caller's, and stay above `c0`.
+2. Moving a value from `rax` to `r10` (or to its stack slot) keeps every temp's value. A store and load of a slot can be
+   dropped if the slot is dead.
+3. Copying four words and then the rest equals copying all words.
 -/
 
 -- ============================================================================
--- Section 1: Inlining Slot/Temp Disjointness & Immutable Param Forwarding
+-- Section 1: Inlining Slot/Temp Disjointness
 -- ============================================================================
 
 def remapLocal (callerNs calleeSlot : Nat) : Nat := callerNs + calleeSlot
@@ -49,17 +43,6 @@ theorem inl_temp_margin_of_budget (cb calleeNs calleeDp t : Nat)
     (hbudget : cb + calleeNs + calleeDp ≤ 46) (hle : t ≤ calleeDp) :
     cb + calleeNs + t < 48 := by
   omega
-
-/-- Model `Lmap` forwarding vs copying an immutable caller slot `cs` into a fresh slot `sNew`. -/
-def readArgViaCopy (locals : Nat → Int) (cs : Nat) : Int :=
-  locals cs
-
-theorem immutable_param_forwarding_equiv (locals : Nat → Int) (cs sNew : Nat)
-    (hne : sNew ≠ cs)
-    (hcopy : (fun s => if s = sNew then locals cs else locals s) sNew = locals cs) :
-    (fun s => if s = sNew then locals cs else locals s) sNew = readArgViaCopy locals cs := by
-  have _ := hne
-  exact hcopy
 
 -- ============================================================================
 -- Section 2: `RAX`/`R10` Demotion & Single-Use `OP-LSET + OP-LGET` Fusion
@@ -118,6 +101,8 @@ theorem demote_rax_r10_preserves (st : DeferState) (t : Nat)
             · have h4 : ¬ ((some rt10 : Option Nat) = some t) := by simp [h10]
               simp [h4, h3]
 
+/-- Holds only when the rest of the program (`kont`) does not depend on slot `a` (`hdead`). That the compiler applies
+the rewrite only then is assumed here, not proved. -/
 theorem lset_lget_fuse_equiv (v : Int) (locals : Nat → Int) (a : Nat)
     (kont : Int → (Nat → Int) → Int)
     (hdead : ∀ locs1 locs2, (∀ s, s ≠ a → locs1 s = locs2 s) → kont v locs1 = kont v locs2) :
@@ -129,81 +114,14 @@ theorem lset_lget_fuse_equiv (v : Int) (locals : Nat → Int) (a : Nat)
   simp [hs]
 
 -- ============================================================================
--- Section 3: Diamond A Branchless `cmov` Equivalence
+-- Section 3: Copying Four Words at a Time
 -- ============================================================================
-
-def branchSelect (cond : Bool) (vt ve : Int) : Int :=
-  if cond then vt else ve
-
-def cmovSelect (cond : Bool) (vt ve : Int) : Int :=
-  let rdi := ve
-  let rax := vt
-  if cond then rax else rdi
-
-theorem diamond_a_cmov_equiv (cond : Bool) (vt ve : Int) :
-    cmovSelect cond vt ve = branchSelect cond vt ve := by
-  cases cond <;> rfl
-
--- ============================================================================
--- Section 4: Direct-to-`dlr` `OP-BIN + OP-LSET` Fusion Soundness
--- ============================================================================
-
-def applyAlu (opCode : Nat) (x y : Int) : Int :=
-  match opCode with
-  | 1 => x + y
-  | 2 => x - y
-  | _ => x * y
-
-theorem bin_lset_direct_reg_equiv (opCode : Nat) (dlr rhs : Int) (regs : Nat → Int) (r : Nat) :
-    (let t := applyAlu opCode (regs r) rhs
-     fun k => if k = r then t else regs k) =
-    (let regs' := fun k => if k = r then dlr else regs k
-     fun k => if k = r then applyAlu opCode (regs r) rhs else regs' k) := by
-  funext k
-  by_cases hk : k = r <;> simp [hk]
-
--- ============================================================================
--- Section 5: SSE2 32B/8B Vector Copy & Linear `vector-assoc!` Equivalence
--- ============================================================================
-
-abbrev Arr := List Int
-
-def writeAt : Arr → Nat → Int → Arr
-  | [], _, _ => []
-  | _ :: xs, 0, v => v :: xs
-  | x :: xs, n + 1, v => x :: writeAt xs n v
-
-theorem writeAt_length (xs : Arr) (idx : Nat) (v : Int) :
-    (writeAt xs idx v).length = xs.length := by
-  induction xs generalizing idx with
-  | nil => simp [writeAt]
-  | cons _ _ ih =>
-      cases idx with
-      | zero => simp [writeAt]
-      | succ k => simp [writeAt, ih]
-
-theorem writeAt_getElem? (xs : Arr) (idx j : Nat) (v : Int) :
-    (writeAt xs idx v)[j]? = if idx < xs.length ∧ j = idx then some v else xs[j]? := by
-  induction xs generalizing idx j with
-  | nil =>
-      simp [writeAt]
-  | cons x xs ih =>
-      cases idx with
-      | zero =>
-          cases j with
-          | zero => simp [writeAt]
-          | succ m => simp [writeAt]
-      | succ k =>
-          cases j with
-          | zero => simp [writeAt]
-          | succ m =>
-              simp [writeAt, ih k m]
 
 /-- Abstract word-by-word copy preserving all already-copied indices `< pos`. -/
 def copyRange (src dst : Nat → Int) (start count : Nat) : Nat → Int :=
   fun i => if start ≤ i ∧ i < start + count then src i else dst i
 
-/-- SSE2 4-word (32-byte `movdqu`) unrolled copy step + tail copy. -/
+/-- One 4-word copy step followed by the remaining words. Registers and overlapping memory are not modelled. -/
 def sse2Copy4 (src dst : Nat → Int) (start rem : Nat) : Nat → Int :=
   if rem < 4 then
     copyRange src dst start rem
@@ -230,49 +148,6 @@ theorem sse2_tail_step (src dst : Nat → Int) (start rem : Nat) (hrem : rem > 0
   unfold copyRange
   by_cases h0 : start ≤ j <;> by_cases h1 : j < start + rem <;> split <;> try split <;> omega
 
-/--
-Linear `vector-assoc -> vector-assoc!` (`slot 184 -> slot 208`):
-When freshly allocated vector `v1 = vectorAssoc v i1 x1` is used solely by an immediately
-subsequent `v2 = vectorAssoc v1 i2 x2` (`wcnt = 1 ∧ rcnt = 1`), mutating `v1` in-place via
-`slot 208` fails on the exact same bounds condition `i2 ≥ v.length` and produces an output vector
-with elementwise-identical entries to allocating a second clone via `slot 184`.
--/
-def opVectorAssoc (v : Arr) (i : Nat) (x : Int) : Option Arr :=
-  if i < v.length then some (writeAt v i x) else none
-
-def opLinearAssocInPlace (v : Arr) (i : Nat) (x : Int) : Option Arr :=
-  if i < v.length then some (writeAt v i x) else none
-
-theorem linear_vector_assoc_equiv (v : Arr) (i1 i2 : Nat) (x1 x2 : Int) :
-    (match opVectorAssoc v i1 x1 with
-     | some v1 => opLinearAssocInPlace v1 i2 x2
-     | none => none) =
-    (match opVectorAssoc v i1 x1 with
-     | some v1 => opVectorAssoc v1 i2 x2
-     | none => none) := by
-  unfold opVectorAssoc opLinearAssocInPlace
-  split
-  · simp [writeAt_length]
-  · rfl
-
-theorem linear_vector_assoc_elements (v v2 : Arr) (i1 i2 j : Nat) (x1 x2 : Int)
-    (hok : (match opVectorAssoc v i1 x1 with | some v1 => opLinearAssocInPlace v1 i2 x2 | none => none) = some v2)
-    (_hj : j < v.length) :
-    v2[j]? = if j = i2 then some x2 else if j = i1 then some x1 else v[j]? := by
-  unfold opVectorAssoc opLinearAssocInPlace at hok
-  by_cases hi1 : i1 < v.length
-  · simp only [hi1, ↓reduceIte] at hok
-    by_cases hi2 : i2 < (writeAt v i1 x1).length
-    · simp only [hi2, ↓reduceIte, Option.some.injEq] at hok
-      subst hok
-      rw [writeAt_getElem?, writeAt_getElem?, writeAt_length]
-      have hl2 : i2 < v.length := by rw [writeAt_length] at hi2; exact hi2
-      by_cases hji2 : j = i2 <;> by_cases hji1 : j = i1 <;> simp [hl2, hi1, hji2, hji1]
-    · simp only [hi2, ↓reduceIte] at hok
-      cases hok
-  · simp only [hi1, ↓reduceIte] at hok
-    cases hok
-
 -- ============================================================================
 -- Zero Custom Axioms Verification
 -- ============================================================================
@@ -293,24 +168,8 @@ theorem linear_vector_assoc_elements (v v2 : Arr) (i1 i2 j : Nat) (x1 x2 : Int)
 #guard_msgs in
 #print axioms demote_rax_r10_preserves
 
-/-- info: 'SirInlineCopy.diamond_a_cmov_equiv' does not depend on any axioms -/
-#guard_msgs in
-#print axioms diamond_a_cmov_equiv
-
-/-- info: 'SirInlineCopy.bin_lset_direct_reg_equiv' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms bin_lset_direct_reg_equiv
-
 /-- info: 'SirInlineCopy.sse2_copy_split_equiv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms sse2_copy_split_equiv
-
-/-- info: 'SirInlineCopy.linear_vector_assoc_equiv' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms linear_vector_assoc_equiv
-
-/-- info: 'SirInlineCopy.linear_vector_assoc_elements' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms linear_vector_assoc_elements
 
 end SirInlineCopy
