@@ -1,6 +1,6 @@
-;; expect: 95011
+;; expect: 95006
 (ns t (:export [main]))
 (defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
 (defn- go [v :vector-i64 n :i64 k :i64] :i64
-  (let [t [n n n] z (arena-scope (let [y (vector-assoc! v 0 n)] (string-length (string-concat "c" "d")))) x (if (= k 0) 0 (go v n (- k 1)))] (+ x (+ z (vector-count t)))))
+  (let [t [n n n] z (arena-scope (let [y (vector-assoc! v 0 n)] (string-length (string-concat "c" "d"))))] (if (= k 0) (+ z (vector-count t)) (go v n (- k 1)))))
 (defn main [] :i64 (let [v [1 2 3 4 5] w (vector-conj v 6) a (go v 9 1) x [7 7 7 7 7 7] y [8 8 8 8 8 8]] (+ a (+ (* 1000 (+ (* 10 (vector-at v 0)) (vector-at v 4))) (vector-at w 0)))))

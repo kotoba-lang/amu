@@ -2,7 +2,8 @@
 ;; 1) Compiles refactor-suite and ksl-manifest with bin/amu. Fails when the result differs or the peak memory is above the ceiling.
 ;; 2) The same for the four fuzz/differential/cases/release-bounded-* programs: each makes far more pairs, strings or vectors in
 ;;    all than its arena holds, so it only ends when memory is released on the way.
-;; 3) Runs every program of fuzz/differential/cases and some random ones with fuzz/differential/run.py, which compares full results.
+;; 3) Runs every program of fuzz/differential/cases and some random ones with fuzz/differential/run.py, which compares full results;
+;;    once as one module and once as two (--project).
 ;; Run: basilisp run -p scripts/seed scripts/seed/check-arena-reclaim.cljc -- --output DIR [--amu AMU]
 (ns check-arena-reclaim
   (:require [basilisp.string :as str]
@@ -38,10 +39,11 @@
     (let [source (.joinpath cases (str "release-bounded-" kind ".kotoba"))
           expected (.group (re/match ";; expect: (\\S+)" (.read_text source)) 1)]
       (observe amu output (str "bounded-" kind) [source] nil expected)))
-  (let [r (run [sys/executable (.joinpath u/root "fuzz/differential/run.py") "--compiler" amu "--target" "macos"
-                "--mode" "shared" "--count" "50" "--cases" cases])]
-    (println (.-stdout r))
-    (u/chk (zero? (.-returncode r)) (.-stderr r)))
+  (doseq [more [[] ["--project"]]]
+    (let [r (run (concat [sys/executable (.joinpath u/root "fuzz/differential/run.py") "--compiler" amu "--target" "macos"
+                          "--mode" "shared" "--count" "50" "--cases" cases] more))]
+      (println (.-stdout r))
+      (u/chk (zero? (.-returncode r)) (.-stderr r))))
   (println "PASS_ARENA_RECLAIM_RSS_GUARD"))
 
 (defn -main [& args]

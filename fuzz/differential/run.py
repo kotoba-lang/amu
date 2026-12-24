@@ -12,7 +12,7 @@ the runner of the same compiler. wasm32-wasi runs in the `wasmtime` of the PATH.
 programs under qemu set KEXE_SECCOMP=if-available (it is passed on): qemu has no seccomp.
 
   run.py ... --against OTHER_AMU --mode escape,nopair,hide,carry,depth
---project (Linux) makes two modules of each program: main calls the functions of the other one. A known program that cannot be
+--project (macos) makes two modules of each program: main calls the functions of the other one. A known program that cannot be
 divided (main uses a type or a function value of its own) counts as "skipped".
 The modes of gen_release.py have no evaluator. The wanted result is what the program gives when OTHER_AMU compiled it. A
 program that both compilers refuse counts as "skipped".
@@ -28,11 +28,13 @@ def call(a,D,env=None,t=30):
     except subprocess.TimeoutExpired: return "timeout",""
     return r.returncode,(r.stdout+r.stderr).decode("latin1")
 def modules(o,D,src,out):
-    c=os.path.abspath(o.compiler); d=f"{D}/{out}.d"; os.makedirs(d); t=open(f"{D}/{src}").read(); m,l=(gen.modules if src.startswith("case-") else gen.split)(t); k=o.target=="x86_64-kx64"; T=["--target",o.target.replace("kx64","linux")]; F=[]
+    c=os.path.abspath(o.compiler); d=f"{D}/{out}.d"; os.makedirs(d); t=open(f"{D}/{src}").read(); m,l=(gen.modules if src.startswith("case-") else gen.split)(t); T=["--target","x86_64-linux"]; F=[]
     for n,t in (("lib",l),("main",m)): open(f"{d}/{n}.kotoba","w").write(t); F.append(f"file {hashlib.sha256(t.encode()).hexdigest()} {d}/{n}.kotoba\n")
+    if o.target=="macos":
+        r=call([c,"compile","main.kotoba","--source-path",".","-o",f"{D}/{out}","--no-cache"],d,{"HOME":D}); shutil.rmtree(d); return r
     lock=f"KSL1\nentry {d}/main.kotoba\nroot {d}\n"+"".join(F); open(f"{D}/{out}.ksl","w").write(lock)
-    r=call([c,"compile",f"{d}/main.kotoba",*T,"--output",f"{D}/{out}.kx","--format","kx64-v1" if k else "static","--source-path",d,"--source-lock",f"{D}/{out}.ksl","--source-lock-sha256",hashlib.sha256(lock.encode()).hexdigest()],D,{"KEXE_CAP_RESOURCES_35":D})
-    if r[0]==0: b=open(f"{D}/{out}.kx","rb").read(); open(f"{D}/{out}","wb").write(b.split(b"\n\n",1)[1] if k else b); os.chmod(f"{D}/{out}",0o755)
+    r=call([c,"compile",f"{d}/main.kotoba",*T,"--output",f"{D}/{out}.kx","--format","kx64-v1","--source-path",d,"--source-lock",f"{D}/{out}.ksl","--source-lock-sha256",hashlib.sha256(lock.encode()).hexdigest()],D,{"KEXE_CAP_RESOURCES_35":D})
+    if r[0]==0: open(f"{D}/{out}","wb").write(open(f"{D}/{out}.kx","rb").read().split(b"\n\n",1)[1])
     shutil.rmtree(d); [os.path.exists(f"{D}/{out}{x}") and os.unlink(f"{D}/{out}{x}") for x in (".ksl",".kx")]; return r
 def build(o,D,src,out,compiler=None):
     if (o.project or o.target=="x86_64-kx64") and src!="runner.kotoba": return modules(o,D,src,out)
@@ -79,7 +81,7 @@ def one(o,D,mode,seed,end):
 def main():
     o=A.parse_args()
     if not o.against and set(o.mode.split(","))&set(gen_release.MODES): sys.exit("--mode escape, nopair, hide, carry and depth need --against")
-    if o.project and (o.target not in ("x86_64-linux","aarch64-linux") or o.mode!="shared" or o.fuel): sys.exit("--project: Linux and --mode shared only, without --fuel")
+    if o.project and (o.target!="macos" or o.mode!="shared"): sys.exit("--project: macos and --mode shared only")
     end=time.time()+o.seconds; T=time.time(); C=collections.Counter()
     with tempfile.TemporaryDirectory(prefix="amu-diff-") as D, cf.ThreadPoolExecutor(o.jobs) as ex:
         D=os.path.realpath(D); work=[(m,s) for m in o.mode.split(",") for s in range(o.seed,o.seed+o.count)]

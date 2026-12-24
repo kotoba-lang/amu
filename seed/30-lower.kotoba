@@ -2651,7 +2651,7 @@
     (case (u64-shift-right w 5)
       lw-ac-num (lw-ar-v! M v lw-ar-big 0)
       lw-ac-new (let [z (lw-ar-site! M i kinds lw-ar-big)] (lw-ar-v! M v (lw-ar-st i i 0) 0))
-      lw-ac-items (let [hv (lw-ar-held M v n) z (lw-ar-site! M i kinds lw-ar-big)] (lw-ar-v! M v (lw-ar-st i i hv) (bit-or (if (= (lw-ar-h M lw-ah-lib) 0) (lw-ar-h M lw-ah-pairs) 0) (lw-ar-hold (lw-ar-h M lw-ah-r1)))))
+      lw-ac-items (let [hv (lw-ar-held M v n) z (lw-ar-site! M i kinds lw-ar-big)] (lw-ar-v! M v (lw-ar-st i i hv) (bit-or (lw-ar-h M lw-ah-pairs) (lw-ar-hold (lw-ar-h M lw-ah-r1)))))
       ;; the new vector may share its memory with the old one: a write through it can reach what the old one reaches
       lw-ac-conj (let [hv (lw-ar-held M (inc v) (dec n)) z (lw-ar-site! M i kinds lw-ar-big)]
                 (lw-ar-v! M v (lw-ar-st (lw-ar-lo s) i (lw-max hv (lw-ar-el s))) (bit-or pm (lw-ar-hold (lw-ar-h M lw-ah-r1)))))
