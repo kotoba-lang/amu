@@ -207,10 +207,13 @@
         (.chmod (pathlib/Path d "tampered") 0700)
         (let [r (run-proc calls "cli-run-tampered" cli d ["run" "./tampered"] :env env :timeout 150)]
           (need (and (not= (.-returncode r) 0) (not (u/deq (.-stdout r) (.encode "42\n")))) "control: a tampered artifact must be refused")))
-      (doseq [target ["aarch64-macos" "wasm32-browser" "kototama" "aarch64-bogus"]]
+      ;; KOTOBA-1089: the host's own name is the same as none; a name that is no target of this command is refused in a sentence
+      (let [r (run-proc calls "cli-explicit-host" cli d ["compile" "hello.kotoba" "--target" "aarch64-macos" "-o" "x-host"] :env env :timeout 150)]
+        (need (and (= (.-returncode r) 0) (u/deq raw (.read_bytes (pathlib/Path d "x-host")))) "--target aarch64-macos must give the program of an omitted target"))
+      (doseq [target ["wasm32-browser" "kototama" "aarch64-bogus"]]
         (let [r (run-proc calls (str "cli-explicit-" target) cli d ["compile" "hello.kotoba" "--target" target "-o" (str "x-" target)] :env env :timeout 150)]
-          (need (and (= (.-returncode r) 2) (not (.exists (pathlib/Path d (str "x-" target)))))
-                (str "public CLI must keep refusing an explicit --target " target " (usage)"))))
+          (need (and (= (.-returncode r) 1) (u/has-bytes? (.encode (str "amu: ETARGET cannot compile for " target "; ")) (.-stderr r)) (not (.exists (pathlib/Path d (str "x-" target)))))
+                (str "public CLI must refuse --target " target))))
       (operator/setitem report "cli" (u/pydict "omittedTarget" "aarch64-macos" "artifact" (u/pydict "bytes" (python/len raw) "sha256" (sha raw)))))
     (let [root-dir (lane calls out "root")
           r (mac/native-run root root-dir ["compile" "hello.kotoba" "--output" "a.kseed"] :expected 1)]

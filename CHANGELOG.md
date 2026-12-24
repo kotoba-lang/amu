@@ -9,6 +9,12 @@ what changed for a person who uses `amu` and what action, if any, is required.
 Older pre-release notes reconstructed before the first tagged preview stay below
 under "Earlier changes (pre-release)" and "History".
 
+## [v0.1.0-preview.4] — Unreleased
+
+### What changed for you
+
+- **`amu compile --target` (`KOTOBA-1089`).** `amu compile hello.kotoba --target wasm32-wasi -o hello.wasm` writes a Wasm program for wasmtime and Node; `--target x86_64-linux` writes a Linux program, also on macOS. amu on macOS compiles for `aarch64-macos`, `x86_64-linux` and `wasm32-wasi`, amu on Linux for `x86_64-linux` and `wasm32-wasi`. Both systems write the same bytes, and programs of several files work. A permission that a Wasm program cannot have is refused when compiling (`E2176`). Node 22 needs `--no-turbo-fast-api-calls`. See `docs/native-public-entry.md`.
+
 ## [v0.1.0-preview.3] — Unreleased
 
 Drafted from `kotoba-preview-3` (`bd8d3e20a`). `amu#2018` (macOS `conj` in place
@@ -27,23 +33,24 @@ and copies of shared vectors) needs one more repair and moves to
   - Fixed: with `--source-path`, a file with a docstring or `:capabilities` clause and an untyped parameter could fail with `E2104` (since `#1843`).
 - **Programs of several files on Linux (`KOTOBA-1081`).** `amu check`, `amu compile`, and `amu run` on Linux x86-64 now accept `--source-path DIR`, `--source-lock FILE.ksl`, and `--runtime-profile` (`amu-program`, `amu-program-fs35`, `amu-command`, `amu-command-fs35`), matching macOS. `./` relative paths work on macOS too.
 - **Stops say why, with the same sentence on every system (`KOTOBA-1080`, ADR 0429 / 0430).**
-  - Runtime stops now print `program stopped: <reason>` and exit with `120` for all stop reasons (for example: `position outside a vector, list or string`, `division by zero`, `a map can hold at most 31 entries`, `recursion too deep`, `out of memory`, and exhausted fuel).
+  - Runtime stops now print `program stopped: <reason>` and exit with `120` for all stop reasons (for example: `position outside a vector, list or string`, `division by zero`, `recursion too deep`, `out of memory`, and exhausted fuel).
   - Stopping because a program asked for something that is not allowed prints `program stopped: it asked for <cap>, which is not allowed` and exits with `126`.
   - Equal sets and maps read from EDN now compare as equal regardless of entry order (`amu#1915`).
   - `f64` to `i64` conversions that are NaN or out of range now stop cleanly instead of returning a wrong number (`amu#2005`).
   - A project's `main` signature is checked by one rule on every route (`amu#1894`).
   - Programs get 64 MiB of stack (`amu#2014`), and deeply nested EDN/documents read in one pass.
   - A program may use the name of a library function; `def true`, `false`, and `nil` are refused with file and line.
-  - A parameter, `let` or loop variable wins over a language form of the same name. Before, a call of a parameter named `inc` added 1 without a message.
+  - A parameter, `let` or loop variable named like a function or a form of the language (`inc`, `min`, `-`, `->`, `when`, `case`) is the one that is called. Before, a call of a parameter named `inc` added 1 without a message. A core form such as `if` or `let` cannot be replaced; such a program is refused with file and line.
   - The checker reuses its table on refinement retry and reports a full item arena as `out of memory` (`amu#1988` / `amu#2019`).
   - A definition with `assert` now has a CID.
+- **Large maps and sets (`KOTOBA-1086`, ADR 0431, `amu#2012`).** A map can grow past 31 entries and a set past 32 items with `assoc`, `conj` and `merge-with`. Counting 10,000 different words takes 0.14 seconds on a Mac mini. A map written out in the source can have at most 31 entries and a set 32 items; `amu check` says so (`E2187`, `E2188`).
 - **Common names work first try, with one-line hints (`KOTOBA-1076`).** Functions such as `println`, `print`, `str`, `map`, `filter`, `reduce`, `for`, `sort`, `reverse`, `concat`, `take`, `drop`, `rest`, `range`, `first`, `second`, `last`, `option-some?`, and `option-value` work as expected, with single-line hints for common mistakes. `sort`, `reverse`, `concat`, `take`, `drop`, `rest`, and `range` allocate their result once.
 
 ### Known problems
 
 - **macOS `conj` in a loop (`amu#2010`):** `conj` in a loop copies the vector or list each time. Above about 16,000 elements the program runs out of memory (now exiting with `120` and a message instead of signal 5). Linux does not have this problem. Deferred to `v0.1.0-preview.4` (`amu#2018`).
 - **`vector-assoc` and shared vectors (`amu#2011`):** `vector-assoc` copies the whole vector each time. A loop that changes a vector of several thousand elements is slow, and with 20,000 elements it runs out of memory. `vector-assoc!` changes a vector of integers in place: pass its result on, and do not use the old vector again. The compiler does not check this rule yet, and a program that breaks it can give different results on macOS and Linux. Deferred to `v0.1.0-preview.4` (`amu#2018`).
-- **Map and set size limit (`amu#2012`):** a map can hold 31 entries and a set 32. One more stops the program; the message now says so and exits with `120`.
+- **Many changes to large maps:** one run can do about 1 to 4 million changes to large maps on Linux and macOS, and less in Wasm, before it stops with `out of memory`.
 
 ### What you must do
 

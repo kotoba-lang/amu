@@ -29,6 +29,10 @@ and documents whose equality depended on the order in which they were written.
    The other way round, a name that a program binds itself wins over a form of the language that goes by its name: a parameter,
    a `let`, a loop variable or a function called `min`, `==`, `println`, `inc` or `str` is the program's own
    (`ck-nm-own`, `scripts/seed/check-name-shadowing.cljc`). Before, a call of a parameter `inc` added 1 without a message.
+   The same holds for a local called `-`, `->`, `when`, `case`, `doseq`, `if-let` or another form that is rewritten by its
+   name. The core forms `if`, `let`, `loop`, `cond`, `and`, `or`, `not`, `throw`, `quote`, `recur` and `handle`, and a top-level
+   definition of an operator such as `-` or of a built-in such as `vector-at`, are not covered: a program that calls its own
+   function of that name is refused with file and line, or the name is the program's own; it never gets another answer.
 4. **One rule for `main`.** `main` is an exported `(defn main [] :i64 ..)`. Every route that makes a program checks it with
    the same function and prints the same sentence (`drv-main-shape`): single file and project, macOS, Linux x86-64 and
    ARM64, Wasm and JS. `check` applies it when a function named `main` is exported; a library without one is good. The

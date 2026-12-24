@@ -38,7 +38,13 @@
 (defn- mc-read-data [reply :vector-i64] :vector-i64
   (hc-slice reply 1 (- (vector-count reply) 1)))
 (defn- mc-pinned? [path :string digest :string] :bool
-  (let [r (hc-read path)] (and (hc-ok? r) (string=? (kpc-sha256-bytes (mc-read-data r)) digest))))
+  (= 1 (arena-scope (let [r (hc-read path)] (if (and (hc-ok? r) (string=? (kpc-sha256-bytes (mc-read-data r)) digest)) 1 0)))))
+;; SHA-256 of a file in hex, "" when it cannot be read; the memory for the file is given back
+(defn- mc-file-sha [path :string] :string
+  (let [out (vector-alloc 64)
+        ok (arena-scope (let [r (hc-read path) d (if (hc-ok? r) (hc-bytes (kpc-sha256-bytes (mc-read-data r))) [])]
+                          (if (= (vector-count d) 64) (loop [i 0 v out] (if (= i 64) 1 (recur (+ i 1) (vector-assoc! v i (vector-at d i))))) 0)))]
+    (if (= ok 1) (hc-text out) "")))
 ;; Verified TOCTOU-safe stat pin check: returns "" (fail/EPROVENANCE), "H" (pin cache hit),
 ;; "R" (full SHA-256 verified, stat changed during read -> do not record),
 ;; or the exact 128-hex fstat tuple observed both BEFORE and AFTER hashing.
@@ -61,10 +67,9 @@
   (let [s1 (kpc-fstat-hex path)
         hit (if (= (string-length s1) 128) (kpc-pin-find-digest pins-lines s1 path) "")]
     (if (> (string-length hit) 0) hit
-      (let [r (hc-read path)]
-        (if (not (hc-ok? r)) ""
-          (let [d (kpc-sha256-bytes (mc-read-data r))
-                s2 (kpc-fstat-hex path)]
+      (let [d (mc-file-sha path)]
+        (if (= (string-length d) 0) ""
+          (let [s2 (kpc-fstat-hex path)]
             (if (and (= (string-length s1) 128) (string=? s1 s2))
               (string-concat "!" (string-concat d s1))
               d)))))))
@@ -391,23 +396,26 @@
                         (string-concat " " (string-concat (mc-project-path i) "\n"))))))))]
     (string-concat "KSL2\nentry " (string-concat (mc-project-path entry)
       (string-concat "\n" (string-concat mrows frows))))))
+;; This command holds the files of a program in its own memory, several times when it compiles: 4 MiB of files to compile or
+;; run for macOS and 6 MiB to check or to compile for another system are what fits. A little more is let through.
+(def MC-BUILD-MIB 4)
+(def MC-CHECK-MIB 6)
+(defn- mc-over? [bytes :i64 mib :i64] :bool (> bytes (+ (* mib 1048576) 262144)))
+(defn- mc-too-large [mib :i64] :i64
+  (mc-error (str "ELIMIT the files of this program have more than " (hc-dec mib) " MiB together, which is too much for amu on macOS") 1))
+;; the size of file i when its bytes are the locked ones, else 0
+(defn- mc-ksl2-file-size [text :string parsed :vector-i64 i :i64] :i64
+  (let [source (hc-read (mc-ksl2-file-path text parsed i)) bytes (if (hc-ok? source) (mc-read-data source) [])]
+    (if (string=? (kpc-sha256-bytes bytes) (mc-ksl2-file-hash text parsed i)) (vector-count bytes) 0)))
 ;; Read & hardware-SHA256-verify every locked file ONCE (zero staging writes).
 ;; Returns 0 on full match, 1 on any missing/symlink/oversized/hash-mismatch/non-UTF8 file.
 (defn- mc-ksl2-verify-files [text :string parsed :vector-i64] :i64
   (let [count (mc-ksl2-count parsed)]
     (loop [i 0 total 0]
       (if (= i count) 0
-        (let [path (mc-ksl2-file-path text parsed i)
-              expected (mc-ksl2-file-hash text parsed i)
-              source (hc-read path)]
-          (if (not (hc-ok? source)) 1
-            (let [bytes (mc-read-data source)
-                  size (vector-count bytes)]
-              (if (or (<= size 0) (> (+ total size) 8388608)
-                      (not (string=? (kpc-sha256-bytes bytes) expected)))
-                1
-                (recur (+ i 1) (+ total size))))))))))
-;; Stage already-verified files AND build source.bundle in one pass (miss path only!).
+        (let [size (arena-scope (mc-ksl2-file-size text parsed i))]
+          (if (or (<= size 0) (mc-over? (+ total size) MC-CHECK-MIB)) 1 (recur (+ i 1) (+ total size))))))))
+;; Stage already-verified files AND build source.bundle in one pass (miss path only!). "" = refused, " " = too large.
 (defn- mc-ksl2-stage-and-bundle [text :string parsed :vector-i64 rewritten :string dir :string] :string
   (let [count (mc-ksl2-count parsed)
         entry-idx (mc-ksl2-entry-idx parsed)
@@ -419,12 +427,14 @@
     (loop [i 0 total 0 btotal (vector-count (hc-bytes head)) out head]
       (if (= i count)
         (if (or (not (hc-ok? (hc-write (mc-join dir "source.ksl") lock-bytes)))
-                (not (hc-ok? (hc-write (mc-join dir "source.bundle") (hc-bytes out)))))
+                (= 0 (arena-scope (if (hc-ok? (hc-write (mc-join dir "source.bundle") (hc-bytes out))) 1 0))))
           "" out)
         (let [path (mc-ksl2-file-path text parsed i)
               expected (mc-ksl2-file-hash text parsed i)
               source (hc-read path)]
-          (if (not (hc-ok? source)) ""
+          (cond (not (hc-ok? source)) ""
+                (mc-over? (+ total (vector-count (mc-read-data source))) MC-BUILD-MIB) " "
+                :else
             (let [bytes (mc-read-data source)
                   size (vector-count bytes)
                   st (hc-dec size)
@@ -445,57 +455,27 @@
         (if (and (ksl-prefix? text index end "file ") (= seen wanted))
           (string-substring text (+ index 70) end)
           (recur (+ end 1) (if (ksl-prefix? text index end "file ") (+ seen 1) seen)))))))
-(defn- mc-lock-file-index [text :string path :string] :i64
-  (loop [i 0]
-    (cond (>= i (ksl-file-count text)) -1
-          (string=? (mc-lock-file-path-at text i) path) i
-          :else (recur (+ i 1)))))
-(defn- mc-project-module-name-at [text :string wanted :i64] :string
-  (loop [index (+ (ksl-end text 5) 1) seen 0]
-    (if (>= index (string-length text)) ""
-      (let [end (ksl-end text index)]
-        (if (ksl-prefix? text index end "module ")
-          (if (= seen wanted)
-            (let [split (ksl-space text (+ index 7) end)] (string-substring text (+ index 7) split))
-            (recur (+ end 1) (+ seen 1)))
-          (recur (+ end 1) seen))))))
 (defn- mc-project-kotoba-paths? [text :string i :i64 count :i64] :bool
   (if (= i count) true
     (and (mc-ends? (mc-lock-file-path-at text i) ".kotoba")
          (mc-project-kotoba-paths? text (+ i 1) count))))
-(defn- mc-project-module-rows [text :string i :i64 count :i64] :string
-  (if (= i count) ""
-    (let [name (mc-project-module-name-at text i)
-          source (ksl-module-path text name)
-          index (mc-lock-file-index text source)]
-      (string-concat "module " (string-concat name (string-concat " "
-        (string-concat (mc-project-path index)
-          (string-concat "\n" (mc-project-module-rows text (+ i 1) count)))))))))
-(defn- mc-project-file-rows [text :string i :i64 count :i64] :string
-  (if (= i count) ""
-    (let [path (mc-lock-file-path-at text i)
-          hash (ksl-hash text path)]
-      (string-concat "file " (string-concat hash (string-concat " "
-        (string-concat (mc-project-path i)
-          (string-concat "\n" (mc-project-file-rows text (+ i 1) count)))))))))
+;; The lock of the staged copies: "" for a text that is no lock of a project.
 (defn- mc-project-lock [text :string] :string
-  (let [count (ksl-file-count text)
-        entry (mc-lock-file-index text (ksl-entry text))]
-    (if (or (< entry 0) (= count 0)) ""
-      (string-concat "KSL2\nentry " (string-concat (mc-project-path entry)
-        (string-concat "\n" (string-concat (mc-project-module-rows text 0 count)
-          (mc-project-file-rows text 0 count))))))))
-(defn- mc-stage-project-files [text :string dir :string i :i64 total :i64] :i64
-  (if (= i (ksl-file-count text)) 0
-    (let [path (mc-lock-file-path-at text i)
-          source (hc-read path)
-          bytes (if (hc-ok? source) (mc-read-data source) [])
-          size (vector-count bytes)
-          target (mc-join dir (mc-project-name i))]
-      (if (or (not (hc-ok? source)) (not (ksl-check-bytes? text path bytes))
-              (> (+ total size) 8388608) (not (hc-ok? (hc-write target bytes))))
-        1
-        (mc-stage-project-files text dir (+ i 1) (+ total size))))))
+  (let [parsed (mc-ksl2-parse text)] (if (= (vector-count parsed) 0) "" (mc-ksl2-rewrite text parsed))))
+;; Copy every locked file into dir/project; 0, or 1 when one is missing or changed, or 2 when they have more than `mib`
+;; MiB together (the limits are below, at mc-too-large).
+(defn- mc-stage-project-files [text :string parsed :vector-i64 dir :string mib :i64] :i64
+  (if (= (vector-count parsed) 0) 1
+    (loop [i 0 total 0]
+      (if (= i (mc-ksl2-count parsed)) 0
+        (let [size (arena-scope
+                     (let [source (hc-read (mc-ksl2-file-path text parsed i))
+                           bytes (if (hc-ok? source) (mc-read-data source) [])]
+                       (cond (not (string=? (kpc-sha256-bytes bytes) (mc-ksl2-file-hash text parsed i))) 0
+                             (mc-over? (+ total (vector-count bytes)) mib) -1
+                             (hc-ok? (hc-write (mc-join dir (mc-project-name i)) bytes)) (vector-count bytes)
+                             :else 0)))]
+          (cond (= size 0) 1 (< size 0) 2 :else (recur (+ i 1) (+ total size))))))))
 (defn- mc-log-error [path :string] :i64
   (let [r (hc-read path)] (if (hc-ok? r) (hc-err (hc-text (mc-read-data r))) 0)))
 (defn- mc-clean-n [dir :string nfiles :i64] :i64
@@ -1011,10 +991,11 @@
                           (if (not (hc-ok? (hc-path-call 3 dir)))
                             (mc-error "EHOST cannot create private work directory" 70)
                             (let [made (hc-path-call 3 (mc-join dir "project"))
-                                  staged (if (hc-ok? made) (mc-stage-project-files text dir 0 0) 1)
+                                  staged (if (hc-ok? made) (mc-stage-project-files text parsed dir MC-CHECK-MIB) 1)
                                   lock (hc-bytes rewritten)
                                   saved (if (= staged 0) (hc-write (mc-join dir "source.ksl") lock) [1 22 0])
-                                  status (cond (not= staged 0) (mc-error "EINPUT a locked project source is missing, oversized, or changed" 1)
+                                  status (cond (= staged 2) (mc-too-large MC-CHECK-MIB)
+                                               (not= staged 0) (mc-error "EINPUT a locked project source is missing, oversized, or changed" 1)
                                                (not (hc-ok? saved)) (mc-error "EHOST cannot stage the verified project lock" 70)
                                                :else
                                                  (let [shown (mc-shown-write dir text)
@@ -1050,18 +1031,17 @@
           (= (vector-at bytes i) 10) (if seen (+ i 1) -1)
           (or (< (vector-at bytes i) 48) (> (vector-at bytes i) 57)) -1
           :else (recur (+ i 1) true))))
-(defn- mc-project-bundle-files [text :string dir :string i :i64 count :i64 total :i64 out :string] :string
+(defn- mc-project-bundle-files [text :string parsed :vector-i64 dir :string i :i64 count :i64 total :i64 out :string] :string
   (if (= i count) out
-    (let [path (mc-lock-file-path-at text i)
-          file (hc-read (mc-join dir (mc-project-name i)))
+    (let [file (hc-read (mc-join dir (mc-project-name i)))
           bytes (if (hc-ok? file) (mc-read-data file) [])
           size (vector-count bytes)
           size-text (hc-dec size)
           next-total (+ total (+ (string-length size-text) (+ 1 size)))]
       (if (or (<= size 0) (not (hc-ok? file))
-              (not (ksl-utf8? bytes)) (not (ksl-check-bytes? text path bytes))
+              (not (ksl-utf8? bytes)) (not (string=? (kpc-sha256-bytes bytes) (mc-ksl2-file-hash text parsed i)))
               (> next-total 10485760)) ""
-        (recur text dir (+ i 1) count next-total
+        (recur text parsed dir (+ i 1) count next-total
           (string-concat out (string-concat size-text
             (string-concat "\n" (hc-text bytes)))))))))
 (defn- mc-project-bundle [text :string dir :string count :i64] :string
@@ -1071,24 +1051,24 @@
               (string-concat (hc-dec lock-size)
               (string-concat "\n" (string-concat text
               (string-concat (hc-dec count) "\n")))))
-        head-size (vector-count (hc-bytes head))]
-    (if (or (= count 0) (not (ksl-valid? text)) (> head-size 10485760)) ""
-      (mc-project-bundle-files text dir 0 count head-size head))))
-(defn- mc-project-unpack-files [bundle :vector-i64 text :string dir :string i :i64 count :i64 at :i64 total :i64] :vector-i64
+        head-size (vector-count (hc-bytes head))
+        parsed (mc-ksl2-parse text)]
+    (if (or (= (vector-count parsed) 0) (not (ksl-valid? text)) (> head-size 10485760)) ""
+      (mc-project-bundle-files text parsed dir 0 count head-size head))))
+(defn- mc-project-unpack-files [bundle :vector-i64 text :string parsed :vector-i64 dir :string i :i64 count :i64 at :i64 total :i64] :vector-i64
   (if (= i count) (vector-i64 0 at total)
     (let [line-end (mc-decimal-line-end bundle at)
           size (mc-decimal-at bundle at)
           start line-end finish (+ start size)
-          path (mc-lock-file-path-at text i)
           bytes (if (and (>= start 0) (>= size 0) (<= finish (vector-count bundle)))
                   (hc-slice bundle start size) [])
           target (mc-join dir (mc-project-name i))
-          saved (if (and (> size 0) (ksl-utf8? bytes) (ksl-check-bytes? text path bytes))
+          saved (if (and (> size 0) (ksl-utf8? bytes) (string=? (kpc-sha256-bytes bytes) (mc-ksl2-file-hash text parsed i)))
                   (hc-write target bytes) [1 22 0])]
       (if (or (< line-end 0) (<= size 0) (> finish (vector-count bundle))
               (not (hc-ok? saved)) (> (+ total size) 8388608))
         (vector-i64 1 at total)
-        (mc-project-unpack-files bundle text dir (+ i 1) count finish (+ total size))))))
+        (mc-project-unpack-files bundle text parsed dir (+ i 1) count finish (+ total size))))))
 ;; pflags bits: 1 = run?, 2 = staged?, 4 = bypass?, 8 = stats?, 16 = explicit --cache-dir
 (defn- mc-project-compile [dir :string compiler :string packager :string text :string profile :string output :string guest-start :i64 pflags :i64 expected-image :vector-i64 cache-dir :string cache-domain :string rand-hex :string rt-ver :string] :i64
   (let [run? (mc-flag? pflags 1)
@@ -1097,10 +1077,11 @@
         cache-stats? (mc-flag? pflags 8)
         warn? (or (mc-flag? pflags 16) cache-stats?)
         count (ksl-file-count text)
-        entry-index (mc-lock-file-index text (ksl-entry text))
+        parsed (mc-ksl2-parse text)
+        entry-index (if (= (vector-count parsed) 0) -1 (mc-ksl2-entry-idx parsed))
         rewritten (mc-project-lock text)
         made (if staged? [0] (hc-path-call 3 (mc-join dir "project")))
-        staged (if staged? 0 (if (hc-ok? made) (mc-stage-project-files text dir 0 0) 1))
+        staged (if staged? 0 (if (hc-ok? made) (mc-stage-project-files text parsed dir MC-BUILD-MIB) 1))
         staged-entry (if (= staged 0) (hc-read (mc-join dir (mc-project-name entry-index))) [1 22 0])
         source-copy (if (hc-ok? staged-entry)
                       (hc-write (mc-join dir "source.kotoba") (mc-read-data staged-entry)) [1 22 0])
@@ -1113,6 +1094,7 @@
                        (hc-write (mc-join dir "source.bundle") (hc-bytes bundle)) [1 22 0])]
     (cond (= count 0) (mc-error "ELOCK expected a nonempty locked Kotoba project" 1)
           (not (ksl-mapped? text)) (mc-error "ELOCK public project compile requires a KSL2 module map" 1)
+          (= staged 2) (mc-too-large MC-BUILD-MIB)
           (not= staged 0) (mc-error "EINPUT a locked project source is missing, oversized, or changed" 1)
           (or (not (hc-ok? staged-entry)) (not (hc-ok? source-copy))) (mc-error "EHOST cannot stage the project entry source" 70)
           (not (ksl-valid? rewritten)) (mc-error "ELOCK cannot construct a bounded project lock" 1)
@@ -1338,8 +1320,10 @@
                   (let [bundle (mc-ksl2-stage-and-bundle text parsed rewritten dir)
                         staged-objs (if (and use-obj? (> (string-length bundle) 0))
                                       (mc-mod-stage-all cache-dir cache-domain text parsed (mc-join dir "obj") rt-ver) 0)
-                        status (if (= (string-length bundle) 0)
+                        status (cond (= (string-length bundle) 1) (mc-too-large MC-BUILD-MIB)
+                                     (= (string-length bundle) 0)
                                  (mc-error "EINPUT locked project source is missing, changed, or not bounded UTF-8 Kotoba" 1)
+                                     :else
                                  (let [rw-sha (kpc-sha256-text rewritten)
                                        shown (mc-shown-write dir text)
                                        cargv-base (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
@@ -1492,9 +1476,9 @@
         bytes (if (and (>= lock-start 0) (>= lock-size 0) (<= lock-end (vector-count bundle)))
                 (hc-slice bundle lock-start lock-size) [])
         text (if (ksl-utf8? bytes) (hc-text bytes) "")
-        valid? (and (>= count-line-end 0) (>= count 1) (<= count 256)
-                    (= count (ksl-file-count text)) (ksl-valid? text) (ksl-mapped? text)
-                    (mc-project-kotoba-paths? text 0 count))
+        parsed (if (= (string-length text) 0) [] (mc-ksl2-parse text))
+        valid? (and (>= count-line-end 0) (>= count 1) (<= count 256) (> (vector-count parsed) 0)
+                    (= count (ksl-file-count text)) (ksl-valid? text) (ksl-mapped? text))
         made (if valid? (hc-path-call 3 (mc-join dir "project")) [1 22 0])]
     (cond (not (mc-project-bundle? bundle))
             (mc-error "EARTIFACT expected a locked Kotoba project artifact" 1)
@@ -1502,12 +1486,12 @@
               (> lock-end (vector-count bundle)) (< count-line-end 0)
               (< count 1) (> count 256) (not (ksl-utf8? bytes))
               (not (ksl-valid? text)) (not (ksl-mapped? text))
-              (not (mc-project-kotoba-paths? text 0 (ksl-file-count text)))
+              (= (vector-count parsed) 0)
               (not= count (ksl-file-count text)))
             (mc-error "EARTIFACT embedded project lock is invalid" 1)
           (not (hc-ok? made)) (mc-error "EHOST cannot create private project artifact directory" 70)
           :else
-            (let [unpacked (mc-project-unpack-files bundle text dir 0 count count-line-end 0)]
+            (let [unpacked (mc-project-unpack-files bundle text parsed dir 0 count count-line-end 0)]
               (if (or (not= (vector-at unpacked 0) 0)
                       (not= (vector-at unpacked 1) (vector-count bundle)))
                 (mc-error "EARTIFACT embedded project sources do not match their lock" 1)
@@ -1654,7 +1638,7 @@
     (if (> (vector-count (mc-ksl2-parse text)) 0) text (mc-sp-fail "ELOCK cannot construct a bounded project lock"))))
 ;; Work list of required module names (one per line). Each name is resolved over
 ;; the declared roots only; an unresolved name is left for the root to refuse.
-;; Tracks total source bytes (<= 8388608) matching mc-ksl2-verify-files.
+;; Tracks total source bytes (mc-over?) matching mc-ksl2-verify-files.
 (defn- mc-sp-walk [roots :string entry :string mods :string files :string todo :string count :i64 total :i64] :string
   (if (= (string-length todo) 0) (mc-sp-final entry mods files)
     (let [e (ksl-end todo 0)
@@ -1671,9 +1655,10 @@
               (let [read (hc-read found)
                     bytes (if (hc-ok? read) (mc-read-data read) [])
                     next-total (+ total (vector-count bytes))]
-                (if (or (not (hc-ok? read)) (<= (vector-count bytes) 0)
-                        (> (vector-count bytes) 1048576) (> next-total 8388608) (not (ksl-utf8? bytes)))
-                  (mc-sp-fail "EINPUT a source-path module is missing, oversized, or not UTF-8")
+                (if (or (not (hc-ok? read)) (<= (vector-count bytes) 0) (mc-over? next-total MC-CHECK-MIB)
+                        (> (vector-count bytes) 1048576) (not (ksl-utf8? bytes)))
+                  (if (mc-over? next-total MC-CHECK-MIB) (let [w (mc-too-large MC-CHECK-MIB)] "")
+                    (mc-sp-fail "EINPUT a source-path module is missing, oversized, or not UTF-8"))
                   (let [line (string-concat name (string-concat " " (string-concat (kpc-sha256-bytes bytes) (string-concat " " found))))]
                     (mc-sp-walk roots entry
                       (mc-sp-insert mods line name false) (mc-sp-insert files line found true)
@@ -1805,7 +1790,7 @@
   (or (string=? command "measure-runtime") (string=? command "package-ios")
       (string=? command "package-macos") (string=? command "test")))
 (defn- mc-usage [] :i64
-  (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...] (cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
+  (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...] (compile also takes --target aarch64-macos|x86_64-linux|wasm32-wasi; cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -1969,6 +1954,79 @@
                                                          (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
                                         clean (mc-clean dir)]
                                     st))))))))))
+;; compile for another system (KOTOBA-1089): x86_64-linux or wasm32-wasi. The compiler gets a private copy of the program, as in the
+;; other routes, and names the user's own files in its messages (--shown-paths). lock-path or roots or neither: the FORM of the
+;; program. There is no cache for these targets yet: every build is a full one.
+(defn- mc-cross-format [target :string profile :string] :string
+  (cond (string=? profile "amu-program") "public"
+        (not (string=? target "x86_64-linux")) ""
+        (string=? profile "amu-program-fs35") "public-fs35"
+        (string=? profile "amu-command") "public-command"
+        (string=? profile "amu-command-fs35") "public-command-fs35"
+        :else ""))
+(defn- mc-cross-lock [entry :string lock-path :string] :string
+  (let [reply (hc-read lock-path) bytes (if (hc-ok? reply) (mc-read-data reply) [])
+        text (if (and (<= (vector-count bytes) 1048576) (ksl-utf8? bytes)) (hc-text bytes) "")
+        parsed (if (> (string-length text) 0) (mc-ksl2-parse text) [])]
+    (cond (not (hc-ok? reply)) (mc-sp-fail "EINPUT expected a bounded regular source lock (symlinks are refused)")
+          (= (vector-count parsed) 0) (mc-sp-fail "ELOCK expected a valid bounded KSL2 source lock")
+          (not (string=? entry (mc-ksl2-file-path text parsed (mc-ksl2-entry-idx parsed)))) (mc-sp-fail "ELOCK entry does not match the locked project")
+          :else text)))
+(defn- mc-cross-build [dir :string compiler :string target :string format :string source :vector-i64 text :string name :string output :string] :i64
+  (let [one (= (string-length text) 0)
+        parsed (if one [] (mc-ksl2-parse text))
+        rewritten (if one "" (mc-project-lock text))
+        made (if one [0] (hc-path-call 3 (mc-join dir "project")))
+        copies (cond one (if (hc-ok? (hc-write (mc-join dir "source.kotoba") source)) 0 2)
+                     (not (hc-ok? made)) 2
+                     (not (ksl-valid? rewritten)) 3
+                     :else (let [copied (mc-stage-project-files text parsed dir MC-CHECK-MIB)] (cond (= copied 2) 4 :else copied)))
+        staged (cond (or one (not= copies 0)) copies
+                     (hc-ok? (hc-write (mc-join dir "source.ksl") (hc-bytes rewritten))) 0
+                     :else 2)
+        shown (mc-shown-write dir text)]
+    (cond (= staged 1) (mc-error "EINPUT a locked project source is missing, oversized, or changed" 1)
+          (= staged 2) (mc-error "EHOST cannot stage private source snapshot" 70)
+          (= staged 3) (mc-error "ELOCK cannot construct a bounded project lock" 1)
+          (= staged 4) (mc-too-large MC-CHECK-MIB)
+          :else
+            (let [rc (mc-exit (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if one 11 15)
+                       (str (mc-argv "amu-bootstrap") (mc-argv "compile") (mc-argv (if one "/source.kotoba" (ksl-entry rewritten)))
+                            (mc-argv "--target") (mc-argv target) (mc-argv "--output") (mc-argv "program.out")
+                            (mc-argv "--format") (mc-argv format)
+                            (if one "" (str (mc-argv "--source-lock") (mc-argv "source.ksl")
+                                            (mc-argv "--source-lock-sha256") (mc-argv (sh-text rewritten))))
+                            (mc-shown-argv))))
+                  image (if (= rc 0) (hc-read (mc-join dir "program.out")) [1 22 0])]
+              (cond (not= rc 0) (let [w (mc-log-error (mc-join dir "compile.log"))] rc)
+                    (not (hc-ok? image)) (mc-error "EHOST the compiled program is missing" 70)
+                    (if (string=? target "wasm32-wasi") (hc-ok? (hc-write output (mc-read-data image)))
+                      (mc-cache-write-exec output (mc-read-data image)))
+                      (hc-out (mc-cache-compiled-line name false "disabled" ""))
+                    :else (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))
+(defn- mc-cross-work [target :string source-path :string lock-path :string roots :string profile :string name :string info :vector-i64] :i64
+  (let [cwd (hc-info-cwd info) compiler (mc-join (mc-parent (hc-info-exe info)) "amu-full-root.macho")
+        entry (mc-canonical cwd source-path) output (mc-canonical cwd name) format (mc-cross-format target profile)
+        reply (if (= (string-length format) 0) [1 22 0] (hc-read entry)) source (if (hc-ok? reply) (mc-read-data reply) [])]
+    (cond (= (string-length format) 0)
+            (mc-error (if (string=? target "wasm32-wasi")
+                        "ETARGET this runtime profile is for a native program; leave --runtime-profile out with --target wasm32-wasi"
+                        "ETARGET this runtime profile needs macOS") 1)
+          (not (hc-ok? reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
+          (or (= (vector-count source) 0) (> (vector-count source) 1048576) (not (ksl-utf8? source)))
+            (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
+          (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
+          (hc-ok? (hc-read output)) (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)
+          :else
+            (let [one (and (= (string-length lock-path) 0) (= (string-length roots) 0))
+                  text (cond one "" (> (string-length roots) 0) (mc-sp-derive entry source roots)
+                             :else (mc-cross-lock entry (mc-canonical cwd lock-path)))
+                  dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
+              (cond (and (not one) (= (string-length text) 0)) 1
+                    (and (not one) (= (vector-count (mc-ksl2-parse text)) 0)) (mc-error "ELOCK project files must use canonical .kotoba paths" 1)
+                    (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
+                    :else (let [status (mc-cross-build dir compiler target format source text name output)
+                                clean (mc-clean-n dir (if one 0 (ksl-file-count text)))] status))))))
 (defn- mc-defcid-work [source-path :string groups? :bool info :vector-i64] :i64
   (let [root (mc-parent (hc-info-exe info)) compiler (mc-join root "amu-full-root.macho")
         input-reply (hc-read (mc-absolute (hc-info-cwd info) source-path))]
@@ -2250,8 +2308,25 @@
                      project-compile? (mc-default-output source)
                      (and simple-profile-output? (= n 6)) (hc-arg 5)
                      output-flag (hc-arg 3) :else (mc-default-output source))
-        guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)]
-    (cond (string=? command "compile-dev")
+        guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)
+        target (hc-target)
+        cross? (and (> (string-length target) 0) (not (string=? target "aarch64-macos")))
+        roots? (and cross? (= (mc-sp-mode command n) 2))]
+    (cond (and (> (hc-target-at) 0) (= (string-length target) 0) (not (mc-target-name? (hc-raw-arg (+ (hc-target-at) 1)))))
+            (mc-error (str "ETARGET cannot compile for " (hc-raw-arg (+ (hc-target-at) 1)) "; amu on macOS compiles for aarch64-macos, x86_64-linux and wasm32-wasi") 1)
+      (and (> (string-length target) 0) (mc-compile-has? "--target")) (mc-usage)
+      (and cross? (mc-path? source) (mc-ends? source ".kotoba")
+           (or roots? project-compile? (= n 2) output-flag simple-profile?))
+        (let [info (hc-call 0 []) e (mc-sp-end 2 n) at (if roots? (mc-sp-compile-tail e n) -1)
+              name (cond roots? (if (>= at 0) (hc-arg (+ at 1)) "")
+                         (or project-compile-output? output-flag simple-profile-output?) output :else "")]
+          (if (hc-ok? info)
+            (mc-cross-work target source (if project-compile? (hc-arg 3) "") (if roots? (mc-sp-roots (hc-info-cwd info) 2 e "") "")
+              (cond (not roots?) profile (mc-sp-tail-profile? e n) (hc-arg (+ e 1)) :else "amu-program")
+              (cond (> (string-length name) 0) name (string=? target "wasm32-wasi") (string-concat (mc-default-output source) ".wasm")
+                    :else (mc-default-output source)) info)
+            (mc-error "EHOST cannot resolve native host context" 70)))
+      (string=? command "compile-dev")
             (if (md-args? n)
               (let [info (hc-call 0 [])]
                 (if (hc-ok? info) (md-work info n) (mc-error "EHOST cannot resolve native host context" 70)))
@@ -2287,7 +2362,7 @@
       (and (= n 1) (string=? command "--version"))
             (hc-out (string-concat "amu " (string-concat MC-VERSION (string-concat " aarch64-macos " (string-concat MC-SOURCE-SHA12 "\n")))))
       (or (= n 0) (string=? command "--help") (string=? command "help"))
-            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk [--capabilities]\n  amu check ENTRY.kotoba --source-lock FILE.ksl [--capabilities]\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...] [--capabilities]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n  amu --version\n  cache flags (compile/check/run, before --): [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats]\n")
+            (hc-out "Amu native macOS ARM64\n  amu check FILE.kotoba|FILE.cljk [--capabilities]\n  amu check ENTRY.kotoba --source-lock FILE.ksl [--capabilities]\n  amu check ENTRY.kotoba --source-path DIR [--source-path DIR...] [--capabilities]\n  amu compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT]\n  amu run ENTRY.kotoba --source-lock FILE.ksl [-- ARG...]\n  amu run ENTRY.kotoba --source-path DIR [--source-path DIR...] [-- ARG...]\n  amu run FILE.kotoba|PROGRAM [--receipt FILE] [-- ARG...]\n  amu compile FILE.kotoba --runtime-profile amu-program-llm-v1 [-o OUTPUT]\n  amu run-llm PROGRAM --grant FILE\n  amu compile FILE.kotoba --runtime-profile amu-program-resident-v1 [-o OUTPUT]\n  amu init-resident-state DIR\n  amu run-resident PROGRAM --state DIR --state-id ID [--staging-root DIR] [--provider-fixture FILE]\n  amu compile ENTRY.kotoba ... --target aarch64-macos|x86_64-linux|wasm32-wasi [-o OUTPUT]\n    aarch64-macos is the default; wasm32-wasi writes a WebAssembly program: wasmtime OUTPUT.wasm\n  amu --version\n  cache flags (compile/check/run, before --): [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats]\n")
       (and (> (mc-sp-mode command n) 0) (mc-path? source) (mc-ends? source ".kotoba"))
         (let [info (hc-call 0 [])
               mode (mc-sp-mode command n)
