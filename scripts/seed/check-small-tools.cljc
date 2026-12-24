@@ -308,6 +308,13 @@
        #(want "all options with =" [amu "run" (src "tool") "--time-limit=9" "--allow-read=." "--" "exit" "7"] [7 "" ""])
        #(want "a plain program keeps its arguments" [amu "run" (src "plain") "--allow-read" "." "--" "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
        #(want "a plain compiled program keeps its arguments" [(.joinpath bin "plain") "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
+       ;; the second run takes the program from the cache of the macOS command: the same permissions and exit codes
+       #(if-not mac? (result "from the cache" true nil)
+          (let [c (.joinpath d "cache") _ (.mkdir c ** :mode 448)
+                go (fn [& more] (run (concat [amu "run" (src "tool")] more) :cwd d))
+                one (fn [] [(go "--allow-read" "clause.kotoba" "--cache-dir" c "--" "read" "clause.kotoba") (go "--cache-dir" c "--" "read" "clause.kotoba") (go "--cache-dir" c "--" "exit" "7")])
+                first-time (one) again (one)]
+            (result "from the cache" (and (= first-time again) (= [0 126 7] (mapv first again)) (seq (python/list (.iterdir c)))) [first-time again])))
        #(want "check says what it needs" [amu "check" (src "wc")]
               [0 (str "ok\n:fs/read is used in " (src "wc") ", line 8. amu run allows it for the paths you give with --allow-read.\n") ""])
        #(want "check --capabilities" [amu "check" (src "wc") "--capabilities"]
