@@ -23,8 +23,13 @@ name: selfhost-native
 # the arm64 runtime checks beside the arm64 gates; the x86 runtime checks beside the x86 gate shards), and a
 # lightweight job with each original name needs its parts and fails unless all of them succeeded. Every job
 # starts with ci-gate (scripts/ci/ci_gate.cljc): a docs-only change skips the heavy steps inside the job, and an
-# input-hash marker/cache skips, or restores the derivation of, exactly the same inputs. Push to main, the
-# schedule and a manual dispatch always run everything and only write the markers/caches, after a job passed.
+# input-hash marker/cache skips, or restores the derivation of, exactly the same inputs. The schedule and a
+# manual dispatch always run everything and only write the markers/caches, after a job passed. A push to main does the
+# same, except for the jobs that name themselves in merge-group-jobs: they do the same work in the merge group, and skip
+# when the merge group passed them for the same commit. If that can not be read, they run. The jobs that do more on
+# main, and the jobs they need, always run: bootstrap-arm64-root, one-compiler-arm64, x86-native-qualification,
+# x86-complete and the x86-dupes shard. Between 2026-12-16 and 2026-12-24 they failed for 13 of 29 commits that were
+# green in the merge group, so report-main-failure keeps one issue open while they fail.
 #
 # Drafts: a draft pull request runs native-preflight only. The heavy jobs do not start, and the summary jobs fail
 # because their parts did not run, so a draft never looks finished. Marking it as ready starts everything; to run
@@ -84,6 +89,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+  actions: read  # ci-gate reads the merge group's results
 env:
   # JUN-629: the runner has 4 vCPUs; every native_build_queue.cljc call in a job uses this shared-slot capacity.
   KOTOBA_NATIVE_SLOT_CAPACITY: "4"
@@ -104,6 +110,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: native-preflight
+          merge-group-jobs: "native-preflight"
       - name: Foundation starter functional smoke (not compiler qualification)
         if: steps.gate.outputs.skip != 'true'
         env:
@@ -240,6 +247,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: foundation-starter-arm64
+          merge-group-jobs: "foundation-starter-arm64"
       - name: Experimental ARM64 starter observation (not public qualification)
         if: steps.gate.outputs.skip != 'true'
         env:
@@ -553,6 +561,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: qualify-arm64-runtime
+          merge-group-jobs: "qualify-arm64-runtime"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -654,6 +663,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: qualify-arm64-gates
+          merge-group-jobs: "qualify-arm64-gates"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -787,6 +797,8 @@ jobs:
     needs: one-compiler-arm64
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-arm64' || 'ubuntu-24.04-arm' }}  # amu-runner: ubuntu-24.04-arm
     timeout-minutes: 240
+    outputs:
+      tested: ${{ steps.gate.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -795,6 +807,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: qualify-benchmark-arm-host
+          merge-group-jobs: "qualify-benchmark-arm-host | qualify-benchmark-x86-factory"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -861,6 +874,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: qualify-benchmark-arm-mutants-${{ matrix.shard }}
+          merge-group-jobs: "qualify-benchmark-arm-mutants (${{ matrix.shard }})"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -937,6 +951,8 @@ jobs:
         include: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '[{"shard":"core","receipt":"x86_64-native-receipt","schedule":"native-scheduling-x86"},{"shard":"extensions","receipt":"x86_64-native-extension-receipt","schedule":"native-scheduling-x86-extensions"}]' || '[{"shard":"core","receipt":"x86_64-native-receipt","schedule":"native-scheduling-x86"},{"shard":"extensions","receipt":"x86_64-native-extension-receipt","schedule":"native-scheduling-x86-extensions"},{"shard":"x86-dupes","receipt":"x86_64-native-dupes-receipt","schedule":"native-scheduling-x86-dupes"}]') }}
     runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
     timeout-minutes: 240
+    outputs:
+      tested: ${{ steps.gate.outputs.tested == 'true' && 'true' || '' }}  # any skipped shard: both and qualify-x86_64 were green
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -945,6 +961,8 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: qualify-x86-shards-${{ matrix.shard }}
+          # x86-dupes runs on main only, so it never skips
+          merge-group-jobs: "${{ matrix.shard != 'x86-dupes' && 'qualify-x86-shards (core, x86_64-native-receipt, native-scheduling-x86) | qualify-x86-shards (extensions, x86_64-native-extension-receipt, native-scheduling-x86-extensions) | qualify-x86_64' || '' }}"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -1089,6 +1107,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: qualify-x86-runtime
+          merge-group-jobs: "qualify-x86-runtime"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -1137,6 +1156,8 @@ jobs:
     name: wasm32-browser target (compile, arm64)
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-arm64' || 'ubuntu-24.04-arm' }}  # amu-runner: ubuntu-24.04-arm
     timeout-minutes: 60
+    outputs:
+      tested: ${{ steps.gate.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1145,6 +1166,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: wasm32-browser-compile
+          merge-group-jobs: "wasm32-browser target (compile, arm64) | wasm32-browser target (headless Chrome, x86_64)"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -1197,6 +1219,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: wasm32-project-admission-x86
+          merge-group-jobs: "wasm32-browser project admission (x86_64)"
       - name: Locked Wasm project discovery and refusal controls
         if: steps.gate.outputs.skip != 'true'
         run: >-
@@ -1232,6 +1255,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: wasm32-browser-chrome
+          tested-by: ${{ needs.wasm32-browser-compile.outputs.tested }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -1273,6 +1297,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: qualify-x86_64
+          tested-by: ${{ needs.qualify-x86-shards.outputs.tested }}
       - name: Require the shards and the runtime checks even when the gate skipped the steps (JUN-759)
         if: always() && !cancelled()
         env:
@@ -1321,6 +1346,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: qualify-benchmark-x86-factory
+          tested-by: ${{ needs.qualify-benchmark-arm-host.outputs.tested }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -1377,6 +1403,7 @@ jobs:
         uses: ./.github/actions/ci-gate
         with:
           job: shared-browser-components-${{ matrix.target }}
+          merge-group-jobs: "Shared text / DOM / text-edit (${{ matrix.target }})"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: steps.gate.outputs.skip != 'true'
         with:
@@ -1470,3 +1497,33 @@ jobs:
         uses: ./.github/actions/ci-save
         with:
           key: ${{ steps.gate.outputs.key }}
+
+  report-main-failure:
+    needs: [native-preflight, foundation-starter-arm64, bootstrap-arm64-root, one-compiler-arm64, bootstrap-arm64, x86-native-qualification, x86-complete, derive-x86_64, qualify-arm64-runtime, qualify-arm64-gates, qualify-arm64, qualify-benchmark-arm-host, qualify-benchmark-arm-mutants, qualify-benchmark-arm, qualify-x86-shards, qualify-x86-runtime, wasm32-browser-compile, wasm32-project-admission-x86, wasm32-browser-chrome, qualify-x86_64, qualify-benchmark-x86-factory, shared-browser-components]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Keep one issue open while the native checks fail on main, and close it when they pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The native checks fail on main (selfhost-native)
+          NEEDS: ${{ toJSON(needs) }}
+          COMMIT: ${{ github.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          bad=$(jq -r 'to_entries[] | select(.value.result != "success") | "- \(.key): \(.value.result)"' <<<"$NEEDS")
+          number=$(gh issue list --state open --limit 200 --json number,title --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [ -z "$bad" ]; then
+            if [ -n "$number" ]; then gh issue close "$number" --comment "The native checks pass again on main at $COMMIT. Run: $RUN"; fi
+            exit 0
+          fi
+          body=$(printf 'The native checks did not pass on main at %s.\n\nRun: %s\n\n%s\n\nSome of these checks run on main only, so the pull request can be green. `skipped` means that a job it needs failed.\n' "$COMMIT" "$RUN" "$bad")
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --label bug --body "$body"
+          fi
