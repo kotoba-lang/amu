@@ -8,6 +8,7 @@ Exit 0 only when every program compiled and agreed. A program that is refused, d
 fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
 DIR/*.kotoba, whose first line is `;; expect: N`. aarch64-linux programs run under qemu-aarch64-static on another machine.
 macos-code takes the ARM64 code that a Linux compiler writes for macOS and runs it on Linux, without the macOS runtime.
+A case that needs more of that runtime than a64box.py has (such as maps) is listed as not-run-here.
 aarch64-linux and macOS do not share an emitter: only macos and macos-code run the code of seed/41-a64gen.kotoba.
 """
 import argparse,collections,concurrent.futures as cf,os,platform,re,signal,struct,subprocess,sys,tempfile,time
@@ -39,6 +40,7 @@ def execute(o,D,exe,fuel=None):
         except subprocess.TimeoutExpired: return "timeout",None,None,""
         finally: os.unlink(f"{D}/{exe}.elf")
         if r.returncode in (-signal.SIGTRAP,-signal.SIGILL): return "stop",None,None,"stop"
+        if r.returncode==99: return "no-helper",None,None,"needs a part of the macOS runtime that a64box.py does not have"
         if r.returncode or len(r.stdout)!=16: return "crash",None,None,f"ended with {r.returncode}"
         value,left=struct.unpack("<qq",r.stdout); return 0,str(value),full-left,""
     r=call((["qemu-aarch64-static"] if foreign else [])+["./"+exe],D,{"KEXE_STRUCTURED_REPORT":"1",**({"KEXE_FUEL":str(fuel)} if fuel else {})})
@@ -54,8 +56,9 @@ def one(o,D,mode,seed,end):
         if c[0]!=0: k,d="refused",c[1][-200:]
         else:
             rc,got,used,text=execute(o,D,f+".out"); k,d="ok",""
-            if want=="TRAP":
-                if got is not None or rc in (0,"timeout","crash"): k,d="WRONG",f"want a trap, got {text[-120:]}"
+            if rc=="no-helper" and mode=="case": k,d="not-run-here",text
+            elif want=="TRAP":
+                if got is not None or rc in (0,"timeout","crash","no-helper"): k,d="WRONG",f"want a trap, got {text[-120:]}"
             elif got!=want: k,d="WRONG",f"want {want}, got {got} {'' if got else text[-120:]}"
             elif o.fuel and used:
                 a=execute(o,D,f+".out",used); b=execute(o,D,f+".out",used-1) if used>1 else None
@@ -78,6 +81,6 @@ def main():
             if k!="ok" and C[(m,k)]<=10 and k!="not-run": print(k,m,s,d,flush=True)
     if cases: print("cases",len(cases),{k:n for (a,k),n in C.items() if a=="case"})
     for m in o.mode.split(","): print(m,"seeds",o.seed,"to",o.seed+o.count-1,{k:n for (a,k),n in sorted(C.items()) if a==m})
-    bad=sum(n for (_,k),n in C.items() if k!="ok"); print("PASS" if not bad else "FAIL",sum(C.values())-bad,"agreed,",bad,"did not,",round(time.time()-T),"s")
+    bad=sum(n for (_,k),n in C.items() if k not in ("ok","not-run-here")); print("PASS" if not bad else "FAIL",sum(n for (_,k),n in C.items() if k=="ok"),"agreed,",bad,"did not,",round(time.time()-T),"s")
     sys.exit(1 if bad else 0)
 main()
