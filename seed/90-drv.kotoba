@@ -1398,7 +1398,7 @@
   (let [n (vector-at M MM-ERR-N)
         a (vector-at M MM-ERR-A)
         b (vector-at M MM-ERR-B)
-        op (bit-and (u64-shift-right n 48) 3)
+        op (bit-and (u64-shift-right n (if (= (vector-at M MM-ERR) 2153) 49 48)) 3)   ; E2153 carries an effect mask: bit 48 is :net/write
         t1 (bit-and n drv-r5b-m24)
         t2 (bit-and (u64-shift-right n 24) drv-r5b-m24)]
     (cond (string=? key "name") (drv-slice path a b)
