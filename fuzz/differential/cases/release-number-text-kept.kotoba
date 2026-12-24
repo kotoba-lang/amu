@@ -1,0 +1,7 @@
+;; expect: 41207
+;; KOTOBA-1071: the text of a number that is made before and read after the loop of another text must stay
+(ns t (:export [main]))
+(defn- two [a :i64 b :i64] :string (let [x (string-from-i64 a) y (string-from-i64 b)] (if (= (string-length y) 3) x y)))
+(defn- num [s :string] :i64 (loop [i 0 t 0] (if (= i (string-length s)) t (recur (+ i 1) (+ (* t 10) (- (string-code-point-at s i) 48))))))
+(defn- noise [n :i64] :i64 (loop [i 0 t 0] (if (= i n) t (recur (+ i 1) (+ t (string-length (string-concat (string-from-i64 i) "zz")))))))
+(defn main [] :i64 (let [s (two 41207 123) z (noise 300)] (+ (* 0 z) (num s))))

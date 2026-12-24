@@ -3069,7 +3069,7 @@
         OP-LABEL (let [x1 (lw-ar-l! M a 0 i) x2 (lw-ar-l! M a 2 0) x3 (lw-ar-l! M a 3 0) x4 (lw-ar-l! M a 4 k) x5 (lw-ar-l! M a 5 lw-ar-big) x6 (lw-ar-l! M a 6 0) x7 (lw-ar-l! M a 10 0) x9 (lw-ar-l! M a 11 0) x8 (lw-ar-fresh! M a)]
                    (recur (inc i) ns dp (inc k) back odd))
         OP-BR (if (> (lw-ar-l M a 0) 0) (let [x (lw-ar-l! M a 2 i)] (recur (inc i) ns dp k 1 odd)) (recur (inc i) ns dp k back odd))
-        (OP-BRZ OP-BRNZ) (recur (inc i) ns (lw-max dp a) k back (if (> (lw-ar-l M b 0) 0) 1 odd))
+        (OP-BRZ OP-BRNZ) (if (> (lw-ar-l M b 0) 0) (let [x (lw-ar-l! M b 2 i)] (recur (inc i) ns (lw-max dp a) k 1 odd)) (recur (inc i) ns (lw-max dp a) k back odd))
         OP-LGET (recur (inc i) (lw-max ns b) (lw-max dp a) k back odd)
         OP-LSET (recur (inc i) (lw-max ns a) (lw-max dp b) k back odd)
         OP-RET2 (recur (inc i) ns (lw-max dp (inc a)) k back 1)
@@ -3122,7 +3122,7 @@
             (let [r (lw-ar-row M (vector-at M (+ p IF-B)))
                   z (loop [k 0] (if (= k w) 0 (let [z (vector-assoc! M (+ at k) (bit-or (vector-at M (+ at k)) (vector-at M (+ r k))))] (recur (inc k)))))
                   y (lw-ar-uses! M at a 1) x (lw-ar-l! M (vector-at M (+ p IF-B)) 11 1)]
-              (recur (dec i) 0 chg lo))
+              (recur (dec i) 0 chg (if (< (lw-ar-l M (vector-at M (+ p IF-B)) 0) i) (lw-ar-min lo (lw-ar-l M (vector-at M (+ p IF-B)) 0)) lo)))
           OP-FUEL (recur (dec i) 0 chg lo)
           (let [z (lw-ar-live-op! M op a (vector-at M (+ p IF-B)) (vector-at M (+ p IF-C)) at)] (recur (dec i) 0 chg lo)))))))))
 
@@ -3430,6 +3430,12 @@
               (lw-ar-gone! M))
           (> r 0) (lw-ar-return! M i (dec r))
           :else (let [a (lw-ar-arm-end! M i l) b (lw-ar-edge! M l) c (lw-ar-wait! M l)] (lw-ar-l! M l 1 (lw-ar-min i (lw-ar-l M l 1)))))))
+;; a condition that jumps back at i (string-from-i64): nothing is released before it, because the way on needs its own place for that.
+;; Behind the last one the loop has ended
+(defn- lw-ar-again! [M :vector-i64 i :i64 l :i64] :i64
+  (let [head (lw-ar-l M l 0) k (lw-ar-close! M i lw-ar-big head false) a (lw-ar-loop-left! M l head k)
+        b (if (= (lw-ar-edge! M l) 1) (lw-ar-h! M lw-ah-chg 1) 0)]
+    (lw-ar-loops! M (inc i))))
 ;; a tail call at i - 1 whose way to the return passes a join: other ways may write back there. It gets a return of its own, in the
 ;; place of its jump or in front of the label
 (def lw-ar-ret 1048576)      ; in a record: not a write-back but this return
@@ -3456,7 +3462,7 @@
             (case op
               OP-LABEL (let [z (lw-ar-loops! M i)] (recur (inc i) (lw-ar-label! M i a reach) ts))
               OP-BR (let [z (lw-ar-jump! M i a)] (recur (inc i) false ts))
-              (OP-BRZ OP-BRNZ) (let [z (lw-ar-edge! M b) y (lw-ar-l! M b 1 (lw-ar-min i (lw-ar-l M b 1))) x (lw-ar-arm! M i b)] (recur (inc i) true ts))
+              (OP-BRZ OP-BRNZ) (if (< (lw-ar-l M b 0) i) (let [z (lw-ar-again! M i b)] (recur (inc i) true ts)) (let [z (lw-ar-edge! M b) y (lw-ar-l! M b 1 (lw-ar-min i (lw-ar-l M b 1))) x (lw-ar-arm! M i b)] (recur (inc i) true ts)))
               OP-RET (let [z (lw-ar-return! M i a)] (recur (inc i) false ts))
               OP-TRAP (let [z (lw-ar-gone! M)] (recur (inc i) false ts))
               OP-FUEL (recur (inc i) true ts)

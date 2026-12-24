@@ -51,13 +51,13 @@ class G:
             return f"(if (< {a} {b}) {x} {y})",lambda E:fx(E) if fa(E)<fb(E) else fy(E)
         if c<.5: return s.let(t,d,env)
         if c<.6 and d>0: return s.loop(t,d,env)
-        k=r.randrange(4); (i,fi),(j,fj)=s.e("i",d-1,env),s.e("i",d-1,env)
+        k=r.randrange(5 if t=="s" else 4); k=1 if k==4 else k; (i,fi),(j,fj)=s.e("i",d-1,env),s.e("i",d-1,env)
         if t=="i":
             if k==0: return f"(md (+ {i} {j}) 97)",lambda E:(fi(E)+fj(E))%97
             u="smq"[k-1]; x,fx=s.e(u,d,env); return f"(md ({dict(s='string-length',m='count',q='count')[u]} {x}) 97)",lambda E:len(fx(E))%97
         if t=="s":
             if k==0: (x,fx),(y,fy)=s.e("s",d,env),s.e("s",d,env); return f"(cut (string-concat {x} {y}))",lambda E:cut(fx(E)+fy(E))
-            if k==1: x,fx=s.e("m",d,env); return f'(get {x} {i} "no")',lambda E:fx(E).get(fi(E),"no")
+            if k==1: (x,fx),(y,fy)=s.e("m",d,env),s.e("s",0,env); return f"(get {x} {i} {y})",lambda E:(lambda m,n,z:m.get(n,z))(fx(E),fi(E),fy(E))
             if k==2: x,fx=s.e("m",d,env); return f"(valat {x} {i})",lambda E:(lambda m,n:m[sorted(m)[n%len(m)]] if m else "none")(fx(E),fi(E))
             x,fx=s.e("q",d,env); return f"(item {x} {i})",lambda E:(lambda q,n:sorted(q)[n%len(q)] if q else "none")(fx(E),fi(E))
         if t=="m":

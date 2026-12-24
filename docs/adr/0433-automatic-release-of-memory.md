@@ -35,6 +35,12 @@ behind the same handle (`RT-VECTOR-OWN`, slot 248, ADR 0432). For the analysis t
 vector. If the vector can be older than `p`, there is no release over that place. ADR 0432 also writes notes into the high
 bits of a vector's handle, with an addition. That addition does not make a number: the handle stays a handle.
 
+The library of large maps (ADR 0431) refers to the nodes of a map with numbers (`vector * 65536 + place`). In library functions
+(`__` at the start of the name) a number made from a handle still counts as the handle, so little is released inside them. For
+calls from outside, `lw-ar-sm` says what they do: they write only into vectors they have just made, and the answer can be or
+hold the map, the key and the value. The place that `__mt-find` answers stays marked until the two operations after the call cut
+it into handle and offset.
+
 Each function gets a summary of three words: what its answer can reach, what it stores where, and which handles it uses
 as numbers. Functions are taken callee first, and a group that calls itself is repeated until nothing changes. In a project
 the summaries go from module to module. An object of the compile cache keeps them in its `Y` line, and they are part of the
@@ -45,13 +51,15 @@ a build without it give the same bytes. Everything unknown (function values, cap
 
 - What is read out of a pair can be a handle. A function that reads a pair out of a pair keeps that pair until its caller ends.
 - Runtime functions without an entry in `lw-ar-rt` are unknown, so nothing is released over them. That is safe.
-- The library of large maps (ADR 0431) is source text of the program and is analysed like it. In library functions
-  (`__` at the start of the name) a number made from a handle still counts as the handle.
 - Not released automatically: `x86_64-linux --format kx64-v1`, object files, Kototama and AIUEOS images, and JavaScript.
 - The number a program sees when it prints a handle can change. It was never defined.
+
+- The pass adds 17,900 tokens to the compiler. The static profile got 16,384 more tokens and nodes (`seed/MEMORY-MAP`); 49,152 words
+  are left below the bound of 2^25, so the next growth needs a smaller table somewhere.
 
 ## Tests
 
 `fuzz/differential/cases/release-*.kotoba` holds small programs for the rules. For each rule, a compiler was built
 without it and the programs were run. The rules that no program notices are listed in the measurement note with the reason.
-`fuzz/differential/run.py --against` compares random programs with a compiler without this change.
+`fuzz/differential/run.py --against` compares random programs with a compiler without this change; its mode `mapfree` makes
+random programs with maps and sets, and a model in Python answers what they must give.
