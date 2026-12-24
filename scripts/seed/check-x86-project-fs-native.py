@@ -167,15 +167,15 @@ def main():
         build(label, files, diagnostic)
     files = dict(original)
     files['entry.kotoba'] = files['entry.kotoba'].replace(
-        b'[:clock/now :cli/args :entropy/draw]',
-        b'[:clock/now :cli/args :entropy/draw :process/spawn]').replace(
+        b'[:clock/now :cli/args :entropy/draw ',
+        b'[:clock/now :cli/args :entropy/draw :process/spawn ').replace(
         b'(typed-cap-call :clock/now :string :string "wall")',
         b'(typed-cap-call :process/spawn :string :string "wall")')
     build('unsupported-wire', files, b'E7101')
     files = dict(original)
     files['entry.kotoba'] = files['entry.kotoba'].replace(
-        b'(:capabilities [:clock/now :cli/args :entropy/draw])',
-        b'(:capabilities [:cli/args :entropy/draw])')
+        b'(:capabilities [:clock/now :cli/args ',
+        b'(:capabilities [:cli/args ')
     build('missing-clock-declaration', files, b'E2176')
     files = dict(original)
     files['io.kotoba'] = files['io.kotoba'].replace(

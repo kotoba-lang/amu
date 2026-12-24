@@ -88,6 +88,7 @@ on:
       - 'scripts/seed/test-write-bootstrap-descriptors.cljc'
       - 'scripts/seed/check-descriptor-writer-ci.cljc'
       - 'scripts/seed/check-public-macos-product.cljc'
+      - 'scripts/seed/check-capability-list.cljc'
       - 'scripts/seed/check-repin-inventory-native.sh'
       - 'tools/repin/**'
       - 'test/fixtures/repin/**'
@@ -194,6 +195,11 @@ jobs:
         run: >-
           basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc --
           --amu bin/amu --output "$RUNNER_TEMP/public-projects-mac"
+      - name: Listed, limited and refused capabilities of the Mac command, libraries included (KOTOBA-1079)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-capability-list.cljc --
+          --amu "$PWD/bin/amu" --output "$RUNNER_TEMP/capability-list" --projects --dev
       - name: Each public entry names its own host; the Mac root refuses an omitted target (KOTOBA-174)
         if: steps.gate.outputs.skip != 'true'
         run: >-

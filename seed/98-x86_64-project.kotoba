@@ -82,7 +82,7 @@
         named (if (pj-ok spliced) (nm-run spliced source) spliced)
         stubs (if (pj-ok named) (pj-ls L pj-k-stub0 (- (vector-at named MM-FN-N) (pj-l L pj-k-nstub))) L)
         checked (if (pj-ok named) (ck-run-h named source H) named)]
-    (cond (and (pj-ok checked) (ck-hint-again? H checked)) (xpj-module checked L P module H allowed)
+    (cond (ck-hint-again? H checked) (xpj-module (pj-reset checked) L P module H allowed)
           (not (pj-ok checked)) (let [back (pj-err-back checked L module (string-length guest))] P)
           :else
           (let [lowered (lw-run checked)

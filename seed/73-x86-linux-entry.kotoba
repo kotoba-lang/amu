@@ -1,5 +1,9 @@
 ;; Source-only Linux selfhost closure. Explicit x86 target and format required.
 ;; The project/KIR/AArch64 drivers are absent, never silently substituted.
+;; KOTOBA-1079: this entry has no (:capabilities ..) limit: the clause stays in the text and seed/20-names refuses it.
+(defn- xs-caps-open [_original :string] :vector-i64 [0 0 0 0 0])
+(defn- xs-caps-text [original :string _open :vector-i64] :string original)
+(defn- xs-caps-front [s :string _original :string _n :i64 _open :vector-i64] :vector-i64 (xg-front s))
 (defn- drv-read [path :string] :string (typed-cap-call :fs/app-data :string :string path))
 (defn- drv-fail0 [e :i64] :i64
   (let [z (io-err (string-concat "seed-x86_64-linux: E" (string-concat (mem-u2dec e) "\n")))] 1))
