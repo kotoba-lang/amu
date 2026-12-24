@@ -1,0 +1,9 @@
+(defn mat-mul [a b]
+  (mapv (fn [row]
+          (apply mapv (fn [& col] (reduce + (map * row col))) b))
+        a))
+
+(defn main []
+  (doseq [row (mat-mul [[1 2] [3 4]] [[5 6] [7 8]])]
+    (println (apply str (interpose " " row))))
+  0)

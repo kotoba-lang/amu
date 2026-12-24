@@ -4,11 +4,11 @@
 In Lisp, programs are data: Amu compiles canonical `.kotoba` forms directly to
 native AArch64, x86-64, and Wasm code without a JVM, Node.js, or C compiler.
 
-## Quick start (preview `v0.1.0-preview.2`, no 2.2 GB clone)
+## Quick start (preview `v0.1.0-preview.3`, no 2.2 GB clone)
 
 Preview binaries are distributed as **prerelease, SHA-256 only (unsigned)** with
 commit mapping and checksums in
-[`provenance.json`](https://github.com/kotoba-lang/amu/releases/tag/v0.1.0-preview.2).
+[`provenance.json`](https://github.com/kotoba-lang/amu/releases/tag/v0.1.0-preview.3).
 
 ### Homebrew (macOS arm64 and Linux x86_64)
 
@@ -22,21 +22,21 @@ Nothing to install: [run it in your browser](https://kotoba-lang.org/play/#code=
 ### Apple Silicon macOS (arm64, ~2.0 MB download)
 
 ```sh
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/amu-v0.1.0-preview.2-aarch64-macos.tar.gz
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/SHA256SUMS
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.3/amu-v0.1.0-preview.3-aarch64-macos.tar.gz
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.3/SHA256SUMS
 grep aarch64-macos SHA256SUMS | shasum -a 256 -c -
-tar -xzf amu-v0.1.0-preview.2-aarch64-macos.tar.gz
-./amu-v0.1.0-preview.2-aarch64-macos/amu run ./amu-v0.1.0-preview.2-aarch64-macos/examples/hello.kotoba
+tar -xzf amu-v0.1.0-preview.3-aarch64-macos.tar.gz
+./amu-v0.1.0-preview.3-aarch64-macos/amu run ./amu-v0.1.0-preview.3-aarch64-macos/examples/hello.kotoba
 ```
 
-### Linux x86_64 (static ELF64, ~1.7 MB download)
+### Linux x86_64 (static ELF64, ~1.8 MB download)
 
 ```sh
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/amu-v0.1.0-preview.2-x86_64-linux.tar.gz
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/SHA256SUMS
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.3/amu-v0.1.0-preview.3-x86_64-linux.tar.gz
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.3/SHA256SUMS
 grep x86_64-linux SHA256SUMS | sha256sum -c -
-tar -xzf amu-v0.1.0-preview.2-x86_64-linux.tar.gz
-./amu-v0.1.0-preview.2-x86_64-linux/amu run ./amu-v0.1.0-preview.2-x86_64-linux/examples/hello.kotoba
+tar -xzf amu-v0.1.0-preview.3-x86_64-linux.tar.gz
+./amu-v0.1.0-preview.3-x86_64-linux/amu run ./amu-v0.1.0-preview.3-x86_64-linux/examples/hello.kotoba
 ```
 
 Expected output on both platforms: `42` (exit `0`). No environment variables are required.
@@ -75,12 +75,23 @@ examples work as-is: `hello.kotoba` (`42`), `sum.kotoba` (`55`),
 `primes.kotoba` (`1229`), and `printing.kotoba` (3 lines + `0`).
 
 Errors print file, line, column, and a caret pointing at the location.
+A program that stops prints why and exits with `120` (all stop reasons), or
+`126` when it asked for something that is not allowed.
 The preview CLI accepts a single canonical `.kotoba` file up to 1 MiB (`.cljk`
 for `check` only) with one exported `main [] :i64` and a 5-second `run`
 timeout. Compiled programs receive only stdout, stderr, and argv by default
 (no file, process, or network access).
 
-### What a program may touch (from the next preview)
+Known problems in `v0.1.0-preview.3` (see [`CHANGELOG.md`](CHANGELOG.md)):
+on macOS, `conj` in a loop copies the vector or list each time, and above
+about 16,000 elements the program runs out of memory (Linux does not have this
+problem; [`#2010`](https://github.com/kotoba-lang/amu/issues/2010)).
+`vector-assoc` copies the whole vector each time; `vector-assoc!` changes a
+vector of integers in place, so pass its result on and do not use the old
+vector again — the compiler does not check this rule yet, and breaking it can
+give different results on macOS and Linux ([`#2011`](https://github.com/kotoba-lang/amu/issues/2011)).
+
+### What a program may touch
 
 `amu check` names every permission a program asks for that `amu run` does not grant, with the file and the line, libraries included.
 `(:capabilities [...])` in the first file is the limit for the whole program: the compiler refuses anything beyond it, in your code and in every library.
@@ -101,7 +112,7 @@ Code that is never called counts too. [How the list is made, and what it does no
 
 ## Performance (published benchmarks, including slower cases)
 
-Measured on earlier snapshots (not the `v0.1.0-preview.2` commit). Reproduce
+Measured on earlier snapshots (not the `v0.1.0-preview.3` commit). Reproduce
 from the linked directories with raw data and SHA-256 sums:
 
 | Condition (Apple M4, median) | Amu | Apple Clang 17 | rustc 1.95 | Source |
@@ -113,7 +124,7 @@ from the linked directories with raw data and SHA-256 sums:
 | **Slower:** unoptimized 2 modules (`syntax-conv`, Clang `-O0`) | 109.98 ms | 65.30 ms | 97.90 ms | same |
 | **Slower:** unchanged rebuild (`KPC1` warm hit) | 22–52 ms | < 0.1 ms (`make`/split C) | 8–18 ms (Cargo inc) | same |
 | **Slower:** runtime (`refactor-suite`, vs C `-O2`) | 20.50× (996.5 MB RSS) | 1× | — | same |
-| **Slower:** 19 Embench kernels runtime (vs C `-O2`, 2026-12-18 lineage) | 1.294368× (M4), 1.659629× (x86_64) | 1× | — | [`20261218-kotoba1045-r2`](bench/embench/receipts/20261218-kotoba1045-r2-x86opt-embench.md) |
+| **Slower:** 19 small kernels modelled on Embench (vs C `-O2`, 2026-12-18 lineage) | 1.294368× (Apple M1 Max), 1.659629× (x86_64) | 1× | — | [`20261218-kotoba1045-r2`](bench/embench/receipts/20261218-kotoba1045-r2-x86opt-embench.md) |
 
 In an exploratory October 2026 Apple M4 measurement, translated Kotoba ports
 ran in **0.80× the time of C** across 19 Embench workloads (one sample per

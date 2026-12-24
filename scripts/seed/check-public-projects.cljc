@@ -30,7 +30,19 @@
    "plain/my" "x"
    "pipe/my/note" "x"
    "spin.kotoba" (app "spin" "" "(loop [i (u/f 0)] (if (< i 0) i (recur (+ i 1))))")
-   "one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 7)\n"})
+   "one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 7)\n"
+   ;; a stop, a missing permission and a line of output inside a library
+   "lib/my/stops.kotoba" (str "(ns my.stops (:export [at half ask say]))\n(defn at [n :i64] :i64 (vector-at [1 2 3] n))\n(defn half [n :i64] :i64 (quot 8 n))\n"
+                              "(defn ask [n :i64] :i64 (+ n (perform :clock/now 0)))\n(defn say [n :i64] :i64 (println \"library\" n))\n")
+   "stop-at.kotoba" (str/replace (app "stop-at" "" "(u/at 7)") "my.util" "my.stops")
+   "stop-half.kotoba" (str/replace (app "stop-half" "" "(u/half (u/at 0))") "my.util" "my.stops")
+   "stop-zero.kotoba" (str/replace (app "stop-zero" "" "(u/half (- (u/at 0) 1))") "my.util" "my.stops")
+   "stop-ask.kotoba" (str/replace (app "stop-ask" "" "(u/ask 7)") "my.util" "my.stops")
+   "say.kotoba" (str/replace (app "say" "" "(u/say 7)") "my.util" "my.stops")
+   ;; a name of the language (KOTOBA-1076) that a library defines, or that is the short name of a library
+   "lib/my/own.kotoba" "(ns my.own (:export [min println even? inc first]))\n(defn min [a :i64 b :i64] :i64 (+ (* 10 a) b))\n(defn println [a :i64] :i64 (* 3 a))\n(defn even? [a :i64] :i64 (+ a 5))\n(defn inc [a :i64] :i64 (* a 100))\n(defn first [a :i64] :i64 (- a 1))\n"
+   "own-refer.kotoba" "(ns own-refer (:require [my.own :refer [min println even? inc first]]) (:export [main]))\n(defn main [] :i64\n  (+ (min 1 2) (+ (println 5) (+ (even? 6) (+ (inc 7) (first 9))))))\n"
+   "own-alias.kotoba" "(ns own-alias (:require [my.own :as min]) (:export [main]))\n(defn main [] :i64\n  (+ (min/min 1 2) (+ (min/println 5) (min 9 4 3))))\n"})
 
 (def entry "src/x86_project/entry.kotoba")
 (def P ["--source-path" "lib"])
@@ -54,7 +66,16 @@
    ["arguments" (concat ["run" "args.kotoba"] P ["--" "ab" "cde"]) 0 :any nil]
    ["declared" (concat ["run" "declared.kotoba"] P ["--" "ab" "cde"]) 0 :any nil]
    ;; a program gets no files, declared or not
-   ["no-files" (concat ["run" "fs.kotoba"] P) {"macos" 133 "linux" 120} "" files-stop]
+   ["no-files" (concat ["run" "fs.kotoba"] P) 126 "" files-stop]
+   ["library-stop" (concat ["run" "stop-at.kotoba"] P) 120 "" "program stopped: position outside a vector, list or string\n"]
+   ["library-no-stop" (concat ["run" "stop-half.kotoba"] P) 0 "8\n" nil]
+   ["library-division" (concat ["run" "stop-zero.kotoba"] P) 120 "" "program stopped: division by zero\n"]
+   ["library-permission" (concat ["run" "stop-ask.kotoba"] P) 126 "" "program stopped: it asked for :clock/now, which is not allowed\n"]
+   ["library-permission-check" (concat ["check" "stop-ask.kotoba"] P) 0 "ok\n:clock/now is used in lib/my/stops.kotoba, line 4. amu run does not grant it.\n" nil]
+   ["library-println" (concat ["run" "say.kotoba"] P) 0 "library 7\n0\n" nil]
+   ["library-println-list" (concat ["check" "say.kotoba"] P ["--capabilities"]) 0 ":clock/now lib/my/stops.kotoba:4:30\n:io/write lib/my/stops.kotoba:5:25\n" nil]
+   ["own-refer" (concat ["run" "own-refer.kotoba"] P) 0 "746\n" nil]
+   ["own-alias" (concat ["run" "own-alias.kotoba"] P) 0 "30\n" nil]
    ["type-error" (concat ["check" "bad.kotoba"] P) 1 "" named-error]
    ["run-type-error" (concat ["run" "bad.kotoba"] P) 1 "" named-error]
    ["missing-module" (concat ["run" "missing.kotoba"] P) 1 "" "E6002 required module my.gone is missing"]
@@ -117,7 +138,7 @@
 ;; [program exit stdout stderr folder?]: a compiled program is a normal file that needs no compiler, lock or setting.
 ;; Only an fs35 profile can read files, and only inside the folder it is given: macOS takes it as open
 ;; descriptor 3 and a request names it "/", Linux takes it as KEXE_CAP_RESOURCES_35 and a request is a path of
-;; the host. A program without a folder stops.
+;; the host. A program without a folder stops (without a sentence yet, ADR 0430).
 (def programs
   [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["sum-locked" 0 "42\n"]
    ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""]

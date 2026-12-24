@@ -115,7 +115,7 @@
   (loop [f 1]
     (if (or (= f (vector-at M MM-FN-N)) (not= (vector-at C 0) 0)) 0
       (let [kind (nm-ff M f FF-KIND)
-            walk (if (or (= kind FK-DEFN) (= kind FK-PRIV))
+            walk (if (and (or (= kind FK-DEFN) (= kind FK-PRIV)) (not (dsb-names? M f)))
                    (dsl-visit M S C (nm-nth M (nm-ff M f FF-NODE) 4) f 0 can-collide) 0)] (recur (inc f)))))))
 (defn- dsl-capture-text [M :vector-i64 S :string C :vector-i64 id :i64 types :bool] :string
   (let [record (dsl-record C id)]

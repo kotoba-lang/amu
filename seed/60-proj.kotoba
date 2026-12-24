@@ -188,39 +188,8 @@
         (recur (+ module 1) (if seen count (+ count 1)))))))
 
 ;; ---- reset of M between modules ------------------------------------------------------------------------------------------
-(defn- pj-zero [M :vector-i64 a :i64 e :i64] :vector-i64
-  (loop [i a]
-    (if (>= i e) M (let [w (vector-assoc! M i 0)] (recur (+ i 1))))))
-
-;; zero exactly what a compile filled (every region's prefix up to its fill, the whole HASH and SCOPE regions, the HEAP up to
-;; its top, the header and statistics cells), then the state of mem-new: "fresh words are zero" holds for the next module
-(defn- pj-reset [M :vector-i64] :vector-i64
-  (let [ntok (vector-at M MM-TOK-N) nnode (vector-at M MM-NODE-N) nsym (vector-at M MM-SYM-N) nfn (vector-at M MM-FN-N)
-        nsir (vector-at M MM-SIR-N) nlab (vector-at M MM-LABEL-N) ncode (vector-at M MM-CODE-N) nfix (vector-at M MM-FIX-N)
-        nlit (vector-at M MM-LIT-N) nlitb (vector-at M MM-LITB-N) nexp (vector-at M MM-EXP-N) nout (vector-at M MM-OUT-N)
-        top (vector-at M MM-HEAP-TOP)]
-    (-> M
-        (pj-zero MM-TOK-BASE (+ MM-TOK-BASE (* ntok MM-TOK-W)))
-        (pj-zero MM-NODE-BASE (+ MM-NODE-BASE (* nnode MM-NODE-W)))
-        (pj-zero MM-SYM-BASE (+ MM-SYM-BASE (* nsym MM-SYM-W)))
-        (pj-zero MM-HASH-BASE (+ MM-HASH-BASE (* MM-HASH-CAP MM-HASH-W)))
-        (pj-zero MM-FN-BASE (+ MM-FN-BASE (* nfn MM-FN-W)))
-        (pj-zero MM-SCOPE-BASE (+ MM-SCOPE-BASE (* MM-SCOPE-CAP MM-SCOPE-W)))
-        (pj-zero MM-SIR-BASE (+ MM-SIR-BASE (* nsir MM-SIR-W)))
-        (pj-zero MM-LABEL-BASE (pj-min (+ MM-LABEL-BASE nlab 1) (+ MM-LABEL-BASE MM-LABEL-CAP)))
-        (pj-zero MM-CODE-BASE (+ MM-CODE-BASE ncode))
-        (pj-zero MM-FIX-BASE (+ MM-FIX-BASE (* nfix MM-FIX-W)))
-        (pj-zero MM-LIT-BASE (+ MM-LIT-BASE (* nlit MM-LIT-W)))
-        (pj-zero MM-LITB-BASE (+ MM-LITB-BASE nlitb))
-        (pj-zero MM-EXP-BASE (+ MM-EXP-BASE (* nexp MM-EXP-W)))
-        (pj-zero MM-OUT-BASE (+ MM-OUT-BASE nout))
-        (pj-zero MM-HEAP-BASE (pj-max top MM-HEAP-BASE))
-        (pj-zero 0 256)
-        (vector-assoc! MM-VERSION MM-LAYOUT-VERSION)
-        (mem-init-fills MM-TOK-N)
-        (mem-set MM-HASH-N 0)
-        (mem-set MM-HEAP-TOP MM-HEAP-BASE)
-        (mem-set MM-ERR-POS -1))))
+;; the reset itself stands in seed/01-mem.kotoba (mem-reset): the single-module front ends use it too
+(defn- pj-reset [M :vector-i64] :vector-i64 (mem-reset M))
 
 ;; reset, then lex and read S (one module's source, with or without its trailer)
 (defn- pj-read [M :vector-i64 S :string] :vector-i64
@@ -1140,7 +1109,9 @@
               :else (pj-link M2 L)))
       M1)))
 (defn- pj-c4 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
-  (let [M1 (ck-run-h M S H)]   ; R6C: with the parameter refinements so far
+  (let [M0 (ck-run-h M S H)   ; R6C: with the parameter refinements so far
+        ;; KOTOBA-1080: --entry-main: the entry module's main, once its types are settled
+        M1 (if (and (pj-ok M0) (= (pj-mf L (pj-l L pj-k-errmod) pj-mf-entry) 1) (not (ck-hint-again? H M0))) (drv-main-argv M0 S) M0)]
     (if (pj-ok M1)
       (let [M2 (lw-run M1)] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
       M1)))

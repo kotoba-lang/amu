@@ -155,7 +155,7 @@ def main(output, profile, experimental_arm64=False, source_candidate_sha256=None
     _, _, custom_sum = compile_source("sum-custom", sum_source.replace("(> i 10)", "(> i 20)"))
     run_guest("sum-custom-run", custom_sum, 210)
     _, _, hashed = compile_source("hash", (FIXTURES / "hash.kotoba").read_text())
-    run_guest("hash-denied", hashed, exit_code=120,
+    run_guest("hash-denied", hashed, exit_code=126,
               errors=(b"KEXE_CAP {:wire 3 :refused :not-granted}",))
     run_guest("hash-local-grant", hashed, 64, allow="3")
     call("lock-digest-denied", [compiler, "check", source, "--source-lock", lock,

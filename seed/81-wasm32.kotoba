@@ -230,19 +230,20 @@
     (mem-set m (+ MM-FIX-BASE (* (vector-at m 205) MM-FIX-W) 3) (xg-pos m))))
 
 ;; ---- traps: as natively, through the runtime's handler (kxrt-slot-400): SIGTRAP (5) for guest
-;; traps (OP-TRAP, fuel, quot, TAB), SIGILL (4) for kxrt-trap; the handler ends in the host exit
+;; traps (OP-TRAP, fuel, quot, TAB), SIGILL (4) for kxrt-trap; the handler ends in the host exit.
+;; sig = the signal + 256 * n, n = the number of the sentence (io-stop-text, seed/02): (kxrt-slot-400 signal n 0)
 (defn- xw-trap [M :vector-i64 sig :i64] :vector-i64
   (let [h (vector-at M 250)]
-    (if (> h 0) (-> M (xw-i64 sig) (xw-op 0x10 (xw-idx M h)) (xg-byte 0x1a) (xg-byte 0x00)) (xg-byte M 0x00))))
+    (if (> h 0) (-> M (xw-i64 (bit-and sig 255)) (xw-i64 (quot sig 256)) (xw-i64 0) (xw-op 0x10 (xw-idx M h)) (xg-byte 0x1a) (xg-byte 0x00)) (xg-byte M 0x00))))
 (defn- xw-if-trap [M :vector-i64 sig :i64] :vector-i64
   (-> M (xg-byte 0x04) (xg-byte 0x40) (xw-trap sig) (xg-byte 0x0b)))
 (defn- xw-fuel [M :vector-i64] :vector-i64
   (-> M (xw-i32 XW-CTX) (xw-mem 0x29 3 8) (xw-op 0x22 (xw-scr M)) (xw-i64 0) (xg-byte 0x57) (xw-if-trap 5)
       (xw-i32 XW-CTX) (xw-op 0x20 (xw-scr M)) (xw-i64 1) (xg-byte 0x7d) (xw-mem 0x37 3 8)))
 (defn- xw-quot [M :vector-i64 t :i64] :vector-i64
-  (-> M (xw-get (inc t)) (xg-byte 0x50) (xw-if-trap 5)
+  (-> M (xw-get (inc t)) (xg-byte 0x50) (xw-if-trap 517)
       (xw-get (inc t)) (xw-i64 -1) (xg-byte 0x51) (xw-get t) (xw-i64 -9223372036854775808) (xg-byte 0x51)
-      (xg-byte 0x71) (xw-if-trap 5) (xw-get t) (xw-get (inc t)) (xg-byte 0x7f)))
+      (xg-byte 0x71) (xw-if-trap 1285) (xw-get t) (xw-get (inc t)) (xg-byte 0x7f)))
 ;; ---- floating point (SIR FLOAT, r6j): operands are carriers in i64 locals (an :f64 its 64-bit pattern, an
 ;; :f32 its 32-bit pattern sign-extended, HEADS R6C/R6F). Each operand is reinterpreted to a Wasm f64/f32
 ;; value, the Wasm instruction is applied, and the result goes back as a carrier (f32: i32.reinterpret_f32
@@ -275,7 +276,7 @@
                     (-> M (xw-f32-in t) (xg-byte 0x43) (xg-bytes 0xdf000000 4) (xg-byte 0x60)))
         hi (if wide (-> lo (xw-f64-in t) (xg-byte 0x44) (xg-bytes 0x43e0000000000000 8) (xg-byte 0x63))
                     (-> lo (xw-f32-in t) (xg-byte 0x43) (xg-bytes 0x5f000000 4) (xg-byte 0x5d)))]
-    (-> hi (xg-byte 0x71) (xg-byte 0x45) (xw-if-trap 5)
+    (-> hi (xg-byte 0x71) (xg-byte 0x45) (xw-if-trap 1285)
         (xw-fin wide t) (xg-byte 0xfc) (xg-byte (if wide 0x06 0x04)) (xw-put t))))
 (defn- xw-fun [M :vector-i64 op :i64 t :i64] :vector-i64
   (cond (and (>= op UOP-F64-NEG) (<= op UOP-F64-SQRT))
@@ -353,7 +354,7 @@
   (-> M (xw-i64 XW-CTX) (xw-i64 n) (xw-rtc RT-VECTOR-ALLOC 1) (xw-op 0x21 (xw-scr M))
       (xw-vec-items t 0 n lit) (xw-op 0x20 (xw-scr M)) (xw-put t)))
 (defn- xw-table-at [M :vector-i64 t :i64 lit :i64 n :i64] :vector-i64
-  (-> M (xw-get t) (xw-i64 n) (xg-byte 0x5a) (xw-if-trap 5)
+  (-> M (xw-get t) (xw-i64 n) (xg-byte 0x5a) (xw-if-trap 261)
       (xw-addr t) (xw-i32 3) (xg-byte 0x74) (xw-i32 (+ XW-POOL (xw-lit M lit LF-POOL))) (xg-byte 0x6a)
       (xw-mem 0x29 3 0) (xw-put t)))
 ;; intrinsics (seed/75's list; the runtime source is seed/82)
@@ -383,7 +384,7 @@
       14 (xw-rt M a b c) 15 (xw-cap M a b c) 16 (xw-str M a b) 17 (xw-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xw-fuel M))
       19 (-> M (xw-get a) (xg-byte 0x0f))
-      20 (xw-trap M 5)
+      20 (xw-trap M (+ 5 (* 256 a)))
       21 (xw-table-at M a b c)
       22 (-> M (xw-i64 (xw-tab M b)) (xw-put a))
       23 (xw-calli M i b c)
@@ -569,8 +570,9 @@
         tree (if (pj-ok refs) (pj-splice refs L) refs)
         names (if (pj-ok tree) (nm-run tree S) tree)
         stub0 (if (pj-ok names) (pj-ls L pj-k-stub0 (- (vector-at names MM-FN-N) (pj-l L pj-k-nstub))) L)
-        checked (if (pj-ok names) (ck-run-h names S H) names)]
-    (if (ck-hint-again? H checked)
+        typed (if (pj-ok names) (ck-run-h names S H) names)
+        checked (if (and (pj-ok typed) (= module 0) (not (ck-hint-again? H typed))) (drv-main-gate typed S true) typed)]
+    (if (and (pj-ok checked) (ck-hint-again? H checked))
       (xw-project-front-h (pj-reset checked) L P S module H)
       (let [placed (if (pj-ok checked) checked (pj-err-back checked L module (pj-l L pj-k-trail)))
             lowered (if (pj-ok placed) (lw-run placed) placed)
@@ -872,7 +874,7 @@
 (defn- xw-admit [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
   (let [a0 (-> M (xs-clear 197) (mem-set 197 rt) (mem-set 204 (if wasi 1 0)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 (if wasi 5 0))
               (xg-set 3 0) (xg-set 4 1)
-              (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
+              (drv-main-gate S true) (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
         ;; a wasm32-wasi guest may call the runtime's kxrt-w- functions only (E7101, as seed/98's xb-check-api)
         a (if (or (not wasi) (not= (vector-at a0 MM-ERR) 0)) a0
             (loop [i 1 f 0]
@@ -936,22 +938,21 @@
 ;; ---- compile SRC --target wasm32-wasi --format public --output NEW [--source-lock LOCK ..] (KOTOBA-1089) ----
 ;; What `amu compile FILE --target wasm32-wasi` runs. The program behaves as a public native one: main's result on a line
 ;; of its own, exit 0, and 37, 38 and 39 are all it may have. The other form above keeps its report line.
-(defn- xw-public-fail [M :vector-i64 S :string path :string] :i64
-  (let [e (vector-at M MM-ERR) d (vector-at M MM-ERR-N) main (if (= e 7102) (xpj-main-error M S) "")]
+(defn- xw-public-fail [M :vector-i64 path :string] :i64
+  (let [e (vector-at M MM-ERR) d (vector-at M MM-ERR-N)]
     (if (< e 7100) (drv-fail M path)
       (let [w (io-err (string-concat "amu: "
-                        (if (> (string-length main) 0) (string-concat main "\n")
                           (string-concat (if (= e 7104) "ELIMIT the program is too large for one Wasm file" (cond (and (= e 7101) (or (= d 448) (= d 464))) "ETARGET bytes-sha256 cannot be compiled to Wasm yet"
                                                (and (= e 7101) (or (= d 456) (= d 472))) "ETARGET bytes-blake3 cannot be compiled to Wasm yet"
                                                :else "ETARGET the program uses something that cannot be compiled to Wasm yet"))
-                            (string-concat " (E" (string-concat (mem-u2dec e) (string-concat ", detail " (string-concat (mem-u2dec d) ")\n"))))))))] 1))))
+                            (string-concat " (E" (string-concat (mem-u2dec e) (string-concat ", detail " (string-concat (mem-u2dec d) ")\n")))))))] 1))))
 (defn- xw-public-single [src :string out :string] :i64
   (let [written (drv-read src) open (xs-caps-open written) original (xs-caps-text written open)
         guest (string-concat original (ck-r6b-lib original)) n (string-length guest)
-        s (string-concat guest (xw-rt-public))
+        s (string-concat guest (nm-lib-wrap (xw-rt-public)))
         front (xw-caps-only (xs-caps-front s written n open) n)
         built (if (pj-ok front) (xw-build front s n true) front)]
-    (if (pj-ok built) (xw-report built src out) (xw-public-fail built s src))))
+    (if (pj-ok built) (xw-report built src out) (xw-public-fail built src))))
 (defn- xw-public-project [src :string out :string] :i64
   (let [M (mem-new) L (pj-new-l) roots (drv-pj-roots L (pj-new-p L) 1 (io-argc))
         locked (drv-pj-lock M L roots src)
@@ -963,7 +964,7 @@
             admitted (xw-admit (xg-front s) s (string-length guest) true)
             rt (if (pj-ok admitted) (xw-project-runtime-capture (xw-project-compile-unit admitted L V s 1 0 10) R) admitted)
             ready (if (and (pj-ok rt) (not (xw-project-runtime-archive-valid? L R 10))) (xg-err rt 7102 0) rt)]
-        (if (not (pj-ok ready)) (xw-public-fail ready guest src)
+        (if (not (pj-ok ready)) (xw-public-fail ready src)
           (let [w (vector-assoc! W 0 (+ 10 (vector-at R 0)))
                 pool (xw-project-load-graph M L V R W graph)
                 count (- (vector-at W 0) 10)
@@ -971,15 +972,15 @@
                 e (vector-at M MM-ERR)]
             (cond (pj-ok linked)
                     (let [m (xw-project-module (mem-set (pj-reset M) 204 1) L V count (vector-at R 1))]
-                      (if (pj-ok m) (xw-report (-> m (xg-set 3 count) (mem-set 203 0) (xg-set 2 (vector-at V 0))) src out) (xw-public-fail m guest src)))
+                      (if (pj-ok m) (xw-report (-> m (xg-set 3 count) (mem-set 203 0) (xg-set 2 (vector-at V 0))) src out) (xw-public-fail m src)))
                   (< e 7100) (drv-pj-fail M L pool)
-                  :else (xw-public-fail M (if (= (pj-l L pj-k-errmod) 0) (drv-read (pj-err-path L pool)) guest) src))))))))
+                  :else (xw-public-fail M src))))))))
 (defn- xw-public-command [] :i64
   (let [n (io-argc) oi (drv-pj-flag 1 n "--output") out (if (< oi 0) "" (io-arg oi)) src (io-arg 1)]
     (cond (or (not (xpj-options? 4)) (= (string-length out) 0) (not (string=? (io-arg (drv-pj-flag 1 n "--format")) "public"))) (drv-usage)
           (= (io-exists src) 0) (drv-fail0 E-READ)
           (= (io-exists out) 1) (drv-fail0 E-WRITE)
-          (= (string-length (xw-rt-public)) 0) (xw-public-fail (xg-err (mem-new) 7106 0) "" src)
+          (= (string-length (xw-rt-public)) 0) (xw-public-fail (xg-err (mem-new) 7106 0) src)
           (or (= (drv-pj-has 1 n "--source-lock") 1) (= (drv-pj-has 1 n "--source-path") 1)) (xw-public-project src out)
           :else (xw-public-single src out))))
 
@@ -1006,7 +1007,7 @@
                   (if (and locked (not (drv-single-lock? original src)))
                     (drv-fail0 E-PROJ-UNPINNED)
                     (let [guest (string-concat original (ck-r6b-lib original))
-                          s (string-concat guest (xw-rt-src wasi))]
+                          s (string-concat guest (nm-lib-wrap (xw-rt-src wasi)))]
                       (xw-report (xw-build (xg-front s) s (string-length guest) wasi) src out)))))))
 
 ;; ---- Standalone --target wasm32 (0 imports, multi-export, Node WebAssembly.instantiate) ----

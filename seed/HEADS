@@ -84,7 +84,8 @@
                 integer. Spans like `-` and `->` are symbols"]
   [:c TK-KW 10 "keyword: ':' followed by symbol chars; the span includes the ':' (e.g. :i64 :fs/app-data)"]
   [:c TK-HASH-BRACE 11 "R3: '#{' (a set literal opens; closed by '}')"]
-  [:c TK-AT 12 "R5B: '@' (11-read reads @x as (deref x): a list whose head symbol is the '@' token, spelled HD-DEREF)"]]
+  [:c TK-AT 12 "R5B: '@' (11-read reads @x as (deref x): a list whose head symbol is the '@' token, spelled HD-DEREF)"]
+  [:c TK-HASH-PAREN 13 "KOTOBA-1076: '#(' (a function literal opens; closed by ')'; 21-check reads #(f % %2) as (fn [a b] (f a b)))"]]
  ;; R3 (10-lex, minimal delimited change): a string literal may hold any UTF-8 text (its bytes go to LITB as they are) and
  ;; the escapes \r \b \f \uXXXX (UTF-8 encoded; a surrogate is E1003) besides \n \t \\ \"; a comment may hold any
  ;; UTF-8 text. Native extension 2026-10-24: non-ASCII scalars are also symbol/keyword
@@ -482,7 +483,9 @@
   [:c HD-BYTES-BLAKE3 164 "(bytes-blake3 x) -> 32-byte BLAKE3 digest (HW SIMD + scalar fallback) ; RT RT-BYTES-BLAKE3"]
   [:c HD-BYTES-SHA256-SCALAR 165 "(bytes-sha256-scalar x) -> 32-byte SHA-256 digest (scalar fallback path) ; RT RT-BYTES-SHA256-SCALAR"]
   [:c HD-BYTES-BLAKE3-SCALAR 166 "(bytes-blake3-scalar x) -> 32-byte BLAKE3 digest (scalar fallback path) ; RT RT-BYTES-BLAKE3-SCALAR"]
-  [:c HD-COUNT 166 "number of heads"]]
+  [:c HD-R6-STOP 167 "(__r6-stop N) -> :i64: the program stops and says why; N a literal from 1 to 65000, a sentence of io-stop-text or
+                       64 * reason + operation (seed/02, KOTOBA-1080). Only the library texts of 21-check use it"]
+  [:c HD-COUNT 168 "number of heads"]]
 
  ;; Head spellings, index = head code (20-names compares a symbol's bytes against these at intern time).
  ;; R1 spellings 43.. : "do" "when" "when-not" "if-not" "case" "condp" "->" "->>" "as->" "cond->" "cond->>" "dotimes"

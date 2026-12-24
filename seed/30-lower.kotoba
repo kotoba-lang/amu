@@ -605,7 +605,7 @@
       ;; Context ABI v6, structural only: no source head names these slots.
       ;; The scalar body stays in temp t across leave's separate result temp.
       ck-r6m-hd-arena (-> M (lw-emit OP-RT 224 t 0) (lw-expr a t 0) (lw-emit OP-RT 232 (inc t) 0))
-      HD-TRAP (lw-emit M OP-TRAP 0)
+      HD-TRAP (lw-emit M OP-TRAP (lw-nf M n NF-AUX))
       HD-RECORD-NEW (lw-recnew M (lw-next M a) t)
       HD-RECORD-CTOR (lw-recnew M a t)
       HD-RECORD-GET (lw-field M (lw-next M a) (lw-next M (lw-next M a)) t)
@@ -665,7 +665,7 @@
         M1 (-> M (lw-labels (inc nc)) (lw-expr v t 0) (lw-emit OP-LSET s t))]
     (loop [M2 M1 c c0 i 0]
       (if (zero? c)
-        (-> M2 (lw-emit OP-TRAP 0) (lw-emit OP-LABEL (+ l nc)))
+        (-> M2 (lw-emit OP-TRAP 19) (lw-emit OP-LABEL (+ l nc)))
         (let [tg (lw-first M2 c)
               x (lw-next M2 tg)
               body (lw-next M2 x)]
@@ -969,7 +969,7 @@
         (lw-step i w t) (lw-emit OP-BR l)
         ;; l+1: present at i
         (lw-emit OP-LABEL (+ l 1))
-        (cond-> (= (bit-and md 32) 32) (lw-emit OP-TRAP 0)
+        (cond-> (= (bit-and md 32) 32) (lw-emit OP-TRAP 18)
                 (and (zero? (bit-and md 32)) (= w 2))
                 (-> (lw-emit OP-LGET t s) (lw-emit OP-LGET (inc t) i) (lw-emit OP-CONST (+ t 2) 1)
                     (lw-emit OP-BIN BOP-ADD (inc t)) (lw-emit OP-LGET (+ t 2) v) (lw-emit OP-RT RT-VECTOR-ASSOC t 3)
@@ -978,7 +978,7 @@
         ;; l+2: insert at i (room left, else trap), copying the items around it
         (lw-emit OP-LABEL (+ l 2))
         (lw-emit OP-LGET t n) (lw-emit OP-CONST (inc t) (if (= w 2) 62 32)) (lw-emit OP-CMP CC-LT t)
-        (lw-emit OP-BRNZ t (+ l 5)) (lw-emit OP-TRAP 0)
+        (lw-emit OP-BRNZ t (+ l 5)) (lw-emit OP-TRAP (if (= w 2) 16 17))
         (lw-emit OP-LABEL (+ l 5))
         (lw-emit OP-VEC t) (lw-emit OP-LSET nv t) (lw-emit OP-CONST t) (lw-emit OP-LSET j t)
         (lw-emit OP-LABEL (+ l 3))
@@ -1095,7 +1095,7 @@
     (-> M (lw-labels 1)
         (lw-expr e t 0) (lw-emit OP-LSET s t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-CONST (inc t) 1)
         (lw-emit OP-BIN BOP-SUB t) (lw-emit OP-LSET (+ s 1) t) (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t)
-        (lw-emit OP-BRZ t l) (lw-emit OP-TRAP 0)
+        (lw-emit OP-BRZ t l) (lw-emit OP-TRAP 20)
         (lw-emit OP-LABEL l) (lw-proj s 1 t))))
 ;; (peek v): the last item (an empty vector traps in vector_at)
 (defn- lw-peek [M :vector-i64 e :i64 s :i64 t :i64] :vector-i64
@@ -1701,7 +1701,7 @@
         u (+ t m)
         M4 (-> M2 (lw-expr l u 0) (lw-emit OP-LSET (inc s) u)
                (lw-emit OP-RT RT-VECTOR-COUNT u 1) (lw-emit OP-CONST (inc u) (- ar m)) (lw-emit OP-CMP CC-EQ u)
-               (lw-emit OP-BRNZ u lok) (lw-emit OP-TRAP 0) (lw-emit OP-LABEL lok))
+               (lw-emit OP-BRNZ u lok) (lw-emit OP-TRAP 22) (lw-emit OP-LABEL lok))
         M5 (lw-times M4 (- ar m)
                      (fn [M6 j] (-> M6 (lw-emit OP-LGET (+ u j) (inc s)) (lw-emit OP-CONST (+ u j 1) j) (lw-emit OP-RT RT-VECTOR-AT (+ u j) 2))))]
     (-> M5 (lw-emit OP-LGET (+ t ar) s) (lw-emit OP-RT RT-PAIR-SECOND (+ t ar) 1)
@@ -1773,7 +1773,7 @@
     (-> M (lw-labels 1)
         (lw-emit OP-LGET t (inc s)) (lw-emit OP-BRNZ t lne)
         (cond-> (pos? z) (-> (lw-emit OP-CALL z t) (lw-emit OP-BR lend))
-                (zero? z) (lw-emit OP-TRAP 0))
+                (zero? z) (lw-emit OP-TRAP 21))
         (lw-emit OP-LABEL lne)
         (lw-hitem s t) (lw-emit OP-LSET (+ s 3) t) (lw-emit OP-CONST t 1) (lw-emit OP-LSET (+ s 2) t))))
 

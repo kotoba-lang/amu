@@ -1,0 +1,14 @@
+(defn valid-int? [s]
+  (some? (re-matches #"[0-9]+" s)))
+
+(defn parse-int [s]
+  (reduce (fn [acc c] (+ (* acc 10) (- (int c) (int \0)))) 0 s))
+
+(defn main []
+  (let [items (clojure.string/split "10,20,x,30" #",")
+        valid (filter valid-int? items)
+        total (reduce + (map parse-int valid))
+        invalid (- (count items) (count valid))]
+    (println total)
+    (println invalid))
+  0)

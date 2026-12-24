@@ -209,6 +209,11 @@
                   ** :cwd root :check true)
   (p out "mac-root"))
 
+;; KOTOBA-1080: a list of sources that is not complete on its own fails in the middle of a round; ask before the first
+(defn check-manifests [root work]
+  (subprocess/run (python/list [(str (p "basilisp")) "run" "-p" (str seed) (str (p seed "check-seed-manifests.cljc")) "--" "--output" (str (p work "seed-manifests"))])
+                  ** :cwd root :check true))
+
 (defn merge- [root ref]
   (let [r (git root ["merge" "--no-edit" ref] :check false)]
     (when-not (= (.-returncode r) 0)
@@ -288,6 +293,7 @@
                     (if core? exit-core exit-cdci))))
               (do
                 (when merge-ref (merge- root merge-ref))
+                (check-manifests root work)
                 (loop [i 1]
                   (if (> i rounds)
                     (do (.write sys/stderr "FAIL_NO_FIXED_POINT: pins did not converge; owner review needed\n") exit-owner)

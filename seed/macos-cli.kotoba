@@ -531,21 +531,6 @@
              (= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0)
              (or (>= (+ f 1) (vector-at M MM-FN-N))
                  (not= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))) M [])))))
-(defn- mc-profile-caps-mask [profile :string] :i64
-  ;; Wires granted by each macOS CLI runtime profile.
-  ;; amu-program / amu-command: 37 (:io/write), 38 (:cli/args), 39 (:io/write-error)
-  (let [base (bit-or (i64-shift-left 1 37) (bit-or (i64-shift-left 1 38) (i64-shift-left 1 39)))]
-    (cond (or (string=? profile "amu-program-fs35") (string=? profile "amu-command-fs35"))
-            (bit-or base (i64-shift-left 1 35))
-          (string=? profile "amu-program-metal")
-            (bit-or base (i64-shift-left 1 42))
-          (string=? profile "amu-program-llm-v1")
-            (bit-or base (i64-shift-left 1 11))
-          (string=? profile "amu-program-resident-v1")
-            (bit-or base (bit-or (i64-shift-left 1 35) (bit-or (i64-shift-left 1 41) (i64-shift-left 1 11))))
-          :else base)))
-(defn- mc-wire-granted? [mask :i64 w :i64] :bool
-  (and (>= w 0) (< w 63) (not= (bit-and mask (i64-shift-left 1 w)) 0)))
 (defn- mc-needs-project? [M :vector-i64 S :string] :bool
   (let [ns (pj-first M (vector-at M MM-ROOT))]
     (cond (not (pj-head? M S ns "ns")) false
@@ -559,50 +544,6 @@
                            (pj-is M S (pj-first M c) ":capabilities")))
                     (recur (pj-next M c))
                   :else true)))))
-(defn- mc-main-shape-error [M :vector-i64 S :string] :string
-  (let [f (pj-fn-named M S "main")]
-    (cond (= f 0) "EABI no 'main' function found (add (defn main [] :i64 42))"
-          (not= (pj-ff M f FF-KIND) FK-DEFN) "EABI 'main' must be defined with defn"
-          (not= (pj-ff M f FF-EXPORT) 1) "EABI 'main' is not exported (add (:export [main]) to ns)"
-          (not= (pj-ff M f FF-NPARAMS) 0)
-            (string-concat "EABI 'main' must take 0 arguments (found "
-              (string-concat (hc-dec (pj-ff M f FF-NPARAMS)) ")"))
-          (not= (pj-ff M f FF-RTYPE) TY-I64)
-            (string-concat "EABI 'main' must return :i64 (found "
-              (string-concat (drv-tyname (pj-ff M f FF-RTYPE)) ")"))
-          (not= (pj-sf M (pj-ff M f FF-SYM) SF-ABORT) 0) "EABI 'main' must not abort"
-          (and (< (+ f 1) (vector-at M MM-FN-N)) (= (pj-ff M (+ f 1) FF-SYM) (pj-ff M f FF-SYM)))
-            "EABI multiple 'main' definitions found"
-          :else "")))
-;; The same rule for the entry of a project, from its reader tree: the checker
-;; cannot name the other modules here. "" = nothing wrong seen; a main without a
-;; written result type is not judged.
-(defn- mc-project-main-error [S :string] :string
-  (let [M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
-        M (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
-    (if (> (vector-at M MM-ERR) 0) ""
-      (let [f (loop [f (pj-first M (vector-at M MM-ROOT))]
-                (cond (= f 0) 0
-                      (and (or (pj-head? M S f "defn") (pj-head? M S f "defn-"))
-                           (pj-is M S (pj-next M (pj-first M f)) "main")) f
-                      :else (recur (pj-next M f))))
-            ps (if (= f 0) 0 (pj-next M (pj-next M (pj-first M f))))]
-        (cond (= f 0) "EABI no 'main' function found (add (defn main [] :i64 42))"
-              (pj-head? M S f "defn-") "EABI 'main' is not exported (add (:export [main]) to ns)"
-              (or (= ps 0) (not= (pj-kind M ps) ND-VEC)) ""
-              (not= (pj-first M ps) 0)
-                (string-concat "EABI 'main' must take 0 arguments (found "
-                  (string-concat (hc-dec (loop [e (pj-first M ps) n 0]
-                                           (if (= e 0) (if (= n 0) 1 n)
-                                             (recur (pj-next M e) (if (= (pj-kind M e) ND-SYM) (+ n 1) n))))) ")"))
-              :else
-                (let [ty (pj-next M ps)]
-                  (if (or (= ty 0) (= (pj-next M ty) 0)
-                          (not (or (= (pj-kind M ty) ND-KW) (= (pj-kind M ty) ND-VEC)))
-                          (pj-is M S ty ":i64")) ""
-                    (if (= (pj-kind M ty) ND-KW)
-                      (string-concat "EABI 'main' must return :i64 (found " (string-concat (pj-text M S ty) ")"))
-                      "EABI 'main' must return :i64"))))))))
 ;; Validate single-file source for compile/run; prints exact lex/read/name/type error
 ;; (with file:line:col + caret) instead of masking it as EABI. Returns 0 if ok, 1 on refusal.
 ;; ---- KOTOBA-1079: what a program may touch ----
@@ -610,56 +551,40 @@
 (defn- mc-caps-list? [] :bool
   (let [t (mc-cache-tail-start "check" (hc-argc))]
     (and (string=? (hc-arg 0) "check") (> t 2) (string=? (hc-arg (- t 1)) "--capabilities"))))
-;; the capabilities of `listing` (the output of --capabilities) the profile does not grant: "" or ":a" or ":a or :b"
-(defn- mc-ungranted [listing :string profile :string] :string
-  (loop [a 0 out ""]
-    (if (>= a (string-length listing)) out
-      (let [e (ksl-end listing a) name (string-substring listing a (ksl-space listing a e))
-            granted? (mc-wire-granted? (mc-profile-caps-mask profile) (drv-r5b-wire name))]
-        (recur (+ e 1) (cond granted? out (= (string-length out) 0) name :else (str out " or " name)))))))
-;; the one place of the sentence about a program that was stopped for a capability
-;; a permission stop is SIGILL (132) and nothing else is (the gate of seed/macos-fs2-runtime-packager.kotoba); amu answers 133
-;; for it, as before the gate
-(defn- mc-stopped [names :string] :i64
-  (let [said (hc-err (str "program stopped: it asked for " names ", which is not allowed\n"))] 133))
-(defn- mc-refused? [status :i64] :bool (= status 132))
 (defn- mc-signal [status :i64] :i64
   (mc-error (string-concat "program stopped (signal " (string-concat (hc-dec (- status 128)) ")")) status))
 ;; a checked program of one file: [] after its error was printed. The clause is taken out of the text and checked afterwards.
 (defn- mc-caps-front [M1 :vector-i64 S :string original :string path :string] :vector-i64
   (let [open (pj-caps-open M1 S)]
-    (if (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-src M1 path S ""))] [])
+    (if (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-user M1 path S original ""))] [])
       (let [clause? (> (vector-at open 2) 0)
             text (pj-caps-blank original open)
             S2 (if clause? (string-concat text (ck-r6b-lib text)) S)
             M0 (nm-run (if clause? (pj-read M1 S2) M1) S2)   ; the same arena: a run holds three already
             M (pj-caps-own (mc-checked M0 S2 (ck-hint-new)) (string-length S2) open)]
-        (if (> (vector-at M MM-ERR) 0) (let [w (hc-err (drv-err-text-src M path S ""))] []) M)))))
-(defn- mc-ungranted-single [original :string profile :string] :string
-  (let [S (string-concat original (ck-r6b-lib original)) M1 (pj-read (mem-new) S)]
-    (if (or (> (vector-at M1 MM-ERR) 0) (mc-needs-project? M1 S)) ""
-      (let [M (mc-caps-front M1 S original "")]
-        (if (= (vector-count M) 0) "" (mc-ungranted (drv-caps-text (drv-caps-single M S) "" "" true) profile))))))
+        (if (> (vector-at M MM-ERR) 0) (let [w (hc-err (drv-err-text-user M path S original ""))] []) M)))))
 (defn- mc-check-main [path :string original :string] :i64
   (let [S (string-concat original (ck-r6b-lib original)) M1 (pj-read (mem-new) S)]
-    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-src M1 path S ""))] 1)
+    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-user M1 path S original ""))] 1)
           (mc-needs-project? M1 S) (mc-error "EABI single-file compile/run does not support :require (use --source-path or --source-lock)" 1)
           :else
             (let [M (mc-caps-front M1 S original path)]
               (if (= (vector-count M) 0) 1
-                (let [shape (mc-main-shape-error M S)]
+                (let [shape (drv-main-shape M S true)]
                   (if (> (string-length shape) 0) (mc-error shape 1) 0)))))))
 ;; Fast in-process check for single-file .kotoba (preserves user display path in diagnostics).
 ;; Returns 0 ok (printed: ok and the capability notes, or the --capabilities list), 1 error, -1 to delegate to
 ;; amu-full-root.macho (.cljk, :require, an attribute map, etc.).
 (defn- mc-check-single [path :string original :string] :i64
   (let [S (string-concat original (ck-r6b-lib original)) M1 (pj-read (mem-new) S)]
-    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-src M1 path S ""))] 1)
-          (mc-needs-project? M1 S) -1
+    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-user M1 path S original ""))] 1)
+          (= (pj-needed M1 S) 1) -1
           :else
             (let [M (mc-caps-front M1 S original path)]
               (if (= (vector-count M) 0) 1
-                (hc-out (drv-caps-text (drv-caps-single M S) "" path (mc-caps-list?))))))))
+                (let [shape (drv-main-shape M S false)]
+                  (if (> (string-length shape) 0) (mc-error shape 1)
+                    (hc-out (drv-caps-text (drv-caps-single M S) "" path (mc-caps-list?))))))))))
 (defn- mc-main-checked? [original :string wire? :bool] :bool
   (> (vector-count (mc-front (mem-new) (string-concat original (ck-r6b-lib original)) wire?)) 0))
 (defn- mc-main-abi? [original :string] :bool (mc-main-checked? original false))
@@ -854,9 +779,9 @@
 (defn- mc-shown-argv [] :string (string-concat (mc-argv "--shown-paths") (mc-argv "source.names")))
 ;; `check` by the full compiler on the staged entry; its output is check.log
 (defn- mc-root-check [dir :string compiler :string entry :string lock-sha :string list? :bool] :i64
-  (mc-exit (hc-spawn 1 dir (mc-join dir "check.log") compiler (if list? 10 9)
+  (mc-exit (hc-spawn 1 dir (mc-join dir "check.log") compiler (if list? 11 10)
     (str (mc-argv "amu-bootstrap") (mc-argv "check") (mc-argv entry) (mc-argv "--source-lock") (mc-argv "source.ksl")
-         (mc-argv "--source-lock-sha256") (mc-argv lock-sha) (mc-shown-argv) (if list? (mc-argv "--capabilities") "")))))
+         (mc-argv "--source-lock-sha256") (mc-argv lock-sha) (mc-argv "--entry-main") (mc-shown-argv) (if list? (mc-argv "--capabilities") "")))))
 ;; cflags bits: 1 = bypass, 2 = stats, 4 = explicit --cache-dir, 8 = already-verified
 (defn- mc-operation [command :string source :vector-i64 input :vector-i64 artifact :bool dir :string compiler :string packager :string profile :string output :string guest-start :i64 cache-dir :string cache-domain :string cflags :i64 rand-hex :string pins-out :string rt-ver :string] :i64
   (let [cache-bypass? (mc-flag? cflags 1)
@@ -1025,9 +950,7 @@
                       shown (if receipt (hc-out (hc-text out)) 0)
                       written (if receipt (mc-receipt output source img-data exit-st out) 0)]
                   (cond (= exit-st 124) (mc-error "ETIME native program exceeded 5 seconds" 124)
-                        (> exit-st 128)
-                          (let [ungranted (if (mc-refused? exit-st) (mc-ungranted-single (hc-text source) profile) "")]
-                            (if (> (string-length ungranted) 0) (mc-stopped ungranted) (mc-signal exit-st)))
+                        (> exit-st 128) (mc-signal exit-st)
                         (not= written 0) written
                         :else exit-st)))))))))))
 ;; Check a locked KSL2 project: verify hashes and probe KPC1 cache BEFORE creating any temp dir or staging files.
@@ -1104,10 +1027,6 @@
                                                        (hc-out (hc-text log-bytes))))))
                                   clean (mc-clean-n dir count)]
                               status)))))))))
-;; after `amu run` of a project was stopped by a trap: the capabilities of the staged program its profile does not grant
-(defn- mc-project-ungranted [dir :string compiler :string rewritten :string profile :string] :string
-  (if (not= (mc-root-check dir compiler (ksl-entry rewritten) (sh-text rewritten) true) 0) ""
-    (let [log (hc-read (mc-join dir "check.log"))] (if (hc-ok? log) (mc-ungranted (hc-text (mc-read-data log)) profile) ""))))
 (def MC-PROJECT-BUNDLE-MAGIC "AMU-PROJECT-SOURCE-V1\n")
 (defn- mc-project-bundle? [bundle :vector-i64] :bool
   (and (>= (vector-count bundle) (string-length MC-PROJECT-BUNDLE-MAGIC))
@@ -1216,27 +1135,23 @@
                         (let [result (hc-spawn 0 dir "" img (+ 1 (- (hc-argc) guest-start)) (mc-guest-args guest-start))
                               status (mc-exit result)]
                           (cond (= status 124) (mc-error "ETIME native project exceeded 5 seconds" 124)
-                                (> status 128)
-                                  (let [names (if (mc-refused? status) (mc-project-ungranted dir compiler rewritten profile) "")]
-                                    (if (> (string-length names) 0) (mc-stopped names) (mc-signal status)))
+                                (> status 128) (mc-signal status)
                                 :else status))))
                     (if (mc-cache-write-exec output payload)
                       (hc-out (mc-cache-compiled-line output cache-stats? "hit" key))
                       (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))
             (let [shown (mc-shown-write dir text)
-                  compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 13
+                  compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 14
                     (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
                     (string-concat (mc-argv (ksl-entry rewritten)) (string-concat (mc-argv "--target")
                     (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
                     (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--source-lock")
                     (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-                    (string-concat (mc-argv (sh-text rewritten)) (mc-shown-argv)))))))))))))
+                    (string-concat (mc-argv (sh-text rewritten)) (string-concat (mc-argv "--entry-main") (mc-shown-argv))))))))))))))
                   compiled-status (mc-exit compiled)]
               (if (not= compiled-status 0)
                 (let [logged (mc-log-error (mc-join dir "compile.log"))] compiled-status)
-              (let [shape (mc-project-main-error (hc-text (mc-read-data staged-entry)))]
-              (if (> (string-length shape) 0) (mc-error shape 1)
-                (let [extracted (hc-spawn 1 dir (mc-join dir "extract.log") compiler 7
+              (let [extracted (hc-spawn 1 dir (mc-join dir "extract.log") compiler 7
                       (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "extract-native")
                       (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--symbol")
                       (string-concat (mc-argv "main") (string-concat (mc-argv "--output") (mc-argv "program.raw"))))))))
@@ -1275,9 +1190,7 @@
                                              (mc-guest-args guest-start))
                                     status (mc-exit result)]
                                 (cond (= status 124) (mc-error "ETIME native project exceeded 5 seconds" 124)
-                                      (> status 128)
-                                        (let [names (if (mc-refused? status) (mc-project-ungranted dir compiler rewritten profile) "")]
-                                          (if (> (string-length names) 0) (mc-stopped names) (mc-signal status)))
+                                      (> status 128) (mc-signal status)
                                       :else status))
                               (if (mc-cache-write-exec output (mc-read-data packaged))
                                 (let [st (cond cache-bypass? "bypass"
@@ -1291,7 +1204,7 @@
                                                    (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                      (if (string=? sr "store") "miss-store" sr))))]
                                   (hc-out (mc-cache-compiled-line output cache-stats? st key)))
-                                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))))))))))))
+                                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))))))))))
 ;; Retry without --object-dir only on crashes, empty/unreadable logs, or object-cache errors;
 ;; normal user source diagnostics fail once without retrying or printing ECACHE.
 (defn- mc-obj-should-retry? [log-path :string cst0 :i64] :bool
@@ -1377,20 +1290,17 @@
                                                   (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
                                                   (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--source-lock")
                                                   (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-                                                  (string-concat (mc-argv rw-sha) (mc-shown-argv))))))))))))
+                                                  (string-concat (mc-argv rw-sha) (string-concat (mc-argv "--entry-main") (mc-shown-argv)))))))))))))
                                        cargv (if use-obj? (string-concat cargv-base (string-concat (mc-argv "--object-dir") (mc-argv "/obj"))) cargv-base)
-                                       compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if use-obj? 15 13) cargv)
+                                       compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if use-obj? 16 14) cargv)
                                        cst0 (mc-exit compiled)
                                        fb? (and use-obj? (mc-obj-should-retry? (mc-join dir "compile.log") cst0))
                                        fb-note (if fb? (mc-cache-warn warn? "amu: ECACHE object build failed; retrying fresh build\n") 0)
                                        fb-rm (if fb? (hc-path-call 4 (mc-join dir "program.kseed")) [0])
-                                       fb-res (if fb? (hc-spawn 1 dir (mc-join dir "compile-fb.log") compiler 13 cargv-base) compiled)
+                                       fb-res (if fb? (hc-spawn 1 dir (mc-join dir "compile-fb.log") compiler 14 cargv-base) compiled)
                                        cst (if fb? (mc-exit fb-res) cst0)]
                                    (if (not= cst 0)
                                      (let [l (mc-log-error (mc-join dir (if fb? "compile-fb.log" "compile.log")))] cst)
-                                     (let [entry-rd (hc-read (mc-join dir (mc-project-name entry-idx)))
-                                           shape (if (hc-ok? entry-rd) (mc-project-main-error (hc-text (mc-read-data entry-rd))) "")]
-                                     (if (> (string-length shape) 0) (mc-error shape 1)
                                      (let [incr-tail (if (and use-obj? (not fb?) cache-stats?) (mc-log-incr-stats (mc-join dir "compile.log")) "")
                                            extracted (hc-spawn 1 dir (mc-join dir "extract.log") compiler 7
                                            (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "extract-native")
@@ -1444,7 +1354,7 @@
                                                                     line)]
                                                      (hc-out out-line))
                                                  :else
-                                                   (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))
+                                                   (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
                         co (if use-obj? (mc-clean-obj dir text parsed) 0)
                         clean (mc-clean-n dir count)]
                     status))))))))
@@ -2245,7 +2155,8 @@
     (if (or (and (> (vector-count C) 0) (> (vector-at C MM-ERR) 0)) (and (> (vector-count M) 0) (> (vector-at M MM-ERR) 0)))
       (let [E (if (and (> (vector-count C) 0) (> (vector-at C MM-ERR) 0)) C M) e (hc-err (drv-err-text-src E path written ""))] [])
     (if (or (= (vector-count M) 0) (drv-llm-wire? M))
-      (let [e (mc-error "EABI expected one exported main [] :i64 in a checked single source" 1)] [])
+      ;; the sentence of compile and run for the same mistake; this one only when they accept the program
+      (let [e (if (= (mc-check-main path written) 0) (mc-error "EABI expected one exported main [] :i64 in a checked single source" 1) 1)] [])
       (let [f (pj-fn-named M S "main") A (lw-run M)]
         (if (or (not= (vector-at A MM-ERR) 0) (out-llm-note? A))
           (let [e (mc-error "EDEV unsupported lowering or runtime" 1)] [])

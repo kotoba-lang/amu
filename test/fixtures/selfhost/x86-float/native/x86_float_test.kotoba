@@ -89,15 +89,10 @@
        (f64-eq (f32-to-f64-exact (f 2.25)) 2.25)
        (= (f64-to-i64-truncating 3.75) 3) (= (f64-to-i64-truncating -3.75) -3)
        (= (f32-to-i64-truncating (f 3.75)) 3) (= (f32-to-i64-truncating (f -3.75)) -3)))
-(defn- saturation [] :bool
-  (and (= (f64-to-i64-truncating (nan64)) 0)
-       (= (f64-to-i64-truncating (snan64)) 0)
-       (= (f64-to-i64-truncating (f64-from-bits 0x7ff0000000000000)) 9223372036854775807)
-       (= (f64-to-i64-truncating (f64-from-bits -4503599627370496)) -9223372036854775808)
-       (= (f64-to-i64-truncating (f64-from-bits 0x43e0000000000000)) 9223372036854775807)
-       (= (f64-to-i64-truncating (f64-from-bits 0x43dfffffffffffff)) 9223372036854774784)
+(defn- limits [] :bool
+  (and (= (f64-to-i64-truncating (f64-from-bits 0x43dfffffffffffff)) 9223372036854774784)
        (= (f64-to-i64-truncating (f64-neg (f64-from-bits 0x43e0000000000000))) -9223372036854775808)
-       ;; ADR 0398: invalid f32 conversions trap and run in separate cases;
+       ;; ADR 0398 (f32) and ADR 0429 (f64): conversions of NaN and out-of-range values stop and run in separate cases;
        ;; keep both representable limits here in the complete positive fixture.
        (= (f32-to-i64-truncating (f32-from-bits 0x5effffff)) 9223371487098961920)
        (= (f32-to-i64-truncating (f32-from-bits -553648128)) -9223372036854775808)))
@@ -122,4 +117,4 @@
   (+ (if (wide-arithmetic) 1 0) (if (narrow-arithmetic) 2 0)
      (if (wide-comparison) 4 0) (if (narrow-comparison) 8 0)
      (if (extrema-zero-nan) 16 0) (if (conversions) 32 0)
-     (if (saturation) 64 0) (if (subnormal) 128 0) (if (call-carriers) 256 0)))
+     (if (limits) 64 0) (if (subnormal) 128 0) (if (call-carriers) 256 0)))

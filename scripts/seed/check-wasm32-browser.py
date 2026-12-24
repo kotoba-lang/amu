@@ -191,7 +191,7 @@ PROBES = {"spin": dict(exit=120, status="trap", remainingFuel=0),
           "deep": dict(exit=120, status=None, remainingFuel=None),
           "document": dict(exit=0, status="ok", result=2),
           "entry": dict(exit=0, status="ok", result=len(ENTRY_TEXT.encode())),
-          "entry-denied": dict(exit=120, status="trap")}
+          "entry-denied": dict(exit=126, status="trap")}
 PROBE_RUNS = {"entry": [("entry", dict(allow=[35, 37, 38, 39], args=["/data/../data/in.txt"], files={"/data/in.txt": ENTRY_TEXT})),
                         ("entry-denied", dict(args=["/data/in.txt"], files={"/data/in.txt": ENTRY_TEXT}))]}
 

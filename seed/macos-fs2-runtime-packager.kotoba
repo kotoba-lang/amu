@@ -20,7 +20,7 @@
 (def POOL-SETUP-START 2048)
 (def CONCAT-START 2184)
 (def POOL-EQUAL-START 2556)
-(def GATE-SETUP-START 1476)   ; 12 words, the free span before LEGACY-TYPED-START
+(def GATE-SETUP-START 1476)   ; 13 words, the free span before LEGACY-TYPED-START
 (def GATE-START (+ GATE-SETUP-START 20))
 (def HELPER-START 1408)
 (def LEGACY-TYPED-START 1536)
@@ -46,6 +46,8 @@
 (def METAL-BYTES 152)
 (def METAL-BIND-BYTES 16)
 (def LLM-ADAPTER-BYTES 2048)
+(def STOP-WORDS (+ VECTOR-RUNTIME-START 184))  ; KOTOBA-1080: numbered brk words
+(def STOP-BYTES 4096)      ; the stop handler and its sentences, at the end of __TEXT
 (def LLM-REQUEST-BYTES 131648)
 (def LLM-RESULT-BYTES 66112)
 (def LLM-HOST-FD 16392)  ; open parent socket descriptor plus one
@@ -85,8 +87,9 @@
 (def MAC-PACKAGER-RAW-BYTES 49680)
 (def MAC-PACKAGER-ENTRY-OFFSET 44880)
 ;; KOTOBA-1045: the largest raw image the general build mode admits (an extracted compiler main). Raised from
-;; 4194304 when the complete compiler reached 4192464 bytes; check-full-build-capacity-native reports what is left.
-(def MAC-GENERAL-RAW-BYTES 4456448)
+;; 4194304 when the complete compiler reached 4192464 bytes, and from 4456448 when it reached 4520888 (KOTOBA-1080);
+;; check-full-build-capacity-native reports what is left.
+(def MAC-GENERAL-RAW-BYTES 4718592)
 
 (defn- amu-program-metal? [mode :string] :bool
   (string=? mode "amu-program-metal"))
@@ -219,7 +222,7 @@
    (bl-direct 1204 (if (string=? mode "amu-cli-host-cwd") (+ (mh-extra-start raw-bytes) HOST-CODE-BYTES)
                     (if (string=? mode "amu-cli-host") (mh-extra-start raw-bytes)
                      (if (string=? mode "fs2-cli-stdio-cwd") (+ (mh-extra-start raw-bytes) FS35-BYTES)
-                      (if (amu-program-mode? mode) GATE-SETUP-START SLICE-SETUP-START)))))
+                      SLICE-SETUP-START))))
    (bl-direct 1208 (+ RAW-START entry-offset))
    ;; The full compiler is a CLI: propagate its actual exit status after
    ;; check/compile. Short fixed fixtures keep their expected-result check.
@@ -267,13 +270,13 @@
    (b-direct (+ SLICE-SETUP-START 32) KG-START)
    0xd503201f])
 
-;; KOTOBA-1079: a guest program (amu-program modes) that asks for a capability its image does not grant stops here, by udf
-;; (SIGILL, 132), before any handler runs. Every other fault of a program is a brk (SIGTRAP, 133), so the CLI can say
-;; `asked for NAME` only when that is what happened. The gate is slot 128 of these images: x1 = the wire; it passes the one
+;; KOTOBA-1079: a guest program (amu-program modes) that asks for a capability its image does not grant stops here, before any
+;; handler runs: stop number 12 with the wire in x1 (mh-stop-words prints its name and exits with 126). No other stop has this
+;; number. The gate is slot 128 of these images: x1 = the wire; it passes the one
 ;; wire the mode serves outside the grant mask (ctx+16), then the mask's wires, to TYPED-START. Slot 48 (perform :clock/now)
 ;; was never installed, so that call landed on address 0 (SIGSEGV, 139); no guest mode grants the wire, and it stops here too.
-;;   cmp x1,#extra ; b.eq pass ; ldr x8,[x0,#16] ; lsr x8,x8,x1 ; tbz x8,#0,stop ; pass: b TYPED-START ; stop: udf #0
-;; setup: slot 128 = the gate, slot 48 = stop, then the common setup (LR is the wrapper's).
+;;   cmp x1,#extra ; b.eq pass ; ldr x8,[x0,#16] ; lsr x8,x8,x1 ; tbz x8,#0,stop ; pass: b TYPED-START ; clock: mov x1,#7 ; stop: brk #268
+;; setup: slot 128 = the gate, slot 48 = clock, then the common setup (LR is the wrapper's).
 (defn- gate-extra-wire [mode :string] :i64
   (cond (amu-program-metal? mode) 42
         (or (amu-program-llm? mode) (amu-program-resident? mode)) 11
@@ -283,8 +286,8 @@
    (adr8 (+ GATE-SETUP-START 8) (+ GATE-START 24)) 0xf9001a68
    (b-direct (+ GATE-SETUP-START 16) SLICE-SETUP-START)
    (bit-or 0xf100003f (i64-shift-left (gate-extra-wire mode) 10)) 0x54000080
-   0xf9400808 0x9ac12508 0x36000048
-   (b-direct (+ GATE-START 20) TYPED-START) 0])
+   0xf9400808 0x9ac12508 0x36000068
+   (b-direct (+ GATE-START 20) TYPED-START) 0xd28000e1 0xd4202180])
 
 ;; JUN-707 / JUN-710: the generated code calls context ABI slots 80/88 (the
 ;; public keyword graph behind __r6-kgput / __r6-kgget) and 96/104 (the private
@@ -1248,7 +1251,7 @@
           with-host))
       (if (amu-program-mode? mode)
         (let [start (+ extra 512)]
-          (let [program (-> result
+          (let [program (-> (mh-stops result at (- text-bytes STOP-BYTES))
                        (u32-at (+ at 504) 49) (u32-at (+ at 508) 40)
                        (text-at (+ at 512) "AMU-SOURCE-V1")
                        (words-at (+ at GATE-SETUP-START) (gate-words mode))
@@ -1330,7 +1333,7 @@
           [0 70 83 50 0])
         fs2-end (+ (mh-extra-start raw-bytes) (if (mh-host? mode) (+ HOST-CODE-BYTES 1024 FS35-BYTES)
           (if (amu-program-mode? mode)
-            (+ 512 (* 4 (quot (+ (- (vector-count source) 5) 3) 4))
+            (+ 512 STOP-BYTES (* 4 (quot (+ (- (vector-count source) 5) 3) 4))
               (if (amu-program-fs35? mode) FS35-BYTES 0)
               (if (amu-program-metal? mode) METAL-BYTES 0)
               (if (amu-program-llm? mode) LLM-ADAPTER-BYTES 0)
@@ -1351,6 +1354,8 @@
             (and (amu-program-mode? mode)
               (let [words (vector-count (mh-result-words (mh-extra-start raw-bytes)))]
                 (or (= words 0) (> (* words 4) 512))))
+            (and (amu-program-mode? mode)
+              (let [words (vector-count (mh-stop-words 0))] (or (= words 0) (> (* words 4) STOP-BYTES))))
             (and (amu-program-llm? mode)
               (let [words (vector-count (mh-llm-guest-words 0 0 false))]
                 (or (= words 0) (> (* words 4) LLM-ADAPTER-BYTES))))
@@ -3183,3 +3188,214 @@
     (mh-imm 0 0) (mh-sys 1) (mh-i 0xd4200000)
     (mh-label 5) (mh-cmpi 0 4) (mh-b 0x54000000 4)
     (mh-label 6) (mh-imm 0 74) (mh-sys 1) (mh-i 0xd4200000))))
+
+;; ---- why a program stopped (KOTOBA-1080, docs/adr/0430-a-stop-says-why.md) ----
+;; Only the program modes. Generated code and the helpers above stop with brk #(256 + number) (udf #0: number 1); a fault
+;; next to the stack pointer is the end of the stack (number 6). The handler prints "program stopped: <sentence>" on stderr
+;; and exits with 120, as the Linux runtimes do (kxrt-slot-400, seed/76 and seed/77). A stop without a number goes back
+;; through sigreturn and ends the program by its signal, as before.
+;; The three tables are those of seed/02-io.kotoba; fuzz/differential/stops.py compares them.
+(defn- mh-stop-text [n :i64] :string
+  (case n
+    1 "position outside a vector, list or string"
+    2 "division by zero"
+    3 "assert was false"
+    4 "out of memory"
+    5 "number does not fit in an integer"
+    6 "recursion too deep"
+    7 "first of an empty vector or list"
+    8 "second of a vector or list with fewer than two items"
+    9 "last of an empty vector or list"
+    10 "range with a step of 0"
+    11 "range with a start and an end too far apart"
+    12 "it asked for "
+    13 ", which is not allowed"
+    16 "a map can hold at most 31 entries"
+    17 "a set can hold at most 32 items"
+    18 "the same key twice in a map"
+    19 "no branch matches the value"
+    20 "pop of an empty vector"
+    21 "reduce of an empty collection without a start value"
+    22 "apply with the wrong number of arguments"
+    23 "a vector cannot have a negative length"
+    24 "position inside a character"
+    25 "only ASCII letters can change between upper and lower case"
+    26 "the byte to look for must be between 0 and 127"
+    27 "a byte must be between 0 and 255"
+    28 "the bytes are not UTF-8 text"
+    29 "the text to look for is empty"
+    30 "it used up its fuel of "
+    31 " steps; set KEXE_FUEL to a larger number for more (in a browser: the option fuel)"
+    ""))
+(defn- mh-stop-op [n :i64] :string
+  (case n
+    1 "document-count"
+    2 "document-get"
+    3 "document-contains"
+    4 "document-set-contains?"
+    5 "document-assoc"
+    6 "document-dissoc"
+    7 "document-merge"
+    8 "document-map-entry-at"
+    9 "document-vector-at"
+    10 "document-list-at"
+    11 "document-set-at"
+    12 "document-vector-conj"
+    13 "document-vector-assoc"
+    14 "document-vector-remove"
+    15 "document-vector-drop"
+    16 "document-vector-sort"
+    17 "document-set"
+    18 "document-map"
+    19 "document-edn-read"
+    20 "document-symbol"
+    21 "a document"
+    22 "document-read"
+    23 "document-print"
+    ""))
+(defn- mh-stop-why [n :i64] :string
+  (case n
+    1 "one vector, list, set or map can hold at most 32 items"
+    2 "values can be nested at most 32 levels deep"
+    3 "a document can have at most 4096 values"
+    4 "this value is not a map"
+    5 "this value is not a vector"
+    6 "this value is not a list"
+    7 "this value is not a set"
+    8 "this value is not a map or a set"
+    9 "this value is not a vector, list, set or map"
+    10 "position outside the vector"
+    11 "the same key or item twice"
+    12 "not a valid name for a symbol"
+    13 "the text ends too early"
+    14 "text after the end of the value"
+    15 "unknown escape in a string"
+    16 "unknown tag"
+    17 "number does not fit in an integer"
+    18 "a key without a value"
+    19 "a closing bracket that does not match"
+    20 "a colon without a name"
+    21 "this is not the text of a document"
+    22 "the document is larger than 32768 bytes"
+    23 "a number is outside the range of :f64"
+    ""))
+(defn- mh-cap-name [w :i64] :string
+  (case w
+    3 ":hash/sha256"
+    7 ":clock/now"
+    11 ":llm/generate"
+    20 ":process/spawn"
+    23 ":entropy/draw"
+    33 ":env/read"
+    34 ":fs/browse"
+    35 ":fs/app-data"
+    37 ":io/write"
+    38 ":cli/args"
+    39 ":io/write-error"
+    40 ":sys/cwd"
+    41 ":io/read"
+    42 ":gpu/compute"
+    43 ":net/listen"
+    44 ":net/accept"
+    45 ":net/dial"
+    46 ":net/read"
+    47 ":net/write"
+    ""))
+(defn- mh-dec [n :i64] :string
+  (if (< n 10) (string-substring "0123456789" n (+ n 1)) (string-concat (mh-dec (quot n 10)) (mh-dec (rem n 10)))))
+(defn- mh-cap-text [w :i64] :string (let [name (mh-cap-name w)] (if (= (string-length name) 0) (mh-dec w) name)))
+;; rows of key, length, text and a 0 at the end; key = the number below 64, 64 + the operation, 128 + the reason, 192 + the capability
+(defn- mh-stop-rows [] :vector-i64
+  (loop [k 1 out (vector-alloc 0)]
+    (if (> k 255) (vector-conj out 0)
+      (let [b (vector-i64-from-bytes (string-to-utf8 (cond (< k 64) (mh-stop-text k) (< k 128) (mh-stop-op (- k 64)) (< k 192) (mh-stop-why (- k 128)) :else (mh-cap-text (- k 192)))))
+            n (vector-count b)]
+        (recur (+ k 1) (if (= n 0) out
+          (loop [i 0 o (vector-conj (vector-conj out k) n)] (if (= i n) o (recur (+ i 1) (vector-conj o (vector-at b i)))))))))))
+(defn- mh-bytes [s :vector-i64 b :vector-i64] :vector-i64
+  (let [n (vector-count b)]
+    (loop [i 0 out s]
+      (if (>= i n) out
+        (recur (+ i 4) (mh-i out (loop [j 0 w 0]
+          (if (= j 4) w (recur (+ j 1) (bit-or w (i64-shift-left (if (< (+ i j) n) (vector-at b (+ i j)) 0) (* j 8))))))))))))
+;; Setup keeps x7, x19, x30 and the caller's sp: an alternate stack of 64 KiB (without it the end of the stack could not be
+;; handled), then one handler for SIGILL, SIGTRAP, SIGBUS and SIGSEGV with SA_ONSTACK | SA_RESETHAND | SA_SIGINFO.
+;; The kernel enters the handler with x1 = style, x2 = signal, x4 = ucontext, x5 = token.
+(defn- mh-stop-words [base :i64] :vector-i64
+  (-> (mh-new base)
+    (mh-i 0xa9bd7bfd) (mh-i 0xa9010fe7) ; stp x29,x30,[sp,#-48]!; stp x7,x3,[sp,#16]
+    (mh-imm 0 0) (mh-imm 1 65536) (mh-imm 2 3) (mh-imm 3 4098) (mh-i 0x92800004) (mh-imm 5 0) (mh-sys 197)
+    (mh-b 0x54000002 1)
+    (mh-sub 31 31 32) (mh-str 0 31 0) (mh-imm 8 65536) (mh-str 8 31 8) (mh-str 31 31 16)
+    (mh-add 0 31 0) (mh-imm 1 0) (mh-sys 53)
+    (mh-b 0x10000008 10) (mh-str 8 31 0) (mh-str 8 31 8) (mh-imm 8 0) (mh-i 0xf2c008a8) (mh-str 8 31 16)
+    (mh-imm 0 4) (mh-add 1 31 0) (mh-imm 2 0) (mh-sys 46)
+    (mh-imm 0 5) (mh-add 1 31 0) (mh-imm 2 0) (mh-sys 46)
+    (mh-imm 0 10) (mh-add 1 31 0) (mh-imm 2 0) (mh-sys 46)
+    (mh-imm 0 11) (mh-add 1 31 0) (mh-imm 2 0) (mh-sys 46)
+    (mh-add 31 31 32)
+    (mh-label 1) (mh-i 0xa9410fe7) (mh-i 0xa8c37bfd) (mh-jump GATE-SETUP-START)
+    ;; handler: x9 = number
+    (mh-label 10) (mh-ldr 8 4 48) (mh-ldr 10 8 272) (mh-cmpi 2 5) (mh-b 0x54000001 11)
+    (mh-lw 9 10 0) (mh-imm 11 3558866944) (mh-subr 9 9 11) (mh-i 0xf240113f) (mh-i 0xd345fd29) ; tst x9,#31; lsr x9,x9,#5
+    (mh-b 0x54000001 20) (mh-i 0xf1040129) (mh-b 0x5400000d 20) (mh-cmpi 9 4095) (mh-b 0x54000008 20) (mh-b 0x14000000 30)
+    (mh-label 11) (mh-cmpi 2 4) (mh-b 0x54000001 12)
+    (mh-lw 9 10 0) (mh-cmpi 9 0) (mh-b 0x54000001 20) (mh-imm 9 1) (mh-b 0x14000000 30)
+    (mh-label 12) (mh-ldr 9 8 0) (mh-ldr 10 8 264) (mh-subr 9 9 10) (mh-imm 10 65536) (mh-ar 9 9 10 0)
+    (mh-cmpi 9 0) (mh-b 0x5400000b 20) (mh-imm 10 131072) (mh-cmp 9 10) (mh-b 0x54000008 20) (mh-imm 9 6) (mh-b 0x14000000 30)
+    ;; no number: the default action (the kernel never resets SIGILL and SIGTRAP itself) and the signal once more, which waits
+    ;; until sigreturn and then ends the program, also when it came from outside and the instruction would not fault again
+    (mh-label 20) (mh-mov 9 1) (mh-mov 10 5) (mh-mov 11 2) (mh-sub 31 31 32) (mh-str 31 31 0) (mh-str 31 31 8) (mh-str 31 31 16)
+    (mh-mov 0 2) (mh-add 1 31 0) (mh-imm 2 0) (mh-sys 46)
+    (mh-sys 20) (mh-mov 1 11) (mh-imm 2 1) (mh-sys 37)
+    (mh-mov 0 4) (mh-mov 1 9) (mh-mov 2 10) (mh-sys 184) (mh-imm 0 120) (mh-sys 1)
+    ;; the line, built on the alternate stack: x12 = end, x13 = keys still to write (low byte first)
+    ;; number 12: x1 = the capability; sentence 12, its name, sentence 13 and exit 126, for every other stop 120 (x17)
+    (mh-label 30) (mh-sub 31 31 512) (mh-add 12 31 0) (mh-imm 17 120) (mh-cmpi 9 12) (mh-b 0x54000001 37)
+    (mh-ldr 14 8 24) (mh-cmpi 14 63) (mh-b 0x54000008 20) (mh-add 14 14 192) (mh-imm 13 851980) (mh-i 0xaa0e21ad)
+    (mh-imm 17 126) (mh-imm 9 0) (mh-b 0x14000000 32)
+    (mh-label 37) (mh-cmpi 9 64) (mh-b 0x54000003 31)
+    (mh-imm 14 63) (mh-and 13 9 14) (mh-add 13 13 64) (mh-i 0xd346fd2e) (mh-add 14 14 128) (mh-i 0xaa0e21ad) (mh-imm 9 0)
+    (mh-label 31) (mh-cmpi 9 0) (mh-b 0x54000000 32) (mh-mov 13 9)
+    (mh-label 32) (mh-b 0x1000000a 50) (mh-imm 11 17) (mh-b 0x94000000 40)
+    (mh-label 33) (mh-imm 14 255) (mh-and 15 13 14) (mh-i 0xd348fdad) (mh-cmpi 15 0) (mh-b 0x54000000 36)
+    (mh-b 0x1000000a 51)
+    (mh-label 34) (mh-i 0x3840154e) (mh-i 0x3840154b) (mh-cmpi 14 0) (mh-b 0x54000000 20) (mh-cmp 14 15) (mh-b 0x54000000 35)
+    (mh-ar 10 10 11 0) (mh-b 0x14000000 34)
+    (mh-label 35) (mh-b 0x94000000 40) (mh-cmpi 15 64) (mh-b 0x54000003 33) (mh-cmpi 15 128) (mh-b 0x54000002 33)
+    (mh-b 0x1000000a 52) (mh-imm 11 2) (mh-b 0x94000000 40) (mh-b 0x14000000 33)
+    (mh-label 36) (mh-imm 11 10) (mh-sb 11 12 0) (mh-add 12 12 1)
+    (mh-imm 0 2) (mh-add 1 31 0) (mh-subr 2 12 1) (mh-sys 4) (mh-mov 0 17) (mh-sys 1)
+    ;; copy x11 bytes from x10 to x12
+    (mh-label 40) (mh-cmpi 11 0) (mh-b 0x54000000 41) (mh-i 0x3840154e) (mh-i 0x3800158e) (mh-sub 11 11 1) (mh-b 0x14000000 40)
+    (mh-label 41) (mh-i 0xd65f03c0)
+    (mh-label 50) (mh-text "program stopped: ") (mh-label 52) (mh-text ": ") (mh-label 51) (mh-bytes (mh-stop-rows)) (mh-finish)))
+;; The helpers' own stops get their numbers here, not in their tables. mh-stop-at writes numbered brk words (address,
+;; number); mh-stop-branches sends branches of one helper (word positions) to their own numbered brk, which stands in row
+;; `row` of the free span of the vector helper (STOP-WORDS).
+(defn- mh-stop-at [v :vector-i64 at :i64 words :vector-i64] :vector-i64
+  (loop [i 0 out v] (if (= i (vector-count words)) out
+    (recur (+ i 2) (u32-at out (+ at (vector-at words i)) (bit-or 0xd4202000 (i64-shift-left (vector-at words (+ i 1)) 5)))))))
+(defn- mh-stop-branches [v :vector-i64 at :i64 start :i64 row :i64 number :i64 words :vector-i64] :vector-i64
+  (let [target (+ STOP-WORDS (* 4 row))]
+    (loop [i 0 out (mh-stop-at v at [target number])]
+      (if (= i (vector-count words)) out
+        (let [a (+ start (* 4 (vector-at words i))) p (+ at a) d (quot (- target a) 4)
+              w (bit-or (vector-at out p) (bit-or (i64-shift-left (vector-at out (+ p 1)) 8)
+                  (bit-or (i64-shift-left (vector-at out (+ p 2)) 16) (i64-shift-left (vector-at out (+ p 3)) 24))))
+              jump (= (bit-and w 0x7c000000) 0x14000000) field (if jump 0x03ffffff (if (= (bit-and w 0x7e000000) 0x36000000) 0x0007ffe0 0x00ffffe0))]
+          (recur (+ i 1) (u32-at out p (bit-or (bit-and w (- 4294967295 field)) (bit-and field (if jump d (i64-shift-left d 5)))))))))))
+(defn- mh-stops [v :vector-i64 at :i64 start :i64] :vector-i64
+  (-> v
+    (words-at (+ at start) (mh-stop-words start))
+    (u32-at (+ at 1204) (bl-direct 1204 start))
+    ;; LC_MAIN stacksize: 64 MiB, as on Linux
+    (u64-at (+ at 368) 67108864)
+    (mh-stop-at at [(+ HELPER-START 20) 4 (+ RUNTIME-START 720) 4 (+ VECTOR-RUNTIME-START 180) 4 (+ VECTOR-RUNTIME-START 372) 4
+                    (+ VECTOR-RUNTIME-START 544) 1 (+ VECTOR-RUNTIME-START 676) 1 (+ VECTOR-RUNTIME-START 928) 4
+                    (+ VECTOR-RUNTIME-START 1248) 4 (+ SUBSTRING-START 252) 1 (+ CODEPOINT-START 560) 1
+                    (+ BYTES-CONCAT-START 264) 4 (+ BYTES-SLICE-START 188) 1 (+ PURE-RUNTIME-START 840) 1])
+    (mh-stop-branches at VECTOR-RUNTIME-START 0 23 [68]) (mh-stop-branches at VECTOR-RUNTIME-START 1 27 [203 280])
+    (mh-stop-branches at SUBSTRING-START 2 24 [42 48]) (mh-stop-branches at CODEPOINT-START 2 24 [131])
+    (mh-stop-branches at CODEPOINT-START 3 28 [35 42 48 52 61 66 70 74 79 91 96 100 104 109 114])
+    (mh-stop-branches at PURE-RUNTIME-START 4 29 [182]) (mh-stop-branches at PURE-RUNTIME-START 5 4 [50 53])))
