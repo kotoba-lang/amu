@@ -526,11 +526,110 @@
 (defn- xs-profile-prelude [profile :i64] :string
   (string-concat "(def KXRT-VECTORS "
     (string-concat (mem-u2dec (if (= profile 1) 67108864 4194304)) ")\n")))
+(def AMU-VERSION "v0.1.0-preview.2")
+;; Self-contained streaming SHA-256 over a Kotoba string -> first 12 lowercase hex chars (KOTOBA-1070).
+;; Kept local to seed/75 so selfhost-unity (without seed/03-source-sha256.kotoba) compiles cleanly.
+(defn- xs-sh-mask [v :i64] :i64 (bit-and v 4294967295))
+(defn- xs-sh-rot [v :i64 c :i64] :i64
+  (xs-sh-mask (bit-or (u64-shift-right v c) (i64-shift-left v (- 32 c)))))
+(defn- xs-sh-s0 [v :i64] :i64 (bit-xor (bit-xor (xs-sh-rot v 7) (xs-sh-rot v 18)) (u64-shift-right v 3)))
+(defn- xs-sh-s1 [v :i64] :i64 (bit-xor (bit-xor (xs-sh-rot v 17) (xs-sh-rot v 19)) (u64-shift-right v 10)))
+(defn- xs-sh-l0 [v :i64] :i64 (bit-xor (bit-xor (xs-sh-rot v 2) (xs-sh-rot v 13)) (xs-sh-rot v 22)))
+(defn- xs-sh-l1 [v :i64] :i64 (bit-xor (bit-xor (xs-sh-rot v 6) (xs-sh-rot v 11)) (xs-sh-rot v 25)))
+(defn- xs-sh-consts [] :vector-i64
+  [1116352408 1899447441 3049323471 3921009573 961987163 1508970993 2453635748 2870763221
+   3624381080 310598401 607225278 1426881987 1925078388 2162078206 2614888103 3248222580
+   3835390401 4022224774 264347078 604807628 770255983 1249150122 1555081692 1996064986
+   2554220882 2821834349 2952996808 3210313671 3336571891 3584528711 113926993 338241895
+   666307205 773529912 1294757372 1396182291 1695183700 1986661051 2177026350 2456956037
+   2730485921 2820302411 3259730800 3345764771 3516065817 3600352804 4094571909 275423344
+   430227734 506948616 659060556 883997877 958139571 1322822218 1537002063 1747873779
+   1955562222 2024104815 2227730452 2361852424 2428436474 2756734187 3204031479 3329325298])
+(defn- xs-sh-init [i :i64] :i64
+  (case i 0 1779033703 1 3144134277 2 1013904242 3 2773480762
+          4 1359893119 5 2600822924 6 528734635 1541459225))
+(defn- xs-sh-new [] :vector-i64
+  (loop [i 0 out (vector-alloc 80)]
+    (if (= i 8) out (recur (+ i 1) (vector-assoc! out i (xs-sh-init i))))))
+(defn- xs-sh-hex [d :i64] :string
+  (case d 0 "0" 1 "1" 2 "2" 3 "3" 4 "4" 5 "5" 6 "6" 7 "7"
+          8 "8" 9 "9" 10 "a" 11 "b" 12 "c" 13 "d" 14 "e" "f"))
+(defn- xs-sha-push-blk [state :vector-i64 blk :vector-i64 consts :vector-i64] :vector-i64
+  (let [loaded (loop [i 0 st state]
+                 (if (= i 16) st
+                   (let [j (* i 4)
+                         w (bit-or (bit-or (i64-shift-left (vector-at blk j) 24)
+                                           (i64-shift-left (vector-at blk (+ j 1)) 16))
+                                   (bit-or (i64-shift-left (vector-at blk (+ j 2)) 8)
+                                           (vector-at blk (+ j 3))))]
+                     (recur (+ i 1) (vector-assoc! st (+ 16 i) w)))))
+        exp (loop [i 16 st loaded]
+              (if (= i 64) st
+                (let [sum (+ (+ (xs-sh-s1 (vector-at st (+ 16 (- i 2)))) (vector-at st (+ 16 (- i 7))))
+                             (+ (xs-sh-s0 (vector-at st (+ 16 (- i 15)))) (vector-at st (+ 16 (- i 16)))))]
+                  (recur (+ i 1) (vector-assoc! st (+ 16 i) (xs-sh-mask sum))))))
+        wrk (loop [i 0 st exp]
+              (if (= i 8) st (recur (+ i 1) (vector-assoc! st (+ 8 i) (vector-at st i)))))
+        rnd (loop [i 0 st wrk]
+              (if (= i 64) st
+                (let [a (vector-at st 8) b (vector-at st 9) c (vector-at st 10) d (vector-at st 11)
+                      e (vector-at st 12) f (vector-at st 13) g (vector-at st 14) h (vector-at st 15)
+                      ch (bit-xor (bit-and e f) (bit-and (bit-not e) g))
+                      mj (bit-xor (bit-xor (bit-and a b) (bit-and a c)) (bit-and b c))
+                      t1 (xs-sh-mask (+ (+ h (xs-sh-l1 e)) (+ ch (+ (vector-at consts i) (vector-at st (+ 16 i))))))
+                      t2 (xs-sh-mask (+ (xs-sh-l0 a) mj))
+                      nx (-> st (vector-assoc! 8 (xs-sh-mask (+ t1 t2))) (vector-assoc! 9 a) (vector-assoc! 10 b) (vector-assoc! 11 c)
+                                (vector-assoc! 12 (xs-sh-mask (+ d t1))) (vector-assoc! 13 e) (vector-assoc! 14 f) (vector-assoc! 15 g))]
+                  (recur (+ i 1) nx))))]
+    (loop [i 0 st rnd]
+      (if (= i 8) st (recur (+ i 1) (vector-assoc! st i (xs-sh-mask (+ (vector-at st i) (vector-at st (+ i 8))))))))))
+(defn- xs-sha-hex12 [state :vector-i64] :string
+  (loop [i 0 out ""]
+    (if (= i 12) out
+      (let [w (vector-at state (quot i 8)) shift (* (- 7 (rem i 8)) 4)]
+        (recur (+ i 1) (string-concat out (xs-sh-hex (bit-and (u64-shift-right w shift) 15))))))))
+(defn- xs-sha-put [state :vector-i64 blk :vector-i64 consts :vector-i64 pos :i64 byte :i64] :i64
+  (let [w (vector-assoc! blk pos byte) np (+ pos 1)]
+    (if (= np 64) (let [z (xs-sha-push-blk state blk consts)] 0) np)))
+(defn- xs-sha12 [s :string] :string
+  (let [n (string-length s) state (xs-sh-new) blk (vector-alloc 64) consts (xs-sh-consts)
+        pos (loop [i 0 p 0]
+              (if (>= i n) p
+                (let [cp (string-code-point-at s i)]
+                  (cond (< cp 128) (recur (+ i 1) (xs-sha-put state blk consts p cp))
+                        (< cp 2048) (recur (+ i 2) (xs-sha-put state blk consts (xs-sha-put state blk consts p (bit-or 192 (u64-shift-right cp 6))) (bit-or 128 (bit-and cp 63))))
+                        (< cp 65536) (recur (+ i 3) (xs-sha-put state blk consts (xs-sha-put state blk consts (xs-sha-put state blk consts p (bit-or 224 (u64-shift-right cp 12))) (bit-or 128 (bit-and (u64-shift-right cp 6) 63))) (bit-or 128 (bit-and cp 63))))
+                        :else (recur (+ i 4) (xs-sha-put state blk consts (xs-sha-put state blk consts (xs-sha-put state blk consts (xs-sha-put state blk consts p (bit-or 240 (u64-shift-right cp 18))) (bit-or 128 (bit-and (u64-shift-right cp 12) 63))) (bit-or 128 (bit-and (u64-shift-right cp 6) 63))) (bit-or 128 (bit-and cp 63))))))))
+        p1 (xs-sha-put state blk consts pos 128)
+        p2 (loop [p p1]
+             (if (= p 56) p
+               (recur (xs-sha-put state blk consts p 0))))
+        bits (* n 8)
+        z (loop [k 0]
+            (if (= k 8) 0
+              (let [y (vector-assoc! blk (+ 56 k) (bit-and (u64-shift-right bits (* 8 (- 7 k))) 255))]
+                (recur (+ k 1)))))
+        fin (xs-sha-push-blk state blk consts)]
+    (xs-sha-hex12 fin)))
+(defn- xs-rt-host-ver-fn [ver :string src12 :string] :string
+  (let [line (string-concat "amu " (string-concat ver (string-concat " x86_64-linux " (string-concat src12 "\n"))))
+        n (string-length line)
+        body (loop [i 0 acc ""]
+               (if (>= i n) acc
+                 (recur (+ i 1)
+                   (string-concat acc
+                     (string-concat " (let [z" (string-concat (mem-u2dec i)
+                       (string-concat " (kxrt-store8 (+ b " (string-concat (mem-u2dec i)
+                         (string-concat ") " (string-concat (mem-u2dec (string-code-point-at line i)) ")]"))))))))))]
+    (string-concat "(defn- kxrt-host-write-ver [b :i64] :i64"
+      (string-concat body
+        (string-concat " " (string-concat (mem-u2dec n)
+          (loop [i 0 cls ""] (if (>= i n) (string-concat cls ")\n") (recur (+ i 1) (string-concat cls ")"))))))))))
 (defn- xs-command [mode :i64] :i64
   (let [src (io-arg 1) out (io-arg 5) packed (= mode 2) base (if packed 10 8)
         profile (if (= mode 0) (xs-static-profile base) (xs-runtime-profile base))
         receipt (if (= mode 0) (xs-static-receipt base) "")
-        build (if (= mode 6) 0 mode)]
+        build (if (or (= mode 6) (= mode 7)) 0 mode)]
     (cond (or (< profile 0) (not (string=? (io-arg 4) "--output")) (= (string-length out) 0) (= (io-exists out) 1)
               (and (> (string-length receipt) 0) (or (= (io-exists receipt) 1) (string=? receipt out)))
               (and packed (not (string=? (io-arg 8) "--payload"))))
@@ -539,12 +638,15 @@
           (= (io-exists src) 0) (drv-fail0 E-READ)
           packed (xs-packed src out (io-arg 9) profile)
           :else (let [original (drv-read src) guest (string-concat original (ck-r6b-lib original))
-                      rt (string-concat (xs-rt-core-profile profile)
-                                        (cond (= mode 4) (xs-rt-launch) (= mode 5) (xs-rt-b2)
-                                              (= mode 6) (xs-rt-host-start) :else (xs-rt-start)))
+                      rt (if (= mode 7) (xs-rt-public-rt profile)
+                           (string-concat (xs-rt-core-profile profile)
+                                          (cond (= mode 4) (xs-rt-launch) (= mode 5) (xs-rt-b2)
+                                                (= mode 6) (string-concat (xs-rt-host-ver-fn AMU-VERSION (xs-sha12 original)) (xs-rt-host-start))
+                                                :else (xs-rt-start))))
                       s (string-concat guest rt)
                       m (xs-build (xg-front s) s (string-length guest) build)]
                   (cond (not= (vector-at m MM-ERR) 0) (xg-report m src out)
                         (not= (xs-write-receipt m receipt) 0) 1
                         (= mode 6) (xs-write-named m out profile ":host-entry")
+                        (= mode 7) (xs-write-named m out profile ":public")
                         :else (xs-write-profile m out profile))))))

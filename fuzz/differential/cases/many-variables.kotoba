@@ -1,0 +1,12 @@
+;; expect: 969
+;; case 1 with many live variables, most of them not in registers
+(ns t (:export [main]))
+(defn- f [n :i64 p :i64] :i64
+  (let [q0 (+ p 0) q1 (+ p 1) q2 (+ p 2) q3 (+ p 3) q4 (+ p 4) q5 (+ p 5) q6 (+ p 6) q7 (+ p 7) q8 (+ p 8) q9 (+ p 9) q10 (+ p 10) q11 (+ p 11) q12 (+ p 12) q13 (+ p 13) q14 (+ p 14) q15 (+ p 15) q16 (+ p 16) q17 (+ p 17) q18 (+ p 18) q19 (+ p 19) q20 (+ p 20) q21 (+ p 21) q22 (+ p 22) q23 (+ p 23) q24 (+ p 24) q25 (+ p 25) q26 (+ p 26) q27 (+ p 27) q28 (+ p 28) q29 (+ p 29) q30 (+ p 30) q31 (+ p 31) q32 (+ p 32) q33 (+ p 33) q34 (+ p 34) q35 (+ p 35) q36 (+ p 36) q37 (+ p 37)]
+    (loop [i 0 a 0 b 0]
+      (if (>= i 2)
+        (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ (+ 0 q0) q1) q2) q3) q4) q5) q6) q7) q8) q9) q10) q11) q12) q13) q14) q15) q16) q17) q18) q19) q20) q21) q22) q23) q24) q25) q26) q27) q28) q29) q30) q31) q32) q33) q34) q35) q36) q37)
+        (if (<= n i)
+          (recur (+ i 1) a b)
+          (recur (+ i 1) q37 q3))))))
+(defn main [] :i64 (f 0 7))
