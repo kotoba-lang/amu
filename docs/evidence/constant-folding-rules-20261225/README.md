@@ -2,14 +2,16 @@
 
 Taken on 25 December 2026 (Japan time) on a Linux x86-64 machine with Lean 4.21.0 and `qemu-aarch64-static`. The source is branch `com-junkawasaki/growth-1078-rules` at `08d45537d`, with `kotoba-preview-4` (`ded856913`) and `kotoba-preview-3` (`ce9bc4f08`) merged in. "Before" is the same merge without this branch. No image in the repository was replaced.
 
+The comparison of the two compilers and the programs with T2 on were done again after `5f8a80d9e` (the repair of T2 in `kotoba-preview-4`) was merged.
+
 ## The program did not change
 
 The compiler built itself from the source before and after this change. In both cases the first, second and third generation are identical.
 
 | | SHA-256 (first 16) | Bytes |
 |---|---|---|
-| before | `66b2cbc983a5cbcd` | 8,011,832 |
-| after | `6e3025ae26e962d5` | 8,011,832 |
+| before | `888ec289f0f3ab53` | 8,011,832 |
+| after | `62b013623e47a7c8` | 8,011,832 |
 
 The two files differ in 19 bytes of `.debug_line`, which holds line numbers. All code and data are equal, so compile time and run time cannot change; they were not measured.
 
@@ -40,11 +42,12 @@ Results are compared with an evaluator written in Python. Each program also ran 
 |---|---|---|
 | Linux x86-64 | 1,000 | 0 |
 | ARM64 as written for macOS, T2 off | 1,000 | 0 |
-| ARM64 as written for macOS, T2 on | 1,000 | 13 |
+| ARM64 as written for macOS, T2 on, before the repair | 1,000 | 13 |
+| ARM64 as written for macOS, T2 on, after the repair (seeds 0 to 499) | 2,500 | 0 |
 
-The 13 wrong programs (12 diamond, 1 general) are **not** caused by this change: the compiler without it gives the same wrong results. The fault came into `kotoba-preview-4` with `b900530a5`: with 200 general and 200 diamond programs, `36f11e8be` gives no wrong result and `b900530a5` gives 13, and no other commit between them changes `seed/`. It was reported and is repaired in another task. The random programs with T2 on have to run again after that repair.
+The 13 wrong programs (12 diamond, 1 general) are **not** caused by this change: the compiler without it gives the same wrong results. The fault came into `kotoba-preview-4` with `b900530a5`: with 200 general and 200 diamond programs, `36f11e8be` gives no wrong result and `b900530a5` gives 13, and no other commit between them changes `seed/`. `5f8a80d9e` repairs it.
 
-The fixed cases of `fuzz/differential/cases` passed: all 26 on Linux x86-64, and 19 on ARM64. The other 7 use maps and need the macOS runtime.
+The fixed cases of `fuzz/differential/cases` passed: all 26 on Linux x86-64, and 19 on ARM64 (21 of 28 after the repair, which adds two). The other 7 use maps and need the macOS runtime.
 
 The ARM64 code was not run on a Mac. Only its integer and vector parts were run, with four small helpers in place of the macOS runtime (`fuzz/differential/a64box.py`).
 
