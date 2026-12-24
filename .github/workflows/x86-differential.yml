@@ -9,14 +9,14 @@ on:
     paths:
       - "seed/**"
       - "bin/amu-linux-x86_64"
-      - "fuzz/differential/**"
+      - "fuzz/**"
       - ".github/workflows/x86-differential.yml"
   push:
     branches: [main]
     paths:
       - "seed/**"
       - "bin/amu-linux-x86_64"
-      - "fuzz/differential/**"
+      - "fuzz/**"
       - ".github/workflows/x86-differential.yml"
 permissions:
   contents: read
@@ -26,7 +26,7 @@ concurrency:
 jobs:
   differential:
     runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,6 +42,12 @@ jobs:
           python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target macos-code \
             --mode general,vector,trap,diamond,fold --seed 0 --count 200 --jobs 4 --fuel \
             --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
+      - name: 150 fixed-seed programs with maps and sets of every size (KOTOBA-1086)
+        run: >-
+          python3 fuzz/maps/model.py --compiler bin/amu-linux-x86_64 --seed 0 --count 150 --jobs 4
+          --keep "$RUNNER_TEMP/failed"
+      - name: Maps and sets that cross module borders (KOTOBA-1086)
+        run: python3 fuzz/maps/projects.py bin/amu-linux-x86_64 seed/x86_64-kx64-runner.kotoba
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

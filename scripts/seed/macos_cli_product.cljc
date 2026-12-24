@@ -74,7 +74,7 @@
             [["position" "(defn- p [] :i64 7)\n(defn main [] :i64 (vector-at [1 2 3] (p)))" "position outside a vector, list or string"]
              ["divide" "(defn- p [] :i64 0)\n(defn main [] :i64 (quot 5 (p)))" "division by zero"]
              ["recursion" "(defn- deep [n :i64] :i64 (+ 1 (deep (+ n 1))))\n(defn main [] :i64 (deep 0))" "recursion too deep"]
-             ["map" "(defn main [] :i64 (loop [m {0 0} i 1] (if (= i 40) (count m) (recur (assoc m i i) (+ i 1)))))" "a map can hold at most 31 entries"]
+             ["key-twice" "(defn- p [] :i64 1)\n(defn main [] :i64 (count (typed-map-new [:map :i64 :i64] 1 1 (p) 2)))" "the same key twice in a map"]
              ["memory" "(defn main [] :i64 (vector-count (loop [v [0] n 0] (if (> n 40000) v (recur (conj v n) (+ n 1))))))" "out of memory"]
              ["document" "(defn main [] :i64 (document-count (document-edn-read \"[1 2\")))" "document-edn-read: the text ends too early"]]]
       (let [file (source (str "stop-" name) body) said (b (str "program stopped: " sentence "\n"))]
@@ -84,6 +84,9 @@
         (run (str "stop-" name "-program") [] :image (.joinpath out (str "stop-" name)) :expected 120 :stdout (b "") :stderr said)))
     (let [deep (source "deep-enough" "(defn- deep [n :i64] :i64 (if (= n 0) 0 (+ 1 (deep (- n 1)))))\n(defn main [] :i64 (deep 300000))")]
       (run-ok "deep-enough" ["run" (.-name deep)] (b "300000\n")))
+    ;; KOTOBA-1086: a map that grows has no limit of its own
+    (let [large (source "large-map" "(defn main [] :i64 (loop [m {0 0} i 1] (if (= i 400) (count m) (recur (assoc m i i) (+ i 1)))))")]
+      (run-ok "large-map" ["run" (.-name large)] (b "400\n")))
     ;; JUN-579: a lone `check` reads `.cljk` input sugar; compile and the retired extensions refuse.
     (let [sugar (.joinpath out "hello-sugar.cljk")]
       (.write_text sugar (.read_text hello))
@@ -463,7 +466,18 @@
                    ["check" hello])
                  :expected 70 :diagnostic (b "EPROVENANCE") :image isolated-cli)
             (shutil/copy2 (.joinpath cli-dir name) (.joinpath isolated name))))))
-    (u/chk (u/deq (tmp-amu) before-tmp) "private CLI directories leaked")
+    ;; a leak is a new directory that stays. Another amu on this machine may have one too: such a directory holds source
+    ;; text, and none of it is a file of this check.
+    (loop [tries 20]
+      (let [own (python/set (python/list (for [f (python/list (.rglob out "*.kotoba")) :when (.is_file f)] (.read_bytes f))))
+            foreign? (fn [d] (let [texts (try (vec (for [f (python/list (.rglob d "*.kotoba"))] (.read_bytes f)))
+                                              (catch python/OSError _ []))]
+                               (and (seq texts) (not-any? #(.__contains__ own %) texts))))
+            left (python/set (python/list (remove foreign? (.difference (tmp-amu) before-tmp))))]
+        (when (pos? (python/len left))
+          (u/chk (pos? tries) (str "private CLI directories leaked " left))
+          (time/sleep 1)
+          (recur (dec tries)))))
     (let [result (u/pydict "schema" "amu.macos-cli-product-observation.v1" "status" "PASS_ORDINARY_MACOS_CLI"
                            "cli" (mac/pin cli) "calls" calls "manualFD3" false "hostedFallback" false
                            "guestCapabilityFixture" (mac/pin security-fixture)

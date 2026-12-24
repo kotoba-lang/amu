@@ -1,0 +1,10 @@
+;; expect: 40100
+;; KOTOBA-1086 / KOTOBA-1085: a small map stored in a large one keeps its value when a copy read from there is changed
+(ns large-map-value-kept (:export [main]))
+(defn- outer [n :i64] [:map :i64 [:map :i64 :i64]]
+  (loop [i 0 m (typed-map-new [:map :i64 [:map :i64 :i64]])] (if (= i n) m (recur (+ i 1) (assoc m i {1 100 2 0})))))
+(defn main [] :i64
+  (let [m (outer 400) none (typed-map-new [:map :i64 :i64])
+        v (loop [i 0 v (get m 7 none)] (if (= i 50) v (recur (+ i 1) (assoc v 1 i))))
+        kept {1 100 3 5} m2 (assoc m 7 kept) kept2 (assoc kept 1 1)]
+    (+ (* 100 (count m)) (get (get m 7 none) 1 0) (- (get v 1 0) 49) (- (get (get m2 7 none) 1 0) 100) (- (get kept2 1 0) 1))))

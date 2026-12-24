@@ -3822,6 +3822,8 @@
         ty (ck-ty M1)]
     (cond (nm-failed M1) (ck-touch M1)
           (< na 0) (ck-err M1 E-CHECK-ARITY h 1)
+          (and (= hd HD-SET-NEW) (> na 32)) (ck-err M1 E-CHECK-SETBIG h na)
+          (and (= hd HD-MAP-NEW) (> na 62) (zero? (bit-and na 1))) (ck-err M1 E-CHECK-MAPBIG h (quot na 2))
           (not (ck-t-count-ok hd na)) (ck-err M1 E-CHECK-ARITY h (+ 1 (bit-and (ck-t-nargs hd) 255)))
           :else
           (let [M2 (ck-hide M1 h NF-TYPE (ck-t-slots hd) fx)
@@ -3939,7 +3941,7 @@
         fx2 (ck-ty M1)]
     (cond (nm-failed M1) (ck-touch M1)
           (zero? c) (ck-err M1 E-CHECK-ABORT-INFER n 0)
-          (> (nm-count M1 n) 32) (ck-err M1 E-CHECK-VECLIT n 0)
+          (> (nm-count M1 n) 32) (ck-err M1 E-CHECK-SETBIG n (nm-count M1 n))
           :else
           (let [M2 (ck-expr M1 c fx2 0)
                 t (ck-ty M2)]
@@ -4665,7 +4667,7 @@
     (cond (nm-failed M1) (ck-touch M1)
           (zero? c) (ck-err M1 E-CHECK-ABORT-INFER n 0)
           (nm-ne (bit-and (nm-count M1 n) 1) 0) (ck-err M1 E-READ-MAP n 0)
-          (> (nm-count M1 n) 62) (ck-err M1 E-CHECK-VECLIT n 0)
+          (> (nm-count M1 n) 62) (ck-err M1 E-CHECK-MAPBIG n (quot (nm-count M1 n) 2))
           :else
           (let [M2 (ck-expr M1 c fx2 0)
                 kt (ck-ty M2)
@@ -6326,6 +6328,7 @@
             :else (recur (+ i (mem-cpw (string-code-point-at t i))))))))
 (defn- ck-r6b-head-bit [S :string a :i64 b :i64] :i64
   (cond (and (> (- b a) 9) (ck-r6b-is? S a (+ a 9) "document-")) ck-r6b-g-doc
+        (and (ck-r6b-is? S a b "typed-set-nth") (not (ck-r6f-ksnth-text? S a b))) ck-mt-g
         (ck-kwmkeys-text? S a b) (bit-or ck-kwm-g ck-r6f-g-kwo)
         (ck-kwm-keys-text? S a b) (bit-or ck-kwm-g ck-r6f-g-kwo)   ; KOTOBA-1045 (ADR 0420)
         (ck-r6f-ksnth-text? S a b) ck-r6f-g-kwo   ; R6F
@@ -6356,13 +6359,13 @@
                                    (recur b used defd false (ck-r6b-push st 0))
                                    (recur b (bit-or used (ck-r6b-head-bit S (+ i 1) b)) defd (ck-r6b-defhead? S (+ i 1) b) (ck-r6b-push st 0))))
                       (= c 58) (let [b (ck-r6b-symend S (+ i 1))]
-                                 (recur b (bit-or (if (ck-r6b-is? S i b ":document") (bit-or used ck-r6b-g-doc) used)
+                                 (recur b (bit-or (if (ck-r6b-is? S i b ":document") (bit-or used ck-r6b-g-doc) (if (or (ck-r6b-is? S i b ":map") (ck-r6b-is? S i b ":set") (ck-r6b-is? S i b ":require")) (bit-or used ck-mt-g) used))
                                                   (if (and (>= i 5) (ck-r6b-is? S i b ":keyword") (ck-r6b-is? S (- i 5) i ":set ")) 549755813888 0))   ; KOTOBA-1045
                                         defd false st))
                       (lx-symch? c) (let [b (ck-r6b-symend S i)]
                                       (recur b (if (and (= c 38) (= b (+ i 1)) (= (bit-and st 3) 3)) (bit-or used ck-r6b-g-vec) used)
                                              (if pd (bit-or defd (bit-or (ck-r6b-name-bit (nm-hash S i b)) (bit-or (ck-r6f-name-bit S i b) (ck-r6m-name-bit S i b)))) defd) false st))
-                      (or (= c 91) (= c 123)) (recur (+ i 1) used defd false (ck-r6b-push st 1))
+                      (or (= c 91) (= c 123)) (recur (+ i 1) (if (= c 123) (bit-or used ck-mt-g) used) defd false (ck-r6b-push st 1))
                       (or (= c 41) (= c 93) (= c 125)) (recur (+ i 1) used defd false (quot st 2))
                       :else (recur (+ i (lx-cpw c)) used defd (if (lx-ws? c) pd false) st)))))
         r1 (if (pos? (bit-and r ck-r6m-g-vf64)) (bit-or r ck-r6b-g-vec) r)   ; JUN-846: vector-f64-drop / -take call vector-drop / -take
@@ -6372,8 +6375,9 @@
     ;; UTF-8 groups. Their source is appended after scanning the user module.
     (let [r3 (if (pos? (bit-and r2 ck-r6b-g-doc))
                (bit-or r2 (bit-or ck-r6b-g-dec ck-r6b-g-utf8)) r2)]
-      (if (pos? (bit-and r3 (bit-or ck-r6b-g-doc ck-r6f-g-kwo)))
-        (bit-or r3 ck-r6b-g-kw) r3))))   ; R6F: kwo needs kw
+      (let [r4 (if (pos? (bit-and r3 (bit-or ck-r6f-g-kwo ck-kwm-g))) (bit-or r3 ck-mt-g) r3)]   ; KOTOBA-1086
+        (if (pos? (bit-and r4 (bit-or ck-r6b-g-doc ck-r6f-g-kwo)))
+          (bit-or r4 ck-r6b-g-kw) r4)))))   ; R6F: kwo needs kw
 
 ;; the module's keyword table: " :k1 :k2 .. " (each spelling once), the 11 document kinds first
 ;; R6D: table acc0 plus the spellings of module text S it does not have yet (first occurrence order)
@@ -6421,10 +6425,12 @@
 
 ;; the text appended to module source S ("" when it needs no library group)
 ;; R6D: the same with keyword table T ("" = S's own table; else T, and the keyword group is included)
-(defn- ck-r6b-lib-t [S :string T :string] :string (string-concat (ck-nm-aside S (ck-r6b-lib-t0 S T)) (nm-lib-wrap (ck-nm-lib S))))   ; KOTOBA-1076; KOTOBA-1080: both between the marks
-(defn- ck-r6b-lib-t0 [S :string T :string] :string
-  (let [m (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw))]
-    (if (zero? m)
+;; KOTOBA-1086: the library groups of mask m. KOTOBA-1076: the names library after them; KOTOBA-1080: each between its marks
+(defn- ck-r6b-lib-n [S :string T :string m :i64] :string (string-concat (ck-nm-aside S (ck-r6b-lib-m S T m)) (nm-lib-wrap (ck-nm-lib S))))
+(defn- ck-r6b-lib-t [S :string T :string] :string
+  (ck-r6b-lib-n S T (bit-or ck-mt-open-g (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw)))))   ; KOTOBA-1086: a module of a project
+(defn- ck-r6b-lib-m [S :string T :string m :i64] :string
+    (if (zero? (bit-and m (bit-not ck-mt-open-g)))
       ""
       (nm-lib-wrap (-> "\n"
           (string-concat (ck-r6b-pick m ck-r6b-g-kw (ck-r6b-t-kw)))
@@ -6449,9 +6455,240 @@
           (string-concat (ck-r6b-pick m ck-r6f-g-f32 (ck-r6f-t-f32)))   ; R6F
           (string-concat (ck-r6f-t-str m))   ; R6F
           (string-concat (ck-r6m-t-lib m))   ; R6M
-          (string-concat (if (and (pos? (bit-and m ck-r6b-g-doc)) (>= (string-index-of S "(reduce ") 0)) (ck-r6f-t-ditems) "")))))))   ; R6F
+          (string-concat (if (and (pos? (bit-and m ck-r6b-g-doc)) (>= (string-index-of S "(reduce ") 0)) (ck-r6f-t-ditems) ""))
+          (string-concat (ck-r6b-pick m ck-mt-g (ck-mt-lib)))
+          (string-concat (if (and (pos? (bit-and m ck-mt-g)) (or (pos? (bit-and m ck-mt-open-g)) (>= (string-index-of S ":require") 0))) "(defn- __mt-open [] :i64 0)\n" ""))
+          (string-concat (ck-r6b-pick m ck-mt-g "(defn- __mt-last [] :i64 0)\n"))))))   ; R6F; KOTOBA-1086: last
 
-(defn- ck-r6b-lib [S :string] :string (ck-r6b-lib-t S ""))
+(defn- ck-r6b-lib [S :string] :string (ck-r6b-lib-n S "" (ck-r6b-scan S)))
+;; KOTOBA-1086: the same for definition identities, where no code is made: without the large-map library, which no definition
+;; of S refers to. The two keyword helpers that call __mt-flat get a plain one.
+(defn- ck-r6b-lib-ids [S :string] :string
+  (let [m (ck-r6b-scan S)]
+    (string-concat (ck-r6b-lib-n S "" (bit-and m (bit-not ck-mt-g)))
+      (if (pos? (bit-and m (bit-or ck-r6f-g-kwo ck-kwm-g))) (nm-lib-wrap "(defn- __mt-flat [m :vector-i64 w :i64] :vector-i64 m)\n") ""))))
+
+;; Large maps and sets (KOTOBA-1086). A map of more than 31 entries or a set of more than 32 items is a B+tree whose
+;; changed path lies in ONE vector per version: V[0] = entries, V[1] = offset of the root in V, then nodes; V has more
+;; than 62 words, which no small map or set has. A node: [size * 256 + 2 * n + leaf?, ..]; a leaf continues with its n
+;; items (a map: k v), an inner node with r0 s1 r1 .. s(n-1) r(n-1): s_i <= every key below r_i, > every key below r_(i-1).
+;; A reference r: an offset in the same vector (r < 65536) or vector * 65536 + offset. n <= 8. Nothing is changed in place
+;; after a version is finished. md: 30-lower lw-md (bits 0-1 stride, 4 string keys, 8 string values, 64.. collection keys).
+;; Callers stand before callees: 30-lower lw-mt-fns walks this text once and emits only what is called.
+;;   __mt-put     m with x (-> y): m is large, or small and full
+;;   __mt-del     the large m without x: m itself when x is absent, a small vector when the rest fits one
+;;   __mt-eq      1 when the large a and b hold the same items: runs of items that lie in one leaf of each
+;;   __mt-nth     the item of rank i of a large set
+;;   __mt-putr    z = words needed so far, full = full nodes just above, depth = nodes on the path
+;;   __mt-putnode the inner node r, whose child c became what q[0], q[1] say, at the free word of q; old = the child's size before
+;;   __mt-delr    z = words needed so far; a child of 4 or fewer may be joined with a neighbour (17 more words)
+;;   __mt-delnode the inner node r, whose child c lost an item and became what q[0] says (0 = it is gone)
+;;   __mt-join    one node at p2 of the nodes f and g, s = the key between them
+;;   __mt-done    finish a path: V[0] = the size, V[1] = the root (a new one when the old one was split)
+;;   __mt-putleaf the leaf r with (x y) at out[p]; s = __mt-slot of x
+;;   __mt-half    how many of 9 stay left when the new one is at i: the ends keep full nodes for ascending and descending keys
+;;   __mt-res     While a path is built, out[0] = left + 65536 * right (0 = none) + 2^32 * the free word, out[1] = the key before right.
+;;   __mt-refs    copy words of an inner node; those at even places (j + par) are references: one into v itself becomes a full one
+;;   __mt-tree    a tree of the items in the full small vector f, in leaves of 5 .. 8
+;;   __mt-find    vector * 65536 + position of the key x, or -1
+;;   __mt-rank    (vector * 65536 + position) * 16 + items left in its leaf, of the item of rank i
+;;   __mt-child   the index in the inner node (v, o) of the child that x belongs to
+;;   __mt-slot    the first item >= x of the leaf (v, o): 2 * index + 1 when it is x, else 2 * index
+;;   __mt-ccmp    collection keys: by count, then by the first different word (as 30-lower lw-ltm)
+;;   __mt-words   the first difference of n words, -1, 0 or 1
+;;   __mt-flat    the words k0 v0 .. of a map, or the items of a set, of any size
+;;   __mt-list    mode 0 the items as stored, 1 the keys, 2 the values of a large map
+;;   __mt-fill    write the items below r to out from word p on
+(def ck-mt-g 1099511627776)
+(def ck-mt-open-g 2199023255552)   ; not from the scan: the module belongs to a project, so another one may pass it a large map
+(defn- ck-mt-lib [] :string "(defn- __mt-put [m :vector-i64 x :i64 y :i64 md :i64] :vector-i64
+  (let [t (if (> (vector-count m) 62) m (__mt-tree m (bit-and md 3)))]
+    (if (and (= (bit-and md 3) 1) (>= (__mt-find t x md) 0)) t (__mt-done (__mt-putr (__mt-root t) x y md 2 0 1)))))
+(defn- __mt-del [m :vector-i64 x :i64 md :i64] :vector-i64
+  (if (< (__mt-find m x md) 0) m
+    (let [q (__mt-delr (__mt-root m) x md 2) h (__r6-as :i64 q)
+          r (loop [r (__mt-ref h (bit-and (vector-at q 0) 65535))]
+              (let [v (__mt-v r) o (bit-and r 65535)]
+                (if (= (bit-and (vector-at v o) 255) 2) (recur (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1)))) r)))
+          n (- (vector-at m 0) 1) t (vector-assoc! (vector-assoc! q 0 n) 1 r)]
+      (if (> n (- 33 (bit-and md 3))) t (__mt-list t 0 (bit-and md 3))))))
+(defn- __mt-eq [a :vector-i64 b :vector-i64 md :i64] :i64
+  (let [n (vector-at a 0) wd (bit-and md 3)]
+    (cond (= (__r6-as :i64 a) (__r6-as :i64 b)) 1
+          (not= n (vector-at b 0)) 0
+          :else
+          (loop [i 0]
+            (if (>= i n) 1
+              (let [p (__mt-rank a i wd) q (__mt-rank b i wd) e (bit-and p 15) f (bit-and q 15) k (if (< e f) e f)]
+                (if (or (= p q) (__mt-same (u64-shift-right p 4) (u64-shift-right q 4) k md)) (recur (+ i k)) 0)))))))
+(defn- __mt-nth [m :vector-i64 i :i64] :i64
+  (let [q (u64-shift-right (__mt-rank m i 1) 4)] (vector-at (__mt-v q) (bit-and q 65535))))
+(defn- __mt-putr [r :i64 x :i64 y :i64 md :i64 z :i64 full :i64 depth :i64] :vector-i64
+  (let [v (__mt-v r) o (bit-and r 65535) w (vector-at v o) n (__mt-n w) wd (bit-and md 3) f1 (if (= n 8) (+ full 1) 0)]
+    (if (= (bit-and w 1) 1)
+      (let [s (__mt-slot v o n x md) z1 (+ z 1 (* n wd))
+            need (if (= (bit-and s 1) 1) z1 (+ z1 wd (* 2 f1) (cond (zero? f1) 0 (= f1 depth) 3 :else 1)))]
+        (__mt-putleaf (vector-alloc (if (< need 65) 65 need)) 2 r s x y wd))
+      (let [c (__mt-child v o n x md) e (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1 (* 2 c))))]
+        (__mt-putnode (__mt-putr e x y md (+ z (* 2 n)) f1 (+ depth 1)) r c (__mt-size v e))))))
+(defn- __mt-putnode [q :vector-i64 r :i64 c :i64 old :i64] :vector-i64
+  (let [v (__mt-v r) o (bit-and r 65535) w (vector-at v o) n (__mt-n w) h (* 65536 (u64-shift-right r 16)) t (* 2 c)
+        u (vector-at q 0) a (bit-and u 65535) b (bit-and (u64-shift-right u 16) 65535) p (u64-shift-right u 32) sep (vector-at q 1)
+        two (if (zero? b) 0 2) m (+ (* 2 n) two)
+        size (+ (- (u64-shift-right w 8) old) (__mt-size q a) (if (zero? b) 0 (__mt-size q b)))
+        q1 (vector-assoc! (__mt-refs q (+ p 1) v (+ o 1) t h 0) (+ p 1 t) a)
+        q2 (if (zero? b) q1 (vector-assoc! (vector-assoc! q1 (+ p 2 t) sep) (+ p 3 t) b))
+        q3 (__mt-refs q2 (+ p 2 t two) v (+ o 2 t) (- (* 2 n) (+ t 2)) h 1)]
+    (if (<= m 16)
+      (__mt-res (vector-assoc! q3 p (+ (* 256 size) m)) p 0 (+ p m) 0)
+      (let [l (__mt-half (+ c 1)) p2 (+ p (* 2 l)) nsep (vector-at q3 p2)
+            z (loop [j 0 z 0] (if (>= j l) z (recur (+ j 1) (+ z (__mt-size q3 (vector-at q3 (+ p 1 (* 2 j))))))))
+            q4 (vector-assoc! (vector-assoc! q3 p (+ (* 256 z) (* 2 l))) p2 (+ (* 256 (- size z)) (* 2 (- 9 l))))]
+        (__mt-res q4 p p2 (+ p 18) nsep)))))
+(defn- __mt-delr [r :i64 x :i64 md :i64 z :i64] :vector-i64
+  (let [v (__mt-v r) o (bit-and r 65535) w (vector-at v o) n (__mt-n w) wd (bit-and md 3)]
+    (if (= (bit-and w 1) 1)
+      (let [i (* wd (quot (__mt-slot v o n x md) 2)) t (* wd (- n 1)) need (+ z 1 t) out (vector-alloc (if (< need 65) 65 need))]
+        (__mt-res (vector-assoc! (__mt-copy (__mt-copy out 3 v (+ o 1) i) (+ 3 i) v (+ o 1 i wd) (- t i)) 2 (+ (* (- n 1) 258) 1))
+                  (if (= n 1) 0 2) 0 (+ 3 t) 0))
+      (let [c (__mt-child v o n x md) e (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1 (* 2 c))))]
+        (__mt-delnode (__mt-delr e x md (+ z (* 2 n) (if (<= (__mt-n (vector-at (__mt-v e) (bit-and e 65535))) 4) 17 0))) r c wd)))))
+(defn- __mt-delnode [q :vector-i64 r :i64 c :i64 wd :i64] :vector-i64
+  (let [v (__mt-v r) o (bit-and r 65535) w (vector-at v o) n (__mt-n w) h (* 65536 (u64-shift-right r 16))
+        u (vector-at q 0) a (bit-and u 65535) p (u64-shift-right u 32) hd (+ (- w 258) (bit-and w 1))]
+    (if (zero? a)
+      (let [t (if (zero? c) 0 (- (* 2 c) 1))
+            q1 (__mt-refs (__mt-refs q (+ p 1) v (+ o 1) t h 0) (+ p 1 t) v (+ o 3 t) (- (* 2 n) (+ 3 t)) h (if (zero? c) 0 1))]
+        (__mt-res (vector-assoc! q1 p hd) (if (= n 1) 0 p) 0 (+ p (* 2 (- n 1))) 0))
+      (let [k (__mt-n (vector-at q a)) j (if (< (+ c 1) n) (+ c 1) (- c 1))
+            e (if (< j 0) 0 (__mt-ref (quot h 65536) (vector-at v (+ o 1 (* 2 j)))))]
+        (if (or (> k 3) (< j 0) (> (+ k (__mt-n (vector-at (__mt-v e) (bit-and e 65535)))) 8))
+          (__mt-res (vector-assoc! (vector-assoc! (__mt-refs q (+ p 1) v (+ o 1) (- (* 2 n) 1) h 0) (+ p 1 (* 2 c)) a) p (+ hd 2)) p 0 (+ p (* 2 n)) 0)
+          (let [l (* 2 (if (< c j) c j)) p2 (+ p (* 2 (- n 1))) s (vector-at v (+ o 2 l)) me (__mt-ref (__r6-as :i64 q) a)
+                q1 (__mt-refs (__mt-refs q (+ p 1) v (+ o 1) l h 0) (+ p 2 l) v (+ o 4 l) (- (* 2 n) (+ 4 l)) h 1)
+                q2 (vector-assoc! (vector-assoc! q1 (+ p 1 l) p2) p hd)]
+            (if (< c j) (__mt-join q2 p p2 me e s wd) (__mt-join q2 p p2 e me s wd))))))))
+(defn- __mt-join [q :vector-i64 p :i64 p2 :i64 f :i64 g :i64 s :i64 wd :i64] :vector-i64
+  (let [v (__mt-v f) o (bit-and f 65535) a (vector-at v o) w (__mt-v g) d (bit-and g 65535) b (vector-at w d)
+        i (* (__mt-n a) (if (zero? (bit-and a 1)) 2 wd)) j (* (__mt-n b) (if (zero? (bit-and a 1)) 2 wd))
+        q1 (vector-assoc! q p2 (- (+ a b) (bit-and a 1)))]
+    (if (zero? (bit-and a 1))
+      (__mt-res (__mt-refs (vector-assoc! (__mt-refs q1 (+ p2 1) v (+ o 1) (- i 1) (* 65536 (u64-shift-right f 16)) 0) (+ p2 i) s)
+                           (+ p2 i 1) w (+ d 1) (- j 1) (* 65536 (u64-shift-right g 16)) 0) p 0 (+ p2 i j) 0)
+      (__mt-res (__mt-copy (__mt-copy q1 (+ p2 1) v (+ o 1) i) (+ p2 1 i) w (+ d 1) j) p 0 (+ p2 1 i j) 0))))
+(defn- __mt-done [q :vector-i64] :vector-i64
+  (let [u (vector-at q 0) a (bit-and u 65535) b (bit-and (u64-shift-right u 16) 65535) p (u64-shift-right u 32)]
+    (if (zero? b)
+      (vector-assoc! (vector-assoc! q 0 (u64-shift-right (vector-at q a) 8)) 1 a)
+      (let [t (+ (u64-shift-right (vector-at q a) 8) (u64-shift-right (vector-at q b) 8))
+            q1 (vector-assoc! (vector-assoc! (vector-assoc! (vector-assoc! q p (+ (* 256 t) 4)) (+ p 1) a) (+ p 2) (vector-at q 1)) (+ p 3) b)]
+        (vector-assoc! (vector-assoc! q1 0 t) 1 p)))))
+(defn- __mt-putleaf [out :vector-i64 p :i64 r :i64 s :i64 x :i64 y :i64 wd :i64] :vector-i64
+  (let [v (__mt-v r) o (bit-and r 65535) n (__mt-n (vector-at v o)) i (* (quot s 2) wd) hit (bit-and s 1)
+        q1 (__mt-copy out (+ p 1) v (+ o 1) i)
+        q2 (vector-assoc! q1 (+ p 1 i) x)
+        q3 (if (= wd 2) (vector-assoc! q2 (+ p 2 i) y) q2)
+        q (__mt-copy q3 (+ p 1 i wd) v (+ o 1 i (* hit wd)) (- (* n wd) (+ i (* hit wd))))
+        m (- (+ n 1) hit)]
+    (if (<= m 8)
+      (__mt-res (vector-assoc! q p (+ (* m 258) 1)) p 0 (+ p 1 (* m wd)) 0)
+      (let [l (__mt-half (quot s 2)) g (- m l) b (+ p 1 (* l wd))
+            q4 (loop [j (* g wd) q q] (if (zero? j) q (recur (- j 1) (vector-assoc! q (+ b j) (vector-at q (+ b (- j 1)))))))
+            q5 (vector-assoc! (vector-assoc! q4 p (+ (* l 258) 1)) b (+ (* g 258) 1))]
+        (__mt-res q5 p b (+ b 1 (* g wd)) (vector-at q5 (+ b 1)))))))
+(defn- __mt-half [i :i64] :i64 (cond (= i 8) 8 (zero? i) 1 (< i 4) 5 :else 4))
+(defn- __mt-res [out :vector-i64 a :i64 b :i64 free :i64 sep :i64] :vector-i64
+  (vector-assoc! (vector-assoc! out 0 (+ a (* b 65536) (* free 4294967296))) 1 sep))
+(defn- __mt-refs [out :vector-i64 d :i64 v :vector-i64 s :i64 n :i64 h :i64 par :i64] :vector-i64
+  (loop [j 0 q out]
+    (if (>= j n) q
+      (let [w (vector-at v (+ s j))]
+        (recur (+ j 1) (vector-assoc! q (+ d j) (if (and (zero? (bit-and (+ j par) 1)) (< w 65536)) (+ h w) w)))))))
+(defn- __mt-tree [f :vector-i64 wd :i64] :vector-i64
+  (let [c (quot (vector-count f) wd) l (quot (+ c 7) 8) z (+ 2 (* 2 l) l (* c wd))
+        out (vector-alloc (if (< z 65) 65 z))]
+    (loop [i 0 at 0 p (+ 2 (* 2 l)) q (vector-assoc! (vector-assoc! (vector-assoc! out 0 c) 1 2) 2 (+ (* c 256) (* 2 l)))]
+      (if (>= i l) q
+        (let [n (- (quot (* c (+ i 1)) l) at)
+              q1 (if (zero? i) q (vector-assoc! q (+ 2 (* 2 i)) (vector-at f (* at wd))))
+              q2 (vector-assoc! (vector-assoc! q1 (+ 3 (* 2 i)) p) p (+ (* n 256) (* 2 n) 1))]
+          (recur (+ i 1) (+ at n) (+ p 1 (* n wd)) (__mt-copy q2 (+ p 1) f (* at wd) (* n wd))))))))
+(defn- __mt-find [m :vector-i64 x :i64 md :i64] :i64
+  (loop [r (__mt-root m)]
+    (let [v (__mt-v r) o (bit-and r 65535) w (vector-at v o) n (__mt-n w)]
+      (if (= (bit-and w 1) 1)
+        (let [s (__mt-slot v o n x md)] (if (zero? (bit-and s 1)) -1 (+ (- r o) o 1 (* (quot s 2) (bit-and md 3)))))
+        (recur (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1 (* 2 (__mt-child v o n x md))))))))))
+(defn- __mt-same [p :i64 q :i64 k :i64 md :i64] :bool
+  (let [v (__mt-v p) w (__mt-v q) wd (bit-and md 3)]
+    (loop [j 0 s (bit-and p 65535) t (bit-and q 65535)]
+      (cond (>= j k) true
+            (not= 0 (if (zero? (bit-and md 68)) (- (vector-at v s) (vector-at w t)) (__mt-cmp (vector-at v s) (vector-at w t) md))) false
+            (and (= wd 2) (not= 0 (__mt-wcmp (vector-at v (+ s 1)) (vector-at w (+ t 1)) (bit-and md 8)))) false
+            :else (recur (+ j 1) (+ s wd) (+ t wd))))))
+(defn- __mt-child [v :vector-i64 o :i64 n :i64 x :i64 md :i64] :i64
+  (if (zero? (bit-and md 68))
+    (loop [i 1] (if (>= i n) (- i 1) (if (< x (vector-at v (+ o (* 2 i)))) (- i 1) (recur (+ i 1)))))
+    (loop [a 0 b n] (if (<= (- b a) 1) a (let [c (quot (+ a b) 2)] (if (< (__mt-cmp x (vector-at v (+ o (* 2 c))) md) 0) (recur a c) (recur c b)))))))
+(defn- __mt-slot [v :vector-i64 o :i64 n :i64 x :i64 md :i64] :i64
+  (let [w (bit-and md 3)]
+    (if (zero? (bit-and md 68))
+      (loop [i 0 p (+ o 1)] (if (>= i n) (* 2 i) (let [k (vector-at v p)] (if (< k x) (recur (+ i 1) (+ p w)) (if (= k x) (+ (* 2 i) 1) (* 2 i))))))
+      (loop [a 0 b n] (if (>= a b) (* 2 a) (let [c (quot (+ a b) 2) d (__mt-cmp (vector-at v (+ o 1 (* c w))) x md)] (cond (zero? d) (+ (* 2 c) 1) (< d 0) (recur (+ c 1) b) :else (recur a c))))))))
+(defn- __mt-cmp [a :i64 b :i64 md :i64] :i64
+  (if (zero? (bit-and md 64)) (string-compare (__r6-as :string a) (__r6-as :string b)) (__mt-ccmp a b md)))
+(defn- __mt-ccmp [a0 :i64 b0 :i64 md :i64] :i64
+  (let [a (__r6-as :vector-i64 a0) b (__r6-as :vector-i64 b0) m (vector-count a) n (vector-count b)
+        big (if (and (> m 62) (> n 62)) (bit-and md 512) 0) i (if (zero? big) m (vector-at a 0)) j (if (zero? big) n (vector-at b 0))]
+    (cond (< i j) -1 (> i j) 1 (= a0 b0) 0
+          (zero? big) (__mt-words a 0 b 0 i md)
+          :else
+          (loop [k 0]
+            (if (>= k i) 0
+              (let [p (__mt-rank a k 2) q (__mt-rank b k 2) e (bit-and p 15) f (bit-and q 15) l (if (< e f) e f) r (u64-shift-right p 4) o (u64-shift-right q 4)
+                    c (if (= p q) 0 (__mt-words (__mt-v r) (bit-and r 65535) (__mt-v o) (bit-and o 65535) (* 2 l) md))]
+                (if (zero? c) (recur (+ k l)) c)))))))
+(defn- __mt-words [a :vector-i64 s :i64 b :vector-i64 t :i64 n :i64 md :i64] :i64
+  (loop [i 0]
+    (if (>= i n) 0
+      (let [c (__mt-wcmp (vector-at a (+ s i)) (vector-at b (+ t i)) (bit-and md (if (zero? (bit-and i 1)) 128 256)))]
+        (if (zero? c) (recur (+ i 1)) c)))))
+(defn- __mt-rank [m :vector-i64 i :i64 wd :i64] :i64
+  (if (or (< i 0) (>= i (vector-at m 0))) (vector-at m -1)
+    (loop [r (__mt-root m) i i]
+      (let [v (__mt-v r) o (bit-and r 65535) w (vector-at v o) n (__mt-n w)]
+        (if (= (bit-and w 1) 1)
+          (+ (* 16 (+ r 1 (* i wd))) (- n i))
+          (let [q (loop [c 0 i i]
+                    (let [e (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1 (* 2 c))))
+                          z (u64-shift-right (vector-at (__mt-v e) (bit-and e 65535)) 8)]
+                      (if (< i z) (+ (* c 4294967296) i) (recur (+ c 1) (- i z)))))]
+            (recur (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1 (* 2 (u64-shift-right q 32))))) (bit-and q 4294967295))))))))
+(defn- __mt-flat [m :vector-i64 wd :i64] :vector-i64 (if (> (vector-count m) 62) (__mt-list m 0 wd) m))
+(defn- __mt-list [m :vector-i64 mode :i64 wd :i64] :vector-i64
+  (__mt-fill (vector-alloc (* (vector-at m 0) (if (zero? mode) wd 1))) 0 (__mt-root m) mode wd))
+(defn- __mt-fill [out :vector-i64 p :i64 r :i64 mode :i64 wd :i64] :vector-i64
+  (let [v (__mt-v r) o (bit-and r 65535) w (vector-at v o) n (__mt-n w)]
+    (if (= (bit-and w 1) 1)
+      (if (zero? mode)
+        (loop [i 0 q out] (if (>= i (* n wd)) q (recur (+ i 1) (vector-assoc! q (+ p i) (vector-at v (+ o 1 i))))))
+        (loop [i 0 q out] (if (>= i n) q (recur (+ i 1) (vector-assoc! q (+ p i) (vector-at v (+ o mode (* i wd))))))))
+      (loop [c 0 p p q out]
+        (if (>= c n) q
+          (let [e (__mt-ref (u64-shift-right r 16) (vector-at v (+ o 1 (* 2 c))))
+                z (u64-shift-right (vector-at (__mt-v e) (bit-and e 65535)) 8)]
+            (recur (+ c 1) (+ p (* z (if (zero? mode) wd 1))) (__mt-fill q p e mode wd))))))))
+(defn- __mt-copy [out :vector-i64 d :i64 v :vector-i64 s :i64 n :i64] :vector-i64
+  (loop [i 0 q out] (if (>= i n) q (recur (+ i 1) (vector-assoc! q (+ d i) (vector-at v (+ s i)))))))
+(defn- __mt-wcmp [a :i64 b :i64 s :i64] :i64
+  (if (zero? s) (cond (< a b) -1 (= a b) 0 :else 1) (string-compare (__r6-as :string a) (__r6-as :string b))))
+(defn- __mt-size [q :vector-i64 e :i64] :i64
+  (u64-shift-right (if (< e 65536) (vector-at q e) (vector-at (__mt-v e) (bit-and e 65535))) 8))
+(defn- __mt-root [m :vector-i64] :i64 (__mt-ref (__r6-as :i64 m) (vector-at m 1)))
+(defn- __mt-ref [h :i64 r :i64] :i64 (if (< r 65536) (+ (* h 65536) r) r))
+(defn- __mt-n [w :i64] :i64 (bit-and (u64-shift-right w 1) 127))
+(defn- __mt-v [r :i64] :vector-i64 (__r6-as :vector-i64 (u64-shift-right r 16)))
+")
 
 ;; the FN index of the library defn whose spelling hashes to h (the first clause), 0 when absent
 (defn- ck-r6b-fn [M :vector-i64 h :i64] :i64
@@ -7724,7 +7961,7 @@
         (nm-set-nf M2 n NF-FIRST hn)))))
 (defn- ck-r6f-t-kwo [] :string
   (string-concat "(defn- __r6-kwrank [v :vector-i64 t :string] :i64 (loop [k 0 r 0] (if (>= k (vector-count v)) r (recur (+ k 1) (if (< (string-compare (__r6-kwtext (__r6-as :keyword (vector-at v k))) t) 0) (+ r 1) r)))))\n"
-  "(defn- __r6-kwsnth [s [:set :keyword] i :i64] :keyword (let [v (__r6-as :vector-i64 s)] (loop [j 0] (cond (>= j (vector-count v)) (__r6-as :keyword (__r6-trap)) (= (__r6-kwrank v (__r6-kwtext (__r6-as :keyword (vector-at v j)))) i) (__r6-as :keyword (vector-at v j)) :else (recur (+ j 1))))))\n"))
+  "(defn- __r6-kwsnth [s [:set :keyword] i :i64] :keyword (let [v (__mt-flat (__r6-as :vector-i64 s) 1)] (loop [j 0] (cond (>= j (vector-count v)) (__r6-as :keyword (__r6-trap)) (= (__r6-kwrank v (__r6-kwtext (__r6-as :keyword (vector-at v j)))) i) (__r6-as :keyword (vector-at v j)) :else (recur (+ j 1))))))\n"))
 ;; UTF-16 printed-order keys for [:map :keyword :string]. Other value types
 ;; remain refused. This does not change existing typed-set-nth behavior.
 (def ck-kwm-g 65536)
@@ -7771,7 +8008,7 @@
     (if (zero? s) (ck-err M E-CHECK-HEAD h 0)
       (let [M1 (ck-n-ref M tok s) hn (ck-r M1) M2 (ck-link M1 hn x)]
         (nm-set-nf M2 n NF-FIRST hn)))))
-(defn- ck-kwmkeys-lib [] :string "(defn- __r6-kwm-rank [c :i64] :i64 (cond (>= c 65536) (+ 55296 (- c 65536)) (>= c 57344) (+ c 1048576) :else c))\n(defn- __r6-kwm-width [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n(defn- __r6-kwm-less [a :string b :string] :bool\n  (loop [i 0 j 0]\n    (cond (>= i (string-length a)) (< j (string-length b))\n          (>= j (string-length b)) false\n          :else (let [x (string-code-point-at a i) y (string-code-point-at b j)\n                      rx (__r6-kwm-rank x) ry (__r6-kwm-rank y)]\n                  (cond (< rx ry) true (> rx ry) false\n                        :else (recur (+ i (__r6-kwm-width x)) (+ j (__r6-kwm-width y))))))))\n(defn- __r6-kwm-textrank [v :vector-i64 t :string] :i64\n  (loop [k 0 r 0] (if (>= k (vector-count v)) r\n    (recur (+ k 1) (if (__r6-kwm-less (__r6-kwtext (__r6-as :keyword (vector-at v k))) t) (+ r 1) r)))))\n(defn- __r6-kwm-at [v :vector-i64 i :i64] :keyword\n  (loop [j 0] (cond (>= j (vector-count v)) (__r6-as :keyword (__r6-trap))\n    (= (__r6-kwm-textrank v (__r6-kwtext (__r6-as :keyword (vector-at v j)))) i) (__r6-as :keyword (vector-at v j))\n    :else (recur (+ j 1)))))\n(defn- __r6-kwmkeys [m [:map :keyword :string]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n(defn- __r6-kwmkeys-i64 [m [:map :keyword :i64]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n(defn- __r6-kwmkeys-bool [m [:map :keyword :bool]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n(defn- __r6-kwmkeys-keyword [m [:map :keyword :keyword]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n(defn- __r6-kwmkeys-symbol [m [:map :keyword :symbol]] [:list :keyword]\n  (let [v (__r6-as :vector-i64 m)\n        raw (loop [j 0 acc (vector-alloc 0)]\n              (if (>= j (vector-count v)) acc (recur (+ j 2) (vector-conj acc (vector-at v j)))))]\n    (loop [i 0 acc (typed-list-new [:list :keyword])]\n      (if (>= i (vector-count raw)) acc\n        (recur (+ i 1) (typed-list-conj [:list :keyword] acc (__r6-kwm-at raw i)))))))\n")
+(defn- ck-kwmkeys-lib [] :string "(defn- __r6-kwm-rank [c :i64] :i64 (cond (>= c 65536) (+ 55296 (- c 65536)) (>= c 57344) (+ c 1048576) :else c))\n(defn- __r6-kwm-width [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n(defn- __r6-kwm-less [a :string b :string] :bool\n  (loop [i 0 j 0]\n    (cond (>= i (string-length a)) (< j (string-length b))\n          (>= j (string-length b)) false\n          :else (let [x (string-code-point-at a i) y (string-code-point-at b j)\n                      rx (__r6-kwm-rank x) ry (__r6-kwm-rank y)]\n                  (cond (< rx ry) true (> rx ry) false\n                        :else (recur (+ i (__r6-kwm-width x)) (+ j (__r6-kwm-width y))))))))\n(defn- __r6-kwm-before [a :i64 b :i64] :bool (__r6-kwm-less (__r6-kwtext (__r6-as :keyword a)) (__r6-kwtext (__r6-as :keyword b))))\n(defn- __r6-kwm-merge [a :vector-i64 w :i64] :vector-i64\n  (let [n (vector-count a)]\n    (loop [k 0 s 0 i 0 j w q (vector-alloc n)]\n      (if (>= k n) q\n        (let [m (if (< (+ s w) n) (+ s w) n) e (if (< (+ s w w) n) (+ s w w) n)]\n          (cond (and (>= i m) (>= j e)) (recur k e e (+ e w) q)\n                (and (< i m) (or (>= j e) (not (__r6-kwm-before (vector-at a j) (vector-at a i))))) (recur (+ k 1) s (+ i 1) j (vector-assoc! q k (vector-at a i)))\n                :else (recur (+ k 1) s i (+ j 1) (vector-assoc! q k (vector-at a j)))))))))\n(defn- __r6-kwm-list [m :vector-i64] [:list :keyword]\n  (let [v (__mt-flat m 2) n (quot (vector-count v) 2)\n        raw (loop [j 0 q (vector-alloc n)] (if (>= j n) q (recur (+ j 1) (vector-assoc! q j (vector-at v (* 2 j))))))]\n    (loop [w 1 a raw] (if (>= w n) (__r6-as [:list :keyword] a) (recur (* w 2) (__r6-kwm-merge a w))))))\n(defn- __r6-kwmkeys [m [:map :keyword :string]] [:list :keyword] (__r6-kwm-list (__r6-as :vector-i64 m)))\n(defn- __r6-kwmkeys-i64 [m [:map :keyword :i64]] [:list :keyword] (__r6-kwm-list (__r6-as :vector-i64 m)))\n(defn- __r6-kwmkeys-bool [m [:map :keyword :bool]] [:list :keyword] (__r6-kwm-list (__r6-as :vector-i64 m)))\n(defn- __r6-kwmkeys-keyword [m [:map :keyword :keyword]] [:list :keyword] (__r6-kwm-list (__r6-as :vector-i64 m)))\n(defn- __r6-kwmkeys-symbol [m [:map :keyword :symbol]] [:list :keyword] (__r6-kwm-list (__r6-as :vector-i64 m)))\n")
 ;; R6F: :f32, an opaque binary32 carrier (as R6C's :f64): the value is its IEEE-754 bit pattern sign-extended from 32 bits in
 ;; an i64 (the KIR route's representation, 12-kirread KIR5: (f32-to-bits -1.0f) = -1082130432). f32-to-bits is the identity;
 ;; f32-from-bits b traps unless b is a signed i32 (the reference oracle refuses a pattern above Integer/MAX_VALUE,
