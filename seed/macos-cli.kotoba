@@ -872,7 +872,7 @@
           (let [r (hc-read log-path)]
             (if (or (not (hc-ok? r)) (not (ksl-utf8? (mc-read-data r)))) true
               (let [txt (hc-text (mc-read-data r))]
-                (cond (= (string-length txt) 0) true
+                (cond (= (string-length txt) 0) false
                       (< (string-index-of txt "seed: E") 0) true
                       (>= (string-index-of txt "KSEEDO1") 0) true
                       (>= (string-index-of txt ".kso") 0) true
