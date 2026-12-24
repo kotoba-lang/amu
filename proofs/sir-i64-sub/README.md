@@ -1,5 +1,9 @@
 # KOTOBA-964 · Lean 4 proof of SIR i64 subtraction and borrow/underflow soundness
 
+- **Proves:** Laws of i64 subtraction, including `x - 0 = x` and `x - y = x + (-y)`.
+- **Compiler code:** No compiler rewrite is modelled. [`gn-bin-imm`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L2390) and [`t2-bin-identity`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21491) rely on these two laws.
+- **CI checks that they match:** No. The rewrite checkers in the Lean file have no counterpart in the compiler.
+
 ## Scope
 
 [`Sub.lean`](Sub.lean) formalizes 64-bit two's-complement wrapping subtraction (`BitVec 64`, matching `seed/00-ns.kotoba` `OP-BIN = 6`, `BOP-SUB = 2`) in Lean 4 (`v4.21.0`), fully kernel-checked with zero unproven obligations and zero custom axioms:

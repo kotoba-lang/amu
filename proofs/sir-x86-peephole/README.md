@@ -1,5 +1,9 @@
 # KOTOBA-964 · Lean 4 proof of Amu `x86_64` peephole optimizations
 
+- **Proves:** On x86-64, the shorter bounds checks, the direct compare-and-branch and the shorter constant loads give the same answer as the long forms.
+- **Compiler code:** [`xg-mov-imm`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/70-x86_64-linux.kotoba#L437), [`xg-rt-vec-bounds`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/70-x86_64-linux.kotoba#L887), [`xg-emit-cmp-br`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/70-x86_64-linux.kotoba#L1506). Swapped operands, `not` before a branch and jump threading are not covered.
+- **CI checks that they match:** No. Whether the model matches the code is checked by reading only.
+
 ## Scope
 
 [`SirX86Peephole.lean`](SirX86Peephole.lean) formalizes three `x86_64` peephole optimizations over 64-bit two's-complement machine words (`BitVec 64`) in Lean 4 (`v4.21.0`), with zero custom axioms:
