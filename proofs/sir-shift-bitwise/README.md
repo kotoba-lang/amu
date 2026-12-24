@@ -1,5 +1,9 @@
 # KOTOBA-964 · Lean 4 proof of SIR 64-bit masked shifts and bitwise identities
 
+- **Proves:** Shift counts use only their low 6 bits, and the usual laws of and, or, xor and not hold.
+- **Compiler code:** No compiler rewrite is modelled. [`gn-fold`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L2339) and [`gn-bin-imm`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L2390) rely on the shift rule.
+- **CI checks that they match:** No. The rewrite checkers and the `admitsShiftHead` table in the Lean file are not compared with the compiler.
+
 ## Scope
 
 [`ShiftBitwise.lean`](ShiftBitwise.lean) formalizes 64-bit masked shifts (`BOP-SHL = 8`, `BOP-USHR = 9`, `BOP-SSHR = 10`) and bitwise operations (`BOP-AND = 5`, `BOP-OR = 6`, `BOP-XOR = 7`) over `BitVec 64` matching `seed/00-ns.kotoba` and ADR-0412 (`amu#1929` shift audit: x86_64 `shl`/`shr`/`sar rax, cl` and AArch64 `lslv`/`lsrv`/`asrv`), in Lean 4 (`v4.21.0`), with zero `sorry` and zero custom axioms:
