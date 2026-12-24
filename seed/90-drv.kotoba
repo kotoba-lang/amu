@@ -687,7 +687,9 @@
         (string=? k "conj") "an empty [] holds :i64 values. For text start with (typed-list-new [:list :string])"
         (string=? k "concat") "every argument must be a vector or a list of the same type. For one value x write [x]"
         (and (= t 3) (or (string=? k "nth") (string=? k "count"))) "for a text the length is (string-length s), one letter is (string-substring s i (+ i 1))"
-        (> (string-index-of " first second last rest reverse take drop concat empty? vec map filter reduce " (string-concat " " (string-concat k " "))) -1)
+        (and (= t 1) (or (string=? k "max") (string=? k "min"))) (string-concat k " takes :i64 values")
+        (and (not (and (= t 1) (drv-hint-in? k " first second last rest reverse empty? ")))
+             (> (string-index-of " first second last rest reverse take drop concat empty? vec map filter reduce " (string-concat " " (string-concat k " "))) -1))
         (string-concat k " takes a vector or a list. A parameter needs its type: [xs :vector-i64] or [xs [:list :string]]. For the letters of a text use dotimes or loop with (string-substring s i (+ i 1))")
         (string=? k "get") "get reads a map or a record. For item i of a vector write (nth xs i), for one letter of a text (string-substring s i (+ i 1))"
         (and (= t 1) (or (string=? k "+") (or (string=? k "-") (or (string=? k "*") (or (string=? k "<") (or (string=? k ">") (or (string=? k "<=") (string=? k ">="))))))))
