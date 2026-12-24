@@ -272,16 +272,23 @@ hello
 42
 ```
 
+- `--target` may stand anywhere after `compile`, also before the file name, and
+  may be written `--target=wasm32-wasi`. `amu check` and `amu run` do not take it.
 - `--source-path`, `--source-lock` and `-o` (or `--output`) are used as without
-  `--target`, in any order. Without `-o` the file is `hello.wasm`, or `hello`
+  `--target`. Without `-o` the file is `hello.wasm`, or `hello`
   for a native program. An existing file is never replaced (`EOUTPUT`).
 - The program of the system's own target is byte for byte the one without
   `--target`. The other two targets give the same bytes on macOS and on Linux.
 - `aarch64-macos` is not possible on Linux, because the program that packs and
   signs a macOS program runs only on macOS. `aarch64-linux` is not a target of
   this command. Both are refused by name (`ETARGET`), and nothing is written.
-- The compile cache is used only for the system's own target. The cache options
-  are accepted with another target and change nothing.
+- The names have to be written in full: `wasm32` is refused and `wasm32-wasi`
+  proposed. Build scripts of this project use a few more names on macOS
+  (`internal-wasm32`, `x86_64-windows`, `arm64-ios` and names with `aiueos`).
+  These are internal formats, and amu says so on standard error.
+- The compile cache is used only for the system's own target, on macOS. With
+  `--target` the cache options are also accepted where there is no cache, as the
+  last options of the command, and change nothing.
 
 ### Run a Wasm program
 

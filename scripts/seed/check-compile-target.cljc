@@ -2,6 +2,7 @@
 ;; - the target of this system gives the same bytes as no --target, in every way to write the command
 ;; - x86_64-linux and wasm32-wasi: the bytes are written to DIR/programs; --same-as DIR compares them with the other system's
 ;; - what cannot be compiled is refused in one sentence, and nothing is written
+;; - the option may stand before the file name and may be written --target=T; the cache options and --source-lock go with it
 ;; - with --engine NAME=COMMAND (repeatable) every Wasm program is run by COMMAND FILE.wasm ARG... --repeat times and must
 ;;   answer as the native program does. On Linux x86_64 the native programs run too.
 ;; Run: basilisp run -p scripts/seed scripts/seed/check-compile-target.cljc -- --amu FILE --output NEW_DIR
@@ -101,6 +102,31 @@
         (u/chk (= names (sort (map #(.-name %) (python/list (.iterdir same-as))))) "the two systems wrote other programs")
         (doseq [n names] (u/chk (= (bytes-of kept n) (bytes-of same-as n)) (str n " differs between macOS and Linux")))
         (println "same bytes as the other system" (count names))))
+    ;; other ways to write the same command give the same bytes
+    (let [d (.joinpath output "project")
+          files (map (fn [[m f]] [m (.joinpath d f)]) [["lib.math" "lib/math.kotoba"] ["lib.text" "lib/text.kotoba"] ["p" "p.kotoba"]])
+          words (fn [f args] (want (pr-str args) (update (apply amu-in d "compile" args) 1 (fn [s] (.replace s (str d "/") ""))) [0 (str "compiled " f "\n") ""]))]
+      (.write_text (.joinpath d "p.ksl")
+                   (str "KSL2\nentry " (second (last files)) "\n" (apply str (for [[m f] files] (str "module " m " " f "\n")))
+                        (apply str (for [[_ f] files] (str "file " (u/sha256-hex (.read_bytes f)) " " f "\n")))))
+      (pmap* (fn [[n t first-one]]
+               (doseq [[i args] (map-indexed vector [["p.kotoba" "--source-lock" "p.ksl" "--target" t "-o" :f]
+                                                     ["p.kotoba" "--target" t "--source-lock" "p.ksl" "-o" :f]
+                                                     ["--target" t "p.kotoba" "--source-lock" "p.ksl" "--output" :f]
+                                                     ["--target" t "p.kotoba" "--source-path" "." "-o" :f]
+                                                     [(str "--target=" t) "p.kotoba" "--source-path" "." "-o" :f]
+                                                     ["p.kotoba" "--source-path" "." (str "--target=" t) "-o" :f]
+                                                     ["p.kotoba" "--source-path" "." "-o" :f (str "--target=" t)]])]
+                 (let [f (str n i)] (words f (map (fn [a] (if (= a :f) f a)) args))
+                   (u/chk (= (bytes-of d f) (bytes-of d first-one)) (str (pr-str args) " gives other bytes")))))
+             [["way-native" native "p"] ["way-wasm" wasm "p.wasm"] ["way-host" host "plain"]]))
+    (let [d (.joinpath output "hello")]
+      (doseq [[i more] (map-indexed vector [["--no-cache"] ["--cache-stats"] ["--cache-dir" "store"] ["--cache-dir" "store" "--cache-domain" "ci" "--no-cache"]])
+              [t first-one] [[native "p"] [wasm "p.wasm"]]]
+        (when (not (and mac? (= t host)))
+          (let [f (str "cache-" i (.-suffix (pathlib/Path first-one)))]
+            (want (str more t) (apply amu-in d "compile" "p.kotoba" "--target" t "-o" f more) [0 (str "compiled " f "\n") ""])
+            (u/chk (= (bytes-of d f) (bytes-of d first-one)) (str more " gives other bytes"))))))
     ;; a program that stops: what it printed before is there, and the exit code says that it stopped
     (let [d (folder "stops" {"p.kotoba" (one "(defn- f [x :i64] :i64 (quot 10 x))\n(defn main [] :i64 (let [w (say \"before\")] (f 0)))")})]
       (want "stops" (vec (take 1 (amu-in d "compile" "p.kotoba" "--target" wasm))) [0])
@@ -121,14 +147,25 @@
                                "requires.kotoba" "(ns p (:require [lib :as l]) (:export [main]))\n(defn main [] :i64 (l/go))\n"})
           works (if mac? "amu on macOS compiles for aarch64-macos, x86_64-linux and wasm32-wasi" "amu on Linux compiles for x86_64-linux and wasm32-wasi")
           before (count (vec (python/list (.iterdir d))))]
-      (doseq [t (concat ["aarch64-linux" "x86_64-macos" "wasm"] (if mac? [] ["aarch64-macos"]))]
-        (want t (amu-in d "compile" "p.kotoba" "--target" t) [1 "" (str "amu: ETARGET cannot compile for " t "; " works "\n")]))
+      (doseq [t (concat ["aarch64-linux" "x86_64-macos" "wasi"] (if mac? [] ["aarch64-macos"]))]
+        (want t (amu-in d "compile" "p.kotoba" "--target" t) [1 "" (str "amu: ETARGET cannot compile for " t "; " works "\n")])
+        (want t (amu-in d "compile" (str "--target=" t) "p.kotoba") [1 "" (str "amu: ETARGET cannot compile for " t "; " works "\n")]))
+      ;; a short name is not read as another target
+      (doseq [t ["wasm" "wasm32" "wasm32-browser"]]
+        (want t (amu-in d "compile" "p.kotoba" "--target" t "-o" "x") [1 "" (str "amu: ETARGET cannot compile for " t "; did you mean wasm32-wasi?\n")]))
+      ;; check and run have no target
+      (doseq [args [["check" "p.kotoba" "--target" wasm] ["check" (str "--target=" wasm) "p.kotoba"] ["run" "p.kotoba" "--target" native] ["run" "p.kotoba" (str "--target=" native) "--" "x"]]]
+        (want (pr-str args) (apply amu-in d args) [1 "" "amu: ETARGET only compile takes --target; leave it out with check and run\n"]))
+      (want "an argument of the program" (amu-in d "run" "p.kotoba" "--" "--target" wasm) [0 "42\n" ""])
+      ;; no folder for the output
+      (doseq [t [[] ["--target" host] ["--target" native] ["--target" wasm]] files [[] ["--source-path" "."]] o ["no/such/folder/x" "p.kotoba/x"]]
+        (want (pr-str t files o) (apply amu-in d "compile" "p.kotoba" (concat files t ["-o" o])) [1 "" exists]))
       (doseq [t [native wasm]]
         (want "no main" (amu-in d "compile" "nomain.kotoba" "--target" t) [1 "" no-main])
         (want "require" (amu-in d "compile" "requires.kotoba" "--target" t) [1 "" no-require]))
       (want "profile" (amu-in d "compile" "p.kotoba" "--runtime-profile" "amu-command" "--target" wasm)
             [1 "" "amu: ETARGET this runtime profile is for a native program; leave --runtime-profile out with --target wasm32-wasi\n"])
-      (doseq [more [["--target"] ["--target" wasm "--target" wasm] ["--target" wasm "--no-such-flag"] ["--target" wasm "-o"]]]
+      (doseq [more [["--target"] ["--target="] ["--target" wasm "--target" wasm] [(str "--target=" wasm) (str "--target=" wasm)] ["--target" wasm "--no-such-flag"] ["--target" wasm "-o"]]]
         (let [[code out err] (apply amu-in d "compile" "p.kotoba" more)]
           (u/chk (and (= 2 code) (= "" out) (.startswith err "amu: usage: ")) (str more code out err))))
       (u/chk (= before (count (vec (python/list (.iterdir d))))) "a refused compile wrote a file"))

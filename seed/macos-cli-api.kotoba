@@ -61,22 +61,31 @@
   (let [s (hc-bytes (typed-cap-call :cli/args :string :string ""))]
     (loop [i 0 n 0]
       (if (= i (vector-count s)) n (recur (+ i 1) (+ (* n 10) (- (vector-at s i) 48)))))))
-;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target, or 0
+;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target or --target=T, or 0
+(defn- hc-target-form? [a :string] :bool
+  (and (> (string-length a) 8) (string=? (string-substring a 0 9) "--target=")))
+(defn- hc-target-find [] :i64
+  (let [n (hc-raw-argc)]
+    (loop [i 1] (cond (>= i n) 0 (string=? (hc-raw-arg i) "--") 0
+                      (or (string=? (hc-raw-arg i) "--target") (hc-target-form? (hc-raw-arg i))) i :else (recur (+ i 1))))))
 (defn- hc-target-at [] :i64
-  (if (not (string=? (hc-raw-arg 0) "compile")) 0
-    (let [n (hc-raw-argc)]
-      (loop [i 2] (cond (>= (+ i 1) n) 0 (string=? (hc-raw-arg i) "--target") i :else (recur (+ i 1)))))))
+  (if (string=? (hc-raw-arg 0) "compile") (hc-target-find) 0))
 (defn- hc-public-target? [t :string] :bool
   (or (string=? t "aarch64-macos") (string=? t "x86_64-linux") (string=? t "wasm32-wasi")))
+;; what is written after the first --target, or ""
+(defn- hc-target-word [] :string
+  (let [i (hc-target-at) a (if (> i 0) (hc-raw-arg i) "")]
+    (cond (= i 0) "" (hc-target-form? a) (string-substring a 9 (string-length a)) (< (+ i 1) (hc-raw-argc)) (hc-raw-arg (+ i 1)) :else "")))
 ;; the target a person can name in any form of compile, or ""
 (defn- hc-target [] :string
-  (let [i (hc-target-at) t (if (> i 0) (hc-raw-arg (+ i 1)) "")] (if (hc-public-target? t) t "")))
-;; the arguments as the forms of compile know them: without that pair
+  (let [t (hc-target-word)] (if (hc-public-target? t) t "")))
+(defn- hc-target-width [] :i64
+  (cond (= (string-length (hc-target)) 0) 0 (hc-target-form? (hc-raw-arg (hc-target-at))) 1 :else 2))
+;; the arguments as the forms of compile know them: without that option
 (defn- hc-arg [i :i64] :string
-  (if (or (< i 2) (= (string-length (hc-target)) 0)) (hc-raw-arg i)
-    (hc-raw-arg (if (>= i (hc-target-at)) (+ i 2) i))))
-(defn- hc-argc [] :i64
-  (- (hc-raw-argc) (if (= (string-length (hc-target)) 0) 0 2)))
+  (let [w (if (< i 1) 0 (hc-target-width))]
+    (hc-raw-arg (if (and (> w 0) (>= i (hc-target-at))) (+ i w) i))))
+(defn- hc-argc [] :i64 (- (hc-raw-argc) (hc-target-width)))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]
     (if (or (>= i (vector-count v)) (= (vector-at v i) 0)) i (recur (+ i 1)))))
