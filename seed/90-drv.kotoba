@@ -604,6 +604,7 @@
   (let [q (string-concat " " (string-concat k " "))
         r1 (cond (string-contains? src (string-concat "(defrecord " (string-concat k " "))) (string-concat "write (->" (string-concat k " ...) with the fields in their order"))
                  (or (string-contains? src (string-concat "[" (string-concat k " (fn "))) (string-contains? src (string-concat " " (string-concat k " (fn ")))) (string-concat "a fn cannot call itself by the name that let gives it. Write (defn " (string-concat k " [...] ...) above this function"))
+                 (drv-hint-in? k (drv-hint-names)) (string-concat k " is the name of a value here, so it is no function. Give that value another name")
                  :else (drv-hint-row (drv-hint-t1) q))
         r2 (if (= (string-length r1) 0) (drv-hint-row (drv-hint-t2) q) r1)
         r3 (if (= (string-length r2) 0) (drv-hint-row (drv-hint-t3) q) r2)]
@@ -657,7 +658,9 @@
 (defn- drv-hint-mismatch [src :string pos :i64 k :string t :i64] :string
   (let [p (if (and (not= t 3) (drv-hint-in? k " count nth first second last rest reverse take drop concat empty? vec map filter reduce get ")) (drv-hint-param src pos k) "")]
     (if (= (string-length p) 0)
-      (drv-hint-type k t)
+      (cond (and (= t 1) (drv-hint-typed? src k)) (string-concat "the value has another type than the parameter of " (string-concat k ". A letter of a text as a number is (string-byte-at s i)"))
+            (and (string=? k "(") (not (drv-hint-before? src pos "(parse-long "))) ""
+            :else (drv-hint-type k t))
       (string-concat "the parameter " (string-concat p (string-concat " needs its type. Write (defn " (string-concat (drv-hint-fname src pos) (string-concat " [" (string-concat p
           (if (string=? k "get")
             (if (drv-hint-keyarg? src pos k)
@@ -685,6 +688,7 @@
         (or (string=? k "if") (string=? k "cond")) "all possible results must have the same type"
         (= t 3) "text is expected here. (str n) makes text of a number, (string-join \" \" xs) of a vector or list"
         (= t TY-F64) "write a number with a point, 3.0. For an :i64 value write (i64-to-f64-rounded n)"
+        (string=? k "(") (if (= t 1) "for a number from text write (option-or (parse-long s) 0)" "")
         (= t 1) "a parameter without a type is an :i64. Write the type after its name, for example [s :string]"
         :else ""))
 (defn- drv-hint-syntax [src :string pos :i64 k :string] :string
@@ -702,6 +706,15 @@
 ;; the text w stands directly before pos
 (defn- drv-hint-after? [src :string pos :i64 w :string] :bool
   (let [n (string-length w)] (and (and (>= pos n) (<= pos (string-length src))) (string=? (string-substring src (- pos n) pos) w))))
+(defn- drv-hint-before? [src :string pos :i64 w :string] :bool
+  (let [e (+ pos (string-length w))] (and (and (>= pos 0) (<= e (string-length src))) (string=? (string-substring src pos e) w))))
+;; the program defines the function k and writes types for its parameters
+(defn- drv-hint-typed? [src :string k :string] :bool
+  (let [w (string-concat " " (string-concat k " ["))
+        a (string-index-of src w)
+        b (if (< a 0) 0 (+ a (string-length w)))
+        n (if (< a 0) -1 (string-index-of (string-substring src b (string-length src)) "]"))]
+    (and (>= n 0) (string-contains? (string-substring src b (+ b n)) " :"))))
 (defn- drv-hint-start [k :string] :string
   (string-concat "write (reduce " (string-concat k (cond (string=? k "*") " 1 xs)" (drv-hint-in? k " max min ") " (first xs) xs)" (drv-hint-in? k " str string-concat ") " \"\" xs)" :else " 0 xs)"))))
 ;; (let x 1) and the like

@@ -5210,7 +5210,9 @@
         ;; R6F: a fn literal that is the CALLBACK of map/filter/reduce (wide) may capture one-word scalars too: stage-0's
         ;; frontend admits (reduce (fn [acc x] .. kw ..) ..) with a :keyword/:string/:bool capture (kotoba.security.crypto-policy)
         ;; and refuses the same capture in a fn VALUE (r4 neg n19/n20 "expected i64, got string")
-        (and wide (or (= ty TY-KW) (= ty TY-BOOL) (= ty TY-STR) (= ty TY-DOC) (= ty TY-SYM))))))
+        ;; KOTOBA-1076: and any other value, for example the vector in (for [i (range n)] (nth xs i)): the literal is called
+        ;; directly and a capture is one more parameter
+        (and wide (or (= ty TY-KW) (= ty TY-BOOL) (= ty TY-STR) (= ty TY-DOC) (= ty TY-SYM) (ck-fn-ok-type? M ty))))))
 (defn- ck-bad-cap [M :vector-i64 c :i64 caps :vector-i64 wide :bool] :i64
   (loop [x c]
     (if (zero? x)
