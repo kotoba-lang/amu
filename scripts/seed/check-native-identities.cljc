@@ -64,7 +64,9 @@
           (u/chk (u/deq (id-of (r name)) (u/geti (u/geti cli "sources") name)) (str "public Mac source pin mismatch: " name)))
         (let [peer (u/geti cli "residentProviderFixture")
               pins (cli-build/cli-pins (u/geti (u/geti mac "compiler") "sha256") (u/geti (u/geti mac "packager") "sha256")
-                                      (u/geti peer "sha256") (u/geti peer "cdhash"))
+                                      (u/geti peer "sha256") (u/geti peer "cdhash")
+                                      (cli-build/cli-version) (cli-build/cli-source-sha12)
+                                      (cli-build/cli-source-sha256 root core))
               cli-unity (cli-build/cli-unity-bytes root core pins)]
           (u/chk (u/deq (identity cli-unity) (u/geti cli "unity")) "public Mac unity pin mismatch"))
         (doseq [name ["amu" "kotoba" "kotoba-compiler"]]
