@@ -4,7 +4,7 @@
          [--seed N] [--count N] [--jobs N] [--seconds N] [--fuel] [--keep DIR] [--cases DIR]
 
 Exit 0 only when every program compiled and agreed. A program that is refused, does not agree or is not reached within
---seconds is a failure: a short run must not look like a full one. --fuel (x86-64) reruns each program with exactly the
+--seconds is a failure: a short run must not look like a full one. --fuel (Linux) reruns each program with exactly the
 fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
 DIR/*.kotoba, whose first line is `;; expect: N`. aarch64-linux programs run under qemu-aarch64-static on another machine.
 macos-code takes the ARM64 code that a Linux compiler writes for macOS and runs it on Linux, without the macOS runtime.

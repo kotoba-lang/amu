@@ -1,10 +1,8 @@
 name: SIR i64 add proof
 
 on:
-  merge_group:
-    types: [checks_requested]
   pull_request:
-    paths:
+    paths: &paths
       - 'proofs/**'
       - 'fuzz/differential/cases/**'
       - 'seed/00-ns.kotoba'
@@ -15,19 +13,10 @@ on:
       - 'seed/70-x86_64-linux.kotoba'
       - 'seed/71-x86_64-runtime.kotoba'
       - '.github/workflows/sir-i64-add-proof.yml'
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
-    paths:
-      - 'proofs/**'
-      - 'fuzz/differential/cases/**'
-      - 'seed/00-ns.kotoba'
-      - 'seed/00-ns-static.kotoba'
-      - 'seed/30-lower.kotoba'
-      - 'seed/40-a64enc.kotoba'
-      - 'seed/41-a64gen.kotoba'
-      - 'seed/70-x86_64-linux.kotoba'
-      - 'seed/71-x86_64-runtime.kotoba'
-      - '.github/workflows/sir-i64-add-proof.yml'
+    paths: *paths
   workflow_dispatch:
 
 permissions:

@@ -9,6 +9,9 @@ python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64
   --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
 # the ARM64 code for macOS, run on Linux with qemu-user-static (integers and vectors only)
 python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target macos-code --mode fold --cases fuzz/differential/cases
+# Linux ARM64
+python3 fuzz/differential/run.py --compiler seed/bootstrap/aarch64-linux-static-root.elf --target aarch64-linux \
+  --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
 # macOS (ARM64)
 python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamond --count 100 --cases fuzz/differential/cases
 ```
@@ -24,6 +27,9 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 `--target aarch64-linux` tests another code writer (`seed/80`) than macOS uses (`seed/41`).
 
 Not generated: floats, strings, records, documents, maps and closures. Maps and sets have their own test: `../maps`.
+
+`.github/workflows/differential.yml` runs the three Linux commands with fixed seeds on every change, and 8,000 programs
+per mode with new seeds every night. A failed night opens an issue, or adds a comment if that issue is already open.
 
 A mode and a seed always give the same program, so `WRONG diamond 13` can be repeated with `--mode diamond --seed 13
 --count 1 --keep DIR`. When a wrong result is found, reduce it by hand or with a script, and add the small program to

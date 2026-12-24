@@ -9,6 +9,7 @@ ROOT=Path(__file__).resolve().parents[2]
 AUDITED=ROOT/'docs/evidence/same-algo-m104-20261015/previous-bootstrap.bin';AUDITED_SHA256='87efe842dc0389f0ba7d476fcf034f6820483632df61fad53b474a2297e3e345'
 import argparse,shutil
 ap=argparse.ArgumentParser();ap.add_argument('--selfbuild-output',type=Path,required=True);arg=ap.parse_args();O=arg.selfbuild_output.resolve();(O/'artifacts').mkdir(exist_ok=True);(O/'host').mkdir(exist_ok=True);E=ROOT/'docs/evidence/adjacent-fuel-reload-20261014';F=ROOT/'seed/tests/adjacent-fuel-reload';D=O/'artifacts/adjacent-fuel-reload-controls';D.mkdir(exist_ok=False);A=D/'artifacts';A.mkdir();raw=D/'raw';raw.mkdir();S=A/'controls.kotoba';shutil.copy2(F/'controls.kotoba',S)
+import sys;sys.path.insert(0,str(ROOT/'scripts'));import evidence;evidence.ensure(E/'previous-bootstrap.bin',E/'trusted-loader-abi.c',AUDITED)
 L=O/'R-aarch64.elf';P={'OFF':E/'previous-bootstrap.bin','ON':O/'G3.bin','AUDITED':AUDITED}
 def pin(p):p=Path(p);b=p.read_bytes();return dict(path=str(p),bytes=len(b),sha256=hashlib.sha256(b).hexdigest())
 assert pin(P['OFF'])['sha256']=='87d29d354142b3391abd475211ddd6a677c4e1f18ea0c74c72ffa450cf16eb56';assert pin(P['AUDITED'])['sha256']==AUDITED_SHA256;assert pin(P['ON'])['sha256']==json.loads((ROOT/'seed/adoption-20261022.json').read_text())['nativeImageSHA256']

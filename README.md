@@ -130,10 +130,11 @@ Code that is never called counts too. [How the list is made, and what it does no
 
 ## Performance (published benchmarks, including slower cases)
 
-Measured on earlier snapshots (not the `v0.1.0-preview.3` commit). Reproduce
+Measured on an Apple M4 unless the row names another machine, and on earlier snapshots
+(not the `v0.1.0-preview.3` commit). Reproduce
 from the linked directories with raw data and SHA-256 sums:
 
-| Condition (Apple M4, median) | Amu | Apple Clang 17 | rustc 1.95 | Source |
+| Condition (median) | Amu | Apple Clang 17 | rustc 1.95 | Source |
 | --- | ---: | ---: | ---: | --- |
 | `compile-dev`, 1 file, 128 helpers, clean | 35.41 ms | 52.67 ms | 78.86 ms | [`docs/benchmarks/native-dev-20261221`](docs/benchmarks/native-dev-20261221/) |
 | `compile-dev`, 1 file, 1,024 helpers, clean (24 trials, small arithmetic) | 59.26 ms | 71.11 ms | 151.66 ms | same |
@@ -142,12 +143,13 @@ from the linked directories with raw data and SHA-256 sums:
 | **Slower:** unoptimized 2 modules (`syntax-conv`, Clang `-O0`) | 109.98 ms | 65.30 ms | 97.90 ms | same |
 | **Slower:** unchanged rebuild (`KPC1` warm hit) | 22–52 ms | < 0.1 ms (`make`/split C) | 8–18 ms (Cargo inc) | same |
 | **Slower:** runtime (`refactor-suite`, vs C `-O2`) | 20.50× (996.5 MB RSS) | 1× | — | same |
-| **Slower:** 19 small kernels modelled on Embench (vs C `-O2`, 2026-12-18 lineage) | 1.294368× (Apple M1 Max), 1.659629× (x86_64) | 1× | — | [`20261218-kotoba1045-r2`](bench/embench/receipts/20261218-kotoba1045-r2-x86opt-embench.md) |
+| **Slower:** runtime of 19 small kernels modelled on Embench (vs C `-O2`, 2026-12-18 lineage; Apple M1 Max and x86_64) | 1.294368× (Apple M1 Max), 1.659629× (x86_64) | 1× | — | [`20261218-kotoba1045-r2`](bench/embench/receipts/20261218-kotoba1045-r2-x86opt-embench.md) |
 
 In an exploratory October 2026 Apple M4 measurement, translated Kotoba ports
 ran in **0.80× the time of C** across 19 Embench workloads (one sample per
-workload, audited algorithm substitutions). That is **not** a measurement of
-the current preview release. [Read the October audit](https://kotoba-lang.org/blog/embench-c-parity-20261015/).
+workload, audited algorithm substitutions). The corrected run with the same
+algorithms gave [0.82× and 0.79×](bench/embench/reproduce-20261015/README.md) on two
+Apple M4 machines. These are **not** measurements of the current preview release. [Read the October audit](https://kotoba-lang.org/blog/embench-c-parity-20261015/).
 
 ## Proofs and documentation
 
@@ -158,4 +160,5 @@ the current preview release. [Read the October audit](https://kotoba-lang.org/bl
 - [Compiler architecture & primary measurements (EN)](docs/compiler-architecture.md) / [日本語版 (JA)](docs/compiler-architecture.ja.md)
 - [Selfhost priority and current contract](docs/selfhost-priority.md)
 - [Native evidence](docs/evidence/native-cdci-20261023/) and [ADRs](docs/adr/)
+- [How to help](CONTRIBUTING.md): from an empty machine to a pull request
 - [Issues](https://github.com/kotoba-lang/amu/issues) · [Releases](https://github.com/kotoba-lang/amu/releases) · [Apache-2.0 License](LICENSE)

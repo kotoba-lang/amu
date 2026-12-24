@@ -1,5 +1,13 @@
 # Agent rules
 
+## Large files stay out of the tree
+
+- The raw data of old measurements is in the Git history only. Each folder under `docs/evidence` lists it in
+  `REMOVED.tsv`; `python3 scripts/evidence.py fetch PATH` brings a file or a folder back and checks the SHA-256.
+- New evidence is a `README.md` and a small summary. `scripts/evidence.py check` (in `native-preflight`) fails on
+  a file above 100 kB that `scripts/large-files.tsv` does not allow, and on a tree above 150 MB.
+- A script that reads a file that was moved out calls `evidence.ensure(path)`. See `docs/evidence/README.md`.
+
 ## Product introduction and performance evidence
 
 Describe Amu as the native compiler for Kotoba's Lisp machine in development.
@@ -129,7 +137,7 @@ actual guest receipts; full scheduling and shared Browser remain separate.
   TCP/spawn image exceeded the old 8MiB bound. The complete static profile
   also uses LitB1MiB, TOK1048576, NODE851968, FN9216, SIR655360 and MM-WORDS33,308,672 (<2^25).
   TOK is not fixed: it was raised from 786432 by owner decision (2026-11-01, JUN-737), and
-  `scripts/seed/check-token-headroom-native.py` (native-definition-graph `headroom` job) reports
+  `scripts/seed/check-token-headroom-native.cljc` (native-definition-graph `headroom` job) reports
   the TOK/NODE/FN table headroom of the largest static builds and fails below its floors. Change any capacity through the `seed/MEMORY-MAP` static
   overrides and `seed/gen-static-ns.kotoba`, never by hand. Heap size, expected results,
   all19 workloads and all24 runtime fixtures remain unchanged.
@@ -250,7 +258,7 @@ the public Mac CLI and foundation-starter descriptors are build outputs of the
 whole seed tree. When a seed PR conflicts with main in them:
 
 - merge main (never rebase or force-push), then run
-  `python3 scripts/seed/repin-derived-pins.py --take-pins-from FETCH_HEAD` on Mac
+  `basilisp run -p scripts/seed scripts/seed/repin-derived-pins.cljc -- --take-pins-from FETCH_HEAD` on Mac
   arm64. It restores main's pin files and rebuilds every pin on the merged
   source with the two-phase writer and the public CLI repin. Do not pick
   either side of a pin conflict by hand.
@@ -311,8 +319,8 @@ Every job of `selfhost-native` and of the other native workflows starts with `./
 
 ## All derived pins in one command (JUN-759)
 
-`scripts/seed/repin-derived-pins.py` covers the bootstrap roots, Linux images, product descriptors and Mac CLI.
-`scripts/seed/repin-all-pins.py` (Mac arm64, native only) adds the two pin kinds that PRs used to hand-edit:
+`scripts/seed/repin-derived-pins.cljc` covers the bootstrap roots, Linux images, product descriptors and Mac CLI.
+`scripts/seed/repin-all-pins.cljc` (Mac arm64, native only) adds the two pin kinds that PRs used to hand-edit:
 
 - **Core adoption**: when the `seed/MANIFEST` modules change, it rebuilds the Mac G1/G2/G3 core generations with the
   Mac fixed point (the same procedure as `check-macos-core-adoption.py`) and rewrites the sources, source unity,
@@ -325,9 +333,9 @@ Every job of `selfhost-native` and of the other native workflows starts with `./
   repeats repin + sync until the pins reach a fixed point (normally 3 rounds, about 8 minutes).
 
 ```
-scripts/seed/repin-all-pins.py --merge origin/main   # merge, resolve mechanically, regenerate; then review + commit
-scripts/seed/repin-all-pins.py --check               # never writes; exit 10 CDCI stale, 11 core adoption stale
-scripts/seed/test-repin-all-pins.py                  # negative controls: each stale pin must fail --check
+basilisp run -p scripts/seed scripts/seed/repin-all-pins.cljc -- --merge origin/main   # merge, resolve mechanically, regenerate; then review + commit
+basilisp run -p scripts/seed scripts/seed/repin-all-pins.cljc -- --check               # never writes; exit 10 CDCI stale, 11 core adoption stale
+basilisp run -p scripts/seed scripts/seed/test-repin-all-pins.cljc                     # negative controls: each stale pin must fail --check
 ```
 
 `--merge` resolves conflicts only in pin files, `seed/cdci/{policy.json,controller.kotoba,kotoba-gate.kotoba}`,
