@@ -211,7 +211,9 @@
       (-> M (gn-emit (enc-movz d (gn-hw k i) i)) (gn-movks d k 0 (+ i 1))))))
 
 ;; trailing zero bits of k (k != 0)
+;; BEGIN GENERATED tz
 (defn- gn-tz [k :i64 n :i64] :i64 (if (or (>= n 63) (= (bit-and k 1) 1)) n (gn-tz (u64-shift-right k 1) (inc n))))
+;; END GENERATED tz
 ;; k is one contiguous run of ones (not 0, not -1): its length, else 0
 (defn- gn-run-len [k :i64] :i64
   (if (or (= k 0) (= k -1))
@@ -219,8 +221,10 @@
     (let [s (u64-shift-right k (gn-tz k 0))]
       (if (= (bit-and s (+ s 1)) 0) (gn-tz (bit-not s) 0) 0))))
 ;; k = 2^p, 1 <= p <= 62: p, else 0
+;; BEGIN GENERATED pow2
 (defn- gn-pow2 [k :i64] :i64
   (if (and (> k 1) (= (bit-and k (- k 1)) 0)) (gn-tz k 0) 0))
+;; END GENERATED pow2
 
 ;; exact floor(log2(k)) for k > 0
 (defn- gn-floor-log2 [k :i64 n :i64] :i64
@@ -2336,6 +2340,7 @@
 ;; ---- END FLOAT ------------------------------------------------------------------------------------------------------
 
 ;; ---- data processing ------------------------------------------------------------------------------------------------
+;; BEGIN GENERATED fold-arm64
 (defn- gn-foldable [bop :i64 x :i64 y :i64] :bool
   (cond (gn-fl-bop? bop) false   ; FLOAT: never folded
         (= bop BOP-QUOT) (and (not= y 0) (not (and (= y -1) (= x -9223372036854775808))))
@@ -2353,6 +2358,7 @@
     BOP-USHR (u64-shift-right x (bit-and y 63))
     BOP-SSHR (i64-shift-right x (bit-and y 63))
     0))
+;; END GENERATED fold-arm64
 
 ;; quot: x = dividend register, y = divisor register, d = destination
 (defn- gn-quot [M :vector-i64 d :i64 x :i64 y :i64] :vector-i64
@@ -2382,30 +2388,33 @@
 (defn- gn-logic-base [bop :i64] :i64 (cond (= bop BOP-AND) 0x92400000 (= bop BOP-OR) 0xb2400000 (= bop BOP-XOR) 0xd2400000 :else -1))   ; R6B: hex
 ;; the immediate form for (bop x k), k a constant second operand: 0 = none
 (defn- gn-imm-kind [bop :i64 k :i64] :i64
-  (cond (and (or (= bop BOP-ADD) (= bop BOP-SUB)) (> k -4096) (< k 4096)) 1
+  (cond
+;; BEGIN GENERATED immediate-kinds-1-2
+        (and (or (= bop BOP-ADD) (= bop BOP-SUB)) (> k -4096) (< k 4096)) 1
         (or (= bop BOP-SHL) (= bop BOP-USHR) (= bop BOP-SSHR)) 2
+;; END GENERATED immediate-kinds-1-2
         (and (>= (gn-logic-base bop) 0) (> (gn-run-len k) 0)) 3
+        ;; kind 6: k = 2^p + 1, 1 <= p <= 62.
+;; BEGIN GENERATED immediate-kinds-4-6
         (and (= bop BOP-MUL) (> (gn-pow2 k) 0)) 4
-        ;; Full64 modular strength reduction: k = 2^p + 1, 1 <= p <= 62.
         (and (= bop BOP-MUL) (> k 2) (> (gn-pow2 (dec k)) 0)) 6
+;; END GENERATED immediate-kinds-4-6
         (and (= bop BOP-QUOT) (not= k 0) (not= k -1)) 5
         :else 0))
 ;; d := x (bop) k in the immediate form ik; x = the operand register (never xzr)
 (defn- gn-bin-imm [M :vector-i64 bop :i64 d :i64 x :i64 k :i64] :vector-i64
   (case (gn-imm-kind bop k)
-    1 (let [add (if (= bop BOP-ADD) (>= k 0) (< k 0))
-            m (if (< k 0) (- 0 k) k)]
-        (if (= m 0) (gn-mov M d x) (gn-emit M (if add (enc-add-i d x m) (enc-sub-i d x m)))))
-    2 (let [s (bit-and k 63)]
-        (cond (= s 0) (gn-mov M d x)
-              (= bop BOP-SHL) (gn-emit M (gn-e-lsl d x s))
-              (= bop BOP-USHR) (gn-emit M (gn-e-lsr d x s))
-              :else (gn-emit M (gn-e-asr d x s))))
+;; BEGIN GENERATED immediate-arms-1-2
+    1 (let [add (if (= bop BOP-ADD) (>= k 0) (< k 0)) m (if (< k 0) (- 0 k) k)] (if (= m 0) (gn-mov M d x) (gn-emit M (if add (enc-add-i d x m) (enc-sub-i d x m)))))
+    2 (let [s (bit-and k 63)] (cond (= s 0) (gn-mov M d x) (= bop BOP-SHL) (gn-emit M (gn-e-lsl d x s)) (= bop BOP-USHR) (gn-emit M (gn-e-lsr d x s)) :else (gn-emit M (gn-e-asr d x s))))
+;; END GENERATED immediate-arms-1-2
     3 (let [tz (gn-tz k 0)
             n (gn-run-len k)]
         (gn-emit M (gn-e-bf (gn-logic-base bop) d x (bit-and (- 64 tz) 63) (dec n))))
+;; BEGIN GENERATED immediate-arms-4-6
     4 (gn-emit M (gn-e-lsl d x (gn-pow2 k)))
     6 (gn-emit M (gn-e-addsl d x x (gn-pow2 (dec k))))
+;; END GENERATED immediate-arms-4-6
     ;; Positive power-of-two division truncates toward zero. Bias negative
     ;; dividends by 2^p-1 before ASR; MIN is safe because the bias is positive.
     ;; x17 is the existing immediate-divisor scratch and x/d never alias it.
@@ -21464,10 +21473,19 @@
 (defn- t2-foldk [M :vector-i64 v :i64] :i64
   (let [op (t2-op-of M v) a (t2-vf M v t2-f-a) x (t2-kval M (t2-res M (t2-vf M v t2-f-b))) y (t2-kval M (t2-res M (t2-vf M v t2-f-c)))]
     (cond (= op t2-bin) (gn-fold a x y)
-          (= op t2-cmp) (if (cond (= a CC-EQ) (= x y) (= a CC-LT) (< x y) (= a CC-GT) (> x y) (= a CC-LE) (<= x y)
-                                  (= a t2-cc-ne) (not= x y) :else (>= x y)) 1 0)
+          (= op t2-cmp) (if (cond
+;; BEGIN GENERATED compare-arm64
+                            (= a CC-EQ) (= x y)
+                            (= a CC-LT) (< x y)
+                            (= a CC-GT) (> x y)
+                            (= a CC-LE) (<= x y)
+                            (= a t2-cc-ne) (not= x y)
+                            :else (>= x y)) 1 0)
+;; END GENERATED compare-arm64
+;; BEGIN GENERATED unary-arm64
           (= a UOP-NOT) (bit-xor x 1)
           :else (bit-not x))))
+;; END GENERATED unary-arm64
 ;; x + 0, x - 0, x | 0, x ^ 0, x << 0 (count mod 64), x * 1, x & -1, x / 1: the operand x (0 when no identity applies)
 (defn- t2-identity [M :vector-i64 v :i64] :i64
   (cond (= (t2-op-of M v) t2-sel) (t2-sel-identity M v)
@@ -21502,13 +21520,16 @@
     (let [bop (t2-vf M v t2-f-a) x (t2-res M (t2-vf M v t2-f-b)) y (t2-res M (t2-vf M v t2-f-c))
           kx (if (t2-isconst? M x) (t2-kval M x) 7) ky (if (t2-isconst? M y) (t2-kval M y) 7)
           yc (t2-isconst? M y) xc (t2-isconst? M x)]
-      (cond (and yc (= ky 0) (or (= bop BOP-ADD) (= bop BOP-SUB) (= bop BOP-OR) (= bop BOP-XOR))) x
+      (cond
+;; BEGIN GENERATED identity-arm64
+            (and yc (= ky 0) (or (= bop BOP-ADD) (= bop BOP-SUB) (= bop BOP-OR) (= bop BOP-XOR))) x
             (and xc (= kx 0) (or (= bop BOP-ADD) (= bop BOP-OR) (= bop BOP-XOR))) y
             (and yc (= (bit-and ky 63) 0) (or (= bop BOP-SHL) (= bop BOP-USHR) (= bop BOP-SSHR))) x
             (and yc (= ky 1) (or (= bop BOP-MUL) (= bop BOP-QUOT))) x
             (and xc (= kx 1) (= bop BOP-MUL)) y
             (and yc (= ky -1) (= bop BOP-AND)) x
             (and xc (= kx -1) (= bop BOP-AND)) y
+;; END GENERATED identity-arm64
             :else 0))))
 (defn- t2-gvn-blocks [M :vector-i64 b :i64] :vector-i64
   (if (>= b (t2-g M t2-s-nb)) M
@@ -22162,14 +22183,18 @@
     0
     (let [bop (t2-vf M m t2-f-a) a (t2-res M (t2-vf M m t2-f-b)) b (t2-res M (t2-vf M m t2-f-c))]
       (cond (and (= bop BOP-MUL) (not (t2-isconst? M a)) (not (t2-isconst? M b))) 1
+;; BEGIN GENERATED scaled-multiply
             (and (= bop BOP-MUL) (not (t2-isconst? M a)) (t2-isconst? M b) (> (gn-pow2 (t2-kval M b)) 0)) 2
             (and (= bop BOP-MUL) (t2-isconst? M a) (not (t2-isconst? M b)) (> (gn-pow2 (t2-kval M a)) 0)) 2
+;; END GENERATED scaled-multiply
             ;; A SUB of a product by a non-power-of-two constant can use MSub.
             (and (= bop BOP-MUL) (= (t2-vf M v t2-f-a) BOP-SUB) (not (t2-isconst? M a)) (t2-isconst? M b)
                  (> (t2-kval M b) 1) (= (gn-pow2 (t2-kval M b)) 0)) 3
             (and (= bop BOP-MUL) (= (t2-vf M v t2-f-a) BOP-SUB) (t2-isconst? M a) (not (t2-isconst? M b))
                  (> (t2-kval M a) 1) (= (gn-pow2 (t2-kval M a)) 0)) 3
+;; BEGIN GENERATED scaled-shift-left
             (and (= bop BOP-SHL) (not (t2-isconst? M a)) (t2-isconst? M b) (> (bit-and (t2-kval M b) 63) 0)) 2
+;; END GENERATED scaled-shift-left
             :else 0))))
 (defn- t2-rem-reuse? [M :vector-i64 m :i64 v :i64] :bool
   (let [a (t2-res M (t2-vf M m t2-f-b)) b (t2-res M (t2-vf M m t2-f-c))
@@ -24173,7 +24198,9 @@
              k (cond (t2-isconst? M y) (t2-kval M y) (t2-isconst? M x) (t2-kval M x) :else -1)]
          (and (>= k 0) (< k n)))))
 ;; commutative operations take a constant first operand second (immediate forms)
+;; BEGIN GENERATED commutative
 (defn- t2-comm? [bop :i64] :bool (or (= bop BOP-ADD) (= bop BOP-MUL) (= bop BOP-AND) (= bop BOP-OR) (= bop BOP-XOR)))
+;; END GENERATED commutative
 ;; logical immediate (N=1, 64-bit) word for and/orr/eor d, n, #k when k is one contiguous run of ones, else -1
 (defn- t2-limm [bop :i64 d :i64 n :i64 k :i64] :i64
   (let [len (gn-run-len k) base (gn-logic-base bop)]
@@ -24217,7 +24244,9 @@
       :else
       (let [r (if (t2-isconst? M a) b a)
             k (if (t2-isconst? M a) (t2-kval M a) (t2-kval M b))
+;; BEGIN GENERATED scaled-shift
             sh (if (= bop BOP-SHL) (bit-and k 63) (gn-pow2 k))
+;; END GENERATED scaled-shift
             sr (t2-spilled? M r)
             Mr (if sr (t2-ldloc M 16 (t2-loc M r)) M) rr (if sr 16 (t2-vf M r t2-f-reg))
             Mx (if sx (t2-ldloc Mr 17 (t2-loc M x)) Mr) rx (if sx 17 (t2-vf M x t2-f-reg))
@@ -24232,16 +24261,19 @@
           (and (t2-dead? M v) (or (not= bop BOP-QUOT) (and yc (not= ky 0) (not= ky -1)))) M
           (= (bit-and (t2-xf M v t2-x-flags) 64) 64) (t2-e-fused M v d)
           ;; (the register operand x through t2-src into x16 when spilled; gn-bin-imm's own scratch is x17)
+;; BEGIN GENERATED late-add-sub
           (and yc (or (= bop BOP-ADD) (= bop BOP-SUB)) (>= ky 0) (< ky 4096) (not (t2-isconst? M x)))
           (let [M1 (t2-src M x 16) rx (t2-last M1)] (gn-emit M1 (if (= bop BOP-ADD) (enc-add-i d rx ky) (enc-sub-i d rx ky))))
           (and yc (or (= bop BOP-ADD) (= bop BOP-SUB)) (< ky 0) (> ky -4096) (not (t2-isconst? M x)))
           (let [M1 (t2-src M x 16) rx (t2-last M1)] (gn-emit M1 (if (= bop BOP-ADD) (enc-sub-i d rx (- 0 ky)) (enc-add-i d rx (- 0 ky)))))
+;; END GENERATED late-add-sub
           (and yc (or (= bop BOP-AND) (= bop BOP-OR) (= bop BOP-XOR)) (not (t2-isconst? M x))
                (>= (t2-limm bop d 0 ky) 0))
           (let [M1 (t2-src M x 16) rx (t2-last M1)] (gn-emit M1 (t2-limm bop d rx ky)))
+;; BEGIN GENERATED late-shift
           (and yc (or (= bop BOP-SHL) (= bop BOP-USHR) (= bop BOP-SSHR)) (not (t2-isconst? M x)))
-          (let [M1 (t2-src M x 16) rx (t2-last M1) k (bit-and ky 63)]
-            (gn-emit M1 (cond (= bop BOP-SHL) (gn-e-lsl d rx k) (= bop BOP-USHR) (gn-e-lsr d rx k) :else (gn-e-asr d rx k))))
+          (let [M1 (t2-src M x 16) rx (t2-last M1) s (bit-and ky 63)] (gn-emit M1 (cond (= bop BOP-SHL) (gn-e-lsl d rx s) (= bop BOP-USHR) (gn-e-lsr d rx s) :else (gn-e-asr d rx s))))
+;; END GENERATED late-shift
           ;; positive constant division consumes the reciprocal hoisted before the loop
           (and yc (= bop BOP-QUOT) (not (t2-isconst? M x)) (> ky 1) (= (gn-pow2 ky) 0)
                (>= (t2-hoisted M (- y)) 0))
@@ -24253,7 +24285,9 @@
           (let [M1 (t2-src M x 16)] (gn-emit M1 (enc-sdiv d (t2-last M1) (t2-hoisted M y))))
           ;; multiplication by 2^p / 2^p+1 and division by a constant (never 0 or -1): the existing immediate forms
           (and yc (not (t2-isconst? M x))
+;; BEGIN GENERATED late-multiply
                (or (and (= bop BOP-MUL) (or (> (gn-pow2 ky) 0) (and (> ky 2) (> (gn-pow2 (dec ky)) 0))))
+;; END GENERATED late-multiply
                    (and (= bop BOP-QUOT) (not= ky 0) (not= ky -1))))
           (let [M1 (t2-src M x 16)] (gn-bin-imm M1 bop d (t2-last M1) ky))
           :else

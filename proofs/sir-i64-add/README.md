@@ -2,7 +2,7 @@
 
 - **Proves:** Replacing the sum of two i64 constants with its value keeps the results that are still needed, the fuel and the traps.
 - **Compiler code:** [`lw-sfa-*`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L1895-L1930), which every compile runs through [`lw-sfa-run`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L2103).
-- **CI checks that they match:** Yes. The Lean rule and the compiler code come from `rule-spec.json`, and CI fails if they differ.
+- **CI checks that they match:** Yes. The Lean rule and the compiler code come from [`rules.json`](../constant-folding/rules.json), and CI fails if they differ.
 
 ## Compiler path
 
@@ -11,7 +11,7 @@
 the three records with `CONST t (x+y)`, and keeps `CONST (t+1) y` when that value may still be used.
 
 The later ARM64 stage T2 has its own fold for constant operands that only appear there
-([`t2-gvn-vals`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21429), [`t2-foldable?`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21445), [`t2-foldk`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21455)). This proof does not cover it.
+([`t2-gvn-vals`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21429), [`t2-foldable?`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21445), [`t2-foldk`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21455)). The proofs in [`constant-folding`](../constant-folding/) cover it.
 An earlier version of this page described the proof as covering T2. Since `lw-sfa-run` was added, a sum of two literals is
 folded before T2, so the [native witness](witness.kotoba) no longer shows T2's fold.
 
@@ -82,8 +82,8 @@ On Apple Silicon, from the repository root, `bin/amu run proofs/sir-i64-add/witn
 
 ## KOTOBA-964 · Shared specification and native SIR reconciliation
 
-[`rule-spec.json`](rule-spec.json) is the single machine-readable source of truth for the `sir-i64-add` rule (`v1`).
-[`generate_rule.py`](generate_rule.py) generates and `--check`s byte-exact synchronization of:
+The entry `sir-i64-add` (`v1`) under `windows` in [`rules.json`](../constant-folding/rules.json) is the one source of this rule.
+[`generate_rules.py`](../generate_rules.py) writes, and with `--check` compares:
 
 1. The generated raw 4-word SIR predicate (`RawInstr`, `rawBeforeOk`, `rawAfterOk`, `rawAccepts`) inside [`Fold.lean`](Fold.lean).
 2. The generated native Kotoba predicate (`lw-sfa-before-ok?`, `lw-sfa-after-dead-ok?`, `lw-sfa-after-live0-ok?`, `lw-sfa-after-live1-ok?`, `lw-sfa-after-ok-at?`, `lw-sfa-accepts-at?`) inside [`seed/30-lower.kotoba`](../../seed/30-lower.kotoba).

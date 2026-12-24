@@ -23,7 +23,7 @@ This proves one modeled SIR rewrite within a single block. In a separate
 [Linux x86-64 self-build](evidence/sir-i64-add-selfbuild-20261213/qualification.json),
 the checker verified all 338 accepted applications of that rule. The proof
 does not extend to machine-code generation. Star Amu to follow the
-[growing set of compiler proofs](../proofs/).
+[proofs of more rules](../proofs/).
 
 ## From Spec to Silicon, Preserve the Meaning.
 

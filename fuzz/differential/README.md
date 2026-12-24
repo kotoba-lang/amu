@@ -7,6 +7,8 @@ program and compares. It checks results, not speed, and it only finds errors in 
 # Linux x86-64
 python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64-linux \
   --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
+# the ARM64 code for macOS, run on Linux with qemu-user-static (integers and vectors only)
+python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target macos-code --mode fold --cases fuzz/differential/cases
 # macOS (ARM64)
 python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamond --count 100 --cases fuzz/differential/cases
 ```
@@ -16,7 +18,10 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `general` | i64 arithmetic, shifts, comparisons, `let`, `if`, `loop`/`recur`, private calls, vectors |
 | `vector` | chains of `vector-assoc`, including reads of an older version afterwards |
 | `trap` | `quot` by zero, `quot` overflow, indexes out of range |
+| `fold` | constants in every operation, small constants, shift counts of 64 and more or below 0, numbers near a power of two ([proofs](../../proofs/constant-folding/)) |
 | `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
+
+`--target aarch64-linux` tests another code writer (`seed/80`) than macOS uses (`seed/41`).
 
 Not generated: floats, strings, records, documents, maps and closures.
 

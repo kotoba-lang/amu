@@ -122,7 +122,7 @@ example : accepts [3] [.const 1 40, .trap 8, .const 2 2, .add 3 1 2] [.const 3 4
 #print axioms continuation_sound
 
 -- KOTOBA-964: Shared-spec raw 4-word SIR record checker and correspondence theorem.
--- BEGIN GENERATED sir-i64-add-rule (proofs/sir-i64-add/generate_rule.py)
+-- BEGIN GENERATED sir-i64-add-rule
 def rawRuleVersion : Nat := 1
 def rawSpecTag : Word := 0x355b82d2cf6f152f
 def rawMaxTemp : Nat := 1048576
@@ -159,7 +159,7 @@ def rawBeforeOk (b0 b1 b2 : RawInstr) : Bool :=
   b2.c == 0
 
 def rawAfterOk (rhsLive : Bool) (t x y : Word) (after : List RawInstr) : Bool :=
-  let sum := foldWord x y
+  let sum := (x + y)
   if rhsLive then
     match after with
     | [a0, a1] =>
@@ -243,7 +243,7 @@ theorem rawAccepts_implies_accepts
               rcases hafter with ⟨⟨⟨ha0op, ha0a⟩, ha0b⟩, ha0c⟩
               refine ⟨[.const rawSsaLhs b0.b, .const rawSsaRhs b1.b, .add rawSsaDst rawSsaLhs rawSsaRhs],
                       [.const rawSsaDst (foldWord b0.b b1.b)], hbefore, ?_, ?_⟩
-              · simp [decodeRawAfter, decodeRawOp, ha0op, ha0a, ha0b, ha0c, rawOpConst]
+              · simp [decodeRawAfter, decodeRawOp, ha0op, ha0a, ha0b, ha0c, rawOpConst, foldWord_eq_add]
               · unfold accepts folded liveOfFlag
                 simp [rawSsaLhs, rawSsaRhs, rawSsaDst]
   | true =>
@@ -260,7 +260,7 @@ theorem rawAccepts_implies_accepts
                   rcases hafter with ⟨⟨⟨⟨⟨⟨⟨ha0op, ha0a⟩, ha0b⟩, ha0c⟩, ha1op⟩, ha1a⟩, ha1b⟩, ha1c⟩
                   refine ⟨[.const rawSsaLhs b0.b, .const rawSsaRhs b1.b, .add rawSsaDst rawSsaLhs rawSsaRhs],
                           [.const rawSsaRhs b1.b, .const rawSsaDst (foldWord b0.b b1.b)], hbefore, ?_, ?_⟩
-                  · simp [decodeRawAfter, decodeRawOp, ha0op, ha0a, ha0b, ha0c, ha1op, ha1a, ha1b, ha1c, hne, rawOpConst]
+                  · simp [decodeRawAfter, decodeRawOp, ha0op, ha0a, ha0b, ha0c, ha1op, ha1a, ha1b, ha1c, hne, rawOpConst, foldWord_eq_add]
                   · unfold accepts folded liveOfFlag
                     simp [rawSsaLhs, rawSsaRhs, rawSsaDst]
 
