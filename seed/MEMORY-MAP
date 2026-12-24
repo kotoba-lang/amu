@@ -168,13 +168,17 @@
 ;; the runtime of small tools and the options of amu run it reached the end of the FN table. The static profile raises FN by
 ;; 1024 records (+16384 words); every later base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS
 ;; 33325056 < 2^25). Capacity only.
+;; SIR growth (2026-12-25, KOTOBA-1085): the Linux command (--format host-entry) is the full compiler and its runtime in one
+;; build. With the pass that follows vectors it needs about 655,420 SIR records and stopped with E3001 at 655360. The static profile raises SIR
+;; by 32768 records (+131072 words); every later base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS
+;; 33456128 < 2^25). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1048576]
 ;; [:s MM-NODE-CAP 851968]
 ;; [:s MM-FN-CAP 10240]
-;; [:s MM-SIR-CAP 655360]
+;; [:s MM-SIR-CAP 688128]
 ;; [:s MM-CODE-CAP 2097152]
 ;; [:s MM-FIX-CAP 262144]
 ;; [:s MM-LITB-CAP 1048576]
