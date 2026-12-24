@@ -24,7 +24,7 @@
 (defn- mc-real-text [r :vector-i64] :string
   (let [b (if (and (hc-ok? r) (> (vector-count r) 1)) (hc-slice r 1 (- (vector-count r) 1)) [])]
     (if (ksl-utf8? b) (hc-text b) "")))
-(defn- mc-real [path :string] :string (mc-real-text (hc-path-call 64 path)))
+(defn- mc-real [path :string] :string (mc-real-text (hc-path-call 65 path)))
 ;; the absolute path of a file in its real folder: the form a project lock takes. The file itself is not looked at
 ;; (a link is refused when it is read). A path whose folder cannot be opened stays as it is written.
 (defn- mc-canonical [cwd :string path :string] :string
@@ -1891,7 +1891,7 @@
 ;; the folders of --source-path, one on a line; "" when one cannot be used (said here)
 (defn- mc-sp-roots [cwd :string i :i64 n :i64 out :string] :string
   (if (>= i n) out
-    (let [arg (hc-arg (+ i 1)) r (if (string=? arg "") [1 2 0] (hc-path-call 64 (mc-plain cwd arg))) root (mc-real-text r) e (hc-errno r)]
+    (let [arg (hc-arg (+ i 1)) r (if (string=? arg "") [1 2 0] (hc-path-call 65 (mc-plain cwd arg))) root (mc-real-text r) e (hc-errno r)]
       (if (or (string=? root "") (not (ksl-path-v2? root)))
         (mc-sp-fail (str "EPATH --source-path " arg
           (cond (hc-ok? r) " cannot be used: its name has a control character or is not UTF-8"
