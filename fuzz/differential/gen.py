@@ -7,8 +7,9 @@ Modes: general   arithmetic, shifts, comparisons, let, if, loop/recur, private c
        vector    the same, with most expressions vector-assoc chains, including reads of an older version
        trap      quot by zero, quot overflow and out-of-range indexes may stop the program
        diamond   loops whose `if` has recur in both arms, with arms of one shape that read different variables
+       shared    vectors made from each other with conj and vector-drop, changed with vector-assoc! (amu#2011)
 """
-import random
+import random,re
 M=1<<64
 def w(x): x&=M-1; return x-M if x>>63 else x
 class Trap(Exception): pass
@@ -187,7 +188,165 @@ def _arms(s,env):
     b=f"(loop [{i} 0 {' '.join(f'{c} {q[0]}' for c,_,q in cs)}] (if (>= {i} {N}) {z} (if {T[0]} {R(0)} {R(1)})))"
     return (f"(let [{' '.join(f'{n} {q[0]}' for n,q in outer)}] {b})" if outer else b),f
 G.arms=_arms
+class Vec(list):
+    """One vector. Two names of one vector are the same Python object; every operation but vector-assoc! gives a new one."""
+def _drop(v,k): return Vec(v[k:])
+def _conj(v,x): return Vec(v+[x])
+def _put(v,i,x): u=Vec(v); u[i]=x; return u
+class S:
+    """Vectors that share memory (amu#2011). vector-assoc! changes the vector itself: every name of that vector sees it, and
+    no other vector does, also when one was made from the other. The text of a statement and its effect are made together;
+    `run` interprets the statements on Python lists, so the expected answer never depends on how memory is shared."""
+    def __init__(s,r): s.r=r; s.n=0; s.fns=[]
+    def nm(s,p): s.n+=1; return p+str(s.n)
+    # integers: a constant, a variable, an item, a count or a sum
+    def I(s,env,d=1):
+        r=s.r; iv=[n for n,t in env if t=="I"]; vv=[n for n,t in env if t=="V"]; k=r.random()
+        if k<.3 or (not iv and not vv): c=r.randint(-9,99); return str(c),lambda e:c
+        if k<.5 and iv: n=r.choice(iv); return n,lambda e:e[n]
+        if k<.75 and vv: n=r.choice(vv); i=s.X(n); return f"(vector-at {n} {i[0]})",lambda e:e[n][i[1](e)]
+        if k<.8 and vv: n=r.choice(vv); return f"(vector-count {n})",lambda e:len(e[n])
+        if k<.84 and vv: n=r.choice(vv); return f"(reduce + 0 {n})",lambda e:w(sum(e[n]))
+        if d<=0: c=r.randint(0,9); return str(c),lambda e:c
+        a=s.I(env,d-1); b=s.I(env,d-1); o=r.choice("+-")
+        if r.random()<.2 and vv: # the value makes a vector that shares with one in use
+            n=r.choice(vv); m=s.nm("t"); return f"(let [{m} (conj {n} {a[0]})] (+ (vector-at {m} (- (vector-count {m}) 1)) {b[0]}))",lambda e:w(a[1](e)+b[1](e))
+        return f"({o} {a[0]} {b[0]})",lambda e:BIN[o](a[1](e),b[1](e))
+    def X(s,v): # an index of the vector called v
+        r=s.r; k=r.randint(0,9)
+        if r.random()<.25: return f"(- (vector-count {v}) 1)",lambda e:len(e[v])-1
+        return f"(rem {k} (vector-count {v}))",lambda e:k%len(e[v])
+    def T(s,env):
+        a=s.I(env,0); b=s.I(env,0); o=s.r.choice(list(CMP)); return f"({o} {a[0]} {b[0]})",lambda e:CMP[o](a[1](e),b[1](e))
+    # a vector made from (or the same as) the ones in env
+    def V(s,env,d=1):
+        r=s.r; vv=[n for n,t in env if t=="V"]; k=r.random()
+        if not vv or k<.08:
+            q=[r.randint(-9,99) for _ in range(r.randint(1,6))]; return "["+" ".join(map(str,q))+"]",lambda e:Vec(q)
+        n=r.choice(vv)
+        if k<.38: x=s.I(env,0); return f"(conj {n} {x[0]})",lambda e:_conj(e[n],x[1](e))
+        if k<.52: i=s.X(n); return f"(vector-drop {n} {i[0]})",lambda e:_drop(e[n],i[1](e))
+        if k<.62: i=s.X(n); x=s.I(env,0); return f"(vector-assoc {n} {i[0]} {x[0]})",lambda e:_put(e[n],i[1](e),x[1](e))
+        if k<.70: return n,lambda e:e[n]
+        if k<.80 and d>0:
+            t=s.T(env); a=s.V(env,d-1); b=s.V(env,d-1); return f"(if {t[0]} {a[0]} {b[0]})",lambda e:(a if t[1](e) else b)[1](e)
+        if k<.90 and s.fns:
+            f=r.choice(s.fns);
+            if f[1]=="V": return s.call(f,env)
+        x=s.I(env,0); y=s.I(env,0); return f"(conj (conj {n} {x[0]}) {y[0]})",lambda e:_conj(_conj(e[n],x[1](e)),y[1](e))
+    def call(s,f,env):
+        name,_,ps,run=f; r=s.r; vv=[n for n,t in env if t=="V"]; a=[]
+        for t in ps: a.append((lambda n:(n,lambda e:e[n]))(r.choice(vv)) if t=="V" else s.I(env,0))
+        return f"({name} {' '.join(q[0] for q in a)})",lambda e:run(*[q[1](e) for q in a])
+    # statements: [(name, type, text, effect)], a let binding each
+    def stmts(s,env,n,d):
+        r=s.r; out=[]; env=list(env)
+        def add(n_,t,x,f): out.append((n_,x,f)); n_!="_" and env.append((n_,t))
+        for _ in range(n):
+            vv=[x for x,t in env if t=="V"]; k=r.random()
+            if not vv or k<.34: q=s.V(env); add(s.nm("v"),"V",*q)
+            elif k<.37:                          # the answer of an expression is changed directly
+                q=s.V(env); x=s.I(env)
+                def f(e,q=q,x=x): u=q[1](e); y=x[1](e); u[0]=y; return u
+                add(s.nm("v"),"V",f"(vector-assoc! {q[0]} 0 {x[0]})",f)
+            elif k<.62:
+                v=r.choice(vv); i=s.X(v); x=s.I(env)
+                def f(e,v=v,i=i,x=x): j=i[1](e); y=x[1](e); e[v][j]=y; return e[v]
+                t=f"(vector-assoc! {v} {i[0]} {x[0]})"
+                if r.random()<.75: add("_","V",t,f)
+                else: add(s.nm("v"),"V",t,f)   # both names are the same vector from here on
+            elif k<.68:                          # a vector in a record, a list or a map, changed through it
+                v=r.choice(vv); u=r.choice(vv); b=s.nm("b"); how=r.randrange(3); i=r.randint(0,9); x=s.I(env,0)
+                mk=[f"(->Rd {v} 7 {u})",f"(typed-list-new [:list :vector-i64] {v} {u})","{1 "+v+" 2 "+u+"}"][how]
+                add(b,"B",mk,lambda e,v=v,u=u:(e[v],e[u])); g=lambda j:[f"({':a' if j==0 else ':b'} {b})",f"(nth {b} {j})",f"(get {b} {j+1} {v})"][how]
+                if how: # typed containers read the item each time; the record's field is read as one more name
+                    j=r.randrange(2); n_=s.nm("v"); add(n_,"V",g(j),lambda e,b=b,j=j:e[b][j]);
+                else: j=r.randrange(2); n_=s.nm("v"); add(n_,"V",g(j),lambda e,b=b,j=j:e[b][j])
+                def f(e,n_=n_,i=i,x=x): e[n_][i%len(e[n_])]=x[1](e); return e[n_]
+                add("_","V",f"(vector-assoc! {n_} (rem {i} (vector-count {n_})) {x[0]})",f)
+            elif k<.74 and s.fns: f=r.choice(s.fns); q=s.call(f,env); add(s.nm("v" if f[1]=="V" else "n"),f[1],*q)
+            elif k<.86 and d>0: q=s.loop(env,d-1); add(s.nm("v" if q[2]=="V" else "n"),q[2],q[0],q[1])
+            elif k<.91:                          # a function value that reads one vector while another is walked
+                v=r.choice(vv); u=r.choice(vv); i=r.randint(0,9); a=s.nm("a"); y=s.nm("y"); q=s.nm("q")
+                def f(e,v=v,u=u,i=i):
+                    h=0
+                    for z in e[v]: h=w(w(h*3)+z+e[u][i%len(e[u])])
+                    return h
+                add(s.nm("n"),"I",f"(walk (fn [{a} {y} {q}] (+ (* {a} 3) (+ {y} (vector-at {q} (rem {i} (vector-count {q})))))) {v} {u})",f)
+            elif k<.94:                          # changed by a protocol method, by a function value, or through an option
+                v=r.choice(vv); i=s.X(v); x=s.I(env,0); q=s.nm("q"); how=r.randrange(3)
+                def f(e,v=v,i=i,x=x): j=i[1](e); y=x[1](e); e[v][j]=y; return len(e[v])
+                add(s.nm("n"),"I",[f"(put-at (->Rp {v}) {i[0]} {x[0]})",
+                    f"(let [{q}i {i[0]} {q}x {x[0]}] (ap (fn [{q}] (poke {q} {q}i {q}x)) {v}))",
+                    f"(if-let [{q} (option-some-of [:option :vector-i64] {v})] (let [_ (vector-assoc! {q} {i[0]} {x[0]})] (vector-count {q})) 0)"][how],f)
+            elif k<.97 and d>0:                  # an arena-scope: changes older vectors and gives a number back
+                q=s.block(env,r.randint(1,4),0,"I"); add(s.nm("n"),"I",f"(arena-scope {q[0]})",q[1])
+            else: q=s.I(env); add(s.nm("n"),"I",*q)
+        return out,env
+    def block(s,env,n,d,ty):
+        st,x=s.stmts(env,n,d); q=s.V(x) if ty=="V" else s.sum(x)
+        def f(e):
+            e=dict(e)
+            for n_,_,g in st: e[n_]=g(e)
+            return q[1](e)
+        return f"(let [{' '.join(f'{n_} {t}' for n_,t,_ in st)}] {q[0]})",f
+    def sum(s,env): # one number that depends on every vector and number in scope
+        t="0"; g=[]
+        for n,ty in env:
+            if ty=="I": t=f"(+ (* {t} 31) {n})"; g.append((n,0))
+            if ty=="V": t=f"(reduce (fn [h x] (+ (* h 31) x)) (+ (* {t} 31) (vector-count {n})) {n})"; g.append((n,1))
+        def f(e):
+            h=0
+            for n,v in g:
+                if v:
+                    h=w(h*31+len(e[n]))
+                    for x in e[n]: h=w(h*31+x)
+                else: h=w(h*31+e[n])
+            return h
+        return t,f
+    def loop(s,env,d):
+        r=s.r; i=s.nm("i"); N=r.randint(1,7); cs=[]
+        for _ in range(r.randint(1,3)): cs.append((s.nm("v"),"V",s.V(env,0)))
+        cs.append((s.nm("n"),"I",s.I(env,0))); x=env+[(i,"I")]+[(c,t) for c,t,_ in cs]
+        def arm():
+            st,y=s.stmts(x,r.randint(1,3),d); a=[]
+            for c,t,_ in cs:
+                if t=="V": n=r.choice([c]*3+[n for n,u in y if u=="V"]); a.append(s.V(y,0) if r.random()<.3 else (n,lambda e,n=n:e[n]))
+                else: a.append(s.I(y))
+            return st,a
+        two=r.random()<.4; A=[arm() for _ in range(2 if two else 1)]; T=s.T(x)
+        ty=r.choice("VI");
+        if ty=="V": v=r.choice([c for c,t,_ in cs if t=="V"]); z=(v,lambda e:e[v])
+        else: z=s.sum([(c,t) for c,t,_ in cs])
+        def f(e):
+            vals=[q[1](e) for _,_,q in cs]; e=dict(e); e[i]=0; e.update(zip([c for c,_,_ in cs],vals))
+            while e[i]<N:
+                st,a=A[0 if not two or T[1](e) else 1]; q=dict(e)
+                for n_,_,g in st: q[n_]=g(q)
+                vals=[g[1](q) for g in a]; e.update(zip([c for c,_,_ in cs],vals)); e[i]+=1
+            return z[1](e)
+        def R(k): st,a=A[k]; return f"(let [{' '.join(f'{n_} {t}' for n_,t,_ in st)}] (recur (+ {i} 1) {' '.join(g[0] for g in a)}))"
+        b=f"(if {T[0]} {R(0)} {R(1)})" if two else R(0)
+        return f"(loop [{i} 0 {' '.join(f'{c} {q[0]}' for c,_,q in cs)}] (if (>= {i} {N}) {z[0]} {b}))",f,ty
+def shared(seed):
+    r=random.Random(f"shared:{seed}"); s=S(r); out=["(ns t (:export [main]))","(defrecord Rd [a :vector-i64 k :i64 b :vector-i64])",
+        "(defprotocol Pr (put-at [this i x]))","(defrecord Rp [v :vector-i64] Pr (put-at [this i x] (let [_ (vector-assoc! (:v this) i x)] (vector-count (:v this)))))",
+        "(defn- poke [v :vector-i64 i :i64 x :i64] :i64 (let [_ (vector-assoc! v i x)] (vector-count v)))","(defn- ap [f [:fn [[:vector-i64] :i64]] v :vector-i64] :i64 (f v))",
+        "(defn- walk [f [:fn [[:i64 :i64 :vector-i64] :i64]] v :vector-i64 u :vector-i64] :i64 (loop [i 0 h 0] (if (= i (vector-count v)) h (recur (+ i 1) (f h (vector-at v i) u)))))"]
+    for k in range(r.randint(2,5)):
+        ps=["V"]+[r.choice("VVI") for _ in range(r.randint(0,2))]; ns=[s.nm("p") for _ in ps]; ty=r.choice("VI"); env=list(zip(ns,ps))
+        b=s.block(env,r.randint(1,5),1,ty)
+        out.append(f"(defn- g{k} [{' '.join(n+(' :i64' if t=='I' else ' :vector-i64') for n,t in env)}] {':i64' if ty=='I' else ':vector-i64'} {b[0]})")
+        s.fns.append((f"g{k}",ty,ps,(lambda b,ns:lambda *a:b[1](dict(zip(ns,a))))(b,ns)))
+    b=s.block([],r.randint(5,12),2,"I"); out.append(f"(defn main [] :i64 {b[0]})"); return "\n".join(out)+"\n",str(b[1]({}))
+def split(src):
+    """The same program as two modules: the functions of mode shared (g0, g1, ..) move to lib, main calls them there."""
+    head,*rest=src.split("\n"); own=[l for l in rest if re.match(r"\(defn- g\d+ ",l)]; both=[l for l in rest if l and l not in own and not l.startswith("(defn main ")]
+    main=[l for l in rest if l.startswith("(defn main ")]; names=" ".join(re.match(r"\(defn- (g\d+)",l)[1] for l in own)
+    lib="\n".join([f"(ns lib (:export [{names}]))"]+both+[l.replace("(defn- g","(defn g",1) for l in own])+"\n"
+    return "\n".join(["(ns main (:require [lib :as l]) (:export [main]))"]+both+[re.sub(r"\((g\d+) ",r"(l/\1 ",l) for l in main])+"\n",lib
 def prog(seed,mode="general"):
+    if mode=="shared": return shared(seed)
     r=random.Random(f"{mode}:{seed}"); g=G(r,mode); trap=g.trap; out=["(ns t (:export [main]))"]; calls=[]
     for k in range(4 if trap else 12):
         np=r.randint(1,5); ps=[r.choice("IIIIV") for _ in range(np)]; ns=[g.nm("p") for _ in ps]; g.loops=0

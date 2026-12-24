@@ -904,6 +904,26 @@
                (xg-bytes 0x91034d 3) (xg-bytes 1080 4) (xg-rbp-op 0x89 10 cp)
                (xg-mov-rr (let [vr (xg-vc-reg S cp)] (if (>= vr 0) vr 10)) 10))]
     (xg-put-byte mc (dec jend) (- (xg-pos mc) jend))))
+;; KOTOBA-1085: slot 248 moves a vector's items, so the kept item pointers are forgotten (as in the prologue) after it
+;; and after everything that can reach it. S[337] = 1 when the program has slot 248 at all; without it nothing changes.
+(defn- xg-vc-forget [M :vector-i64 S :vector-i64] :vector-i64
+  (if (= (vector-at S 337) 0) M
+    (loop [k 0 cur M]
+      (if (= k (vector-at S 178)) cur
+        (recur (inc k) (-> cur (xg-rbp-imm 0xc7 0 (vector-at S (+ 181 k)) 0 4)
+                           (xg-rbp-imm 0xc7 0 (- (vector-at S (+ 181 k)) 8) 0 4)))))))
+;; slot 248 for the handle in temp t, as xr-own (seed/71): the call runs only while the mark is set. The handle stays the
+;; same, so t and everything the generated code knows stay as they are; only the kept item pointers go, after the call.
+(defn- xg-own [M :vector-i64 S :vector-i64 t :i64] :vector-i64
+  (let [m1 (-> M (xg-spill-rax S) (xg-spill-r10 S) (xr-own-can) (xg-load-t S t 6) (xg-bytes 0x818b49 3) (xg-bytes 1712 4)
+               (xg-bytes 0xfcf044f6 4) (xg-byte 1) (xg-bytes 0x0074 2))
+        p (xg-pos m1)
+        m2 (-> m1 (xr-call RT-VECTOR-OWN) (xg-vc-forget S))]
+    (xg-put-byte m2 (dec p) (- (xg-pos m2) p))))
+(defn- xg-owns? [M :vector-i64 j :i64] :i64
+  (cond (>= j (vector-at M MM-SIR-N)) 0
+        (and (= (xg-si M j IF-OP) OP-RT) (= (xg-si M j IF-A) RT-VECTOR-OWN)) 1
+        :else (xg-owns? M (inc j))))
 (defn- xg-vcache-slow [M :vector-i64 S :vector-i64 cp :i64 hs :i64] :vector-i64
   ;; First access (or refusal) of cached vector-at: rcx = index. A cached vector here has an out-of-range index and
   ;; traps; otherwise the handle in slot hs is validated exactly as xg-vcache-fill (rcx stashed in [rbp+cp] while it
@@ -1887,11 +1907,12 @@
                         (let [mf (xg-flush-fuel M S) rt (vector-at S 176)
                               ms (if (and (>= rt 0) (< rt b)) (xg-spill-rax mf S) mf)
                               m0 (loop [k 0 cur (xg-spill-r10 ms S)] (if (>= k b) cur (recur (inc k) (xg-mat-temp cur S k))))
-                              m1 (-> m0 (xg-call-args-opt S b c) (xg-bytes 0xf84d8b4c 4) (xg-rel 0xe8 1 1 a))
+                              m1 (-> m0 (xg-call-args-opt S b c) (xg-bytes 0xf84d8b4c 4) (xg-rel 0xe8 1 1 a) (xg-vc-forget S))
                               z (xg-set-t S b 3 0)]
                           (xg-code-run m1 S (inc i)))))
             (= op OP-RT)
               (let [mf (xg-flush-fuel M S)]
+                (if (= a RT-VECTOR-OWN) (xg-code-run (xg-own mf S b) S (inc i))
                 (if (and (xs-on? mf) (or (= a 168) (= a 176) (= a 184) (= a 208)))
                   (if (= a 184)
                     (let [fv (vector-at S 192)
@@ -1929,7 +1950,7 @@
                       (xg-code-run m1 S (inc i)))
                     (let [zf (vector-assoc! S 192 0)]
                       (xg-code-run (xg-rt-inline mf S a b) S (inc i))))
-                  (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i)))))
+                  (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i))))))
             (= op OP-FUEL)
               (let [zf (if (not (xs-rt? M (xg-get M 0))) (vector-assoc! S 185 (inc (vector-at S 185))) S)]
                 (xg-code-run M S (inc i)))
@@ -1949,7 +1970,7 @@
                 (if tail
                   (let [z1 (xg-clear-all S)]
                     (xg-code-run (-> m1 (xg-epi-opt S) (xg-bytes 0xe0ff 2)) S (inc i)))
-                  (let [m2 (-> m1 (xg-bytes 0xf84d8b4c 4) (xg-bytes 0xd0ff 2))
+                  (let [m2 (-> m1 (xg-bytes 0xf84d8b4c 4) (xg-bytes 0xd0ff 2) (xg-vc-forget S))
                         z1 (xg-set-t S b 3 0)
                         zfv (vector-assoc! S 192 0)]
                     (xg-code-run m2 S (inc i)))))
@@ -2168,7 +2189,7 @@
         (recur (inc f) (xg-il-fn cur f))))))
 (defn- xg-code [M :vector-i64 i :i64] :vector-i64
   (if (= (xg-get M 4) 1)
-    (let [S (vector-alloc 337) z (vector-assoc! S 208 1) nf (vector-at M MM-FN-N)]
+    (let [S (vector-alloc 338) z (-> S (vector-assoc! 208 1) (vector-assoc! 337 (xg-owns? M 1))) nf (vector-at M MM-FN-N)]
       (loop [f 1 cur M]
         (if (or (not= (vector-at cur MM-ERR) 0) (= f nf)) cur
           (let [kind (xg-f cur f FF-KIND) sf (xg-f cur f FF-SIR)]
