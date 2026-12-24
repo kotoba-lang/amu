@@ -6397,7 +6397,8 @@
 ;; the text appended to module source S ("" when it needs no library group)
 ;; R6D: the same with keyword table T ("" = S's own table; else T, and the keyword group is included)
 (defn- ck-r6b-lib-t [S :string T :string] :string
-  (let [m (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw))]
+  (ck-r6b-lib-m S T (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw))))
+(defn- ck-r6b-lib-m [S :string T :string m :i64] :string
     (if (zero? m)
       ""
       (-> "\n"
@@ -6426,9 +6427,15 @@
           (string-concat (if (and (pos? (bit-and m ck-r6b-g-doc)) (>= (string-index-of S "(reduce ") 0)) (ck-r6f-t-ditems) ""))
           (string-concat (ck-r6b-pick m ck-mt-g (ck-mt-lib)))
           (string-concat (if (and (pos? (bit-and m ck-mt-g)) (>= (string-index-of S ":require") 0)) "(defn- __mt-open [] :i64 0)\n" ""))
-          (string-concat (ck-r6b-pick m ck-mt-g "(defn- __mt-last [] :i64 0)\n"))))))   ; R6F; KOTOBA-1086: last
+          (string-concat (ck-r6b-pick m ck-mt-g "(defn- __mt-last [] :i64 0)\n")))))   ; R6F; KOTOBA-1086: last
 
 (defn- ck-r6b-lib [S :string] :string (ck-r6b-lib-t S ""))
+;; KOTOBA-1086: the same for definition identities, where no code is made: without the large-map library, which no definition
+;; of S refers to. The two keyword helpers that call __mt-flat get a plain one.
+(defn- ck-r6b-lib-ids [S :string] :string
+  (let [m (ck-r6b-scan S)]
+    (string-concat (ck-r6b-lib-m S "" (bit-and m (bit-not ck-mt-g)))
+      (if (pos? (bit-and m (bit-or ck-r6f-g-kwo ck-kwm-g))) "(defn- __mt-flat [m :vector-i64 w :i64] :vector-i64 m)\n" ""))))
 
 ;; Large maps and sets (KOTOBA-1086). A map of more than 31 entries or a set of more than 32 items is a B+tree whose
 ;; changed path lies in ONE vector per version: V[0] = entries, V[1] = offset of the root in V, then nodes; V has more

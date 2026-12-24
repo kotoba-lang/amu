@@ -158,7 +158,7 @@
 ;; `definition-cids` (format 1, or 2 with group columns): rows in declaration order, then SCANNED. Exit-style
 ;; status 0 = report printed; 1 = no identity could be computed (nothing on stdout, a DSB:* line on stderr).
 (defn- dsr-source-report [source :string resource :i64 format :i64] :i64
-  (let [S (string-concat source (ck-r6b-lib source)) front (dsb-front-h S (ck-hint-new))
+  (let [S (string-concat source (ck-r6b-lib-ids source)) front (dsb-front-h S (ck-hint-new))
         M (if (= (vector-at front MM-ERR) 0) (dsb-effects front) front)
         C (dsb-with-lambdas M (dsl-new-resource M resource))
         Q (vector-alloc (if (> (vector-at M MM-FN-N) 0) (vector-at M MM-FN-N) 1))]

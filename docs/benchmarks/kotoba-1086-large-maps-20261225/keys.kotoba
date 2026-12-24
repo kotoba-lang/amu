@@ -1,0 +1,11 @@
+;; 1,000,000 different integer keys, ORDER: put in a map, then all read back in the same order
+(ns keys (:export [main]))
+(def N 1000000)
+(defn- key [i :i64] :i64 KEY)
+(defn- build [] [:map :i64 :i64]
+  (loop [i 0 m (typed-map-new [:map :i64 :i64])] (if (= i N) m (recur (+ i 1) (assoc m (key i) i)))))
+(defn- total [m [:map :i64 :i64]] :i64
+  (loop [i 0 s 0] (if (= i N) s (recur (+ i 1) (+ s (get m (key i) -1))))))
+(defn main [] :i64
+  (let [m (build) n (count m) s (total m)
+        w (typed-cap-call :io/write :string :string (string-concat (string-from-i64 n) (string-concat " " (string-concat (string-from-i64 s) "\n"))))] 0))

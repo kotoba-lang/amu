@@ -21,6 +21,16 @@ file's own addition was written with a changelog in mind.
 
 ## [Unreleased]
 
+### Changed: maps above 31 entries and sets above 32 items (KOTOBA-1086, ADR 0429)
+
+A map or set that grows (`assoc`, `conj`, `merge-with`) is no longer stopped at 31 entries or 32 items. `get`, `assoc` and
+`dissoc` on a large one take a number of steps that grows with the logarithm of its size, `count` takes one.
+- Limits that stay: a map WRITTEN OUT in the source has at most 31 entries (E2185) and a set at most 32 items (E2186).
+  One run can make 4,194,304 vectors on Linux and macOS and 524,288 on wasm32, and every changed map or set is one.
+- A program without a map or set, or in which none can grow, is byte for byte the same. With `get` and `assoc` it is
+  about 9 to 13 KB larger, with everything 18 to 22 KB.
+- Slower than before: `count` of a map or set by about 0.2 ns and `nth` of a set by about 1 ns per call.
+
 ### Fixed: wrong results on Linux x86-64 for `recur` in both arms of an `if` (amu#2002)
 
 A `loop` with an `if` whose two arms are both `recur` could give a wrong result with exit code 0. The merge of the two

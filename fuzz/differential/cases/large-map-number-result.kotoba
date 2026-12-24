@@ -1,0 +1,15 @@
+;; expect: 150903
+;; KOTOBA-1086: maps built in a function and in a loop of which only a number is left, while one map is kept and grows
+(ns large-map-number-result (:export [main]))
+(defrecord P [x :i64 name :string])
+(defn- words [n :i64 salt :i64] :i64
+  (loop [i 0 m (typed-map-new [:map :string :string])]
+    (if (= i n) (+ (count m) (string-byte-length (get m (string-from-i64 (+ salt 500)) "")))
+      (recur (+ i 1) (assoc m (string-from-i64 (+ salt i)) (string-concat "v" (string-from-i64 i)))))))
+(defn- keep [n :i64] [:map :i64 [:record :large-map-number-result/P [[:x :i64] [:name :string]]]]
+  (loop [i 0 sum 0 m (typed-map-new [:map :i64 [:record :large-map-number-result/P [[:x :i64] [:name :string]]]])]
+    (if (= i n) (assoc m -1 (->P sum "sum"))
+      (recur (+ i 1) (+ sum (words 1000 (* i 7))) (assoc m i (->P i (string-from-i64 i)))))))
+(defn main [] :i64
+  (let [m (keep 150) p (get m 149 (->P 0 "")) s (get m -1 (->P 0 ""))]
+    (+ (:x p) (string-byte-length (:name p)) (:x s) (count m))))
