@@ -9,14 +9,14 @@ on:
     paths:
       - "seed/**"
       - "bin/amu-linux-x86_64"
-      - "fuzz/differential/**"
+      - "fuzz/**"
       - ".github/workflows/x86-differential.yml"
   push:
     branches: [main]
     paths:
       - "seed/**"
       - "bin/amu-linux-x86_64"
-      - "fuzz/differential/**"
+      - "fuzz/**"
       - ".github/workflows/x86-differential.yml"
 permissions:
   contents: read
@@ -31,11 +31,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Known cases and 500 fixed-seed programs in each of the four modes
+      - name: Known cases and 500 fixed-seed programs in each of the seven modes
         run: >-
           python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64-linux
-          --mode general,vector,trap,diamond --seed 0 --count 500 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,shared,owner,holder --seed 0 --count 500 --jobs 4 --fuel
           --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
+      - name: Known projects and 150 fixed-seed projects of two or three modules that share vectors (KOTOBA-1085)
+        run: >-
+          python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64-kx64
+          --mode shared,owner,holder --seed 0 --count 150 --jobs 4
+          --cases fuzz/differential/cases-modules --keep "$RUNNER_TEMP/failed"
+      - name: 150 fixed-seed programs with maps and sets of every size (KOTOBA-1086)
+        run: >-
+          python3 fuzz/maps/model.py --compiler bin/amu-linux-x86_64 --seed 0 --count 150 --jobs 4
+          --keep "$RUNNER_TEMP/failed"
+      - name: Maps and sets that cross module borders (KOTOBA-1086)
+        run: python3 fuzz/maps/projects.py bin/amu-linux-x86_64 seed/x86_64-kx64-runner.kotoba
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

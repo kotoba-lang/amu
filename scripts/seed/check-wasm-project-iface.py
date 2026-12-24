@@ -76,7 +76,7 @@ def main():
     stub_negative = subprocess.run([str(stub_mutant)],cwd=out,env=dict(PATH='/nonexistent', KEXE_ALLOW='-', KEXE_STRUCTURED_REPORT='1', KEXE_STACK_BYTES='8388608'),
                                    capture_output=True,timeout=120)
     assert not stub_negative.stderr and re.search(rb':status :ok :result 39(?:\s|})',stub_negative.stdout), (stub_negative.returncode,stub_negative.stdout,stub_negative.stderr)
-    archive_guard = b'(not (xw-project-archive-valid? M 1 n used start (+ XW-NIMPORT count)))'
+    archive_guard = b'(not (xw-project-archive-valid? M 1 n used start (+ (xw-nimport M) count)))'
     assert stub_bytes.count(archive_guard) == 1
     archive_source = out/'archive-mutant.kotoba'; archive_source.write_bytes(stub_bytes.replace(archive_guard,b'false'))
     archive_image = out/'archive-mutant.elf'
@@ -87,24 +87,18 @@ def main():
     archive_negative = subprocess.run([str(archive_image)],cwd=out,env=dict(PATH='/nonexistent',KEXE_ALLOW='-',KEXE_STRUCTURED_REPORT='1',KEXE_STACK_BYTES='8388608'),
                                       capture_output=True,timeout=120)
     assert not archive_negative.stderr and re.search(rb':status :ok :result 51(?:\s|})',archive_negative.stdout), (archive_negative.returncode,archive_negative.stdout,archive_negative.stderr)
-    payload_guard = b'(not (xw-project-archive-readable? L start count))'
-    assert stub_bytes.count(payload_guard) == 2
-    payload_receipts = {}
-    for name, replace_index, expected in (('types', 0, 74), ('bodies', 1, 72)):
-        parts = stub_bytes.split(payload_guard)
-        parts[replace_index] += b'false'
-        mutant_bytes = payload_guard.join(parts[:replace_index+1]) + payload_guard.join(parts[replace_index+1:])
-        payload_source = out/f'payload-{name}-mutant.kotoba'; payload_source.write_bytes(mutant_bytes)
-        payload_image = out/f'payload-{name}-mutant.elf'
-        built = subprocess.run([str(compiler),'compile',str(payload_source),'--target',target,'--output',str(payload_image),'--format','static'],
-                               cwd=out,env=env,capture_output=True,timeout=900)
-        assert built.returncode == 0 and not built.stderr and payload_image.is_file(), (built.returncode,built.stderr[-1000:])
-        payload_image.chmod(0o755)
-        negative = subprocess.run([str(payload_image)],cwd=out,env=dict(PATH='/nonexistent',KEXE_ALLOW='-',KEXE_STRUCTURED_REPORT='1',KEXE_STACK_BYTES='8388608'),
-                                  capture_output=True,timeout=120)
-        assert not negative.stderr and re.search(rb':status :ok :result '+str(expected).encode()+rb'(?:\s|})',negative.stdout), (negative.returncode,negative.stdout,negative.stderr)
-        payload_receipts[name] = {'sourceSha256':hashlib.sha256(payload_source.read_bytes()).hexdigest(),
-                                  'imageSha256':hashlib.sha256(payload_image.read_bytes()).hexdigest()}
+    # Without the check of the row number, a damaged archive is taken for a complete one.
+    payload_guard = b'(and (= index expected) '
+    assert stub_bytes.count(payload_guard) == 1
+    payload_source = out/'payload-mutant.kotoba'; payload_source.write_bytes(stub_bytes.replace(payload_guard, b'(and '))
+    payload_image = out/'payload-mutant.elf'
+    built = subprocess.run([str(compiler),'compile',str(payload_source),'--target',target,'--output',str(payload_image),'--format','static'],
+                           cwd=out,env=env,capture_output=True,timeout=900)
+    assert built.returncode == 0 and not built.stderr and payload_image.is_file(), (built.returncode,built.stderr[-1000:])
+    payload_image.chmod(0o755)
+    negative = subprocess.run([str(payload_image)],cwd=out,env=dict(PATH='/nonexistent',KEXE_ALLOW='-',KEXE_STRUCTURED_REPORT='1',KEXE_STACK_BYTES='8388608'),
+                              capture_output=True,timeout=120)
+    assert not negative.stderr and re.search(rb':status :ok :result 72(?:\s|})',negative.stdout), (negative.returncode,negative.stdout,negative.stderr)
     pool_guard = b'(not (xw-project-pool-literals? M len 1))'
     assert stub_bytes.count(pool_guard) == 1
     pool_source = out/'pool-mutant.kotoba'; pool_source.write_bytes(stub_bytes.replace(pool_guard,b'false'))
@@ -131,7 +125,7 @@ def main():
     assert wasm[:8] == b'\x00asm\x01\x00\x00\x00' and b'abc' in wasm
     wasm_path = out/'project-module.wasm'; wasm_path.write_bytes(wasm)
     print('WASM_PROJECT_MODULE_HEX', wasm.hex())
-    module_guard = b'(>= start (+ XW-NIMPORT count))'
+    module_guard = b'(>= start (+ first count))'
     module_bytes = module_source.read_bytes(); assert module_bytes.count(module_guard) == 1
     module_mutant_source = out/'project-module-mutant.kotoba'
     module_mutant_source.write_bytes(module_bytes.replace(module_guard,b'false'))
@@ -225,7 +219,7 @@ def main():
         f'file {digest(p.read_bytes())} {p}\n' for p in sorted((entry,dep)))
     lock.write_text(lock_text)
     bad = run_graph(digest(lock_text.encode()))
-    assert not bad.stderr and re.search(rb':status :ok :result 33(?:\s|})',bad.stdout) and b'GRAPH-BEGIN' not in bad.stdout, (bad.returncode,bad.stdout,bad.stderr)
+    assert bad.returncode == 0 and not bad.stderr and re.search(rb':status :ok :result 0(?:\s|})',bad.stdout) and b'GRAPH-BEGIN' in bad.stdout, (bad.returncode,bad.stdout[-400:],bad.stderr)
     # ADR 0413: float SIR is no longer refused; a dep of float primitives links like an integer one
     dep.write_text('(ns dep (:export [dep]))\n(defn dep [x :i64] :i64 (__r6-as :i64 (f64-add (__r6-as :f64 x) (__r6-as :f64 x))))\n')
     lock_text = f'KSL1\nentry {entry}\nroot {graph_dir}\n' + ''.join(
@@ -238,7 +232,14 @@ def main():
         f'file {digest(p.read_bytes())} {p}\n' for p in sorted((entry,dep)))
     lock.write_text(lock_text)
     bad = run_graph(digest(lock_text.encode()))
-    assert not bad.stderr and re.search(rb':status :ok :result 33(?:\s|})',bad.stdout) and b'GRAPH-BEGIN' not in bad.stdout, (bad.returncode,bad.stdout,bad.stderr)
+    assert bad.returncode == 0 and not bad.stderr and re.search(rb':status :ok :result 0(?:\s|})',bad.stdout) and b'GRAPH-BEGIN' in bad.stdout, (bad.returncode,bad.stdout[-400:],bad.stderr)
+    # a permission that a Wasm program cannot have (KOTOBA-1089)
+    dep.write_text('(ns dep (:export [dep]))\n(defn dep [x :i64] :i64 (let [s (typed-cap-call :fs/app-data :string :string "x")] x))\n')
+    lock_text = f'KSL1\nentry {entry}\nroot {graph_dir}\n' + ''.join(
+        f'file {digest(p.read_bytes())} {p}\n' for p in sorted((entry,dep)))
+    lock.write_text(lock_text)
+    bad = run_graph(digest(lock_text.encode()))
+    assert not bad.stderr and re.search(rb':status :ok :result 33(?:\s|})',bad.stdout) and b'GRAPH-BEGIN' not in bad.stdout, (bad.returncode,bad.stdout[-400:],bad.stderr)
     runtime_source = out/'project-runtime.kotoba'; runtime_source.write_bytes(prefix+RUNTIME_FIXTURE.read_bytes())
     runtime_image = out/'project-runtime.elf'
     built = subprocess.run([str(compiler),'compile',str(runtime_source),'--target',target,'--output',str(runtime_image),'--format','static'],
@@ -249,11 +250,10 @@ def main():
                                     capture_output=True,timeout=300)
     assert runtime_result.returncode == 0 and not runtime_result.stderr and re.search(rb':status :ok :result 0(?:\s|})',runtime_result.stdout), (runtime_result.returncode,runtime_result.stdout,runtime_result.stderr)
     runtime_guard = b'(not (xw-project-runtime-map-valid? R M))'
-    runtime_archive_guard = b'(not (xw-project-runtime-archive-valid? L R))'
+    runtime_archive_guard = b'(= (bit-and word 255) (xw-project-runtime-arity L 0 first (u64-shift-right word 8)))'
     runtime_bytes = runtime_source.read_bytes(); assert runtime_bytes.count(runtime_guard) == 1
     assert runtime_bytes.count(runtime_archive_guard) == 1
-    # Remove both layers to expose the reserved-index map check independently.
-    runtime_mutant_source = out/'runtime-map-mutant.kotoba'; runtime_mutant_source.write_bytes(runtime_bytes.replace(runtime_guard,b'false').replace(runtime_archive_guard,b'false'))
+    runtime_mutant_source = out/'runtime-map-mutant.kotoba'; runtime_mutant_source.write_bytes(runtime_bytes.replace(runtime_guard,b'false'))
     runtime_mutant = out/'runtime-map-mutant.elf'
     built = subprocess.run([str(compiler),'compile',str(runtime_mutant_source),'--target',target,'--output',str(runtime_mutant),'--format','static'],
                            cwd=out,env=env,capture_output=True,timeout=900)
@@ -262,7 +262,7 @@ def main():
     negative = subprocess.run([str(runtime_mutant)],cwd=out,env=dict(PATH='/nonexistent',KEXE_ALLOW='-',KEXE_STRUCTURED_REPORT='1',KEXE_STACK_BYTES='8388608'),
                               capture_output=True,timeout=300)
     assert not negative.stderr and re.search(rb':status :ok :result 4(?:\s|})',negative.stdout), (negative.returncode,negative.stdout,negative.stderr)
-    archive_map_source = out/'runtime-archive-mutant.kotoba'; archive_map_source.write_bytes(runtime_bytes.replace(runtime_archive_guard,b'false'))
+    archive_map_source = out/'runtime-archive-mutant.kotoba'; archive_map_source.write_bytes(runtime_bytes.replace(runtime_archive_guard,b'true'))
     archive_map_image = out/'runtime-archive-mutant.elf'
     built = subprocess.run([str(compiler),'compile',str(archive_map_source),'--target',target,'--output',str(archive_map_image),'--format','static'],
                            cwd=out,env=env,capture_output=True,timeout=900)
@@ -284,7 +284,7 @@ def main():
     trampoline_wasm = bytes.fromhex(match.group(1).decode()); assert trampoline_wasm[:8] == b'\x00asm\x01\x00\x00\x00'
     trampoline_wasm_path = out/'runtime-trampoline.wasm'; trampoline_wasm_path.write_bytes(trampoline_wasm)
     print('WASM_PROJECT_TRAMPOLINE_HEX', trampoline_wasm.hex())
-    trampoline_guard = b'(< entry (+ XW-NIMPORT runtime-count))'
+    trampoline_guard = b'(< entry (+ (xw-nimport M) runtime-count))'
     trampoline_bytes = trampoline_source.read_bytes(); assert trampoline_bytes.count(trampoline_guard) == 1
     trampoline_mutant_source = out/'runtime-trampoline-mutant.kotoba'; trampoline_mutant_source.write_bytes(trampoline_bytes.replace(trampoline_guard,b'false'))
     trampoline_mutant = out/'runtime-trampoline-mutant.elf'
@@ -302,7 +302,7 @@ def main():
                'stubFixtureSha256':sha(STUB_FIXTURE),'stubSourceSha256':sha(stub_source),'stubImageSha256':sha(stub_image),
                'stubNegativeSourceSha256':sha(stub_mutant_source),'stubNegativeImageSha256':sha(stub_mutant),
                'archiveNegativeSourceSha256':sha(archive_source),'archiveNegativeImageSha256':sha(archive_image),
-               'payloadNegativeControls':payload_receipts,
+               'payloadNegativeSourceSha256':sha(payload_source),'payloadNegativeImageSha256':sha(payload_image),
                'poolNegativeSourceSha256':sha(pool_source),'poolNegativeImageSha256':sha(pool_image),
                'projectModuleSha256':sha(wasm_path), 'projectModuleNegativeSha256':sha(module_mutant),
                'projectLinkedSha256':sha(linked_path), 'policyNegativeSha256':sha(policy_image),

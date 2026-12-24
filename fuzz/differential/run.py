@@ -1,29 +1,29 @@
 """Compile random programs, run them, and compare each result with the evaluator in gen.py (amu#2002).
 
-  run.py --compiler AMU --target x86_64-linux|x86_64-kx64|aarch64-linux|wasm32-wasi|macos [--mode general,vector,trap,diamond,shared] [--seed N] [--count N]
+  run.py --compiler AMU --target x86_64-linux|x86_64-kx64|aarch64-linux|wasm32-wasi|macos [--mode general,vector,trap,diamond,shared,owner,holder] [--seed N] [--count N]
          [--jobs N] [--seconds N] [--fuel] [--keep DIR] [--cases DIR]
 
 Exit 0 only when every program compiled and agreed. A program that is refused, does not agree or is not reached within
 --seconds is a failure: a short run must not look like a full one. --fuel (Linux) reruns each program with exactly the
 fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
-DIR/*.kotoba, whose first line is `;; expect: N`. x86_64-kx64 (mode shared
-only, without --fuel and --cases) makes two modules of each program, links them with --format kx64-v1 and runs them with
-the runner of the same compiler. wasm32-wasi runs in the `wasmtime` of the PATH. For ARM64 Linux
+DIR/*.kotoba, whose first line is `;; expect: N`. x86_64-kx64 (modes shared,
+owner and holder, without --fuel) makes two or three modules of each program, links them with --format kx64-v1 and runs them with
+the runner of the same compiler; its --cases are in cases-modules, with all modules of a program in one file. wasm32-wasi runs in the `wasmtime` of the PATH. For ARM64 Linux
 programs under qemu set KEXE_SECCOMP=if-available (it is passed on): qemu has no seccomp.
 """
 import argparse,collections,concurrent.futures as cf,hashlib,os,re,shutil,subprocess,sys,tempfile,time
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import gen
 A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",required=True,choices=["x86_64-linux","x86_64-kx64","aarch64-linux","wasm32-wasi","macos"])
-A.add_argument("--mode",default="general,vector,trap,diamond,shared"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
+A.add_argument("--mode",default="general,vector,trap,diamond,shared,owner,holder"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
 A.add_argument("--jobs",type=int,default=4); A.add_argument("--seconds",type=int,default=600); A.add_argument("--fuel",action="store_true"); A.add_argument("--keep"); A.add_argument("--cases")
 def call(a,D,env=None,t=30):
     try: r=subprocess.run(a,cwd=D,env={"PATH":"/usr/bin:/bin",**(env or {})},capture_output=True,timeout=t)
     except subprocess.TimeoutExpired: return "timeout",""
     return r.returncode,(r.stdout+r.stderr).decode("latin1")
 def kx64(o,D,src,out):
-    c=os.path.abspath(o.compiler); d=f"{D}/{out}.d"; os.makedirs(d); m,l=gen.split(open(f"{D}/{src}").read()); T=["--target","x86_64-linux"]; F=[]
-    for n,t in (("lib",l),("main",m)): open(f"{d}/{n}.kotoba","w").write(t); F.append(f"file {hashlib.sha256(t.encode()).hexdigest()} {d}/{n}.kotoba\n")
+    c=os.path.abspath(o.compiler); d=f"{D}/{out}.d"; os.makedirs(d); T=["--target","x86_64-linux"]; F=[]
+    for n,t in sorted(gen.modules(open(f"{D}/{src}").read(),src.split("-")[0])): open(f"{d}/{n}.kotoba","w").write(t); F.append(f"file {hashlib.sha256(t.encode()).hexdigest()} {d}/{n}.kotoba\n")
     lock=f"KSL1\nentry {d}/main.kotoba\nroot {d}\n"+"".join(F); open(f"{D}/{out}.ksl","w").write(lock)
     r=call([c,"compile",f"{d}/main.kotoba",*T,"--output",f"{D}/{out}.kx","--format","kx64-v1","--source-path",d,"--source-lock",f"{D}/{out}.ksl","--source-lock-sha256",hashlib.sha256(lock.encode()).hexdigest()],D,{"KEXE_CAP_RESOURCES_35":D})
     if r[0]==0: open(f"{D}/{out}","wb").write(open(f"{D}/{out}.kx","rb").read().split(b"\n\n",1)[1])
@@ -70,7 +70,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="amu-diff-") as D, cf.ThreadPoolExecutor(o.jobs) as ex:
         D=os.path.realpath(D); work=[(m,s) for m in o.mode.split(",") for s in range(o.seed,o.seed+o.count)]
         if o.target=="x86_64-kx64":
-            if o.mode!="shared" or o.fuel or o.cases: sys.exit("x86_64-kx64: --mode shared only, without --fuel and --cases")
+            if set(o.mode.split(","))-{"shared","owner","holder"} or o.fuel: sys.exit("x86_64-kx64: --mode shared, owner or holder, without --fuel")
             shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)),"../../seed/x86_64-kx64-runner.kotoba"),D+"/runner.kotoba"); q=build(o,D,"runner.kotoba","runner")
             if q[0]!=0: sys.exit("runner: "+q[1][-300:])
         cases=sorted(f[:-7] for f in os.listdir(o.cases) if f.endswith(".kotoba") and f[0]!=".") if o.cases else []

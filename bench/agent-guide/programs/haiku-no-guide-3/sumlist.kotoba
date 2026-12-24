@@ -1,0 +1,9 @@
+(defn valid-int? [s]
+  (boolean (re-matches #"-?[0-9]+" s)))
+
+(defn main []
+  (let [items (split "10,20,x,30" ",")
+        valid (filter valid-int? items)]
+    (println (reduce + (map parse-long valid)))
+    (println (- (count items) (count valid))))
+  0)

@@ -1,0 +1,13 @@
+(ns lcm-task (:export [main]))
+
+(defn- gcd [a :i64 b :i64] :i64
+  (if (zero? b)
+    a
+    (gcd b (rem a b))))
+
+(defn- lcm2 [a :i64 b :i64] :i64
+  (quot (* a b) (gcd a b)))
+
+(defn main [] :i64
+  (println (lcm2 (lcm2 12 18) 27))
+  0)

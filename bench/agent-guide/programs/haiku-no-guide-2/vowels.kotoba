@@ -1,0 +1,13 @@
+(defn vowel? [c]
+  (contains? #{"a" "e" "i" "o" "u"} c))
+
+(defn count-vowels [text]
+  (loop [i 0 n 0]
+    (if (= i (count text))
+      n
+      (recur (inc i)
+             (if (vowel? (subs text i (+ i 1))) (inc n) n)))))
+
+(defn main []
+  (println (count-vowels "the quick brown fox jumps over the lazy dog"))
+  0)

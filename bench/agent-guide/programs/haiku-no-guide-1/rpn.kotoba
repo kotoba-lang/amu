@@ -1,0 +1,23 @@
+(defn apply-op [op a b]
+  (if (= op "+")
+    (+ a b)
+    (if (= op "-")
+      (- a b)
+      (* a b))))
+
+(defn rpn [tokens]
+  (reduce (fn [stack t]
+            (if (contains? #{"+" "-" "*"} t)
+              (let [b (first stack)
+                    a (second stack)]
+                (cons (apply-op t a b) (drop 2 stack)))
+              (cons (parse-int t) stack)))
+          ()
+          tokens))
+
+(defn parse-int [s]
+  (reduce (fn [acc c] (+ (* acc 10) (- (int c) (int \0)))) 0 s))
+
+(defn main []
+  (println (first (rpn (clojure.string/split "3 4 + 2 *" #" "))))
+  0)

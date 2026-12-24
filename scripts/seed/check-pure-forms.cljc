@@ -79,7 +79,7 @@
  ["cond-is-if" ["(defn main [] :i64 (cond (< 1 2) 1 :else 0))\n" "(def main (lam [] :i64 (if (< 1 2) 1 0)))\n"] "(def main (lam [] :i64 (if (< 1 3) 1 0)))\n"]
 ])
 (def mutants [
- ["no-pure-pass" [["(nm-run-defs (nm-dp-norm (nm-pure-norm (nm-r6b-norm (nm-intern-nodes M S 1)))))" "(nm-run-defs (nm-dp-norm (nm-r6b-norm (nm-intern-nodes M S 1))))"]] "@CORPUS@" "E2005 export of undefined function 'main'"]
+ ["no-pure-pass" [["(nm-run-defs (nm-dp-norm (nm-pure-norm (nm-r6b-norm (nm-lib-scope (nm-intern-nodes M S 1))))))" "(nm-run-defs (nm-dp-norm (nm-r6b-norm (nm-lib-scope (nm-intern-nodes M S 1)))))"]] "@CORPUS@" "E2005 export of undefined function 'main'"]
  ["app-keeps-its-head" [["(= (nm-kind M op) ND-SYM) (nm-set-nf M n NF-FIRST op)" "(= (nm-kind M op) ND-SYM) (nm-touch M)"]] "@CORPUS@" "E2101 unknown or unsupported form 'app'"]
  ["ref-keeps-its-head" [["(nm-pf-head? M n nm-pf-ref) (nm-pf-refs (nm-pf-ref1 M n) (+ n 1))" "(nm-pf-head? M n nm-pf-ref) (nm-pf-refs M (+ n 1))"]] "@CORPUS@" "unknown or unsupported form 'ref'"]
  ["top-lam-unchecked" [["(and (= (nm-count M l) 4) (= (nm-kind M v) ND-VEC) (nm-pf-typed-params? M v) (nm-pf-type? M r))" "(and (= (nm-kind M v) ND-VEC) (nm-pf-type? M r))"]] "(ns d (:export [main]))\n(def f (lam [x] :i64 x))\n(def main (lam [] :i64 1))\n" nil]

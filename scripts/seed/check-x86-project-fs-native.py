@@ -128,13 +128,13 @@ def main():
     assert abs(clock_ms - int(time.time() * 1000)) <= 10000, clock_ms
     clock_refusal_scope = out / 'clock-refusal-scope'
     clock_refusal_scope.mkdir()
-    missing_clock = execute('ungranted-clock', clock_refusal_scope, '35,38', 120,
+    missing_clock = execute('ungranted-clock', clock_refusal_scope, '35,38', 126,
                             resource_scope=clock_refusal_scope)
     assert b'KEXE_CAP {:wire 7 :refused :not-granted}' in missing_clock.stderr
     assert not list(clock_refusal_scope.iterdir()), 'clock refusal reached filesystem effects'
-    missing = execute('ungranted-fs', base, '7,38', 120)
+    missing = execute('ungranted-fs', base, '7,38', 126)
     assert b'KEXE_CAP {:wire 35 :refused :not-granted}' in missing.stderr
-    missing_cli = execute('ungranted-cli', base, '7,35', 120)
+    missing_cli = execute('ungranted-cli', base, '7,35', 126)
     assert b'KEXE_CAP {:wire 38 :refused :not-granted}' in missing_cli.stderr
     outside = out / 'outside'
     outside.mkdir()
@@ -147,15 +147,15 @@ def main():
             expected_stdout=b'kotoba-stdout-marker')
     execute('declared-stderr', base, '39,38', extra_args=('stderr',),
             expected_stderr=b'kotoba-stderr-marker')
-    missing_stdout = execute('ungranted-stdout', base, '39,38', 120,
+    missing_stdout = execute('ungranted-stdout', base, '39,38', 126,
                              extra_args=('stdout',))
     assert b'KEXE_CAP {:wire 37 :refused :not-granted}' in missing_stdout.stderr
-    missing_stderr = execute('ungranted-stderr', base, '37,38', 120,
+    missing_stderr = execute('ungranted-stderr', base, '37,38', 126,
                              extra_args=('stderr',))
     assert b'KEXE_CAP {:wire 39 :refused :not-granted}' in missing_stderr.stderr
     entropy = execute('declared-entropy', base, '23,38', extra_args=('entropy',))
     assert re.search(rb':result 1\b', entropy.stdout), entropy.stdout
-    missing_entropy = execute('ungranted-entropy', base, '38', 120,
+    missing_entropy = execute('ungranted-entropy', base, '38', 126,
                               extra_args=('entropy',))
     assert b'KEXE_CAP {:wire 23 :refused :not-granted}' in missing_entropy.stderr
     for label, filename, old, new, diagnostic in [
@@ -167,15 +167,15 @@ def main():
         build(label, files, diagnostic)
     files = dict(original)
     files['entry.kotoba'] = files['entry.kotoba'].replace(
-        b'[:clock/now :cli/args :entropy/draw]',
-        b'[:clock/now :cli/args :entropy/draw :process/spawn]').replace(
+        b'[:clock/now :cli/args :entropy/draw ',
+        b'[:clock/now :cli/args :entropy/draw :process/spawn ').replace(
         b'(typed-cap-call :clock/now :string :string "wall")',
         b'(typed-cap-call :process/spawn :string :string "wall")')
     build('unsupported-wire', files, b'E7101')
     files = dict(original)
     files['entry.kotoba'] = files['entry.kotoba'].replace(
-        b'(:capabilities [:clock/now :cli/args :entropy/draw])',
-        b'(:capabilities [:cli/args :entropy/draw])')
+        b'(:capabilities [:clock/now :cli/args ',
+        b'(:capabilities [:cli/args ')
     build('missing-clock-declaration', files, b'E2176')
     files = dict(original)
     files['io.kotoba'] = files['io.kotoba'].replace(

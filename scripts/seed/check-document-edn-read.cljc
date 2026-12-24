@@ -22,7 +22,7 @@
 
 (def corpus (.joinpath u/root "seed/tests/native-document-edn-read.kotoba"))
 (def check "seed/21-check.kotoba")
-(def fixed "(defn- document-edn-read [s :string] :document (__r6-dd (__kr_dnorm s)))")
+(def fixed "(defn- document-edn-read [s :string] :document (__r6-dd (__kr_dread s)))")
 (def unfixed "(defn- document-edn-read [s :string] :document (__r6-dd s))")
 
 (defn main [compiler output]

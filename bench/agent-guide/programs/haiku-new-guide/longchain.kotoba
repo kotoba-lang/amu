@@ -1,0 +1,24 @@
+(ns long-chain (:export [main]))
+
+(defn- chain-len [start :i64] :i64
+  (loop [m start
+         steps 1]
+    (if (= m 1)
+      steps
+      (recur (if (even? m) (quot m 2) (+ (* 3 m) 1))
+             (+ steps 1)))))
+
+(defn- longest-start [limit :i64] :i64
+  (loop [s 1
+         best 1
+         best-len 1]
+    (if (= s limit)
+      best
+      (let [len (chain-len s)]
+        (if (> len best-len)
+          (recur (+ s 1) s len)
+          (recur (+ s 1) best best-len))))))
+
+(defn main [] :i64
+  (println (longest-start 100000))
+  0)

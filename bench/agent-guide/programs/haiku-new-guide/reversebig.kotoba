@@ -1,0 +1,13 @@
+(ns reverse-big (:export [main]))
+
+(defn- squares [n :i64] :vector-i64
+  (loop [i 0
+         v (vector-alloc n)]
+    (if (= i n)
+      v
+      (recur (+ i 1) (vector-assoc! v i (* i i))))))
+
+(defn main [] :i64
+  (let [r (reverse (squares 100000))]
+    (println (nth r 0) (nth r 1) (nth r 2)))
+  0)

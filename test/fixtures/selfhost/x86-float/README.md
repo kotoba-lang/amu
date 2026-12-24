@@ -12,8 +12,7 @@ exceptions masked and DAZ/FTZ disabled. The extra 16-byte scratch reservation
 is counted against the existing 4096-byte frame limit; integer-only frames
 are unchanged. MIN/MAX explicitly handle NaN and signed zero instead of
 using the different MINSD/MINSS selection rule. Float-to-i64 conversion
-handles NaN and positive overflow before CVTT; negative overflow saturates
-to MIN. No additional NaN payload-selection promise is introduced.
+stops (ud2) on NaN and on every value outside [-2^63, 2^63) (ADR 0398, 0429). No additional NaN payload-selection promise is introduced.
 
 Scalar ELF retains its main()->i64 public boundary and handle/capability
 refusals. The context route retains raw-bit stack arguments. The kernel
@@ -24,7 +23,7 @@ Required native sources:
 
 - `native/x86_float_test.kotoba`: main=511 across nine groups covering all 36
   tags, NaN/SNaN ordered comparisons, signed-zero min/max in both operand
-  orders, NaN/overflow/divide-by-zero arithmetic, integer saturation,
+  orders, NaN/overflow/divide-by-zero arithmetic, the representable integer limits,
   exact/rounded conversions, gradual underflow,
   sqrt and five-register private calls.
 - `native/x86_float_stack_test.kotoba`: context-profile main=3; six-argument
