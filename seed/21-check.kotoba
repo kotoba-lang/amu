@@ -586,6 +586,15 @@
       (ck-err M E-CHECK-ARITY h 2))))
 
 ;; (assert c) -> (if c 0 TRAP)
+;; KOTOBA-1080: a stop; NF-AUX of the TRAP list is the number of its sentence (io-stop-text, seed/02), R0 = the list
+(defn- ck-trapn [M :vector-i64 tok :i64 number :i64] :vector-i64
+  (let [M1 (ck-mkh M tok HD-TRAP 0) n (ck-r M1)] (nm-put (nm-set-nf M1 n NF-AUX number) MM-R0 n)))
+;; (__r6-stop N): library text stops with the sentence of number N, a literal; the type is :i64
+(defn- ck-r6b-stop [M :vector-i64 n :i64] :vector-i64
+  (let [a (nm-next M (nm-first M n))]
+    (cond (nm-ne (nm-count M n) 2) (ck-err M E-CHECK-ARITY (nm-first M n) 1)
+          (or (nm-ne (nm-kind M a) ND-INT) (< (nm-nf M a NF-AUX) 1) (> (nm-nf M a NF-AUX) 65000)) (ck-err M E-CHECK-TYPE a TY-I64)
+          :else (ck-mark (nm-set-nf M n NF-AUX (nm-nf M a NF-AUX)) n TY-I64 HD-TRAP))))
 (defn- ck-ds-assert [M :vector-i64 n :i64] :vector-i64
   (let [h (nm-first M n)
         c (nm-next M h)
@@ -593,7 +602,7 @@
     (if (= (nm-count M n) 2)
       (let [M1 (ck-n-int M tok 0)
             z (ck-r M1)
-            M2 (ck-mkh M1 tok HD-TRAP 0)
+            M2 (ck-trapn M1 tok 3)
             tr (ck-r M2)
             M3 (ck-chain3 M2 c z tr)]
         (ck-rehead M3 n HD-IF c))
@@ -699,7 +708,7 @@
 (defn- ck-case-else [M :vector-i64 dflt :i64 tok :i64] :vector-i64
   (let [M1 (ck-n-kw M tok KW-ELSE)
         k (ck-r M1)
-        M2 (ck-mkh M1 tok HD-TRAP 0)
+        M2 (ck-trapn M1 tok 19)
         tr (ck-r M2)
         M3 (ck-chain2 M2 k (ck-sel dflt dflt tr))]
     (nm-put M3 MM-R0 k)))
@@ -2362,6 +2371,7 @@
         (= hd HD-TYPED-CAP-CALL) (ck-cap M n fx)
         (= hd HD-DO) (ck-do M n fx ctx)
         (= hd HD-TRAP) (ck-mark M n 0 HD-TRAP)
+        (= hd HD-R6-STOP) (ck-r6b-stop M n)
         (= hd HD-RECORD-NEW) (ck-recnew M n fx)
         (= hd HD-RECORD) (ck-recnew M n fx)
         (= hd HD-RECORD-CTOR) (ck-ctor M n fx)
@@ -7068,7 +7078,7 @@
 (defn- ck-r6b-t-doc-runtime50 [] :string
   (string-concat "                          (recur (+ cursor 2) (vector-conj bytes (+ (* high 16) low))))))]\n" (string-concat "        (string-from-utf8 (bytes-from-vector-i64 decoded))))))\n" (string-concat "\n" (string-concat "(defn- __kr_dprint [document :string] :string\n" (string-concat "  (let [canonical (__kr_dcanon document)\n" "        validated (__kr_drdecode canonical)\n"))))))
 (defn- ck-r6b-t-doc-runtime51 [] :string
-  (string-concat "        bytes (string-to-utf8 canonical)\n" (string-concat "        count (bytes-count bytes)]\n" (string-concat "    (if (> count 32768) (__kr_dtraps)\n" (string-concat "      (loop [index 0 output \"\"]\n" (string-concat "        (if (>= index count) output\n" "          (let [value (bytes-at bytes index)]\n"))))))
+  (string-concat "        bytes (string-to-utf8 canonical)\n" (string-concat "        count (bytes-count bytes)]\n" (string-concat "    (if (> count 32768) (string-substring \"x\" 0 (__r6-stop 1431))\n" (string-concat "      (loop [index 0 output \"\"]\n" (string-concat "        (if (>= index count) output\n" "          (let [value (bytes-at bytes index)]\n"))))))
 (defn- ck-r6b-t-doc-runtime52 [] :string
   (string-concat "            (recur (+ index 1)\n" (string-concat "                   (string-concat output\n" (string-concat "                     (string-concat (__kr_dhexd (quot value 16))\n" (string-concat "                                    (__kr_dhexd (bit-and value 15)))))))))))\n" (string-concat "\n" "(defn- document-print [document :document] :string\n"))))))
 (defn- ck-r6b-t-doc-runtime53 [] :string
@@ -7108,7 +7118,7 @@
 (defn- ck-r6b-t-doc0 [] :string
   (string-concat "(defn- __kr_dw [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n"
   (string-concat "(defn- __kr_dcloser [c :i64] :bool (or (= c 93) (or (= c 41) (= c 125))))\n"
-  (string-concat "(defn- __kr_dtrap [] :i64 (vector-at [0] 1))\n"
+  (string-concat "(defn- __kr_dtrap [] :i64 (__r6-stop 1366))\n"
   (string-concat "(defn- __kr_dtraps [] :string (string-substring \"x\" 0 (__kr_dtrap)))\n"
   (string-concat "(defn- __kr_dempty [] :string (string-substring \"x\" 0 0))\n"
   "(defn- __kr_dtokend [s :string i :i64] :i64 (if (>= i (string-length s)) i (let [c (string-code-point-at s i)] (cond (= c 32) i (__kr_dcloser c) i :else (__kr_dtokend s (+ i (__kr_dw c)))))))\n"))))))
@@ -7131,7 +7141,7 @@
   (string-concat "(defn- __kr_dnumkind [t :string i :i64 e :i64] :i64 (let [c0 (__kr_dat t i e) i0 (if (or (= c0 43) (= c0 45)) (+ i 1) i) d1 (__kr_ddigend t i0 e)] (if (= d1 e) (if (> d1 i0) 2 0) (let [c (string-code-point-at t d1)] (cond (= c 46) (let [d2 (__kr_ddigend t (+ d1 1) e)] (if (and (= d1 i0) (= d2 (+ d1 1))) 0 (if (= (__kr_dexpend t d2 e) e) 3 0))) (or (= c 101) (= c 69)) (if (= d1 i0) 0 (let [x (__kr_dexpend t d1 e)] (if (< x 0) 0 (if (= (__kr_dexpend t x e) e) 3 0)))) :else 0)))))\n"
   (string-concat "(defn- __kr_dkindat [d :string i :i64 e :i64] :i64 (let [c (string-code-point-at d i)] (cond (= c 34) 4 (= c 58) 5 (= c 91) 7 (= c 40) 8 (= c 35) (if (= (string-code-point-at d (+ i 1)) 123) 9 -1) (= c 123) 10 (__kr_dregeq d i e \"nil\" 0) 0 (__kr_dregeq d i e \"true\" 0) 1 (__kr_dregeq d i e \"false\" 0) 1 :else (let [k (__kr_dnumkind d i e)] (if (= k 0) 6 k)))))\n"
   (string-concat "(defn- __kr_dkindn [d :string] :i64 (__kr_dkindat d 0 (string-length d)))\n"
-  (string-concat "(defn- __kr_dreq [d :string lo :i64 hi :i64] :string (let [k (__kr_dkindn d)] (if (or (< k lo) (> k hi)) (__kr_dtraps) d)))\n"
+  (string-concat "(defn- __kr_dis [d :string lo :i64 hi :i64] :bool (let [k (__kr_dkindn d)] (and (>= k lo) (<= k hi))))\n"
   "(defn- __kr_dparseneg [t :string i :i64 acc :i64] :i64 (if (>= i (string-length t)) acc (__kr_dparseneg t (+ i 1) (- (* acc 10) (- (string-code-point-at t i) 48)))))\n"))))))
 (defn- ck-r6b-t-doc4 [] :string
   (string-concat "(defn- __kr_dparse [t :string] :i64 (let [c (string-code-point-at t 0)] (if (= c 45) (__kr_dparseneg t 1 0) (- 0 (__kr_dparseneg t (if (= c 43) 1 0) 0)))))\n"
@@ -7151,15 +7161,25 @@
   (string-concat "(defn- __kr_dunesc [t :string] :string (__kr_dunescfrom (__kr_dempty) t 1 (- (string-length t) 1)))\n"
   (string-concat "(defn- __kr_dsymok [c :i64] :bool (cond (<= c 32) (= 0 1) (= c 44) (= 0 1) (= c 91) (= 0 1) (= c 93) (= 0 1) (= c 123) (= 0 1) (= c 125) (= 0 1) (= c 40) (= 0 1) (= c 41) (= 0 1) (= c 34) (= 0 1) (= c 39) (= 0 1) (= c 59) (= 0 1) (= c 96) (= 0 1) (= c 126) (= 0 1) (= c 94) (= 0 1) :else (not (= c 92))))\n"
   (string-concat "(defn- __kr_dsymsok [s :string i :i64] :bool (if (>= i (string-length s)) (= 0 0) (let [c (string-code-point-at s i)] (if (__kr_dsymok c) (__kr_dsymsok s (+ i (__kr_dw c))) (= 0 1)))))\n"
-  (string-concat "(defn- __kr_dsym [s :string] :string (cond (= (string-length s) 0) (__kr_dtraps) (not (__kr_dsymsok s 0)) (__kr_dtraps) (= (string-code-point-at s 0) 58) (__kr_dtraps) (= (string-code-point-at s 0) 35) (__kr_dtraps) (string=? s \"nil\") (__kr_dtraps) (string=? s \"true\") (__kr_dtraps) (string=? s \"false\") (__kr_dtraps) (= (__kr_dnumkind s 0 (string-length s)) 0) s :else (__kr_dtraps)))\n"
+  (string-concat "(defn- __kr_dsym [s :string] :string (cond (= (string-length s) 0) (string-substring \"x\" 0 (__r6-stop 788)) (not (__kr_dsymsok s 0)) (string-substring \"x\" 0 (__r6-stop 788)) (= (string-code-point-at s 0) 58) (string-substring \"x\" 0 (__r6-stop 788)) (= (string-code-point-at s 0) 35) (string-substring \"x\" 0 (__r6-stop 788)) (string=? s \"nil\") (string-substring \"x\" 0 (__r6-stop 788)) (string=? s \"true\") (string-substring \"x\" 0 (__r6-stop 788)) (string=? s \"false\") (string-substring \"x\" 0 (__r6-stop 788)) (= (__kr_dnumkind s 0 (string-length s)) 0) s :else (string-substring \"x\" 0 (__r6-stop 788))))\n"
   (string-concat "(defn- __kr_dmax [a :i64 b :i64] :i64 (if (> a b) a b))\n"
   "(defn- __kr_dkwat [d :string i :i64] :bool (= (string-code-point-at d i) 58))\n"))))))
+;; KOTOBA-1080: one limit function for each operation, so that the stop names it (io-stop-op and io-stop-why, seed/02)
+(defn- ck-r6b-t-doc-limits [] :string
+  (string-concat "(defn- __kr_dover [d :string] :i64 (let [k (__kr_dkindn d)] (cond (< k 7) 0 (> (if (= k 10) (quot (__kr_dforms d) 2) (__kr_dforms d)) 32) 1 (> (__kr_ddepthat d 0) 33) 2 (> (__kr_dnodesat d 0) 4096) 3 :else 0)))\n"
+  (string-concat "(defn- __kr_dlim5 [d :string] :string (let [o (__kr_dover d)] (cond (= o 0) d (= o 1) (string-substring \"x\" 0 (__r6-stop 69)) (= o 2) (string-substring \"x\" 0 (__r6-stop 133)) :else (string-substring \"x\" 0 (__r6-stop 197)))))\n"
+  (string-concat "(defn- __kr_dlim7 [d :string] :string (let [o (__kr_dover d)] (cond (= o 0) d (= o 1) (string-substring \"x\" 0 (__r6-stop 71)) (= o 2) (string-substring \"x\" 0 (__r6-stop 135)) :else (string-substring \"x\" 0 (__r6-stop 199)))))\n"
+  (string-concat "(defn- __kr_dlim12 [d :string] :string (let [o (__kr_dover d)] (cond (= o 0) d (= o 1) (string-substring \"x\" 0 (__r6-stop 76)) (= o 2) (string-substring \"x\" 0 (__r6-stop 140)) :else (string-substring \"x\" 0 (__r6-stop 204)))))\n"
+  (string-concat "(defn- __kr_dlim13 [d :string] :string (let [o (__kr_dover d)] (cond (= o 0) d (= o 1) (string-substring \"x\" 0 (__r6-stop 77)) (= o 2) (string-substring \"x\" 0 (__r6-stop 141)) :else (string-substring \"x\" 0 (__r6-stop 205)))))\n"
+  (string-concat "(defn- __kr_dlim17 [d :string] :string (let [o (__kr_dover d)] (cond (= o 0) d (= o 1) (string-substring \"x\" 0 (__r6-stop 81)) (= o 2) (string-substring \"x\" 0 (__r6-stop 145)) :else (string-substring \"x\" 0 (__r6-stop 209)))))\n"
+  (string-concat "(defn- __kr_dlim18 [d :string] :string (let [o (__kr_dover d)] (cond (= o 0) d (= o 1) (string-substring \"x\" 0 (__r6-stop 82)) (= o 2) (string-substring \"x\" 0 (__r6-stop 146)) :else (string-substring \"x\" 0 (__r6-stop 210)))))\n"
+  "(defn- __kr_dlim21 [d :string] :string (let [o (__kr_dover d)] (cond (= o 0) d (= o 1) (string-substring \"x\" 0 (__r6-stop 85)) (= o 2) (string-substring \"x\" 0 (__r6-stop 149)) :else (string-substring \"x\" 0 (__r6-stop 213)))))\n"))))))))
 (defn- ck-r6b-t-doc7 [] :string
   (string-concat "(defn- __kr_ddepthitems [d :string i :i64 m :i64 mp :bool ky :bool] :i64 (let [c (string-code-point-at d i)] (cond (= c 32) (__kr_ddepthitems d (+ i 1) m mp ky) (__kr_dcloser c) m :else (let [here (if (and ky (__kr_dkwat d i)) 0 (__kr_ddepthat d i))] (__kr_ddepthitems d (__kr_dend d i) (__kr_dmax m here) mp (and mp (not ky)))))))\n"
   (string-concat "(defn- __kr_ddepthat [d :string i :i64] :i64 (let [k (__kr_dkindat d i (__kr_dend d i))] (if (< k 7) 1 (+ 1 (__kr_ddepthitems d (+ i (if (= k 9) 2 1)) 0 (= k 10) (= k 10))))))\n"
   (string-concat "(defn- __kr_dnodesitems [d :string i :i64 n :i64 mp :bool ky :bool] :i64 (let [c (string-code-point-at d i)] (cond (= c 32) (__kr_dnodesitems d (+ i 1) n mp ky) (__kr_dcloser c) n :else (let [here (if (and ky (__kr_dkwat d i)) 0 (__kr_dnodesat d i))] (__kr_dnodesitems d (__kr_dend d i) (+ n here) mp (and mp (not ky)))))))\n"
   (string-concat "(defn- __kr_dnodesat [d :string i :i64] :i64 (let [k (__kr_dkindat d i (__kr_dend d i))] (if (< k 7) 1 (+ 1 (__kr_dnodesitems d (+ i (if (= k 9) 2 1)) 0 (= k 10) (= k 10))))))\n"
-  (string-concat "(defn- __kr_dbounded [d :string] :string (let [k (__kr_dkindn d)] (cond (< k 7) d (> (if (= k 10) (quot (__kr_dforms d) 2) (__kr_dforms d)) 32) (__kr_dtraps) (> (__kr_ddepthat d 0) 33) (__kr_dtraps) (> (__kr_dnodesat d 0) 4096) (__kr_dtraps) :else d)))\n"
+  (string-concat (ck-r6b-t-doc-limits)
   "(defn- __kr_dlentext [acc :string tag :string s :string] :string (string-concat (string-concat (string-concat (string-concat acc tag) (string-from-i64 (string-length s))) \":\") s))\n"))))))
 (defn- ck-r6b-t-doc8 [] :string
   (string-concat "(defn- __kr_dlenrange [acc :string tag :string d :string i :i64 e :i64] :string (string-concat (string-concat (string-concat (string-concat acc tag) (string-from-i64 (- e i))) \":\") (string-substring d i e)))\n"
@@ -7170,36 +7190,36 @@
   "(defn- __kr_dkeycmp [key :string m :string i :i64 e :i64] :i64 (if (and (= (string-code-point-at key 0) 58) (__kr_dkwat m i)) (__kr_drcmp key 0 m i e) (string-compare (__kr_dcanon key) (__kr_dcanonat (__kr_dempty) m i))))\n"))))))
 (defn- ck-r6b-t-doc9 [] :string
   (string-concat "(defn- __kr_dmapfind [m :string key :string i :i64] :i64 (let [c (string-code-point-at m i)] (cond (= c 32) (__kr_dmapfind m key (+ i 1)) (__kr_dcloser c) -1 :else (let [ke (__kr_dend m i)] (if (string=? (__kr_dcanonat (__kr_dempty) m i) (__kr_dcanon key)) i (__kr_dmapfind m key (__kr_dend m (+ ke 1))))))))\n"
-  (string-concat "(defn- __kr_dmapslot [m :string key :string i :i64 u :bool] :i64 (let [c (string-code-point-at m i)] (cond (= c 32) (__kr_dmapslot m key (+ i 1) u) (__kr_dcloser c) i :else (let [ke (__kr_dend m i) o (__kr_dkeycmp key m i ke)] (cond (< o 0) i (and u (= o 0)) (__kr_dtrap) :else (__kr_dmapslot m key (__kr_dend m (+ ke 1)) u))))))\n"
+  (string-concat "(defn- __kr_dmapslot [m :string key :string i :i64 u :bool] :i64 (let [c (string-code-point-at m i)] (cond (= c 32) (__kr_dmapslot m key (+ i 1) u) (__kr_dcloser c) i :else (let [ke (__kr_dend m i) o (__kr_dkeycmp key m i ke)] (cond (< o 0) i (and u (= o 0)) (__r6-stop 722) :else (__kr_dmapslot m key (__kr_dend m (+ ke 1)) u))))))\n"
   (string-concat "(defn- __kr_dinsert [m :string q :i64 entry :string] :string (cond (= q (__kr_dclose m)) (if (= q (__kr_dopen m)) (string-concat (string-substring m 0 q) (string-concat entry (string-substring m q (string-length m)))) (string-concat (string-concat (string-substring m 0 q) \" \") (string-concat entry (string-substring m q (string-length m))))) :else (string-concat (string-substring m 0 q) (string-concat (string-concat entry \" \") (string-substring m q (string-length m))))))\n"
-  (string-concat "(defn- __kr_dmapput [m :string key :string value :string u :bool] :string (__kr_dbounded (__kr_dinsert m (__kr_dmapslot m key 1 u) (string-concat (string-concat key \" \") value))))\n"
-  (string-concat "(defn- __kr_dmapputu [m :string key :string value :string] :string (__kr_dmapput m key value (= 0 0)))\n"
-  "(defn- __kr_dassoc [m :string key :string value :string] :string (let [p (__kr_dmapfind m key 1)] (if (< p 0) (__kr_dmapput m key value (= 0 1)) (let [vs (+ (__kr_dend m p) 1) ve (__kr_dend m vs)] (__kr_dbounded (string-concat (string-substring m 0 vs) (string-concat value (string-substring m ve (string-length m)))))))))\n"))))))
+  (string-concat "(defn- __kr_dmapput [m :string key :string value :string u :bool] :string (__kr_dinsert m (__kr_dmapslot m key 1 u) (string-concat (string-concat key \" \") value)))\n"
+  (string-concat "(defn- __kr_dmapputu [m :string key :string value :string] :string (__kr_dlim18 (__kr_dmapput m key value (= 0 0))))\n"
+  "(defn- __kr_dassoc [m :string key :string value :string] :string (let [p (__kr_dmapfind m key 1)] (if (< p 0) (__kr_dmapput m key value (= 0 1)) (let [vs (+ (__kr_dend m p) 1) ve (__kr_dend m vs)] (string-concat (string-substring m 0 vs) (string-concat value (string-substring m ve (string-length m))))))))\n"))))))
 (defn- ck-r6b-t-doc10 [] :string
   (string-concat "(defn- __kr_dcut [d :string p :i64 e :i64] :string (cond (= (string-code-point-at d e) 32) (string-concat (string-substring d 0 p) (string-substring d (+ e 1) (string-length d))) (= (string-code-point-at d (- p 1)) 32) (string-concat (string-substring d 0 (- p 1)) (string-substring d e (string-length d))) :else (string-concat (string-substring d 0 p) (string-substring d e (string-length d)))))\n"
   (string-concat "(defn- __kr_ddissoc [m :string key :string] :string (let [p (__kr_dmapfind m key 1)] (if (< p 0) m (__kr_dcut m p (__kr_dend m (+ (__kr_dend m p) 1))))))\n"
-  (string-concat "(defn- __kr_dget [m0 :string key :string] [:option :string] (let [m (__kr_dreq m0 10 10) p (__kr_dmapfind m key 1)] (if (< p 0) (option-none-of [:option :string]) (let [vs (+ (__kr_dend m p) 1)] (option-some-of [:option :string] (string-substring m vs (__kr_dend m vs)))))))\n"
-  (string-concat "(defn- __kr_dmergefrom [acc :string m :string i :i64] :string (let [c (string-code-point-at m i)] (cond (= c 32) (__kr_dmergefrom acc m (+ i 1)) (__kr_dcloser c) acc :else (let [ke (__kr_dend m i) ve (__kr_dend m (+ ke 1))] (__kr_dmergefrom (__kr_dassoc acc (string-substring m i ke) (string-substring m (+ ke 1) ve)) m ve)))))\n"
-  (string-concat "(defn- __kr_dmerge [a :string b :string] :string (let [a1 (__kr_dreq a 10 10)] (__kr_dmergefrom a1 (__kr_dreq b 10 10) 1)))\n"
-  "(defn- __kr_dentry [m0 :string i :i64] [:option :string] (let [m (__kr_dreq m0 10 10)] (if (< i 0) (option-none-of [:option :string]) (let [p (__kr_ditem m 1 (* 2 i))] (if (< p 0) (option-none-of [:option :string]) (let [ke (__kr_dend m p)] (option-some-of [:option :string] (string-concat (string-concat \"[\" (string-substring m p (__kr_dend m (+ ke 1)))) \"]\"))))))))\n"))))))
+  (string-concat "(defn- __kr_dget [m0 :string key :string] [:option :string] (let [m (if (__kr_dis m0 10 10) m0 (string-substring \"x\" 0 (__r6-stop 258))) p (__kr_dmapfind m key 1)] (if (< p 0) (option-none-of [:option :string]) (let [vs (+ (__kr_dend m p) 1)] (option-some-of [:option :string] (string-substring m vs (__kr_dend m vs)))))))\n"
+  (string-concat "(defn- __kr_dmergefrom [acc :string m :string i :i64] :string (let [c (string-code-point-at m i)] (cond (= c 32) (__kr_dmergefrom acc m (+ i 1)) (__kr_dcloser c) acc :else (let [ke (__kr_dend m i) ve (__kr_dend m (+ ke 1))] (__kr_dmergefrom (__kr_dlim7 (__kr_dassoc acc (string-substring m i ke) (string-substring m (+ ke 1) ve))) m ve)))))\n"
+  (string-concat "(defn- __kr_dmerge [a :string b :string] :string (let [a1 (if (__kr_dis a 10 10) a (string-substring \"x\" 0 (__r6-stop 263)))] (__kr_dmergefrom a1 (if (__kr_dis b 10 10) b (string-substring \"x\" 0 (__r6-stop 263))) 1)))\n"
+  "(defn- __kr_dentry [m0 :string i :i64] [:option :string] (let [m (if (__kr_dis m0 10 10) m0 (string-substring \"x\" 0 (__r6-stop 264)))] (if (< i 0) (option-none-of [:option :string]) (let [p (__kr_ditem m 1 (* 2 i))] (if (< p 0) (option-none-of [:option :string]) (let [ke (__kr_dend m p)] (option-some-of [:option :string] (string-concat (string-concat \"[\" (string-substring m p (__kr_dend m (+ ke 1)))) \"]\"))))))))\n"))))))
 (defn- ck-r6b-t-doc11 [] :string
   (string-concat "(defn- __kr_dnth [d :string i :i64] [:option :string] (if (< i 0) (option-none-of [:option :string]) (let [p (__kr_ditem d (__kr_dopen d) i)] (if (< p 0) (option-none-of [:option :string]) (option-some-of [:option :string] (string-substring d p (__kr_dend d p)))))))\n"
-  (string-concat "(defn- __kr_dvat [d :string i :i64] [:option :string] (__kr_dnth (__kr_dreq d 7 7) i))\n"
-  (string-concat "(defn- __kr_dlat [d :string i :i64] [:option :string] (__kr_dnth (__kr_dreq d 8 8) i))\n"
-  (string-concat "(defn- __kr_dsat [d :string i :i64] [:option :string] (__kr_dnth (__kr_dreq d 9 9) i))\n"
+  (string-concat "(defn- __kr_dvat [d :string i :i64] [:option :string] (__kr_dnth (if (__kr_dis d 7 7) d (string-substring \"x\" 0 (__r6-stop 329))) i))\n"
+  (string-concat "(defn- __kr_dlat [d :string i :i64] [:option :string] (__kr_dnth (if (__kr_dis d 8 8) d (string-substring \"x\" 0 (__r6-stop 394))) i))\n"
+  (string-concat "(defn- __kr_dsat [d :string i :i64] [:option :string] (__kr_dnth (if (__kr_dis d 9 9) d (string-substring \"x\" 0 (__r6-stop 459))) i))\n"
   (string-concat "(defn- __kr_dvadd [v :string x :string] :string (__kr_dinsert v (__kr_dclose v) x))\n"
-  (string-concat "(defn- __kr_dconj [v0 :string x :string] :string (let [v (__kr_dreq v0 7 7)] (__kr_dbounded (__kr_dinsert v (__kr_dclose v) x))))\n"
-  "(defn- __kr_dvassoc [v0 :string i :i64 x :string] :string (let [v (__kr_dreq v0 7 7) p (if (< i 0) -1 (__kr_ditem v 1 i))] (if (< p 0) (__kr_dtraps) (__kr_dbounded (string-concat (string-substring v 0 p) (string-concat x (string-substring v (__kr_dend v p) (string-length v))))))))\n")))))))
+  (string-concat "(defn- __kr_dconj [v0 :string x :string] :string (let [v (if (__kr_dis v0 7 7) v0 (string-substring \"x\" 0 (__r6-stop 332)))] (__kr_dlim12 (__kr_dinsert v (__kr_dclose v) x))))\n"
+  "(defn- __kr_dvassoc [v0 :string i :i64 x :string] :string (let [v (if (__kr_dis v0 7 7) v0 (string-substring \"x\" 0 (__r6-stop 333))) p (if (< i 0) -1 (__kr_ditem v 1 i))] (if (< p 0) (string-substring \"x\" 0 (__r6-stop 653)) (__kr_dlim13 (string-concat (string-substring v 0 p) (string-concat x (string-substring v (__kr_dend v p) (string-length v))))))))\n")))))))
 (defn- ck-r6b-t-doc12 [] :string
-  (string-concat "(defn- __kr_dvremove [v0 :string i :i64] :string (let [v (__kr_dreq v0 7 7) p (if (< i 0) -1 (__kr_ditem v 1 i))] (if (< p 0) (__kr_dtraps) (__kr_dcut v p (__kr_dend v p)))))\n"
-  (string-concat "(defn- __kr_dvdrop [v0 :string n :i64] :string (let [v (__kr_dreq v0 7 7)] (cond (< n 0) (__kr_dtraps) (> n (__kr_dforms v)) (__kr_dtraps) (= n 0) v :else (let [p (__kr_ditem v 1 n)] (if (< p 0) \"[]\" (string-concat \"[\" (string-substring v p (string-length v))))))))\n"
+  (string-concat "(defn- __kr_dvremove [v0 :string i :i64] :string (let [v (if (__kr_dis v0 7 7) v0 (string-substring \"x\" 0 (__r6-stop 334))) p (if (< i 0) -1 (__kr_ditem v 1 i))] (if (< p 0) (string-substring \"x\" 0 (__r6-stop 654)) (__kr_dcut v p (__kr_dend v p)))))\n"
+  (string-concat "(defn- __kr_dvdrop [v0 :string n :i64] :string (let [v (if (__kr_dis v0 7 7) v0 (string-substring \"x\" 0 (__r6-stop 335)))] (cond (or (< n 0) (> n (__kr_dforms v))) (string-substring \"x\" 0 (__r6-stop 655)) (= n 0) v :else (let [p (__kr_ditem v 1 n)] (if (< p 0) \"[]\" (string-concat \"[\" (string-substring v p (string-length v))))))))\n"
   (string-concat "(defn- __kr_dsetcontains [s :string x :string i :i64] :bool (let [c (string-code-point-at s i)] (cond (= c 32) (__kr_dsetcontains s x (+ i 1)) (__kr_dcloser c) (= 0 1) :else (let [e (__kr_dend s i)] (if (string=? (__kr_dcanonat (__kr_dempty) s i) (__kr_dcanon x)) (= 0 0) (__kr_dsetcontains s x e))))))\n"
-  (string-concat "(defn- __kr_dsetc [s :string x :string] :bool (__kr_dsetcontains (__kr_dreq s 9 9) x 2))\n"
-  (string-concat "(defn- __kr_ditemslot [s :string cx :string i :i64 u :bool] :i64 (let [c (string-code-point-at s i)] (cond (= c 32) (__kr_ditemslot s cx (+ i 1) u) (__kr_dcloser c) i :else (let [o (string-compare cx (__kr_dcanonat (__kr_dempty) s i))] (cond (< o 0) i (and u (= o 0)) (__kr_dtrap) :else (__kr_ditemslot s cx (__kr_dend s i) u))))))\n"
-  "(defn- __kr_dsetput [s :string x :string] :string (__kr_dbounded (__kr_dinsert s (__kr_ditemslot s (__kr_dcanon x) 2 (= 0 0)) x)))\n"))))))
+  (string-concat "(defn- __kr_dsetc [s :string x :string] :bool (__kr_dsetcontains (if (__kr_dis s 9 9) s (string-substring \"x\" 0 (__r6-stop 452))) x 2))\n"
+  (string-concat "(defn- __kr_ditemslot [s :string cx :string i :i64 u :bool] :i64 (let [c (string-code-point-at s i)] (cond (= c 32) (__kr_ditemslot s cx (+ i 1) u) (__kr_dcloser c) i :else (let [o (string-compare cx (__kr_dcanonat (__kr_dempty) s i))] (cond (< o 0) i (and u (= o 0)) (__r6-stop 721) :else (__kr_ditemslot s cx (__kr_dend s i) u))))))\n"
+  "(defn- __kr_dsetput [s :string x :string] :string (__kr_dlim17 (__kr_dinsert s (__kr_ditemslot s (__kr_dcanon x) 2 (= 0 0)) x)))\n"))))))
 (defn- ck-r6b-t-doc13 [] :string
   (string-concat "(defn- __kr_dsortfrom [acc :string v :string i :i64] :string (let [c (string-code-point-at v i)] (cond (= c 32) (__kr_dsortfrom acc v (+ i 1)) (__kr_dcloser c) acc :else (let [e (__kr_dend v i) x (string-substring v i e)] (__kr_dsortfrom (__kr_dinsert acc (__kr_ditemslot acc (__kr_dcanon x) 1 (= 0 1)) x) v e)))))\n"
-  (string-concat "(defn- __kr_dvsort [v :string] :string (__kr_dsortfrom \"[]\" (__kr_dreq v 7 7) 1))\n"
+  (string-concat "(defn- __kr_dvsort [v :string] :string (__kr_dsortfrom \"[]\" (if (__kr_dis v 7 7) v (string-substring \"x\" 0 (__r6-stop 336))) 1))\n"
   (string-concat "(defn- __kr_dnull [] :string \"nil\")\n"
   (string-concat "(defn- __kr_dbool [b :bool] :string (if b \"true\" \"false\"))\n"
   (string-concat "(defn- __kr_di64 [n :i64] :string (string-from-i64 n))\n"
@@ -7208,13 +7228,13 @@
   (string-concat "(defn- __kr_dlz [] :string \"()\")\n"
   (string-concat "(defn- __kr_dsz [] :string \"#{}\")\n"
   (string-concat "(defn- __kr_dmz [] :string \"{}\")\n"
-  (string-concat "(defn- __kr_dcount [d0 :string] :i64 (let [d (__kr_dreq d0 7 10)] (if (= (__kr_dkindn d) 10) (quot (__kr_dforms d) 2) (__kr_dforms d))))\n"
+  (string-concat "(defn- __kr_dcount [d0 :string] :i64 (let [k (__kr_dkindn d0)] (cond (= k 0) 0 (= k 10) (quot (__kr_dforms d0) 2) (>= k 7) (__kr_dforms d0) :else (__r6-stop 577))))\n"
   (string-concat "(defn- __kr_dkind [d :string] :string (let [k (__kr_dkindn d)] (cond (= k 0) \":null\" (= k 1) \":bool\" (= k 2) \":i64\" (= k 3) \":f64\" (= k 4) \":string\" (= k 5) \":keyword\" (= k 6) \":symbol\" (= k 7) \":vector\" (= k 8) \":list\" (= k 9) \":set\" (= k 10) \":map\" (= (string-code-point-at d 8) 98) \":bytes\" :else \":link\")))\n"
   "(defn- __kr_deq [a :string b :string] :bool (string=? (__kr_dcanon a) (__kr_dcanon b)))\n"))))))
 (defn- ck-r6b-t-doc15 [] :string
-  (string-concat "(defn- __kr_dcontains [m :string k :string] :bool (>= (__kr_dmapfind (__kr_dreq m 10 10) k 1) 0))\n"
-  (string-concat "(defn- __kr_dassocop [m :string k :string v :string] :string (__kr_dassoc (__kr_dreq m 10 10) k v))\n"
-  (string-concat "(defn- __kr_ddissocop [m :string k :string] :string (__kr_ddissoc (__kr_dreq m 10 10) k))\n"
+  (string-concat "(defn- __kr_dcontains [m :string k :string] :bool (let [t (__kr_dkindn m)] (cond (= t 10) (>= (__kr_dmapfind m k 1) 0) (= t 9) (__kr_dsetcontains m k 2) :else (= 0 (__r6-stop 515)))))\n"
+  (string-concat "(defn- __kr_dassocop [m :string k :string v :string] :string (__kr_dlim5 (__kr_dassoc (if (__kr_dis m 10 10) m (string-substring \"x\" 0 (__r6-stop 261))) k v)))\n"
+  (string-concat "(defn- __kr_ddissocop [m :string k :string] :string (__kr_ddissoc (if (__kr_dis m 10 10) m (string-substring \"x\" 0 (__r6-stop 262))) k))\n"
   (string-concat "(defn- __kr_dstrval [d :string] [:option :string] (if (= (__kr_dkindn d) 4) (option-some-of [:option :string] (__kr_dunesc d)) (option-none-of [:option :string])))\n"
   (string-concat "(defn- __kr_dboolval [d :string] [:option :bool] (if (= (__kr_dkindn d) 1) (option-some-of [:option :bool] (string=? d \"true\")) (option-none-of [:option :bool])))\n"
   "(defn- __kr_di64val [d :string] [:option :i64] (if (= (__kr_dkindn d) 2) (option-some-of [:option :i64] (__kr_dparse d)) (option-none-of [:option :i64])))\n"))))))
@@ -7244,7 +7264,7 @@
   (string-concat "(defn- __r6-dvs [v :document x :document] :document (__r6-dd (__kr_dvadd (__r6-ds v) (__r6-ds x))))\n"
   (string-concat "(defn- __r6-dss [s :document x :document] :document (__r6-dd (__kr_dsetput (__r6-ds s) (__r6-ds x))))\n"
   (string-concat "(defn- __r6-dms [m :document k :document v :document] :document (__r6-dd (__kr_dmapputu (__r6-ds m) (__r6-ds k) (__r6-ds v))))\n"
-  (string-concat "(defn- __r6-dbd [d :document] :document (__r6-dd (__kr_dbounded (__r6-ds d))))\n"
+  (string-concat "(defn- __r6-dbd [d :document] :document (__r6-dd (__kr_dlim21 (__r6-ds d))))\n"
   "(defn- document-count [d :document] :i64 (__kr_dcount (__r6-ds d)))\n"))))))
 (defn- ck-r6b-t-doc20 [] :string
   (string-concat "(defn- document-kind [d :document] :keyword (__r6-as :keyword (__r6-kwh (__kr_dkind (__r6-ds d)))))\n"
@@ -7288,10 +7308,10 @@
   (string-concat "(defn- seq? [d :document] :bool (__r6-kind? d 8))\n"
   (string-concat "(defn- set? [d :document] :bool (__r6-kind? d 9))\n"
   (string-concat "(defn- coll? [d :document] :bool (>= (__kr_dkindn (__r6-ds d)) 7))\n"
-  "(defn- first [d :document] :document (if (= (document-count d) 0) (document-null) (let [k (__kr_dkindn (__r6-ds d))] (option-value-of [:option :document] (cond (= k 10) (document-map-entry-at d 0) (= k 8) (document-list-at d 0) :else (document-vector-at d 0)) (document-null)))))\n"))))))
+  "(defn- first [d :document] :document (if (= (document-count d) 0) (document-null) (let [k (__kr_dkindn (__r6-ds d))] (option-value-of [:option :document] (cond (= k 10) (document-map-entry-at d 0) (= k 8) (document-list-at d 0) (= k 9) (document-set-at d 0) :else (document-vector-at d 0)) (document-null)))))\n"))))))
 (defn- ck-r6b-t-doc26 [] :string
-  (string-concat "(defn- second [d :document] :document (if (< (document-count d) 2) (document-null) (let [k (__kr_dkindn (__r6-ds d))] (option-value-of [:option :document] (cond (= k 10) (document-map-entry-at d 1) (= k 8) (document-list-at d 1) :else (document-vector-at d 1)) (document-null)))))\n"
-  (string-concat "(defn- __r6-item [d :document i :i64] :document (let [k (__kr_dkindn (__r6-ds d))] (option-value-of [:option :document] (cond (= k 10) (document-map-entry-at d i) (= k 8) (document-list-at d i) :else (document-vector-at d i)) (document-null))))\n"
+  (string-concat "(defn- second [d :document] :document (if (< (document-count d) 2) (document-null) (let [k (__kr_dkindn (__r6-ds d))] (option-value-of [:option :document] (cond (= k 10) (document-map-entry-at d 1) (= k 8) (document-list-at d 1) (= k 9) (document-set-at d 1) :else (document-vector-at d 1)) (document-null)))))\n"
+  (string-concat "(defn- __r6-item [d :document i :i64] :document (let [k (__kr_dkindn (__r6-ds d))] (option-value-of [:option :document] (cond (= k 10) (document-map-entry-at d i) (= k 8) (document-list-at d i) (= k 9) (document-set-at d i) :else (document-vector-at d i)) (document-null))))\n"
   (string-concat "(defn- rest [d :document] :document (loop [i 1 acc (document-vector)] (if (>= i (document-count d)) acc (recur (+ i 1) (document-vector-conj acc (__r6-item d i))))))\n"
   (string-concat "(defn- __r6-dkeys [d :document] :document (loop [i 0 acc (document-vector)] (if (>= i (document-count d)) acc (recur (+ i 1) (document-vector-conj acc (__r6-dnth (__r6-item d i) 0))))))\n"
   "(defn- __r6-dnth [d :document i :i64] :document (let [o (if (= (__kr_dkindn (__r6-ds d)) 8) (document-list-at d i) (document-vector-at d i))] (if (option-some?-of [:option :document] o) (option-value-of [:option :document] o (document-null)) (__r6-dd (__r6-traps)))))\n")))))
@@ -7308,17 +7328,17 @@
 ;; the constructors' own text: sets and maps in their order, no duplicate, one spelling per integer and string.
 (defn- ck-r6b-t-doc28 [] :string
   (string-concat "(defn- __kr_dc [s :string i :i64 n :i64] :i64 (if (< i n) (string-code-point-at s i) -1))\n"
-  (string-concat "(defn- __kr_dqhex [s :string i :i64 n :i64] :i64 (loop [j 0 v 0] (if (= j 4) v (let [c (__kr_dc s (+ i j) n)] (if (or (__kr_ddigit c) (or (and (>= c 65) (<= c 70)) (and (>= c 97) (<= c 102)))) (recur (+ j 1) (+ (* v 16) (__kr_dhex c))) (__kr_dtrap))))))\n"
-  (string-concat "(defn- __kr_dqesc [s :string j :i64 n :i64] :i64 (let [e (__kr_dc s j n)] (cond (= e 117) (let [u (__kr_dqhex s (+ j 1) n)] (cond (or (< u 55296) (> u 57343)) (+ j 5) (and (< u 56320) (and (= (__kr_dc s (+ j 5) n) 92) (= (__kr_dc s (+ j 6) n) 117))) (let [l (__kr_dqhex s (+ j 7) n)] (if (and (>= l 56320) (<= l 57343)) (+ j 11) (__kr_dtrap))) :else (__kr_dtrap))) (or (= e 110) (or (= e 116) (or (= e 98) (or (= e 102) (or (= e 114) (or (= e 34) (= e 92))))))) (+ j 1) :else (__kr_dtrap))))\n"
-  (string-concat "(defn- __kr_dqend [s :string i :i64 n :i64] :i64 (loop [j i] (let [c (__kr_dc s j n)] (cond (= c 34) (+ j 1) (= c 92) (recur (__kr_dqesc s (+ j 1) n)) (< c 0) (__kr_dtrap) :else (recur (+ j (__kr_dw c)))))))\n"
+  (string-concat "(defn- __kr_dqhex [s :string i :i64 n :i64] :i64 (loop [j 0 v 0] (if (= j 4) v (let [c (__kr_dc s (+ i j) n)] (if (or (__kr_ddigit c) (or (and (>= c 65) (<= c 70)) (and (>= c 97) (<= c 102)))) (recur (+ j 1) (+ (* v 16) (__kr_dhex c))) (if (< c 0) (__r6-stop 851) (__r6-stop 979)))))))\n"
+  (string-concat "(defn- __kr_dqesc [s :string j :i64 n :i64] :i64 (let [e (__kr_dc s j n)] (cond (= e 117) (let [u (__kr_dqhex s (+ j 1) n)] (cond (or (< u 55296) (> u 57343)) (+ j 5) (and (< u 56320) (and (= (__kr_dc s (+ j 5) n) 92) (= (__kr_dc s (+ j 6) n) 117))) (let [l (__kr_dqhex s (+ j 7) n)] (if (and (>= l 56320) (<= l 57343)) (+ j 11) (__r6-stop 979))) :else (__r6-stop 979))) (or (= e 110) (or (= e 116) (or (= e 98) (or (= e 102) (or (= e 114) (or (= e 34) (= e 92))))))) (+ j 1) (< e 0) (__r6-stop 851) :else (__r6-stop 979))))\n"
+  (string-concat "(defn- __kr_dqend [s :string i :i64 n :i64] :i64 (loop [j i] (let [c (__kr_dc s j n)] (cond (= c 34) (+ j 1) (= c 92) (recur (__kr_dqesc s (+ j 1) n)) (< c 0) (__r6-stop 851) :else (recur (+ j (__kr_dw c)))))))\n"
   (string-concat "(defn- __kr_dskip [s :string i :i64 n :i64] :i64 (loop [j i] (let [c (__kr_dc s j n)] (cond (= c 59) (recur (__kr_dneol s j n)) (__kr_dnws c) (recur (+ j 1)) :else j))))\n"
   (string-concat "(defn- __kr_drr [d :string p :i64 e :i64 q :i64 f :i64 t :i64] :i64 (loop [i p k q] (if (and (= i e) (= k f)) 0 (let [x (if (= i e) t (string-code-point-at d i)) y (if (= k f) t (string-code-point-at d k))] (cond (< x y) -1 (> x y) 1 :else (recur (+ i (__kr_dw x)) (+ k (__kr_dw y))))))))\n"
   "(defn- __kr_dzeros [s :string i :i64 e :i64] :i64 (loop [j i] (if (and (< (+ j 1) e) (= (string-code-point-at s j) 48)) (recur (+ j 1)) j)))\n")))))))
 (defn- ck-r6b-t-doc29 [] :string
-  (string-concat "(defn- __kr_dtokchk [s :string i :i64 e :i64] :i64 (let [c (string-code-point-at s i) k (__kr_dnumkind s i e)] (cond (and (= c 58) (= e (+ i 1))) (__kr_dtrap) (not (= k 2)) e :else (let [z (__kr_dzeros s (if (or (= c 43) (= c 45)) (+ i 1) i) e) m (- e z)] (if (or (> m 19) (and (= m 19) (< (__kr_drcmp (if (= c 45) \"9223372036854775808\" \"9223372036854775807\") 0 s z e) 0))) (__kr_dtrap) e)))))\n"
-  (string-concat "(defn- __kr_dtagchk [s :string i :i64 n :i64] :i64 (let [e (__kr_dntok s i n)] (if (and (or (__kr_dregeq s i e \"#kotoba/bytes\" 0) (__kr_dregeq s i e \"#kotoba/cid\" 0)) (and (= (__kr_dc s e n) 32) (= (__kr_dc s (+ e 1) n) 34))) (__kr_dqend s (+ e 2) n) (__kr_dtrap))))\n"
-  (string-concat "(defn- __kr_dval [s :string i :i64 n :i64] :i64 (let [c (__kr_dc s i n)] (cond (< c 0) (__kr_dtrap) (= c 34) (__kr_dqend s (+ i 1) n) (= c 91) (__kr_dvalseq s (+ i 1) n 93) (= c 40) (__kr_dvalseq s (+ i 1) n 41) (= c 123) (__kr_dvalseq s (+ i 1) n -125) (__kr_dcloser c) (__kr_dtrap) (= c 35) (if (= (__kr_dc s (+ i 1) n) 123) (__kr_dvalseq s (+ i 2) n 125) (__kr_dtagchk s i n)) :else (__kr_dtokchk s i (__kr_dntokend s i n)))))\n"
-  (string-concat "(defn- __kr_dvalseq [s :string i :i64 n :i64 cl :i64] :i64 (loop [j (__kr_dskip s i n) k 0] (if (= (__kr_dc s j n) (if (< cl 0) (- 0 cl) cl)) (if (and (< cl 0) (= k 1)) (__kr_dtrap) (+ j 1)) (recur (__kr_dskip s (__kr_dval s j n) n) (- 1 k)))))\n"
+  (string-concat "(defn- __kr_dtokchk [s :string i :i64 e :i64] :i64 (let [c (string-code-point-at s i) k (__kr_dnumkind s i e)] (cond (and (= c 58) (= e (+ i 1))) (__r6-stop 1299) (not (= k 2)) e :else (let [z (__kr_dzeros s (if (or (= c 43) (= c 45)) (+ i 1) i) e) m (- e z)] (if (or (> m 19) (and (= m 19) (< (__kr_drcmp (if (= c 45) \"9223372036854775808\" \"9223372036854775807\") 0 s z e) 0))) (__r6-stop 1107) e)))))\n"
+  (string-concat "(defn- __kr_dtagchk [s :string i :i64 n :i64] :i64 (let [e (__kr_dntok s i n)] (if (and (or (__kr_dregeq s i e \"#kotoba/bytes\" 0) (__kr_dregeq s i e \"#kotoba/cid\" 0)) (and (= (__kr_dc s e n) 32) (= (__kr_dc s (+ e 1) n) 34))) (__kr_dqend s (+ e 2) n) (__r6-stop 1043))))\n"
+  (string-concat "(defn- __kr_dval [s :string i :i64 n :i64] :i64 (let [c (__kr_dc s i n)] (cond (< c 0) (__r6-stop 851) (= c 34) (__kr_dqend s (+ i 1) n) (= c 91) (__kr_dvalseq s (+ i 1) n 93) (= c 40) (__kr_dvalseq s (+ i 1) n 41) (= c 123) (__kr_dvalseq s (+ i 1) n -125) (__kr_dcloser c) (__r6-stop 1235) (= c 35) (if (= (__kr_dc s (+ i 1) n) 123) (__kr_dvalseq s (+ i 2) n 125) (__kr_dtagchk s i n)) :else (__kr_dtokchk s i (__kr_dntokend s i n)))))\n"
+  (string-concat "(defn- __kr_dvalseq [s :string i :i64 n :i64 cl :i64] :i64 (loop [j (__kr_dskip s i n) k 0] (if (= (__kr_dc s j n) (if (< cl 0) (- 0 cl) cl)) (if (and (< cl 0) (= k 1)) (__r6-stop 1171) (+ j 1)) (recur (__kr_dskip s (__kr_dval s j n) n) (- 1 k)))))\n"
   (string-concat "(defn- __kr_dntokend [s :string i :i64 n :i64] :i64 (let [c (string-code-point-at s i)] (__kr_dntok s (if (and (= c 92) (< (+ i 1) n)) (+ (+ i 1) (__kr_dw (string-code-point-at s (+ i 1)))) (+ i (__kr_dw c))) n)))\n"
   (string-concat "(defn- __kr_dqsame [s :string i :i64 e :i64] :bool (loop [j i] (if (>= j e) (= 0 0) (let [c (string-code-point-at s j)] (cond (< c 32) (= 0 1) (not (= c 92)) (recur (+ j (__kr_dw c))) (not (= (string-code-point-at s (+ j 1)) 117)) (recur (+ j 2)) :else (let [u (__kr_dqhex s (+ j 2) e) l (string-code-point-at s (+ j 5))] (if (or (>= u 32) (or (and (>= u 8) (and (<= u 13) (not (= u 11)))) (and (>= l 65) (<= l 70)))) (= 0 1) (recur (+ j 6)))))))))\n"
   "(defn- __kr_dcp [u :i64] :string (string-from-utf8 (bytes-from-vector-i64 (cond (< u 128) [u] (< u 2048) [(+ 192 (quot u 64)) (+ 128 (bit-and u 63))] (< u 65536) [(+ 224 (quot u 4096)) (+ 128 (bit-and (quot u 64) 63)) (+ 128 (bit-and u 63))] :else [(+ 240 (quot u 262144)) (+ 128 (bit-and (quot u 4096) 63)) (+ 128 (bit-and (quot u 64) 63)) (+ 128 (bit-and u 63))]))))\n")))))))
@@ -7331,16 +7351,16 @@
   (string-concat "(defn- __kr_dordend [d :string i :i64] :i64 (let [c (string-code-point-at d i)] (cond (or (= c 91) (= c 40)) (__kr_dordseq d (+ i 1)) (= c 123) (__kr_dordcol d (+ i 1) (= 0 0)) (and (= c 35) (= (string-code-point-at d (+ i 1)) 123)) (__kr_dordcol d (+ i 2) (= 0 1)) :else (__kr_dend d i))))\n"
   "(defn- __kr_dordseq [d :string i :i64] :i64 (loop [j i] (let [c (string-code-point-at d j)] (cond (= c 32) (recur (+ j 1)) (__kr_dcloser c) (+ j 1) :else (let [e (__kr_dordend d j)] (if (< e 0) -1 (recur e)))))))\n")))))))
 (defn- ck-r6b-t-doc31 [] :string
-  (string-concat "(defn- __kr_dordcol [d :string i :i64 mp :bool] :i64 (loop [j i p -1] (let [c (string-code-point-at d j)] (cond (= c 32) (recur (+ j 1) p) (__kr_dcloser c) (+ j 1) :else (let [e (__kr_dordend d j) f (if (and mp (>= e 0)) (__kr_dordend d (+ e 1)) e)] (cond (< f 0) -1 (< p 0) (recur f j) :else (let [o (__kr_dcmpat d p j mp)] (cond (= o 0) (__kr_dtrap) (> o 0) -1 :else (recur f j)))))))))\n"
-  (string-concat "(defn- __kr_dmrg [d :string mp :bool a :vector-i64 b :vector-i64 lo :i64 m :i64 hi :i64] :i64 (loop [i lo j m k lo] (if (= k hi) 0 (let [o (cond (= i m) 1 (= j hi) -1 :else (__kr_dcmpat d (vector-at a i) (vector-at a j) mp))] (cond (= o 0) (__kr_dtrap) (< o 0) (let [w (vector-assoc! b k (vector-at a i))] (recur (+ i 1) j (+ k 1))) :else (let [w (vector-assoc! b k (vector-at a j))] (recur i (+ j 1) (+ k 1))))))))\n"
+  (string-concat "(defn- __kr_dordcol [d :string i :i64 mp :bool] :i64 (loop [j i p -1] (let [c (string-code-point-at d j)] (cond (= c 32) (recur (+ j 1) p) (__kr_dcloser c) (+ j 1) :else (let [e (__kr_dordend d j) f (if (and mp (>= e 0)) (__kr_dordend d (+ e 1)) e)] (cond (< f 0) -1 (< p 0) (recur f j) :else (let [o (__kr_dcmpat d p j mp)] (cond (= o 0) (__r6-stop 723) (> o 0) -1 :else (recur f j)))))))))\n"
+  (string-concat "(defn- __kr_dmrg [d :string mp :bool a :vector-i64 b :vector-i64 lo :i64 m :i64 hi :i64] :i64 (loop [i lo j m k lo] (if (= k hi) 0 (let [o (cond (= i m) 1 (= j hi) -1 :else (__kr_dcmpat d (vector-at a i) (vector-at a j) mp))] (cond (= o 0) (__r6-stop 723) (< o 0) (let [w (vector-assoc! b k (vector-at a i))] (recur (+ i 1) j (+ k 1))) :else (let [w (vector-assoc! b k (vector-at a j))] (recur i (+ j 1) (+ k 1))))))))\n"
   (string-concat "(defn- __kr_dmsort [d :string mp :bool a :vector-i64 b :vector-i64 lo :i64 hi :i64] :i64 (if (< (- hi lo) 2) 0 (let [m (quot (+ lo hi) 2) x (__kr_dmsort d mp a b lo m) y (__kr_dmsort d mp a b m hi) z (__kr_dmrg d mp a b lo m hi)] (loop [k lo] (if (= k hi) 0 (let [w (vector-assoc! a k (vector-at b k))] (recur (+ k 1))))))))\n"
   (string-concat "(defn- __kr_demit [acc :string d :string i :i64] :string (let [c (string-code-point-at d i)] (cond (or (= c 91) (= c 40)) (__kr_demseq (string-concat acc (string-substring d i (+ i 1))) d (+ i 1)) (= c 123) (__kr_demcol (string-concat acc \"{\") d (+ i 1) (= 0 0)) (and (= c 35) (= (string-code-point-at d (+ i 1)) 123)) (__kr_demcol (string-concat acc \"#{\") d (+ i 2) (= 0 1)) :else (string-concat acc (string-substring d i (__kr_dend d i))))))\n"
   (string-concat "(defn- __kr_demseq [acc0 :string d :string i :i64] :string (let [n (__kr_dcountfrom d i 0) a (vector-alloc n) z (loop [j i k 0] (cond (= k n) 0 (= (string-code-point-at d j) 32) (recur (+ j 1) k) :else (let [w (vector-assoc! a k j)] (recur (__kr_dend d j) (+ k 1))))) c (- (if (= n 0) i (__kr_dend d (vector-at a (- n 1)))) 0)] (string-concat (__kr_demrun acc0 d a 0 n (= 0 1)) (string-substring d c (+ c 1)))))\n(defn- __kr_demrun [acc0 :string d :string a :vector-i64 lo :i64 hi :i64 mp :bool] :string (if (> (- hi lo) 16) (let [m (quot (+ lo hi) 2)] (string-concat (__kr_demrun acc0 d a lo m mp) (__kr_demrun (__kr_dempty) d a m hi mp))) (loop [k lo acc acc0] (if (= k hi) acc (let [p (vector-at a k) s1 (__kr_demit (if (= k 0) acc (string-concat acc \" \")) d p)] (recur (+ k 1) (if mp (__kr_demit (string-concat s1 \" \") d (+ (__kr_dend d p) 1)) s1)))))))\n"
   (string-concat "(defn- __kr_demcol [acc0 :string d :string i :i64 mp :bool] :string (let [c (__kr_dcountfrom d i 0) n (if mp (quot c 2) c) a (vector-alloc n) z (loop [j i k 0] (if (= k n) 0 (if (= (string-code-point-at d j) 32) (recur (+ j 1) k) (let [w (vector-assoc! a k j) e (__kr_dend d j)] (recur (if mp (__kr_dend d (+ e 1)) e) (+ k 1)))))) y (__kr_dmsort d mp a (vector-alloc n) 0 n)] (string-concat (__kr_demrun acc0 d a 0 n mp) \"}\")))\n"
-  "(defn- __kr_dread [s :string] :string (let [n (string-length s) b (__kr_dskip s 0 n) e (__kr_dval s b n)] (if (< (__kr_dskip s e n) n) (__kr_dtraps) (let [d (__kr_dnorm s n)] (if (< (__kr_dordend d 0) 0) (__kr_demit (__kr_dempty) d 0) d)))))\n")))))))
+  "(defn- __kr_dread [s :string] :string (let [n (string-length s) b (__kr_dskip s 0 n) e (__kr_dval s b n)] (if (< (__kr_dskip s e n) n) (string-substring \"x\" 0 (__r6-stop 915)) (let [d (__kr_dnorm s n)] (if (< (__kr_dordend d 0) 0) (__kr_demit (__kr_dempty) d 0) d)))))\n")))))))
 (defn- ck-r6b-t-doc [] :string (string-concat (string-concat (ck-r6b-t-doc0) (string-concat (ck-r6b-t-doc1) (string-concat (ck-r6b-t-doc2) (string-concat (ck-r6b-t-doc3) (string-concat (ck-r6b-t-doc4) (string-concat (ck-r6b-t-doc5) (string-concat (ck-r6b-t-doc6) (string-concat (ck-r6b-t-doc7) (string-concat (ck-r6b-t-doc8) (string-concat (ck-r6b-t-doc9) (string-concat (ck-r6b-t-doc10) (string-concat (ck-r6b-t-doc11) (string-concat (ck-r6b-t-doc12) (string-concat (ck-r6b-t-doc13) (string-concat (ck-r6b-t-doc14) (string-concat (ck-r6b-t-doc15) (string-concat (ck-r6b-t-doc16) (string-concat (ck-r6b-t-doc17) (string-concat (ck-r6b-t-doc18) (string-concat (ck-r6b-t-doc19) (string-concat (ck-r6b-t-doc20) (string-concat (ck-r6b-t-doc21) (string-concat (ck-r6b-t-doc22) (string-concat (ck-r6b-t-doc23) (string-concat (ck-r6b-t-doc24) (string-concat (ck-r6b-t-doc25) (string-concat (ck-r6b-t-doc26) (string-concat (ck-r6b-t-doc27) (string-concat (ck-r6b-t-doc28) (string-concat (ck-r6b-t-doc29) (string-concat (ck-r6b-t-doc30) (ck-r6b-t-doc31)))))))))))))))))))))))))))))))) (ck-r6b-t-doc-runtime)))
 (defn- ck-r6b-t-sfb0 [] :string
-  "(defn- string-find-byte [s :string b :i64 i :i64] :i64 (cond (< b 0) (vector-at [0] 1) (> b 127) (vector-at [0] 1) (< i 0) (vector-at [0] 1) (> i (string-length s)) (vector-at [0] 1) :else (loop [j i] (if (>= j (string-length s)) -1 (let [c (string-code-point-at s j)] (if (= c b) j (recur (+ j (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4)))))))))\n")
+  "(defn- string-find-byte [s :string b :i64 i :i64] :i64 (cond (or (< b 0) (> b 127)) (__r6-stop 26) (< i 0) (vector-at [0] 1) (> i (string-length s)) (vector-at [0] 1) :else (loop [j i] (if (>= j (string-length s)) -1 (let [c (string-code-point-at s j)] (if (= c b) j (recur (+ j (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4)))))))))\n")
 (defn- ck-r6b-t-sfb [] :string (ck-r6b-t-sfb0))
 (defn- ck-r6b-t-min0 [] :string
   "(defn- min [a :i64 b :i64] :i64 (if (< a b) a b))\n")
@@ -7777,8 +7797,8 @@
       (string-concat (ck-r6b-pick m ck-r6f-g-iof "(defn- string-index-of-from [s :string needle :string from :i64] :i64 (let [r (string-index-of (string-substring s from (string-byte-length s)) needle)] (if (< r 0) -1 (+ r from))))\n"))
       (string-concat (ck-r6b-pick m ck-r6f-g-cmpl "(defn- __r6-eol [s :string i :i64] :i64 (let [n (string-byte-length s)] (loop [j i] (cond (>= j n) n (= (string-code-point-at s j) 10) j :else (recur (+ j 1))))))\n(defn- string-compare-lines [a :string i :i64 b :string j :i64] :i64 (string-compare (string-substring a i (__r6-eol a i)) (string-substring b j (__r6-eol b j))))\n"))
       (string-concat (ck-r6b-pick m ck-r6f-g-apr "(defn- string-append-range [acc :string s :string start :i64 end :i64] :string (string-concat acc (string-substring s start end)))\n"))
-      (string-concat (ck-r6b-pick m ck-r6f-g-fcase "(defn- string-fold-case [s :string] :string (let [n (string-byte-length s)] (loop [i 0 from 0 acc \"\"] (if (>= i n) (string-concat acc (string-substring s from n)) (let [c (string-code-point-at s i)] (cond (>= c 128) (string-substring \"x\" 0 (vector-at [0] 1)) (and (>= c 65) (<= c 90)) (recur (+ i 1) (+ i 1) (string-concat (string-concat acc (string-substring s from i)) (string-substring \"abcdefghijklmnopqrstuvwxyz\" (- c 65) (- c 64)))) :else (recur (+ i 1) from acc)))))))\n"))
-      (string-concat (ck-r6b-pick m ck-r6f-g-upper "(defn- string-upper [s :string] :string (let [n (string-byte-length s)] (loop [i 0 from 0 acc \"\"] (if (>= i n) (string-concat acc (string-substring s from n)) (let [c (string-code-point-at s i)] (cond (>= c 128) (string-substring \"x\" 0 (vector-at [0] 1)) (and (>= c 97) (<= c 122)) (recur (+ i 1) (+ i 1) (string-concat (string-concat acc (string-substring s from i)) (string-substring \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\" (- c 97) (- c 96)))) :else (recur (+ i 1) from acc)))))))\n"))
+      (string-concat (ck-r6b-pick m ck-r6f-g-fcase "(defn- string-fold-case [s :string] :string (let [n (string-byte-length s)] (loop [i 0 from 0 acc \"\"] (if (>= i n) (string-concat acc (string-substring s from n)) (let [c (string-code-point-at s i)] (cond (>= c 128) (string-substring \"x\" 0 (__r6-stop 25)) (and (>= c 65) (<= c 90)) (recur (+ i 1) (+ i 1) (string-concat (string-concat acc (string-substring s from i)) (string-substring \"abcdefghijklmnopqrstuvwxyz\" (- c 65) (- c 64)))) :else (recur (+ i 1) from acc)))))))\n"))
+      (string-concat (ck-r6b-pick m ck-r6f-g-upper "(defn- string-upper [s :string] :string (let [n (string-byte-length s)] (loop [i 0 from 0 acc \"\"] (if (>= i n) (string-concat acc (string-substring s from n)) (let [c (string-code-point-at s i)] (cond (>= c 128) (string-substring \"x\" 0 (__r6-stop 25)) (and (>= c 97) (<= c 122)) (recur (+ i 1) (+ i 1) (string-concat (string-concat acc (string-substring s from i)) (string-substring \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\" (- c 97) (- c 96)))) :else (recur (+ i 1) from acc)))))))\n"))
       (string-concat (ck-r6b-pick m ck-r6f-g-vget "(defn- vector-get [v :vector-i64 i :i64 d :i64] :i64 (if (and (>= i 0) (< i (vector-count v))) (vector-at v i) d))\n"))
       (string-concat (ck-r6b-pick m ck-r6b-g-exi "(defn- __r6-exc [d :document c :document] :document (document-assoc d :cause c))\n"))
       (string-concat (ck-r6b-pick m ck-let-g-scont "(defn- string-contains? [s :string needle :string] :bool (>= (string-index-of s needle) 0))\n"))   ; LET (r6i)

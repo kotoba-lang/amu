@@ -46,7 +46,7 @@
 ;; ---- traps ----
 (defn- xj-trap [M :vector-i64 sig :i64] :string
   (let [h (vector-at M 250)]
-    (if (> h 0) (string-concat "R(" (string-concat (xj-f M h) (string-concat "(" (string-concat (xj-n sig) "));U();")))) "U();")))
+    (if (> h 0) (string-concat "R(" (string-concat (xj-f M h) (string-concat "(" (string-concat (xj-n (bit-and sig 255)) (string-concat "," (string-concat (xj-n (quot sig 256)) ",0n));U();")))))) "U();")))
 
 ;; ---- functions ----
 (defn- xj-params [k :i64 n :i64 acc :string] :string
@@ -71,7 +71,7 @@
 (defn- xj-quot [M :vector-i64 t :i64] :vector-i64
   (let [a (xj-t M t) b (xj-t M (inc t))]
     (-> M (xj-o (string-concat "if(" (string-concat b (string-concat "===0n||(" (string-concat b (string-concat "===-1n&&" (string-concat a
-                 (string-concat "===-9223372036854775808n)){" (string-concat (xj-trap M 5) "}\n")))))))))
+                 (string-concat "===-9223372036854775808n)){" (string-concat "if(" (string-concat b (string-concat "===0n){" (string-concat (xj-trap M 517) (string-concat "}" (string-concat (xj-trap M 1285) "}\n"))))))))))))))
           (xj-set t (string-concat a (string-concat "/" b))))))
 (defn- xj-bin [M :vector-i64 op :i64 t :i64] :vector-i64
   (let [a (xj-t M t) b (xj-t M (inc t)) s (string-concat "(" (string-concat b "&63n)"))]
@@ -150,7 +150,7 @@
 (defn- xj-table-at [M :vector-i64 t :i64 lit :i64 n :i64] :vector-i64
   (let [a (xj-t M t)]
     (-> M (xj-o (string-concat "if(BigInt.asUintN(64," (string-concat a (string-concat ")>=" (string-concat (xj-n n)
-                 (string-concat "){" (string-concat (xj-trap M 5) "}\n")))))))
+                 (string-concat "){" (string-concat (xj-trap M 261) "}\n")))))))
           (xj-set t (string-concat "dv.getBigInt64(" (string-concat (mem-u2dec (+ XW-POOL (xw-lit M lit LF-POOL)))
                      (string-concat "+A(" (string-concat a ")*8,true)"))))))))
 (defn- xj-fuel [M :vector-i64] :vector-i64
@@ -188,7 +188,7 @@
       14 (xj-rt M a b c) 15 (xj-cap M a b c) 16 (xj-str M a b) 17 (xj-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xj-fuel M))
       19 (xj-o M (string-concat "return " (string-concat (xj-t M a) ";\n")))
-      20 (xj-o M (string-concat (xj-trap M 5) "\n"))
+      20 (xj-o M (string-concat (xj-trap M (+ 5 (* 256 a))) "\n"))
       21 (xj-table-at M a b c)
       22 (xj-set M a (xj-n (xw-tab M b)))
       23 (xj-calli M i b c)

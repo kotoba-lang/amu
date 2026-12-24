@@ -82,6 +82,13 @@
         (cond-> (= (xg-get M 4) 2) (kr-stack-guard frame))
         (xg-bytes 0xe5894855 4) (xg-bytes 0xec8148 3) (xg-bytes frame 4)
         (xg-bytes 0xf84d894c 4) (xg-params 0 n))))
+;; KOTOBA-1080: a stop with number n (io-stop-text, seed/02). ud1 with a register operand holds a number up to 63 in three
+;; bytes, ud1 with a displacement a larger one; ud2 is a stop without a number. All raise the same signal, and the
+;; program's signal handler reads the number from the instruction.
+(defn- xg-stop-bytes [M :vector-i64 n :i64] :vector-i64
+  (cond (<= n 0) (xg-bytes M 0x0b0f 2)
+        (< n 64) (xg-bytes M (bit-or 0xc0b90f (i64-shift-left n 16)) 3)
+        :else (-> M (xg-bytes 0x80b90f 3) (xg-bytes n 4))))
 (defn- xg-fuel [M :vector-i64] :vector-i64
   ;; Positive context fuel only. A unit is charged at each source charge site.
   (-> M (xg-bytes 0x08418b49 4) (xg-bytes 0xc08548 3)
@@ -224,8 +231,8 @@
 ;; (0xc3e0000000000000) is the one valid operand with that answer. rcx = the answer, rax = the operand's bits:
 ;; cmp rcx,1 sets OF for MIN alone, so a valid conversion pays one compare and one never-taken branch.
 (defn- xg-fl-truncate [M :vector-i64] :vector-i64
-  (-> M (xg-bytes 0xc82c0f48f2 5) (xg-bytes 0x01f98348 4) (xg-bytes 0x0e71 2)      ; cvttsd2si rcx,xmm0; cmp rcx,1; jno +14
-      (xg-bytes 0x10c0c148 4) (xg-bytes 0xc3e03d48 6) (xg-bytes 0x0274 2) (xg-bytes 0x0b0f 2) ; rol rax,16; cmp rax,0xc3e0; je +2; ud2
+  (-> M (xg-bytes 0xc82c0f48f2 5) (xg-bytes 0x01f98348 4) (xg-bytes 0x0f71 2)      ; cvttsd2si rcx,xmm0; cmp rcx,1; jno +15
+      (xg-bytes 0x10c0c148 4) (xg-bytes 0xc3e03d48 6) (xg-bytes 0x0374 2) (xg-stop-bytes 5) ; rol rax,16; cmp rax,0xc3e0; je +3; stop
       (xg-bytes 0xc88948 3)))                                                    ; mov rax,rcx
 (defn- xg-fl-un [M :vector-i64 op :i64 t :i64] :vector-i64
   (let [wide (or (<= op UOP-F64-SQRT) (= op UOP-F64-TO-I64) (= op UOP-F64-TO-F32))
@@ -270,8 +277,8 @@
     34 (-> M (xg-fmem t 0x855a0ff2 4) (xg-f32-out t))
     35 (-> M (xg-fmem t 0x855a0ff3 4) (xg-f64-out t))
     36 (-> M (xg-fmem t 0x852a0f48f3 5) (xg-f32-out t))
-    37 (-> M (xg-fmem t 0x852c0f48f3 5) (xg-bytes 0xc18948 3) (xg-bytes 0xd9f748 3) (xg-bytes 0x0e71 2)
-           (xg-bytes 0xbd81 2) (xg-bytes (xg-temp M t) 4) (xg-bytes 0xdf000000 4) (xg-bytes 0x0274 2) (xg-bytes 0x0b0f 2)
+    37 (-> M (xg-fmem t 0x852c0f48f3 5) (xg-bytes 0xc18948 3) (xg-bytes 0xd9f748 3) (xg-bytes 0x0f71 2)
+           (xg-bytes 0xbd81 2) (xg-bytes (xg-temp M t) 4) (xg-bytes 0xdf000000 4) (xg-bytes 0x0374 2) (xg-stop-bytes 5)
            (xg-save t))
     (xg-err M 7101 op)))
 (defn- xg-label [M :vector-i64 label :i64] :vector-i64
@@ -330,7 +337,7 @@
       17 (xr-vec M a b)
       18 (if (xs-rt? M (xg-get M 0)) M (xg-fuel M))
       19 (-> M (xg-load a 0x858b48) (xg-bytes 0xf84d8b4c 4) (xg-bytes 0xc3c9 2))
-      20 (xg-bytes M 0x0b0f 2)
+      20 (if (or (= (xg-get M 4) 1) (= (xg-get M 4) 3)) (xg-stop-bytes M a) (xg-bytes M 0x0b0f 2))
       21 (xr-tab M a b c)
       22 (-> M (xg-rel 0x058d48 3 1 b) (xg-save a))
       23 (let [v (-> M (xg-call-args b 0 c) (xg-load (+ b c) 0x858b48) (xg-bytes 0xf84d8b4c 4))]
@@ -979,11 +986,11 @@
                            :else (-> ms (xg-load-t S (inc t) 8) (xg-load-t S (+ t 2) 11) (xg-load-t S t 0)))
                   z0 (xg-clear-t S (inc t)) z1 (xg-clear-t S (+ t 2))
                   m2 (-> m1 (xg-bytes 0xc28948 3) (xg-rt-vec-bounds S)
-                         (xg-bytes 0x08403b4c 4) (xg-bytes 0x0b0f0272 4)
+                         (xg-bytes 0x08403b4c 4) (xg-bytes 0x0372 2) (xg-stop-bytes 1)
                          (xg-bytes 0x308b48 3) (xg-bytes 0x08488b48 4)
                          (xg-bytes 0x918b4d 3) (xg-bytes 1088 4)
                          (xg-bytes 0x0a3c8d49 4) (xg-bytes 0xff8148 3) (xg-bytes 0x10000000 4)
-                         (xg-bytes 0x0b0f0276 4)
+                         (xg-bytes 0x0376 2) (xg-stop-bytes 4)
                          (xg-bytes 0x818b49 3) (xg-bytes 1072 4)
                          (xg-bytes 0x3d48 2) (xg-bytes 0x400000 4)
                          (xg-bytes 0x830f 2) (xg-bytes 0 4))

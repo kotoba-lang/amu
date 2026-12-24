@@ -39,7 +39,7 @@
   (-> M (xr-alloc n) (xr-vec-items t 0 n lit) (xr-vec-finish t)))
 (defn- xr-tab [M :vector-i64 t :i64 lit :i64 n :i64] :vector-i64
   (-> M (xg-load t 0x858b48) (xg-bytes 0xf88148 3) (xg-bytes n 4)
-      (xg-bytes 0x0272 2) (xg-bytes 0x0b0f 2)
+      (xg-bytes 0x0372 2) (xg-stop-bytes 1)
       (xg-rel 0x0d8d48 3 5 lit) (xg-bytes 0xc1048b48 4) (xg-save t)))
 (defn- xr-pool-bytes [M :vector-i64 b :i64 n :i64] :vector-i64
   (if (= n 0) M (xr-pool-bytes (xg-byte M (vector-at M (+ MM-LITB-BASE b))) (inc b) (dec n))))
