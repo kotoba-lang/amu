@@ -207,14 +207,14 @@
                             "unverified-defcid:source-lock-only" now)
                           [])
                 ok (if (> (vector-count payload) 0)
-                     (hc-ok? (hc-write (mc-join objdir (string-concat nm ".kso")) payload))
+                     (hc-ok? (hc-write (mc-join objdir (string-concat (kpc-sha256-text nm) ".kso")) payload))
                      false)]
             (recur (+ i 1) (if ok (+ staged 1) staged))))))))
-(defn- mc-mod-find-by-name [text :string parsed :vector-i64 wanted :string] :i64
+(defn- mc-mod-find-by-hash [text :string parsed :vector-i64 wanted :string] :i64
   (let [count (mc-ksl2-count parsed)]
     (loop [i 0]
       (cond (= i count) -1
-            (string=? (mc-ksl2-mod-name text parsed i) wanted) i
+            (string=? (kpc-sha256-text (mc-ksl2-mod-name text parsed i)) wanted) i
             :else (recur (+ i 1))))))
 (defn- mc-mod-unlink-list [dom-dir :string keys :string] :i64
   (let [n (string-length keys)]
@@ -228,7 +228,7 @@
 ;; Store all newly emitted .kso objects under the ALREADY-LOCKED verified dom-dir (single flock + single dir fsync).
 (defn- mc-mod-store-emitted-locked [dom-dir :string domain :string text :string parsed :vector-i64 objdir :string rand-hex :string] :i64
   (let [lr (hc-read (mc-join objdir "emitted.list"))]
-    (if (or (not (hc-ok? lr)) (= (string-length dom-dir) 0)) 0
+    (if (or (not (hc-ok? lr)) (not (ksl-utf8? (mc-read-data lr))) (= (string-length dom-dir) 0)) 0
       (let [lst (hc-text (mc-read-data lr))
             n (string-length lst)
             now (kpc-now)
@@ -238,24 +238,29 @@
             imeta (kpc-inline-meta-current)
             idx-path (mc-join dom-dir KPC-MOD-INDEX-NAME)
             ird (hc-read idx-path)
-            old-idx (if (and (hc-ok? ird) (<= (vector-count ird) KPC-MAX-INDEX-BYTES))
+            old-idx (if (and (hc-ok? ird) (<= (vector-count ird) KPC-MAX-INDEX-BYTES) (ksl-utf8? (mc-read-data ird)))
                       (hc-text (mc-read-data ird)) "")]
-        (loop [at 0 stored 0 cur-idx old-idx]
+        (loop [at 0 stored 0 big "" small ""]
           (if (>= at n)
-            (let [rem-keys (kpc-idx-removed-keys old-idx cur-idx)
-                  ul (mc-mod-unlink-list dom-dir rem-keys)
+            (let [new-rows (string-concat big small)
+                  cur-idx (if (> stored 0)
+                            (kpc-idx-batch-plan old-idx new-rows KPC-MAX-MOD-ENTRIES KPC-MAX-TOTAL-BYTES now0)
+                            old-idx)
+                  rem-keys (if (> stored 0) (kpc-idx-removed-keys old-idx cur-idx) "")
+                  ul (if (> (string-length rem-keys) 0) (mc-mod-unlink-list dom-dir rem-keys) 0)
                   iw (if (> stored 0) (kpc-atomic-write dom-dir idx-path (hc-bytes cur-idx) rand-hex "midx.tmp") false)]
               stored)
             (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
-                  nm (string-substring lst at nl)
-                  idx (if (> (string-length nm) 0) (mc-mod-find-by-name text parsed nm) -1)]
-              (if (< idx 0) (recur (+ nl 1) stored cur-idx)
-                (let [fi (mc-ksl2-mod-file-idx parsed idx)
+                  nmh (string-substring lst at nl)
+                  idx (if (kpc-digest? nmh) (mc-mod-find-by-hash text parsed nmh) -1)]
+              (if (< idx 0) (recur (+ nl 1) stored big small)
+                (let [nm (mc-ksl2-mod-name text parsed idx)
+                      fi (mc-ksl2-mod-file-idx parsed idx)
                       fhash (mc-ksl2-file-hash text parsed fi)
                       entry? (= fi entry-idx)
                       prof (if entry? "kseedo1-entry-v1" "kseedo1-lib-v1")
                       key (mc-mod-key domain nm fhash entry?)
-                      rd (hc-read (mc-join objdir (string-concat nm ".kso")))
+                      rd (hc-read (mc-join objdir (string-concat nmh ".kso")))
                       data (if (hc-ok? rd) (mc-read-data rd) [])
                       env (if (and (> (string-length key) 0) (> (vector-count data) 0) (<= (vector-count data) KPC-MAX-ENTRY-BYTES))
                             (kpc-encode key domain MC-COMPILER-SHA256 "none" "aarch64-macos-kseedo1-v1"
@@ -266,23 +271,29 @@
                            (kpc-atomic-write-batch dom-dir (kpc-mod-path dom-dir key) env rand-hex
                              (string-concat "m" (hc-dec idx)))
                            false)
-                      next-idx (if ok
-                                 (kpc-idx-plan cur-idx now0 key (vector-count env) expires KPC-MAX-MOD-ENTRIES KPC-MAX-TOTAL-BYTES)
-                                 cur-idx)]
-                  (recur (+ nl 1) (if ok (+ stored 1) stored) next-idx))))))))))
+                      row (if ok
+                            (string-concat key (string-concat " "
+                            (string-concat (hc-dec (vector-count env)) (string-concat " "
+                            (string-concat (hc-dec now0) (string-concat " "
+                            (string-concat (hc-dec expires) "\n")))))))
+                            "")
+                      s2 (if ok (string-concat small row) small)]
+                  (if (> (string-length s2) 2048)
+                    (recur (+ nl 1) (if ok (+ stored 1) stored) (string-concat big s2) "")
+                    (recur (+ nl 1) (if ok (+ stored 1) stored) big s2)))))))))))
 (defn- mc-clean-obj [dir :string text :string parsed :vector-i64] :i64
   (let [objdir (mc-join dir "obj")
         count (mc-ksl2-count parsed)
         w (loop [i 0]
             (if (= i count) 0
-              (let [rm (hc-path-call 4 (mc-join objdir (string-concat (mc-ksl2-mod-name text parsed i) ".kso")))]
+              (let [rm (hc-path-call 4 (mc-join objdir (string-concat (kpc-sha256-text (mc-ksl2-mod-name text parsed i)) ".kso")))]
                 (recur (+ i 1)))))
         w2 (hc-path-call 4 (mc-join objdir "emitted.list"))
         w3 (hc-path-call 5 objdir)]
     0))
 (defn- mc-log-incr-stats [log-path :string] :string
   (let [r (hc-read log-path)]
-    (if (not (hc-ok? r)) ""
+    (if (or (not (hc-ok? r)) (not (ksl-utf8? (mc-read-data r)))) ""
       (let [s (hc-text (mc-read-data r))
             p1 (string-index-of s ":typechecked ")
             p2 (string-index-of s ", :reused ")
@@ -425,11 +436,12 @@
               (let [r (hc-path-call 4 (mc-join dir (mc-project-name i)))] (recur (+ i 1)))))
         subdir (if (> nfiles 0) (hc-path-call 5 (mc-join dir "project")) [0])
         w (loop [i 0]
-            (if (= i 15) 0
+            (if (= i 16) 0
               (let [r (hc-path-call 4 (mc-join dir (case i
                 0 "source.kotoba" 1 "source.ksl" 2 "program.kseed" 3 "program.raw"
                 4 "extract.log" 5 "compile.log" 6 "check.log" 7 "program.macho" 8 "run.out"
-                9 "sign.log" 10 "package.log" 11 "source.bundle" 12 "program.wasm" 13 "program.out" "source.cljk")))]
+                9 "sign.log" 10 "package.log" 11 "source.bundle" 12 "program.wasm" 13 "program.out"
+                14 "compile-fb.log" "source.cljk")))]
                 (recur (+ i 1)))))
         r (hc-path-call 5 dir)] 0))
 (defn- mc-clean [dir :string] :i64 (mc-clean-n dir 256))
@@ -894,18 +906,23 @@
                         status (if (= (string-length bundle) 0)
                                  (mc-error "EINPUT locked project source is missing, changed, or not bounded UTF-8 Kotoba" 1)
                                  (let [rw-sha (kpc-sha256-text rewritten)
-                                       cargv (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
-                                             (string-concat (mc-argv (ksl-entry rewritten)) (string-concat (mc-argv "--target")
-                                             (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
-                                             (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--source-lock")
-                                             (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
-                                             (string-concat (mc-argv rw-sha)
-                                               (if use-obj? (string-concat (mc-argv "--object-dir") (mc-argv "/obj")) ""))))))))))))
+                                       cargv-base (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
+                                                  (string-concat (mc-argv (ksl-entry rewritten)) (string-concat (mc-argv "--target")
+                                                  (string-concat (mc-argv "aarch64-macos") (string-concat (mc-argv "--output")
+                                                  (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--source-lock")
+                                                  (string-concat (mc-argv "source.ksl") (string-concat (mc-argv "--source-lock-sha256")
+                                                  (mc-argv rw-sha)))))))))))
+                                       cargv (if use-obj? (string-concat cargv-base (string-concat (mc-argv "--object-dir") (mc-argv "/obj"))) cargv-base)
                                        compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if use-obj? 13 11) cargv)
-                                       cst (mc-exit compiled)]
+                                       cst0 (mc-exit compiled)
+                                       fb? (and use-obj? (not= cst0 0))
+                                       fb-note (if fb? (hc-err "amu: ECACHE object build failed; retrying fresh build\n") 0)
+                                       fb-rm (if fb? (hc-path-call 4 (mc-join dir "program.kseed")) [0])
+                                       fb-res (if fb? (hc-spawn 1 dir (mc-join dir "compile-fb.log") compiler 11 cargv-base) compiled)
+                                       cst (if fb? (mc-exit fb-res) cst0)]
                                    (if (not= cst 0)
-                                     (let [l (mc-log-error (mc-join dir "compile.log"))] cst)
-                                     (let [incr-tail (if (and use-obj? cache-stats?) (mc-log-incr-stats (mc-join dir "compile.log")) "")
+                                     (let [l (mc-log-error (mc-join dir (if fb? "compile-fb.log" "compile.log")))] cst)
+                                     (let [incr-tail (if (and use-obj? (not fb?) cache-stats?) (mc-log-incr-stats (mc-join dir "compile.log")) "")
                                            extracted (hc-spawn 1 dir (mc-join dir "extract.log") compiler 7
                                            (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "extract-native")
                                            (string-concat (mc-argv "program.kseed") (string-concat (mc-argv "--symbol")
@@ -942,7 +959,7 @@
                                                                                 (not= lk 0) "insecure"
                                                                                 :else
                                                                                   (let [ps (if (> (string-length pins-out) 0) (kpc-pin-save-locked dom-dir cache-domain pins-out rand-hex) false)
-                                                                                        sm (if use-obj?
+                                                                                        sm (if (and use-obj? (not fb?))
                                                                                              (mc-mod-store-emitted-locked dom-dir cache-domain text parsed (mc-join dir "obj") rand-hex) 0)
                                                                                         sr (kpc-store-locked dom-dir key cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                                                                                              "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA
