@@ -1,0 +1,54 @@
+;; csvsum: adds up one column of a CSV file. The first line has the names of the columns.
+(ns csvsum (:command main))
+
+;; where the field that begins at `start` ends: at a comma outside quotes, or at the end of the line
+(defn field-end [line :string start :i64] :i64
+  (let [comma (string-find-byte line 44 start) quote (string-find-byte line 34 start)]
+    (cond (< comma 0) (string-length line)
+          (or (< quote 0) (< comma quote)) comma
+          :else (let [close (string-find-byte line 34 (+ quote 1))]
+                  (if (< close 0) (string-length line) (field-end line (+ close 1)))))))
+
+;; field number k of a line, without its quotes; "" when the line has fewer fields
+(defn field [line :string k :i64] :string
+  (loop [start 0 k k]
+    (let [end (field-end line (min start (string-length line)))]
+      (cond (> start (string-length line)) ""
+            (> k 0) (recur (+ end 1) (- k 1))
+            :else (let [text (string-trim (string-substring line start end)) n (string-length text)]
+                    (if (and (> n 1) (= (string-code-point-at text 0) 34))
+                      (string-join "\"" (string-split (string-substring text 1 (- n 1)) "\"\""))
+                      text))))))
+
+;; "12.5" as 12500000 millionths, so that decimals add up exactly; an empty field counts as 0
+(defn millionths [text :string] [:option :i64]
+  (let [parts (string-split text ".") decimals (if (= (count parts) 2) (second parts) "")]
+    (if (or (> (count parts) 2) (> (string-length decimals) 6))
+      (option-none-of [:option :i64])
+      (parse-long (str (first parts) (string-substring (str decimals "000000") 0 6))))))
+
+(defn show [n :i64] :string
+  (let [size (abs n) decimals (string-substring (str (+ 1000000 (rem size 1000000))) 1 7)]
+    (loop [end 6]
+      (cond (= end 0) (str (if (< n 0) "-" "") (quot size 1000000))
+            (= (string-code-point-at decimals (- end 1)) 48) (recur (- end 1))
+            :else (str (if (< n 0) "-" "") (quot size 1000000) "." (string-substring decimals 0 end))))))
+
+(defn main [] :i64
+  (let [args *command-line-args*]
+    (if (empty? args)
+      (do (eprintln "usage: csvsum COLUMN [FILE]") 2)
+      (let [name (first args)
+            lines (string-split (if (> (count args) 1) (slurp (second args)) (slurp *in*)) "\n")
+            head (first lines)
+            columns (+ 1 (count (filter (fn [c] (= c ",")) (string-split head ""))))
+            column (loop [k 0] (cond (>= k columns) -1 (= (field head k) name) k :else (recur (+ k 1))))]
+        (if (< column 0)
+          (do (eprintln (str "csvsum: there is no column " name)) 1)
+          (loop [i 1 sum 0]
+            (if (= i (count lines))
+              (do (println (show sum)) 0)
+              (let [line (nth lines i) text (field line column) value (millionths text)]
+                (cond (= (string-trim line) "") (recur (+ i 1) sum)
+                      (option-some? value) (recur (+ i 1) (+ sum (option-value value 0)))
+                      :else (do (eprintln (str "csvsum: line " (+ i 1) ": \"" text "\" is not a number")) 1))))))))))

@@ -3,16 +3,6 @@
 ;; Host privileges never become grants in an emitted ordinary program.
 (defn- mc-error [message :string code :i64] :i64
   (let [w (hc-err (string-concat "amu: " (string-concat message "\n")))] code))
-;; KOTOBA-1094: why the bytes of the file `path` are no source: which of the three it is, and where
-(defn- mc-bad-line [bytes :vector-i64] :i64
-  (let [n (vector-count bytes)]
-    (loop [at 0 ln 1]
-      (let [e (loop [i at] (if (or (>= i n) (= (vector-at bytes i) 10)) i (recur (+ i 1))))]
-        (if (or (>= e n) (not (ksl-utf8? (hc-slice bytes at (- e at))))) ln (recur (+ e 1) (+ ln 1)))))))
-(defn- mc-bad-source [path :string bytes :vector-i64] :i64
-  (mc-error (cond (= (vector-count bytes) 0) (str "EINPUT " path " is empty")
-                  (> (vector-count bytes) 1048576) (str "EINPUT " path " has more than 1 MiB. Large data belongs into a file that the program reads")
-                  :else (str "EINPUT " path ":" (hc-dec (mc-bad-line bytes)) ": the file is not UTF-8 text. Save it as UTF-8")) 1))
 (defn- mc-join [a :string b :string] :string (string-concat a (string-concat "/" b)))
 (defn- mc-parent [s :string] :string
   (let [v (hc-bytes s) at (loop [i 0 last 0]
@@ -21,8 +11,8 @@
     (if (= at 0) "/" (hc-text (hc-slice v 0 at)))))
 (defn- mc-absolute [cwd :string path :string] :string
   (if (and (> (string-length path) 0) (= (string-code-point-at path 0) 47)) path (mc-join cwd path)))
-;; an absolute path without empty and "." segments: the form a project lock takes
-(defn- mc-canonical [cwd :string path :string] :string
+;; an absolute path without empty and "." segments
+(defn- mc-plain [cwd :string path :string] :string
   (let [p (mc-absolute cwd path) n (string-length p)]
     (loop [a 1 out ""]
       (if (> a n) (if (= (string-length out) 0) "/" out)
@@ -30,6 +20,18 @@
                               (let [c (string-code-point-at p i)] (if (= c 47) i (recur (+ i (ksl-width c)))))))
               seg (string-substring p a e)]
           (recur (+ e 1) (if (or (= e a) (string=? seg ".")) out (string-concat out (string-concat "/" seg)))))))))
+;; the real path of a folder, every link and ".." followed; "" when it cannot be opened (the reply says why)
+(defn- mc-real-text [r :vector-i64] :string
+  (let [b (if (and (hc-ok? r) (> (vector-count r) 1)) (hc-slice r 1 (- (vector-count r) 1)) [])]
+    (if (ksl-utf8? b) (hc-text b) "")))
+(defn- mc-real [path :string] :string (mc-real-text (hc-path-call 72 path)))
+;; the absolute path of a file in its real folder: the form a project lock takes. The file itself is not looked at
+;; (a link is refused when it is read). A path whose folder cannot be opened stays as it is written.
+(defn- mc-canonical [cwd :string path :string] :string
+  (let [p (mc-plain cwd path) up (mc-parent p) whole (or (string=? p "/") (mc-ends? p "/.."))
+        real (mc-real (if whole p up)) at (if (string=? up "/") 0 (string-length up))]
+    (cond (string=? real "") p whole real
+          :else (string-concat (if (string=? real "/") "" real) (string-substring p at (string-length p))))))
 (defn- mc-path? [s :string] :bool
   (let [v (hc-bytes s) n (vector-count v)]
     (and (> n 0) (< n 4095)
@@ -39,6 +41,28 @@
   (let [a (hc-bytes s) b (hc-bytes tail) n (vector-count a) m (vector-count b)]
     (and (>= n m) (loop [i 0] (cond (= i m) true
       (not= (vector-at a (+ (- n m) i)) (vector-at b i)) false :else (recur (+ i 1)))))))
+;; why the file at the absolute path cannot be read; shown is the name as the user wrote it
+(defn- mc-no-input [path :string shown :string] :i64
+  (let [st (hc-path-call 8 path) e (hc-errno st)]
+    (mc-error (str "EINPUT " shown
+      (cond (and (hc-ok? st) (= (vector-count st) 24) (= (bit-and (vector-at st 9) 240) 128)) " is too large"
+            (or (hc-ok? st) (= e 102)) " is a folder, a pipe or a device; give the name of a .kotoba file"
+            (= e 62) " is a link; give the file it points to"
+            (or (= e 2) (= e 20)) " does not exist"
+            (or (= e 1) (= e 13)) " cannot be read: you have no permission"
+            :else " cannot be read")) 1)))
+(defn- mc-no-source [shown :string] :i64
+  (mc-error (str "EINPUT " shown " is not Kotoba source: it is empty, larger than 1 MiB or not UTF-8 text") 1))
+;; the name after -o or --output as the user wrote it, or the given one
+(defn- mc-output-name [path :string] :string
+  (loop [i 2] (cond (>= (+ i 1) (hc-argc)) path (or (string=? (hc-arg i) "-o") (string=? (hc-arg i) "--output")) (hc-arg (+ i 1)) :else (recur (+ i 1)))))
+;; why no new file can be made at the absolute path
+(defn- mc-no-output [path :string shown :string] :i64
+  (let [st (hc-path-call 8 path) e (hc-errno st)]
+    (mc-error (str "EOUTPUT cannot create " shown
+      (cond (or (hc-ok? st) (= e 62) (= e 102)) ": that name is taken (existing files are preserved)"
+            (string=? (mc-real (mc-parent path)) "") ": its folder does not exist or cannot be opened"
+            :else ": its folder cannot be written, or the disk is full")) 1)))
 (defn- mc-default-output [source :string] :string
   (let [v (hc-bytes source) at (loop [i 0 last 0]
       (if (= i (vector-count v)) last
@@ -962,7 +986,7 @@
                       (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
                         (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
                     (or (= emit-st 0) (= emit-st 4))
-                      (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)
+                      (mc-no-output output (mc-output-name output))
                     :else
                 (let [look (cond (and use-cache? (not compile?))
                                    (kpc-lookup cache-dir cache-domain key MC-COMPILER-SHA256 MC-PACKAGER-SHA256
@@ -1026,7 +1050,7 @@
                                                    (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                      (if (string=? sr "store") "miss-store" sr))))))))]
                     (hc-out (mc-cache-compiled-line output cache-stats? st key)))
-                  (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))
+                  (mc-no-output output (mc-output-name output)))))))
       :else (let [warn (cond (= lstat 3) (mc-cache-warn warn? "amu: ECACHE insecure cache directory refused (bypassing cache)\n")
                              (= lstat 2) (mc-cache-warn warn? "amu: ECACHE invalid or expired cache entry (rebuilding fresh)\n")
                              :else 0)
@@ -1273,7 +1297,7 @@
                         (mo-ended (mo-run dir "" img guest-start (mo-image-kind payload)))))
                     (if (mc-write-output output payload true)
                       (hc-out (mc-cache-compiled-line output cache-stats? "hit" key))
-                      (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))
+                      (mc-no-output output (mc-output-name output)))))
             (let [shown (mc-shown-write dir text)
                   compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler 14
                     (string-concat (mc-argv "amu-bootstrap") (string-concat (mc-argv "compile")
@@ -1336,7 +1360,7 @@
                                                    (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                      (if (string=? sr "store") "miss-store" sr))))]
                                   (hc-out (mc-cache-compiled-line output cache-stats? st key)))
-                                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))))))))))))))))))
+                                (mc-no-output output (mc-output-name output))))))))))))))))))))
 ;; Retry without --object-dir only on crashes, empty/unreadable logs, or object-cache errors;
 ;; normal user source diagnostics fail once without retrying or printing ECACHE.
 (defn- mc-obj-should-retry? [log-path :string cst0 :i64] :bool
@@ -1433,7 +1457,7 @@
                   (if (mc-write-output output payload true)
                     (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
                       (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
-                    (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))
+                    (mc-no-output output (mc-output-name output))))
                 ;; Cache miss / bypass / corrupt-regen: stage ONCE into temp dir & compile.
                 (let [use-obj? (and use-cache? (not= lstat 3))
                       made-dir (hc-path-call 3 dir)
@@ -1522,7 +1546,7 @@
                                                                     line)]
                                                      (hc-out out-line))
                                                  :else
-                                                   (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
+                                                   (mc-no-output output (mc-output-name output)))))))))
                         co (if use-obj? (mc-clean-obj dir text parsed) 0)
                         clean (mc-clean-n dir count)]
                     status))))))))
@@ -1691,9 +1715,18 @@
 ;; walk result is the lock text; "" means an error was already printed (exit 1)
 (defn- mc-sp-fail [message :string] :string
   (let [printed (mc-error message 1)] ""))
+;; why no lock can be made from the lines NAME HASH PATH
+(defn- mc-sp-why [files :string] :string
+  (loop [a 0]
+    (if (>= a (string-length files))
+      (if (> (string-length files) 500000) "ELOCK the names of the files of the project are too long together"
+        "ELOCK two module names of the project lead to the same file")
+      (let [e (ksl-end files a) p (mc-sp-key files a e true)]
+        (if (ksl-path-v2? p) (recur (+ e 1))
+          (str "ELOCK " p " cannot be used: its path has a control character or more than 4096 bytes"))))))
 (defn- mc-sp-final [entry :string mods :string files :string] :string
   (let [text (mc-sp-lock entry mods files)]
-    (if (> (vector-count (mc-ksl2-parse text)) 0) text (mc-sp-fail "ELOCK cannot construct a bounded project lock"))))
+    (if (> (vector-count (mc-ksl2-parse text)) 0) text (mc-sp-fail (mc-sp-why files)))))
 ;; Work list of required module names (one per line). Each name is resolved over
 ;; the declared roots only; an unresolved name is left for the root to refuse.
 ;; Tracks total source bytes (mc-over?) matching mc-ksl2-verify-files.
@@ -1761,9 +1794,9 @@
                      (mc-pin-upsert-if (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) pv packager MC-PACKAGER-SHA256)
                      self-res exe)
                    "")]
-    (cond (not (hc-ok? read)) (mc-error "EINPUT expected a bounded regular source file (symlinks are refused)" 1)
+    (cond (not (hc-ok? read)) (mc-no-input abs-entry entry)
           (or (<= (vector-count bytes) 0) (> (vector-count bytes) 1048576) (not (ksl-utf8? bytes)))
-            (mc-bad-source entry bytes)
+            (mc-no-source entry)
           (not (mc-ends? abs-entry ".kotoba")) (mc-error "ELOCK project files must use canonical .kotoba paths" 1)
           (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           (not (mc-pin-ok? pv)) (mc-error "EPROVENANCE native packager digest mismatch" 70)
@@ -1793,11 +1826,16 @@
                                       status (mc-project-compile dir compiler packager text profile abs-output guest-start
                                                pflags [] eff-cache cache-domain (hc-info-random info) rt-ver)
                                       clean (mc-clean-n dir (mc-ksl2-count parsed))] status)))))))))
-(defn- mc-sp-root [cwd :string path :string] :string
-  (mc-strip-slash (mc-canonical cwd path)))
+;; the folders of --source-path, one on a line; "" when one cannot be used (said here)
 (defn- mc-sp-roots [cwd :string i :i64 n :i64 out :string] :string
   (if (>= i n) out
-    (mc-sp-roots cwd (+ i 2) n (string-concat out (string-concat (mc-sp-root cwd (hc-arg (+ i 1))) "\n")))))
+    (let [arg (hc-arg (+ i 1)) r (if (string=? arg "") [1 2 0] (hc-path-call 72 (mc-plain cwd arg))) root (mc-real-text r) e (hc-errno r)]
+      (if (or (string=? root "") (not (ksl-path-v2? root)))
+        (mc-sp-fail (str "EPATH --source-path " arg
+          (cond (hc-ok? r) " cannot be used: its name has a control character or is not UTF-8"
+                (= e 2) " does not exist" (= e 20) " is not a folder"
+                (or (= e 1) (= e 13)) " cannot be opened: you have no permission" :else " cannot be opened")))
+        (mc-sp-roots cwd (+ i 2) n (string-concat out (string-concat root "\n")))))))
 (defn- mc-work [command :string source-path :string output :string profile :string guest-start :i64 info :vector-i64 cache-dir :string cache-domain :string cache-bypass? :bool cache-stats? :bool] :i64
   (let [exe (hc-info-exe info)
         root (mc-parent exe) compiler (mc-join root "amu-full-root.macho")
@@ -1827,28 +1865,31 @@
                        (mc-pin-upsert-if (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) pv packager MC-PACKAGER-SHA256)
                        self-res exe))
                    "")]
-    (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
+    (cond (not (hc-ok? input-reply)) (mc-no-input (mc-absolute (hc-info-cwd info) source-path) source-path)
       (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
       (not (mc-pin-ok? pv)) (mc-error "EPROVENANCE native packager digest mismatch" 70)
       :else (let [input (mc-read-data input-reply) source (mc-source input artifact)
                   dir (string-concat "/private/tmp/amu-" (hc-info-random info))
                   project-artifact? (and artifact (mc-project-bundle? source))]
-        (cond (and (not artifact) (or (= (vector-count source) 0) (> (vector-count source) 1048576) (not (ksl-utf8? source))))
-                (mc-bad-source source-path source)
-              (or (= (vector-count source) 0)
-                  (> (vector-count source) (if project-artifact? 10485760 1048576)))
-                (mc-error "EINPUT expected bounded Kotoba source or a locked Amu project artifact" 1)
+        (cond (or (= (vector-count source) 0)
+                  (> (vector-count source) (if project-artifact? 10485760 1048576))
+                  (and (not artifact) (not (ksl-utf8? source))))
+                (if artifact (mc-error (str "EINPUT " source-path " is not a program made by amu") 1) (mc-no-source source-path))
           (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
           :else (let [status (if project-artifact?
                               (mc-project-run-artifact dir compiler packager source input "amu-program" guest-start)
                               (mc-operation command source input artifact dir compiler packager
-                                profile (if (string=? output "") "" (mc-absolute (hc-info-cwd info) output)) guest-start
+                                profile (if (string=? output "") "" (mc-canonical (hc-info-cwd info) output)) guest-start
                                 eff-cache cache-domain cflags (hc-info-random info) pins-out rt-ver))
                       clean (mc-clean-n dir (if project-artifact? 256 0))] status))))))
 ;; commands the C-loader removal (amu#1460) took away: refused by name, not as a typo (JUN-282)
 (defn- mc-removed? [command :string] :bool
   (or (string=? command "measure-runtime") (string=? command "package-ios")
       (string=? command "package-macos") (string=? command "test")))
+;; check, compile and run: 1 when an argument before -- is empty, 2 when one has a line break, a tab or a similar character
+(defn- mc-odd-arg [command :string n :i64] :i64
+  (if (or (string=? command "check") (string=? command "compile") (string=? command "run"))
+    (loop [i 1] (cond (or (>= i n) (string=? (hc-arg i) "--")) 0 (string=? (hc-arg i) "") 1 (not (mc-path? (hc-arg i))) 2 :else (recur (+ i 1)))) 0))
 (defn- mc-usage [] :i64
   (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] (compile also takes --target aarch64-macos|x86_64-linux|wasm32-wasi; cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
 ;; `amu run FILE words.txt`: what stands where an option or -- was expected, most likely the first argument of the program
@@ -1964,11 +2005,11 @@
         rt-ver (if use-cache? (mc-rt-ver (mc-self-digest self-res)) KPC-RUNTIME-VER)
         pins-dirty? (and use-cache? (or (mc-pin-dirty? cv) (mc-self-dirty? self-res)))
         pins-out (if pins-dirty? (mc-self-upsert-if (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) self-res exe) "")]
-    (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
+    (cond (not (hc-ok? input-reply)) (mc-no-input (mc-absolute (hc-info-cwd info) source-path) source-path)
           (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           :else (let [src (mc-read-data input-reply)]
                   (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
-                          (mc-bad-source source-path src)
+                          (mc-no-source source-path)
                         :else
                           (let [flags (string-concat (if dwarf? "dwarf" "nodwarf") (string-concat "|artifact=" art))
                                 lock-sha (if use-cache? (kpc-sha256-text (string-concat "single-v1:" (kpc-sha256-bytes src))) "")
@@ -1992,7 +2033,7 @@
                                 (if (mc-write-output abs-out bdata false)
                                   (let [pf (mc-pin-flush-if abs-cache dom pins-out (hc-info-random info))]
                                     (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
-                                  (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)))
+                                  (mc-no-output abs-out output)))
                               (let [dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
                                 (if (not (hc-ok? (hc-path-call 3 dir)))
                                   (mc-error "EHOST cannot create private work directory" 70)
@@ -2034,7 +2075,7 @@
                                                                                            (if (and (= lstat 2) (string=? sr "store")) "corrupt-regen"
                                                                                              (if (string=? sr "store") "miss-store" sr))))))))]
                                                            (hc-out (mc-cache-compiled-line output cache-stats? cst key)))
-                                                         (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
+                                                         (mc-no-output abs-out output))))))))
                                         clean (mc-clean dir)]
                                     st))))))))))
 ;; compile for another system (KOTOBA-1089): x86_64-linux or wasm32-wasi. The compiler gets a private copy of the program, as in the
@@ -2085,7 +2126,7 @@
                     (not (hc-ok? image)) (mc-error "EHOST the compiled program is missing" 70)
                     (mc-write-output output (mc-read-data image) (not (string=? target "wasm32-wasi")))
                       (hc-out (mc-cache-compiled-line name false "disabled" ""))
-                    :else (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))
+                    :else (mc-no-output output name))))))
 (defn- mc-cross-work [target :string source-path :string lock-path :string roots :string profile :string name :string info :vector-i64] :i64
   (let [cwd (hc-info-cwd info) compiler (mc-join (mc-parent (hc-info-exe info)) "amu-full-root.macho")
         entry (mc-canonical cwd source-path) output (mc-canonical cwd name) format (mc-cross-format target profile)
@@ -2094,11 +2135,11 @@
             (mc-error (if (string=? target "wasm32-wasi")
                         "ETARGET this runtime profile is for a native program; leave --runtime-profile out with --target wasm32-wasi"
                         "ETARGET this runtime profile needs macOS") 1)
-          (not (hc-ok? reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
+          (not (hc-ok? reply)) (mc-no-input entry source-path)
           (or (= (vector-count source) 0) (> (vector-count source) 1048576) (not (ksl-utf8? source)))
-            (mc-bad-source source-path source)
+            (mc-no-source source-path)
           (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
-          (hc-ok? (hc-read output)) (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1)
+          (hc-ok? (hc-read output)) (mc-no-output output name)
           :else
             (let [one (and (= (string-length lock-path) 0) (= (string-length roots) 0))
                   text (cond one "" (> (string-length roots) 0) (mc-sp-derive entry source roots)
@@ -2112,11 +2153,11 @@
 (defn- mc-defcid-work [source-path :string groups? :bool info :vector-i64] :i64
   (let [root (mc-parent (hc-info-exe info)) compiler (mc-join root "amu-full-root.macho")
         input-reply (hc-read (mc-absolute (hc-info-cwd info) source-path))]
-    (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
+    (cond (not (hc-ok? input-reply)) (mc-no-input (mc-absolute (hc-info-cwd info) source-path) source-path)
           (not (mc-pinned? compiler MC-COMPILER-SHA256)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           :else (let [src (mc-read-data input-reply) dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
                   (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
-                          (mc-bad-source source-path src)
+                          (mc-no-source source-path)
                         (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
                         :else (let [sfile (if (mc-ends? source-path ".cljk") "source.cljk" "source.kotoba")
                                     wrote (hc-write (mc-join dir sfile) src)
@@ -2281,7 +2322,7 @@
             (mc-error "EHOST native packaging or signing failed" 70)
             (let [r (hc-read image)]
               (if (and (hc-ok? r) (mc-write-output output (mc-read-data r) true)) 0
-                (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))
+                (mc-no-output output output))))))))
 (defn- md-build [arena :vector-i64 path :string source :vector-i64 dir :string packager :string output :string K :vector-i64 keep :bool] :vector-i64
   (let [written (hc-text source)
         ;; KOTOBA-1079: the clause is taken out of the text and holds for the checked program, as in compile
@@ -2405,6 +2446,8 @@
             (mc-usage)
       (and (string=? command "run") (< (mo-limit) 0))
             (let [said (hc-err "amu: --time-limit needs a whole number of seconds from 1 to 86400\n")] 2)
+      (= (mc-odd-arg command n) 1) (mc-error "EINPUT a path is empty or too long" 1)
+      (= (mc-odd-arg command n) 2) (mc-error "EPATH a path of this program has a line break, a tab or a similar character, or is not UTF-8; rename that folder or file" 1)
       (and (or (string=? command "check") (string=? command "run")) (> (hc-target-find) 0))
             (mc-error "ETARGET only compile takes --target; leave it out with check and run" 1)
       (and (> (string-length word) 0) (= (string-length target) 0) (or (not (mc-target-name? word)) (hc-target-form? (hc-raw-arg (hc-target-at)))))
@@ -2416,13 +2459,14 @@
       (and cross? (mc-path? source) (mc-ends? source ".kotoba")
            (or roots? project-compile? (= n 2) output-flag simple-profile?))
         (let [info (hc-call 0 []) e (mc-sp-end 2 n) at (if roots? (mc-sp-compile-tail e n) -1)
+              roots (if (and roots? (hc-ok? info)) (mc-sp-roots (hc-info-cwd info) 2 e "") "")
               name (cond roots? (if (>= at 0) (hc-arg (+ at 1)) "")
                          (or project-compile-output? output-flag simple-profile-output?) output :else "")]
           (if (hc-ok? info)
-            (mc-cross-work target source (if project-compile? (hc-arg 3) "") (if roots? (mc-sp-roots (hc-info-cwd info) 2 e "") "")
+            (if (and roots? (string=? roots "")) 1 (mc-cross-work target source (if project-compile? (hc-arg 3) "") roots
               (cond (not roots?) profile (mc-sp-tail-profile? e n) (hc-arg (+ e 1)) :else "amu-program")
               (cond (> (string-length name) 0) name (string=? target "wasm32-wasi") (string-concat (mc-default-output source) ".wasm")
-                    :else (mc-default-output source)) info)
+                    :else (mc-default-output source)) info))
             (mc-error "EHOST cannot resolve native host context" 70)))
       (string=? command "compile-dev")
             (if (md-args? n)
@@ -2466,16 +2510,17 @@
               mode (mc-sp-mode command n)
               e (mc-sp-end 2 n)
               out-at (if (= mode 2) (mc-sp-compile-tail e n) -1)
+              roots (if (hc-ok? info) (mc-sp-roots (hc-info-cwd info) 2 e "") "")
               prof (if (and (= mode 2) (mc-sp-tail-profile? e n)) (hc-arg (+ e 1)) "amu-program")
               run-start (cond tail-dash? (+ ctail-end 1) (and (= mode 3) (< e n)) (+ e 1) :else n)]
           (if (hc-ok? info)
-            (mc-source-path-work mode source (mc-sp-roots (hc-info-cwd info) 2 e "") prof
+            (if (string=? roots "") 1 (mc-source-path-work mode source roots prof
               (if (>= out-at 0) (hc-arg (+ out-at 1)) (mc-default-output source))
               run-start info
               (mc-cache-tail-dir ctail raw-n (hc-info-cwd info))
               (mc-cache-tail-domain ctail raw-n)
               (mc-cache-tail-has? ctail raw-n "--no-cache")
-              (mc-cache-tail-has? ctail raw-n "--cache-stats"))
+              (mc-cache-tail-has? ctail raw-n "--cache-stats")))
             (mc-error "EHOST cannot resolve native host context" 70)))
       (and (or project-check? project-compile? project-run?) (mc-path? source) (mc-path? (hc-arg 3))
            (or (not project-compile?) (mc-path? output)))
