@@ -361,12 +361,12 @@
       (u/chk (= (sha256-file w1) (sha256-file w2) (sha256-file wci)))
       (println "PASS cross-target wasm32 KPC1 cache + domain separation"))
 
-    ;; ---- 9. Non-ASCII (Japanese) namespace name: single file and project entry ----
+    ;; ---- 9. Non-ASCII (Japanese) namespace, file, folder, and function names: cold and warm cache ----
     (let [udir (.joinpath out "unicode-ns")
           _ (.mkdir udir)
           cache (.joinpath udir "cache")
-          s1 (.joinpath udir "app.kotoba")
-          _ (.write_text s1 "(ns 日本 (:export [main]))\n(defn main [] :i64 1)\n")
+          s1 (.joinpath udir "入口.kotoba")
+          _ (.write_text s1 "(ns 日本 (:export [main]))\n(defn- 値 [] :i64 1)\n(defn main [] :i64 (値))\n")
           b-nc (.joinpath udir "u-nc")
           b-c1 (.joinpath udir "u-c1")
           b-c2 (.joinpath udir "u-c2")
@@ -380,12 +380,12 @@
       (u/chk (= (sha256-file b-nc) (sha256-file b-c1) (sha256-file b-c2)))
       (u/chk (= "1\n" (u/geti rr "out")))
       (verify-and-run cli b-c2 "1")
-      (let [pdir (.joinpath udir "proj")
+      (let [pdir (.joinpath udir "道具")
             mdir (.joinpath pdir "m")
             _ (.mkdir mdir ** :parents true)
-            _ (.write_text (.joinpath mdir "lib.kotoba") "(ns m.lib (:export [v]))\n(defn v [] :i64 7)\n")
-            entry (.joinpath pdir "entry.kotoba")
-            _ (.write_text entry "(ns 計算入口 (:require [m.lib :as l]) (:export [main]))\n(defn main [] :i64 (l/v))\n")
+            _ (.write_text (.joinpath mdir "計算.kotoba") "(ns m.計算 (:export [足す]))\n(defn 足す [x :i64] :i64 (+ x 1))\n")
+            entry (.joinpath pdir "開始.kotoba")
+            _ (.write_text entry "(ns 計算入口 (:require [m.計算 :as k]) (:export [main]))\n(defn main [] :i64 (k/足す 6))\n")
             pb-nc (.joinpath udir "p-nc")
             pb-c1 (.joinpath udir "p-c1")
             pb-c2 (.joinpath udir "p-c2")
@@ -399,7 +399,7 @@
         (u/chk (= (sha256-file pb-nc) (sha256-file pb-c1) (sha256-file pb-c2)))
         (u/chk (= "7\n" (u/geti prr "out")))
         (verify-and-run cli pb-c2 "7"))
-      (println "PASS non-ASCII namespace name (single file and project entry)"))
+      (println "PASS non-ASCII namespace/file/folder/function names (cold and warm cache)"))
 
     (println "PASS_KOTOBA_1063_PERSISTENT_CACHE" (sha256-file cli))))
 

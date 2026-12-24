@@ -24,6 +24,7 @@ file's own addition was written with a changelog in mind.
 ### Behavior changes
 
 - Linux now refuses links inside a granted folder, as macOS does and as the capability catalog says. Programs that read through a symlinked folder inside a granted folder must pass the real path instead.
+- The compile cache is used only in a folder that belongs to you alone.
 
 ### What a program may touch, before it runs (KOTOBA-1079)
 
