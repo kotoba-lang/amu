@@ -1,6 +1,10 @@
-# Automatic scalar arena reclamation (`KOTOBA-1071`) · 2026-12-24
+# Automatic scalar arena reclamation (`KOTOBA-1071`) · 2026-12-25 (`v3`)
 
-Reuses existing ABI v6 scalar `arena-scope` runtime slots (`OP-RT 224` enter / `OP-RT 232` leave) in `seed/30-lower.kotoba` across AArch64 macOS, AArch64 Linux, x86_64 Linux, and wasm32 (which slices `kxrt-slot-224`/`kxrt-slot-232` directly from `seed/77-aarch64-static-rt.kotoba`). Adds opt-in poison mode (`KEXE_ARENA_POISON=1`, `G+800`) to `seed/76-x86_64-static-rt.kotoba` and `seed/77-aarch64-static-rt.kotoba`.
+Reuses existing ABI v6 scalar `arena-scope` runtime slots (`OP-RT 224` enter / `OP-RT 232` leave) in `seed/30-lower.kotoba` across AArch64 macOS, AArch64 Linux, x86_64 Linux, and wasm32 (which slices `kxrt-slot-224`/`kxrt-slot-232` directly from `seed/77-aarch64-static-rt.kotoba`). Adds opt-in poison mode (`KEXE_ARENA_POISON=1`, **`KXRT-G-POISON = 4000`**, disjoint from all 102 other `G+` slots) to `seed/76-x86_64-static-rt.kotoba` and `seed/77-aarch64-static-rt.kotoba`.
+
+## Specification: opaque `:i64` handle numbers
+
+Handle integer IDs returned by heap constructors (`pair`, records, vectors, strings, bytes) are **unspecified opaque identifiers** and may change or be reused across releases or after arena reclamation. For example, in `ce_handle_num`, `(let [x (noise 5)] (pair 1 2))` returns `4` without reclamation and `1` with reclamation. Any program that inspects, compares against non-zero integers, converts, or performs arithmetic on a handle integer is unsupported; the analysis below detects and fails closed on those operations so working programs that pass handles through numeric operations keep running safely.
 
 ## Design decision (`design-decision-policy.mts`)
 
@@ -14,118 +18,66 @@ Recorded in [`design-decision.json`](design-decision.json) (`criteriaSet`: `desi
 | 4 | `small-value-copy-loop` | 68 |
 | 5 | `rc-or-copying-gc` | 36 |
 
-## Value-origin / handle-taint safety analysis (soundness fix for `:i64`-typed handles)
+## Value-origin, element-taint & numeric-escape analysis (`v3`)
 
-An earlier draft (`3b1262b65`) relied on static types (`TY-I64`, `TY-BOOL`, `TY-F64`). Because Kotoba represents `pair`, records, variants, options, results, strings, vectors, and bytes as unboxed `:i64` handles at runtime, a function or loop returning or carrying a `pair` handle looked scalar and was released too early.
+Addresses all four causes and audit gaps identified in the independent review of `569392a7b`:
 
-The current pass (`lw-ar-taint-fn` in `seed/30-lower.kotoba`) runs a **flow-sensitive, interprocedural value-origin fixed-point** directly on lowered SIR over a 16-bit monotone bitwise-OR lattice:
+1. **Disjoint poison slot (`KXRT-G-POISON = 4000`)**: moved out of `G+800` (owned by `seed/73-keyword-intern.kotoba`). Verified automatically by `check_g_slots()` across `seed/72`, `seed/73`, `seed/76`, `seed/77`, and `seed/82` (disjoint from 102 `G+` slots, 8-byte aligned, `< 8192`).
+2. **Strict callee-first depth ordering (`done[]`)**: bottom-up Kahn loop processes `f` only when every `OP-CALL g` already has `done[g] == 1`; both `acyc` and `done` loops run up to `nf` passes (no 64-pass cap).
+3. **Explicit `arena-scope` budget isolation (`under-exp[]`)**: functions containing or reachable from an explicit `OP-RT 224` receive zero automatic scopes, preserving the full documented 256-level explicit `arena-scope` limit.
+4. **Numeric escape blocking + element taint (`cur-lo`/`cur-hi`, `eret-st`, `esc-st`, `zcur`)**:
+   - Tracks two 32-bit masks per slot: `cur-lo` (the value itself) and `cur-hi` (elements stored inside a vector or `pair`):
+     - `bit 0` (`1`): `LOCAL-MAYBE-HANDLE` (created or extracted inside the current scope).
+     - `bit k` (`1 << k`, `k = 1..15`): derived from caller's `k`-th parameter `lo`.
+     - `bit 16+k` (`1 << (16+k)`, `k = 1..15`): derived from caller's `k`-th parameter `hi`.
+     - `0`: `PURE-NUM` (proven plain integer, boolean, or f64).
+   - Numeric ops (`OP-BIN`, non-`UOP-NOT` `OP-UN`, `OP-CMP` except `CC-EQ` against literal `0`, `OP-RT 200` length, `OP-RT 136/144/176/184/192/208/368/lw-ar-bytes-at` indices) record operand `lo` into `esc-st`. Byte/UTF-8 extraction (`OP-RT 352`, `OP-RT 360`) records vector element taint `hi` into `esc-st`. If a local handle (`bit 0`) escapes numerically, the function fails closed (`safe = 0`).
+   - Element taint (`cur-hi`) distinguishes pure-integer vectors/pairs (`refactor-suite`, `ksl-manifest`, `c4`) from vectors/pairs carrying handles (`c5`, `c3`, `ce4_bytes_indirect`, `ce4_utf8_indirect`).
+   - `OP-RT 208` (`vector-assoc!`) fails closed if the stored value has `lo != 0`.
+5. **Fail-closed opcode classification & single-RET check**: `lw-ar-scan-fn`, `lw-ar-taint-fn`, and `lw-ar-run` use explicit control-op whitelists (`lw-ar-ctrl-op?`); unknown opcodes fail closed (`ok=0` / `bad=1`). Verified automatically by `check_opcode_coverage()` across all 26 `OP-*` definitions in `seed/00-ns-static.kotoba`. Kept functions require `ret-n == 1` at `dec e`.
+6. **Core `MM-CODE-CAP` raised `655360 -> 786432`** (`+131072` words in `seed/MEMORY-MAP` and `seed/00-ns.kotoba`, `MM-WORDS = 17,563,648 < 2^25`; `seed/00-ns-static.kotoba` unchanged) so the `seed/MANIFEST` core image fits with headroom.
 
-- `0` (`PURE-NUM`): proven plain integer, boolean, or f64 — cannot be or contain a heap handle.
-- `bit 0` (`1`, `LOCAL-MAYBE-HANDLE`): may be a heap handle created or extracted inside the current scope (or derived via arithmetic/copy/join/call from one).
-- `bit k` (`1 << k`, `k = 1..15`, `PARAM-k`): derived from the caller's `k`-th parameter (local slots `1..np`; functions with `np > 15` fail closed to `1`).
+## Measurements (`v3`, `raw/results.json`)
 
-A function is auto-scoped only when `safe[f] == 1`, `acyc[f] == 1`, `alloc[f] == 1`, `ret-st[f] == 0` (proven `PURE-NUM` on all paths), and static depth `<= 64`. A loop is auto-scoped only when `safe[f] == 1`, `acyc[f] == 1`, `alloc == 1`, `lbad[lh] == 0` (no carried slot at any `recur` leave and no loop exit result has `bit 0` set), and depth `<= 64`. Any oversized frame (`w > 512`), oversized label span (`lspan > 4096` or `lspan * w > 65536`), non-converging fixed point (`> 16` iterations), unknown opcode/RT slot, or `OP-RT 208` (`vector-assoc-in-place`) storing a non-zero tainted value fails closed.
+### Apple M4, 24-rep alternating paired (`pre` vs `v3`; `/usr/bin/time -l` wall ms includes ~1 ms process wrapper equally on both sides)
 
-### Complete audit of every SIR opcode and `OP-RT` slot yielding an `:i64`-typed handle
+| Project | Pre p50 (ms) | Post `v3` p50 (ms) | Pre → Post RSS | Page reclaims | Bin bytes |
+| -- | --: | --: | --: | --: | --: |
+| `refactor-suite` | 89.720 | **71.513** (-20.3%) | **996.49 → 8.09 MB (-99.19%)** | 60,982 → **655** | 165,984 → 165,984 |
+| `ksl-manifest` | 38.978 | **38.858** (-0.3%) | **53.28 → 1.51 MB (-97.17%)** | 3,413 → **253** | 116,736 → 116,736 |
+| `syntax-conv` | 2.528 | **2.524** (-0.2%) | 2.26 → 2.24 MB (-0.9%) | 299 → 298 | 116,736 → 116,736 |
 
-Derived from `seed/00-ns-static.kotoba`, `seed/30-lower.kotoba`, `seed/77-aarch64-static-rt.kotoba`, and `seed/73-keyword-intern.kotoba`.
-
-#### SIR opcodes (`OP-FN..OP-RET2`, all 26)
-
-| Opcode | Code | Origin rule | Scoped? |
-| -- | --: | -- | -- |
-| `OP-CONST` | 3 | `0` (`PURE-NUM`) | allowed |
-| `OP-TAB` | 21 | `0` (`PURE-NUM`, compile-time literal i64 table) | allowed |
-| `OP-CMP` | 7 | `0` (`PURE-NUM`, boolean `0`/`1`) | allowed |
-| `OP-LGET` / `OP-LSET` | 4 / 5 | copy taint (also tracks `atom`/`deref`/`reset!`, which lower to `OP-LGET`/`OP-LSET`) | allowed |
-| `OP-BIN` | 6 | `taint(b) \| taint(b+1)` (blocks arithmetic hiding such as `(+ (pair a b) 0)`) | allowed |
-| `OP-UN` | 8 | `0` for `UOP-NOT`; else `taint(b)` | allowed |
-| `OP-STR` / `OP-VEC` / `OP-VECP` | 16 / 17 / 24 | `1` (`LOCAL-MAYBE-HANDLE`) | allowed (cannot escape) |
-| `OP-CALL` | 13 | interprocedural `ret-st[g]`: `bit 0` plus `taint(arg k)` for each `bit k` set | allowed if callee safe |
-| `OP-RT` | 14 | per-slot table below | per-slot allowlist |
-| `OP-CAP` | 15 | `1` | **forbidden** |
-| `OP-FADDR` / `OP-CALLI` | 22 / 23 | `1` (closures / `fn-ref` / indirect calls / HOFs) | **forbidden** |
-| `OP-RES2` / `OP-RET2` | 25 / 26 | `1` (effect handlers / `resume`) | **forbidden** |
-| `OP-FN`/`OP-END`/`OP-LABEL`/`OP-BR`/`OP-BRZ`/`OP-BRNZ`/`OP-FUEL`/`OP-RET`/`OP-TRAP` | 1,2,9–12,18–20 | CFG fixed-point join / return accumulation | control flow |
-
-#### `OP-RT` slots (all 29 slots)
-
-| Slot | Name / AST head(s) | Result origin | Notes |
-| --: | -- | -- | -- |
-| `48` | `RT-CAP-CALL` | `1` | **forbidden** |
-| `56` | `RT-PAIR-NEW` (`pair`, `defrecord`, `record-new`, `variant-new`, `option-some`, `result-ok`/`err`, abort wrap) | `1` | handle typed `:i64` |
-| `64` | `RT-PAIR-FIRST` (`pair-first`, `record-get`, variant/option/result payload) | `1` | conservative: may hold inner handle (`c3`) |
-| `72` | `RT-PAIR-SECOND` (`pair-second`, `record-get`, result tag) | `1` | conservative: may hold inner handle (`c3`) |
-| `72` (marker `720000000`) | `HD-STRING-LENGTH`, `HD-STRING-BYTE-LENGTH` | `0` | compile-time marker, rewritten to `72` before backend |
-| `80` | `__r6-kgput` | `1` | **forbidden** (global graph write) |
-| `88` | `__r6-kgget` | `1` | reads global graph (may hold handle) |
-| `96` | `__r6-kiput` | `1` | **forbidden** (global intern write) |
-| `104` | `__r6-kiget` | `1` | reads global intern table (may hold handle) |
-| `112` | `RT-STRING-EQUAL` | `0` | returns `0`/`1` |
-| `120` | `RT-STRING-CONCAT` | `1` | string handle |
-| `128` | `RT-TYPED-CAP-CALL` | `1` | **forbidden** |
-| `136` | `RT-STRING-SUBSTRING` | `1` | string handle |
-| `144` | `RT-STRING-CODE-POINT-AT` | `0` | Unicode scalar value |
-| `152` | `RT-VECTOR-NEW-EMPTY` | `1` | vector handle |
-| `160` | `RT-VECTOR-CONJ` | `1` | new vector handle |
-| `168` | `RT-VECTOR-COUNT` | `0` | vector/bytes length |
-| `176` | `RT-VECTOR-AT` (`vector-at`, `nth`, `map-get`, `list-nth`, `set-nth`) | `1` | conservative: `:vector-i64` may hold handles (`c5`) |
-| `176` (marker `176000000`) | `HD-BYTES-AT` | `0` | compile-time marker, rewritten to `176` before backend (`0..255` enforced by `kxrt-bytes-ok?`) |
-| `184` | `RT-VECTOR-ASSOC` | `1` | new vector handle |
-| `192` | `RT-VECTOR-DROP` | `1` | new vector handle |
-| `200` | `RT-VECTOR-ALLOC` | `1` | new vector handle |
-| `208` | `RT-VECTOR-ASSOC-IN-PLACE` (`vector-assoc!`) | preserves `h` | **fails closed (`safe=0`) if stored value taint `!= 0`** |
-| `216` | `RT-STRING-INDEX-OF` | `0` | byte index or `-1` |
-| `224` / `232` | `arena-scope` enter / leave | no value change | allowed |
-| `240` | `RT-STRING-COMPARE` | `0` | `-1`/`0`/`1` |
-| `352` | `RT-STRING-FROM-UTF8` | `1` | string handle |
-| `360` | `RT-BYTES-FROM-VECTOR` | `1` | bytes/vector handle |
-| `368` | `RT-BYTES-SLICE` | `1` | bytes handle |
-| `376` | `RT-BYTES-CONCAT` | `1` | bytes handle |
-| `448` / `456` / `464` / `472` | `RT-BYTES-SHA256` / `BLAKE3` / `*-SCALAR` | `1` | bytes handle |
-| any other | unknown | `1` | **forbidden** |
-
-Loops additionally forbid `HD-RESET`, `HD-SWAP`, `HD-ATOM`, `HD-TRY`, `HD-THROW`, `HD-FN`, `HD-FN-REF`, `HD-INVOKE`, `HD-APPLY`, `HD-CALLK`, `HD-CALLV`, `HD-HOF-MAP`, `HD-FILTER`, `HD-REDUCE`, explicit `arena-scope`, and direct self-calls.
-
-## Measurements after soundness fix (`taint4`, `raw/results.json`)
-
-### Apple M4, 24-rep alternating paired (`1567946f8` pre vs `taint4` post vs Clang 17 `-O2`)
-
-| Project | Pre p50 (ms) | Post `taint4` p50 (ms) | Clang `-O2` p50 (ms) | Pre → Post RSS | Page reclaims | Compile ms (5-rep med) | Bin bytes |
-| -- | --: | --: | --: | --: | --: | --: | --: |
-| `refactor-suite` | 87.330 | **70.259** (-19.5%, 15.47× C) | 4.543 | **996.49 → 8.09 MB (-99.19%)** | 60,982 → **655** | 95.8 → 96.3 | 165,984 → 165,984 |
-| `ksl-manifest` | 38.707 | **38.493** (-0.6%, 7.17× C) | 5.370 | **53.28 → 1.51 MB (-97.17%)** | 3,413 → **253** | 81.5 → 82.3 | 116,736 → 116,736 |
-| `syntax-conv` | 1.605 | **1.552** (-3.3%, 1.04× C) | 1.491 | 2.26 → 2.24 MB (-0.9%) | 299 → 298 | 74.4 → 74.6 | 116,736 → 116,736 |
-
-### Slower / remaining gaps (same table, not hidden)
-
-- `refactor-suite` stays at **15.47× Clang `-O2`** (target `< 5×`): profiling showed `cst/read` on input `T4` accounts for **405.78 MB / 474.5M instructions** because Mac runtime (`seed/macos-fs2-runtime-packager.kotoba` `vector-helper-words`) lacks the `region-map` capacity-doubling growth already present in `seed/76` and `seed/77`, causing `O(N^2)` copying inside `push-tok`. In addition, Mac `scope-words` zeroes released vector items word-by-word on leave (`+47.8M` instructions on `refactor-suite`).
-- `ksl-manifest` stays at **7.17× Clang `-O2`**: `valid?`/`file-count` account for `443.8M` instructions (50.5%) while using only `4.95 MB` (string code-point/substring calls, not arena allocation).
-- `c4.kotoba` (pairs used and dropped inside a function) is conservatively not scoped because `pair-first` returns `LOCAL-MAYBE-HANDLE` and `OP-BIN` propagates taint; it still returns `999000` cleanly.
-- `HD-BYTES-AT` is marked `PURE-NUM` because `kxrt-bytes-ok?` clamps items to `0..255` (the same unboxed-integer property allows forging small handles `1..255` via arithmetic constants like `(+ 0 1)`).
-- `/play/` `wasm32-wasi` linear memory remains **423.19 MiB** because `seed/82-wasm32-rt.kotoba` eagerly maps `KXRT-ITEMS` (`33,554,432` words) and other buffers up front via `kxrt-map` at `kxrt-start`.
-- `KEXE_ARENA_POISON=1` is implemented on Linux (`seed/76`, `seed/77`). macOS runtime poison mode is not yet implemented; the 620-program soundness corpus ran with `KEXE_ARENA_POISON=1` on Linux x86_64.
+Reference Clang 17 `-O2` baselines on the same M4 host from the prior `taint4` capture (`raw/results.json`, without `/usr/bin/time -l` wrapper): `refactor-suite` **4.543 ms / 1.90 MB**, `ksl-manifest` **5.370 ms / 1.51 MB**, `syntax-conv` **1.491 ms / 1.51 MB**.
 
 ### 63-module self-host fixed point (`F2 == F3`, Apple M4)
 
-| Generation | Compile time (ms) | Max RSS | Page reclaims | Raw sha256 prefix |
+| Build | Compile time | Max RSS | Page reclaims | Note |
 | -- | --: | --: | --: | -- |
-| `F0` (baseline `amu-full-root`) | 12,095.3 | 434.96 MB | 26,708 | — |
-| `F3` (`taint4`, compiled by `F2`) | 13,870.0 | **277.20 MiB (290.66 MB, -33.2%)** | **19,832** | `f610b50ff0587c92` (`F2 == F3` byte-identical) |
+| `F0` (baseline `amu-full-root`) | 12.1 s | 434.96 MB | 26,708 | single run |
+| `F3` (`v3` pre-compact, compiled by `F2`) | 13.1 s | **280.94 MiB (294.58 MB, -32.3%)** | **18,140** | `F2 == F3` (`776f0d7b56989f3f`) |
 
-### Soundness regression & fuzz verification
+Independent review measured compiler self-build time as **13.3–13.8 s → 13.1–14.1 s** (no clear speedup); this note does not claim a self-build compile-time speedup.
 
-- **7 `mem-review/` cases (`a1`, `a2`, `c1`, `c2`, `c3`, `c4`, `c5`)**:
-  - `aarch64-macos`: **7/7 PASS** (`11044`, `11044`, `1009`, `4950`, `506`, `999000`, `6051`).
-  - `x86_64-linux` (normal + `KEXE_ARENA_POISON=1`): **7/7 PASS**.
-  - `wasm32-wasi` (`node:wasi`): **7/7 PASS**.
-  - `wasm32-browser` (executed with `kotoba:host` stub in Node): **7/7 PASS** (`11044`, `11044`, `1009`, `4950`, `506`, `999000`, `6051`; `32,458–32,749 B`).
-- **Differential + poison fuzz corpus (`scripts/seed/check-arena-reclaim-soundness.py --count 600`)** on Linux x86_64 (`gad`):
-  - **620 passed, 0 failed, 3 skipped** (all 3 skips were unsupported syntax in extra adversarial drafts: `atom` escaping let, `option-some`, annotated `fn` literal parameter — rejected identically by baseline and new compiler).
-  - Every passing program matched baseline `(returncode, stdout)` both normally and under `KEXE_ARENA_POISON=1`.
+### Slower / remaining gaps (same table, not hidden)
 
-### Next steps for `< 5× C` and `/play/`
+- `refactor-suite` remains ~15.5× Clang `-O2` (target `< 5×`): Mac `seed/macos-fs2-runtime-packager.kotoba` lacks the capacity-doubling `region-map` growth present in `seed/76`/`seed/77` and zeroes released vector items word-by-word on leave.
+- `ksl-manifest` remains ~7.2× Clang `-O2`: `valid?`/`file-count` are CPU-bound string code-point/substring calls rather than arena allocation.
+- `/play/` `wasm32-wasi` linear memory remains **423.19 MiB** because `seed/82-wasm32-rt.kotoba` eagerly maps `KXRT-ITEMS` (`33,554,432` words) at `kxrt-start`.
+- `KEXE_ARENA_POISON=1` is implemented on Linux (`seed/76`, `seed/77`). macOS runtime poison mode and wasm poison mode remain separate follow-up work.
+- `aarch64-linux` runtime execution was not tested directly in this cycle (cross-compiled image regenerated and pinned).
 
-1. Port `region-map` capacity-doubling growth from `seed/76`/`seed/77` into `seed/macos-fs2-runtime-packager.kotoba` (`vector-helper-words`) to remove `O(N^2)` `vector-conj` copying on Mac (`refactor-suite`).
-2. Switch Mac `scope-words` to high-water-mark zeroing at `vector-alloc` (matching `seed/76`/`seed/77` `G+760`) to remove the word-by-word zero-on-leave loop.
-3. Land `amu#1988` (separate small PR): reuse `M` via `pj-reset` on `ck-hint-again?` retries in `xg-front-h`/`xg-front-raw-h` and emit `:arena :vector-items-exhausted` instead of bare `SIGILL`.
+## Verification matrix (exact repinned `v3f` binaries)
+
+- **Static checks** (`scripts/seed/check-arena-reclaim-soundness.py`):
+  - `G+` slot overlap check: `KXRT-G-POISON=4000` disjoint from 102 `G+` slots.
+  - SIR opcode coverage check: all 26 `OP-*` definitions in `seed/00-ns-static.kotoba` explicitly classified in `lw-ar-scan-fn`, `lw-ar-taint-fn`, and `lw-ar-run`.
+- **macOS arm64**:
+  - `scripts/seed/check-arena-reclaim.cljc`: `refactor-suite` `8,126,464 B` (`<= 100 MiB`), `ksl-manifest` `1,507,328 B` (`<= 16 MiB`), `c4_100k` `4,784,128 B` (`<= 16 MiB`), all **16/16** soundness & counterexample cases (`a1`, `a2`, `c1`, `c2`, `c3`, `c4`, `c5`, `ce1_keyword`, `ce2_chain300`, `ce3_exp_scope_256`, `ce4_str`, `ce4_bytes`, `ce4_bytes_indirect`, `ce4_utf8_indirect`, `ce4_valloc`, `ce4_same`) **PASS**.
+  - `scripts/seed/check-macos-arena-scope.cljc`: **PASS** (depth 256 -> `0`, depth 257 -> `70`, underflow -> `70`).
+  - `scripts/seed/repin-all-pins.cljc`: **PASS** fixed point after 3 rounds (`F1 == F2`, `G1 == G2 == G3`, `135` native CLI observations, `DESCRIPTORS_CURRENT`).
+- **Linux x86_64** (normal + `KEXE_ARENA_POISON=1`):
+  - Differential + poison fuzz (`--base 1567946f8 --new bin/amu-linux-x86_64 --count 600 --seed 1071`): **631 passed, 0 failed, 0 skipped**.
+  - CI self-poison mode (wired into `qualify-x86-runtime` in `.github/workflows/selfhost-native.yml`, `--count 100 --seed 1071`): **131 passed, 0 failed, 0 skipped**.
+  - 3 repository keyword tests (`keyword-intern-boundary`, `browser-keyword-intern`, `native-keyword-flock`): **3/3 PASS** (normal + poison).
+- **`wasm32-wasi`** (Node): **17/17 PASS** (`a1..c5`, `ce1_keyword`, `ce2_chain300`, `ce3_exp_scope_256`, `ce4_*`, `ce_handle_num`).
+- **CI gate check** (`scripts/ci/test_ci_gate.cljc`): **PASS**.

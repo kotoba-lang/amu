@@ -490,9 +490,9 @@ def run_one(name, src, base_amu, new_amu, td: Path):
         rn = subprocess.run([str(n_elf)], capture_output=True, text=True, timeout=15)
         rp = subprocess.run([str(n_elf)], env={**os.environ, "KEXE_ARENA_POISON": "1"}, capture_output=True, text=True, timeout=15)
         if name in EXPECTED_OUT:
-            exp = EXPECTED_OUT[name]
-            if rn.returncode != 0 or rn.stdout.strip() != exp:
-                return "fail", f"expected rc=0 out={exp!r}, got rc={rn.returncode} out={rn.stdout!r} err={rn.stderr.strip()!r}"
+            exp_rc = int(EXPECTED_OUT[name]) & 255
+            if rn.returncode != exp_rc or rn.stdout != "":
+                return "fail", f"expected rc={exp_rc} out='', got rc={rn.returncode} out={rn.stdout!r} err={rn.stderr.strip()!r}"
         if (rn.returncode, rn.stdout) != (rp.returncode, rp.stdout):
             return "fail", f"POISON mismatch: normal=({rn.returncode}, {rn.stdout!r}) poison=({rp.returncode}, {rp.stdout!r}, {rp.stderr.strip()!r})"
         return "pass", f"rc={rn.returncode}"
@@ -509,9 +509,9 @@ def run_one(name, src, base_amu, new_amu, td: Path):
     rn = subprocess.run([str(n_elf)], capture_output=True, text=True, timeout=15)
     rp = subprocess.run([str(n_elf)], env={**os.environ, "KEXE_ARENA_POISON": "1"}, capture_output=True, text=True, timeout=15)
     if name in OPAQUE_HANDLE_CASES:
-        if rn.returncode != 0 or (rn.returncode, rn.stdout) != (rp.returncode, rp.stdout):
+        if (rn.returncode, rn.stdout) != (rp.returncode, rp.stdout):
             return "fail", f"opaque handle case failed: new=({rn.returncode}, {rn.stdout!r}) poison=({rp.returncode}, {rp.stdout!r})"
-        return "pass", f"opaque base={rb.stdout.strip()} new={rn.stdout.strip()}"
+        return "pass", f"opaque base=({rb.returncode}, {rb.stdout.strip()}) new=({rn.returncode}, {rn.stdout.strip()})"
     if (rb.returncode, rb.stdout) != (rn.returncode, rn.stdout):
         return "fail", f"runtime mismatch: base=({rb.returncode}, {rb.stdout!r}) new=({rn.returncode}, {rn.stdout!r}, {rn.stderr.strip()!r})"
     if (rb.returncode, rb.stdout) != (rp.returncode, rp.stdout):
