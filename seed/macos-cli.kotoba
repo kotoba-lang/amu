@@ -1823,9 +1823,14 @@
           (string=? command "compile") (if (>= (mc-sp-compile-tail e n) -1) 2 0)
           (string=? command "run") (if (mc-sp-run-tail? e n) 3 0)
           :else 0)))
+;; Formats that scripts of the owned repositories build; they are no targets of this command, so a line on standard error
+;; says so. wasm32 is written internal-wasm32: the short name would be read as wasm32-wasi, which is another file.
 (defn- mc-target-name? [t :string] :bool
-  (or (string=? t "wasm32") (string=? t "x86_64-aiueos-kernel-v1") (string=? t "aarch64-aiueos-kernel-v1")
+  (or (string=? t "internal-wasm32") (string=? t "x86_64-aiueos-kernel-v1") (string=? t "aarch64-aiueos-kernel-v1")
       (string=? t "x86_64-windows") (string=? t "x86_64-aiueos-uefi-v1") (string=? t "arm64-ios")))
+(defn- mc-internal-target [t :string] :string
+  (let [w (hc-err (str "amu: note: " t " is an internal format for the build scripts of this project, not a target of this command\n"))]
+    (if (string=? t "internal-wasm32") "wasm32" t)))
 (defn- mc-compile-opt [flag :string] :string
   (let [n (hc-argc)]
     (loop [i 2]
@@ -1848,6 +1853,10 @@
                 (string=? (hc-arg i) "--cache-stats")) (recur (+ i 1))
             (< (+ i 1) n) (recur (+ i 2))
             :else false))))
+;; a second --target or --target=T, after the public one is taken out
+(defn- mc-more-targets [] :i64
+  (let [n (hc-argc)]
+    (loop [i 1] (cond (>= i n) 0 (or (string=? (hc-arg i) "--target") (hc-target-form? (hc-arg i))) i :else (recur (+ i 1))))))
 (defn- mc-compile-opts-ok? [] :bool
   (let [n (hc-argc)]
     (loop [i 2 seen-dir false seen-dom false]
@@ -2309,12 +2318,17 @@
                      (and simple-profile-output? (= n 6)) (hc-arg 5)
                      output-flag (hc-arg 3) :else (mc-default-output source))
         guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)
-        target (hc-target)
+        target (hc-target) word (hc-target-word)
         cross? (and (> (string-length target) 0) (not (string=? target "aarch64-macos")))
         roots? (and cross? (= (mc-sp-mode command n) 2))]
-    (cond (and (> (hc-target-at) 0) (= (string-length target) 0) (not (mc-target-name? (hc-raw-arg (+ (hc-target-at) 1)))))
-            (mc-error (str "ETARGET cannot compile for " (hc-raw-arg (+ (hc-target-at) 1)) "; amu on macOS compiles for aarch64-macos, x86_64-linux and wasm32-wasi") 1)
-      (and (> (string-length target) 0) (mc-compile-has? "--target")) (mc-usage)
+    (cond (and (or (string=? command "check") (string=? command "run")) (> (hc-target-find) 0))
+            (mc-error "ETARGET only compile takes --target; leave it out with check and run" 1)
+      (and (> (string-length word) 0) (= (string-length target) 0) (or (not (mc-target-name? word)) (hc-target-form? (hc-raw-arg (hc-target-at)))))
+            (mc-error (str "ETARGET cannot compile for " word
+              (if (and (> (string-length word) 3) (string=? (string-substring word 0 4) "wasm")) "; did you mean wasm32-wasi?"
+                "; amu on macOS compiles for aarch64-macos, x86_64-linux and wasm32-wasi")) 1)
+      (and (> (hc-target-at) 0) (= (string-length word) 0)) (mc-usage)
+      (and (> (string-length target) 0) (> (mc-more-targets) 0)) (mc-usage)
       (and cross? (mc-path? source) (mc-ends? source ".kotoba")
            (or roots? project-compile? (= n 2) output-flag simple-profile?))
         (let [info (hc-call 0 []) e (mc-sp-end 2 n) at (if roots? (mc-sp-compile-tail e n) -1)
@@ -2404,7 +2418,7 @@
            (mc-ends? source ".kotoba") (mc-path? (mc-compile-opt "--output")))
         (let [info (hc-call 0 [])]
           (if (hc-ok? info)
-            (mc-target-work source (mc-compile-opt "--target") (mc-compile-opt "--artifact")
+            (mc-target-work source (mc-internal-target (mc-compile-opt "--target")) (mc-compile-opt "--artifact")
               (mc-compile-has? "--dwarf") (mc-compile-opt "--cache-dir")
               (mc-compile-opt "--cache-domain") (mc-compile-has? "--no-cache")
               (mc-compile-has? "--cache-stats") (mc-compile-opt "--output") info)
