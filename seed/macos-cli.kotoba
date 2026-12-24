@@ -501,7 +501,7 @@
       (let [clause? (> (vector-at open 2) 0)
             text (pj-caps-blank original open)
             S2 (if clause? (string-concat text (ck-r6b-lib text)) S)
-            M0 (nm-run (if clause? (pj-read (mem-new) S2) M1) S2)
+            M0 (nm-run (if clause? (pj-read M1 S2) M1) S2)   ; the same arena: a run holds three already
             M (pj-caps-own (mc-checked M0 S2 (ck-hint-new)) (string-length S2) open)]
         (if (> (vector-at M MM-ERR) 0) (let [w (hc-err (drv-err-text-src M path S ""))] []) M)))))
 (defn- mc-ungranted-single [original :string profile :string] :string
