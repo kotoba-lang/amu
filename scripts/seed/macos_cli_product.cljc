@@ -463,9 +463,14 @@
                    ["check" hello])
                  :expected 70 :diagnostic (b "EPROVENANCE") :image isolated-cli)
             (shutil/copy2 (.joinpath cli-dir name) (.joinpath isolated name))))))
-    ;; a leak is a new directory that stays; another amu on this machine may have its own open for a moment
+    ;; a leak is a new directory that stays. Another amu on this machine may have one too: such a directory holds source
+    ;; text, and none of it is a file of this check.
     (loop [tries 20]
-      (let [left (.difference (tmp-amu) before-tmp)]
+      (let [own (python/set (python/list (for [f (python/list (.rglob out "*.kotoba")) :when (.is_file f)] (.read_bytes f))))
+            foreign? (fn [d] (let [texts (try (vec (for [f (python/list (.rglob d "*.kotoba"))] (.read_bytes f)))
+                                              (catch python/OSError _ []))]
+                               (and (seq texts) (not-any? #(.__contains__ own %) texts))))
+            left (python/set (python/list (remove foreign? (.difference (tmp-amu) before-tmp))))]
         (when (pos? (python/len left))
           (u/chk (pos? tries) (str "private CLI directories leaked " left))
           (time/sleep 1)
