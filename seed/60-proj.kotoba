@@ -77,6 +77,12 @@
 (def pj-k-owncpy 34)  ; byte offset of that text's copy in the trailer of the module being compiled (-1: none)
 (def pj-k-ownlen 35)  ; its length
 (def pj-if-sch 15)    ; P index of the entry's record schemas ("\n:kw [:record :kw [..]]" pieces), "" when none
+;; KOTOBA-1071: what the functions say about memory (three words, seed/30-lower lw-ar-*), for the modules that call them
+(def pj-if-sum 11)        ; where in L the words of the entry's first clause are; the other clauses follow. 0: not known
+(def pj-k-nsum 46)        ; clauses with words
+(def pj-q-base 32768)     ; stub clause -> where its words are (pj-t-cap words)
+(def pj-g-base 49152)     ; the words of the functions of the module being compiled (MM-FN-CAP * 3)
+(def pj-w-base 76800) (def pj-w-cap 7168)   ; the words of the exported clauses; a clause that does not fit is not known
 (def pj-img-base 495616)
 (def pj-max-depth 64) (def pj-max-edges 4096) (def pj-max-bytes 8388608)
 ;; ==== LINK (agent LINK, rung r6h, 2026-10-04): link capacity ===============================================================
@@ -717,7 +723,10 @@
           (>= (- e (pj-mf L (pj-l L pj-k-errmod) pj-mf-if0)) 4095) (let [w (pj-err M E-PROJ-EDGES 0)] P)   ; LINK: S lines code entry < 4096
           :else (let [w (-> L (pj-iset e pj-if-name (pj-n L)) (pj-iset e pj-if-text (+ (pj-n L) 1)) (pj-iset e pj-if-sch (+ (pj-n L) 2))
                             (pj-iset e pj-if-ncl ncl) (pj-ls pj-k-nif (+ e 1)))
-                      w2 (loop [k 0] (if (>= k ncl) 0 (let [x (pj-iset L e (+ pj-if-off0 k) (+ base (* (- (pj-ff M (+ f0 k) FF-CODE) 1) 4)))] (recur (+ k 1)))))]
+                      w2 (loop [k 0] (if (>= k ncl) 0 (let [x (pj-iset L e (+ pj-if-off0 k) (+ base (* (- (pj-ff M (+ f0 k) FF-CODE) 1) 4)))] (recur (+ k 1)))))
+                      ns (pj-l L pj-k-nsum) known (<= (+ ns ncl) pj-w-cap)
+                      w3 (loop [k 0] (if (or (not known) (>= k (* 3 ncl))) 0 (let [x (pj-ls L (+ pj-w-base (* 3 ns) k) (pj-l L (+ pj-g-base (* 3 f0) k)))] (recur (+ k 1)))))
+                      w4 (if known (-> L (pj-iset e pj-if-sum (+ pj-w-base (* 3 ns))) (pj-ls pj-k-nsum (+ ns ncl))) (pj-iset L e pj-if-sum 0))]
                   (pj-padd L (pj-padd L (pj-padd L P s) txt) sch)))))
 
 ;; ---- KOTOBA-1045: exported generics ----
@@ -803,6 +812,7 @@
         w (loop [k 0]
             (if (>= k ncl) 0
               (let [x (pj-ls L (+ pj-t-base k0 k) (pj-if L e (+ pj-if-off0 k)))
+                    s (pj-if L e pj-if-sum) z (pj-ls L (+ pj-q-base k0 k) (if (= s 0) 0 (+ s (* 3 k))))
                     y (pj-ls L (+ pj-u-base k0 k) (+ (* (+ (* (- r (pj-mf L (pj-l L pj-k-errmod) pj-mf-req0)) 4096) el) 8) k))]
                 (recur (+ k 1)))))
         w2 (pj-ls L pj-k-nstub (+ k0 ncl))]
@@ -1139,7 +1149,7 @@
 (defn- pj-c4 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
   (let [M1 (ck-run-h M S H)]   ; R6C: with the parameter refinements so far
     (if (pj-ok M1)
-      (let [M2 (lw-ar-run (lw-run M1) S 0)] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
+      (let [M2 (lw-ar-run-m (lw-run M1) S 0 L pj-q-base pj-g-base (pj-l L pj-k-stub0) (pj-l L pj-k-nstub))] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
       M1)))
 (defn- pj-c3 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
   (let [M1 (nm-run M S)]
@@ -1387,7 +1397,7 @@
                   rs (if (< tb e) (string-substring T (+ tb 1) e) "")]
               (if (or (>= tb e) (not= (pj-tab T (+ tb 1) e) e) (not (pj-esc-ok? rt)) (not (pj-esc-ok? rs)))
                 (let [xo (pj-ls L pj-k-ifover 1)] (recur (+ e 1) P))
-                (let [w2 (-> L (pj-iset x pj-if-name (pj-n L)) (pj-iset x pj-if-text (+ (pj-n L) 1)) (pj-iset x pj-if-sch (+ (pj-n L) 2)) (pj-iset x pj-if-ncl ncl)
+                (let [w2 (-> L (pj-iset x pj-if-name (pj-n L)) (pj-iset x pj-if-text (+ (pj-n L) 1)) (pj-iset x pj-if-sch (+ (pj-n L) 2)) (pj-iset x pj-if-ncl ncl) (pj-iset x pj-if-sum 0)
                                (pj-ls pj-k-nif (+ x 1)) (pj-mset d pj-mf-nif (+ (pj-mf L d pj-mf-nif) 1)))]
                   ;; Single literal TAB separates escaped text and escaped schema pieces.
                   (recur (+ e 1) (pj-padd L (pj-padd L (pj-padd L P (string-substring T nb ne)) (pj-unesc rt)) (pj-unesc rs))))))
