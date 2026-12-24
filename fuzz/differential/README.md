@@ -1,0 +1,25 @@
+# Differential test of the compiled result
+
+`gen.py` writes random programs and works out their results without using the compiler. `run.py` compiles and runs each
+program and compares. It checks results, not speed, and it only finds errors in the constructs it generates.
+
+```sh
+# Linux x86-64
+python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64-linux \
+  --seed 0 --count 500 --jobs 4 --fuel --cases fuzz/differential/cases --keep /tmp/failed
+# macOS (ARM64)
+python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamond --count 100 --cases fuzz/differential/cases
+```
+
+| Mode | What it stresses |
+|---|---|
+| `general` | i64 arithmetic, shifts, comparisons, `let`, `if`, `loop`/`recur`, private calls, vectors |
+| `vector` | chains of `vector-assoc`, including reads of an older version afterwards |
+| `trap` | `quot` by zero, `quot` overflow, indexes out of range |
+| `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
+
+Not generated: floats, strings, records, documents, maps and closures.
+
+A mode and a seed always give the same program, so `WRONG diamond 13` can be repeated with `--mode diamond --seed 13
+--count 1 --keep DIR`. When a wrong result is found, reduce it by hand or with a script, and add the small program to
+`cases/`. The first line of a case is `;; expect: N`.

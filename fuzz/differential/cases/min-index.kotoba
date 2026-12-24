@@ -1,0 +1,12 @@
+;; expect: 403
+;; the intended use (index and value of the minimum); correct before and after amu#2002
+(ns t (:export [main]))
+(defn- f [v :vector-i64] :i64
+  (loop [i 0 bi -1 bv 1000]
+    (if (= i (vector-count v))
+      (+ (* bi 100) bv)
+      (let [x (vector-at v i)]
+        (if (< x bv)
+          (recur (+ i 1) i x)
+          (recur (+ i 1) bi bv))))))
+(defn main [] :i64 (f [9 7 8 5 3 6]))
