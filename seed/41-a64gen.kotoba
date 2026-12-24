@@ -38,7 +38,17 @@
 ;; Temps: t < 7 in x(9+t) (home used across calls), t >= 7 in its home. x16/x17 are scratch.
 
 ;; ---- errors and emission --------------------------------------------------------------------------------------
-(defn- gn-put [M :vector-i64 a :i64 w :i64] :vector-i64 (vector-assoc! M a w))
+(def ccf-code-hi (+ 16400 MM-LABEL-CAP 93))
+(defn- gn-put [M :vector-i64 a :i64 w :i64] :vector-i64
+  (let [M1 (vector-assoc! M a w)]
+    (if (or (and (>= a MM-CODE-BASE) (< a (+ MM-CODE-BASE MM-CODE-CAP))) (= a MM-CODE-N))
+      (let [g (vector-at M1 100)]
+        (if (and (>= g MM-HEAP-BASE) (<= g (- MM-HEAP-END (+ ccf-code-hi 2))))
+          (let [p (+ g ccf-code-hi) hi (vector-at M1 p)
+                idx (if (= a MM-CODE-N) w (- a MM-CODE-BASE))]
+            (if (and (> hi 1) (< idx hi)) (vector-assoc! M1 p (if (> idx 1) idx 1)) M1))
+          M1))
+      M1)))
 ;; first error wins (rule L10)
 (defn- gn-err [M :vector-i64 code :i64 n :i64] :vector-i64
   (if (= (vector-at M MM-ERR) 0)
@@ -1134,7 +1144,7 @@
 (= j 13) (gn-e-udf)
 :else (gn-e-ldrr d 4 ri 1)))
      (recur (inc j))))))
-  (vector-assoc! m1 (+ MM-CODE-BASE start) (enc-b 11)) m1)]
+  (gn-put m1 (+ MM-CODE-BASE start) (enc-b 11)) m1)]
  (ocb-record (gn-gs m2 gn-f-vslot (if active slot 0)) slot k ri d))))
 
 (defn- gn-vpair [M :vector-i64 slot :i64 d :i64] :vector-i64
@@ -1537,10 +1547,11 @@
 ;; suffix/accumulator queries execute the original scan.
 ;; Layout at base: [sn, label-cap, pos-of-0, pos-of-1, ...].
 (def glx-state (+ gn-g-open 91))
+(def scfill-lr-n (+ gn-g-open 92))
 (defn- glx-base [M :vector-i64] :i64
  (if (< (vector-count M) MM-WORDS) 0
   (let [g (vector-at M gn-cell) top (vector-at M MM-HEAP-TOP)
-        size (+ gn-g-open 92) sn (vector-at M MM-SIR-N)]
+        size (+ gn-g-open 94) sn (vector-at M MM-SIR-N)]
    (if (or (< sn 64) (> sn MM-SIR-CAP)
            (< g MM-HEAP-BASE) (> g (- MM-HEAP-END size))
            (< top (+ g size)) (> top MM-HEAP-END)) 0
@@ -2780,30 +2791,32 @@
       (ccf-fixes M (inc j) at f i (+ found (if call 1 0)))))))))
 ;; The immutable high-byte mask is a superset of all PC-relative classes.
 ;; It skips only ordinary words; every candidate class retains its full check.
-(defn- ccf-code [M :vector-i64 j :i64 at :i64] :bool
- (if (= j at) true
-  (let [w (vector-at M (+ MM-CODE-BASE j))]
-   (and (>= w 0) (<= w 4294967295)
-    (if (= (bit-and (u64-shift-right 67835469688274944 (bit-and (u64-shift-right w 24) 63)) 1) 0)
-      (ccf-code M (inc j) at)
-     (let [page (bit-and w 2667577344)]
-     (and (not= page 2415919104)
-      (cond (= page 268435456)
-        (< (+ (* 4 (dec j))
-              (cfr-signed (+ (* 4 (bit-and (u64-shift-right w 5) 524287))
-                            (bit-and (u64-shift-right w 29) 3)) 1048576 2097152))
-           (* 4 (dec at)))
-       (= (bit-and w 2080374784) 335544320)
-        (< (+ j (cfr-signed (bit-and w 67108863) 33554432 67108864)) at)
-       :else
-        (let [short (bit-and w 2113929216)]
-         (cond (or (= (bit-and w 4278190096) 1409286144) (= short 872415232)
-                   (= (bit-and w 989855744) 402653184))
-           (< (+ j (cfr-signed (bit-and (u64-shift-right w 5) 524287) 262144 524288)) at)
-          (= short 905969664)
-           (< (+ j (cfr-signed (bit-and (u64-shift-right w 5) 16383) 8192 16384)) at)
-          :else true)))
-      (ccf-code M (inc j) at))))))))
+(defn- ccf-code [M :vector-i64 j0 :i64 at :i64] :bool
+ (loop [j j0]
+  (if (= j at) true
+   (let [w (vector-at M (+ MM-CODE-BASE j))]
+    (if (or (< w 0) (> w 4294967295)) false
+     (if (= (bit-and (u64-shift-right 67835469688274944 (bit-and (u64-shift-right w 24) 63)) 1) 0)
+       (recur (inc j))
+      (let [page (bit-and w 2667577344)]
+       (if (= page 2415919104) false
+        (if (cond (= page 268435456)
+              (let [v (+ (* 4 (bit-and (u64-shift-right w 5) 524287)) (bit-and (u64-shift-right w 29) 3))]
+                (< (+ (* 4 (dec j)) (if (>= v 1048576) (- v 2097152) v)) (* 4 (dec at))))
+             (= (bit-and w 2080374784) 335544320)
+              (let [v (bit-and w 67108863)]
+                (< (+ j (if (>= v 33554432) (- v 67108864) v)) at))
+             :else
+              (let [short (bit-and w 2113929216)]
+               (cond (or (= (bit-and w 4278190096) 1409286144) (= short 872415232)
+                         (= (bit-and w 989855744) 402653184))
+                 (let [v (bit-and (u64-shift-right w 5) 524287)]
+                   (< (+ j (if (>= v 262144) (- v 524288) v)) at))
+                (= short 905969664)
+                 (let [v (bit-and (u64-shift-right w 5) 16383)]
+                   (< (+ j (if (>= v 8192) (- v 16384) v)) at))
+                :else true)))
+         (recur (inc j)) false)))))))))
 ;; Preserve direct returned-value comparison across the exact fuel reload.
 ;; The existing whole-prefix label/fix/reference checks cover both suffix
 ;; words. LDR x8 does not read/write x0 or flags; x9 is overwritten by CSET.
@@ -2812,12 +2825,12 @@
   (if (and (= (gn-g M gn-f-freg) 2)
            (= (vector-at M (+ MM-CODE-BASE last)) (enc-ldr 8 7 CTX-FUEL)))
    (dec last) last)))
-(defn- ccf-admit [M :vector-i64 i :i64 cc :i64 t :i64 d :i64] :bool
+(defn- ccf-admit-core [M :vector-i64 i :i64 cc :i64 t :i64 d :i64 at :i64] :bool
  (if (or (not (ccf-counts M)) (<= i 2) (>= i (vector-at M MM-SIR-N))
          (not= t 0) (not= d 9)
          (not (or (= cc CC-EQ) (= cc CC-LT) (= cc CC-GT) (= cc CC-LE) (= cc CC-GE)))) false
   (let [owner (ccf-owner M i 1024) f (gn-sir M (- i 2) IF-A)
-        k (gn-sir M (dec i) IF-B) at (ccf-copy-at M)]
+        k (gn-sir M (dec i) IF-B)]
    (if (or (= owner 0) (<= f 0) (>= f (vector-at M MM-FN-N))) false
     (and (> (ccf-end M (inc i) owner 1024) i)
      (= (gn-fnf M owner FF-NSLOTS) (gn-g M gn-f-ns))
@@ -2833,14 +2846,22 @@
      (= (vector-at M (+ MM-CODE-BASE at)) (enc-orr-r 9 31 0))
      (= (bit-and (vector-at M (+ MM-CODE-BASE (dec at))) 4227858432) 2483027968)
      (ccf-labels M 1 at) (ccf-functions M 1 at)
-     (ccf-fixes M 1 at f i 0) (ccf-code M 1 at))))))
+     (ccf-fixes M 1 at f i 0))))))
+(defn- ccf-admit [M :vector-i64 i :i64 cc :i64 t :i64 d :i64] :bool
+ (let [at (ccf-copy-at M)]
+  (and (ccf-admit-core M i cc t d at) (ccf-code M 1 at))))
 (defn- ccf-compare [M :vector-i64 i :i64 cc :i64 t :i64 d :i64] :vector-i64
- (if (not (ccf-admit M i cc t d)) (gn-cmp-emit M cc t)
-  (let [k (gn-dv M 1) at (ccf-copy-at M)
-        copied (if (< at (dec (vector-at M MM-CODE-N)))
-                 (gn-put M (+ MM-CODE-BASE at) (enc-ldr 8 7 CTX-FUEL)) M)
-        m0 (gn-put copied MM-CODE-N (dec (vector-at M MM-CODE-N)))]
-   (gn-emit m0 (if (>= k 0) (enc-cmp-i 0 k) (enc-cmn-i 0 (- 0 k)))))))
+ (let [at (ccf-copy-at M)]
+  (if (not (ccf-admit-core M i cc t d at)) (gn-cmp-emit M cc t)
+   (let [hi (gn-g M ccf-code-hi)
+         start (if (and (>= hi 1) (<= hi at)) hi 1)]
+    (if (not (ccf-code M start at)) (gn-cmp-emit M cc t)
+     (let [m-hi (if (> at hi) (gn-gs M ccf-code-hi at) M)
+           k (gn-dv m-hi 1)
+           copied (if (< at (dec (vector-at m-hi MM-CODE-N)))
+                    (gn-put m-hi (+ MM-CODE-BASE at) (enc-ldr 8 7 CTX-FUEL)) m-hi)
+           m0 (gn-put copied MM-CODE-N (dec (vector-at m-hi MM-CODE-N)))]
+      (gn-emit m0 (if (>= k 0) (enc-cmp-i 0 k) (enc-cmn-i 0 (- 0 k))))))))))
 
 (defn- gn-op-cmp [M :vector-i64 i :i64 cc :i64 t :i64] :vector-i64
   (let [vx (gn-dv M t)
@@ -13801,11 +13822,11 @@
 (defn- gn-run-open [M :vector-i64 first :i64 count :i64] :vector-i64
   (let [top (vector-at M MM-HEAP-TOP)
         M0 (if (< top MM-HEAP-BASE) (gn-put M MM-HEAP-TOP MM-HEAP-BASE) M)
-        M1 (mem-alloc M0 (+ gn-a-lp MM-LABEL-CAP 92))
+        M1 (mem-alloc M0 (+ gn-a-lp MM-LABEL-CAP 94))
         M2 (-> (gn-put M1 gn-cell (vector-at M1 MM-R0))
                (ac-clear)
                (gn-gs gn-g-open first) (gn-gs gn-g-open-n count)
-               (gn-gs di-used 0) (gn-gs di-sites 0) (gn-gs alen-state 0) (gn-gs cpp-state 0) (gn-gs glx-state 0))
+               (gn-gs di-used 0) (gn-gs di-sites 0) (gn-gs alen-state 0) (gn-gs cpp-state 0) (gn-gs glx-state 0) (gn-gs scfill-lr-n 0) (gn-gs ccf-code-hi 1))
         M3 (if (= (vector-at M2 MM-ERR) 0) (t2-patch-handoffs (glx-release (gn-loop (glx-prepare (cpp-prepare (alen-prepare (trg-prepare (clw-prepare M2))))) 1))) M2)
         n (vector-at M3 MM-CODE-N)]
     (gn-put M3 MM-R0 (- n 1))))
@@ -15125,10 +15146,14 @@
 ;; Word-aligned ADR uses exactly imm19 at bits5..23, immlo0 and destination30.
 (defn- scfill-lr-fix [M :vector-i64 label :i64 call :i64] :vector-i64
  (let [k (vector-at M MM-FIX-N) m (gn-fix M FX-ADRL19 label)]
-  (-> m (gn-put (+ MM-FIX-BASE (* k MM-FIX-W) XF-AUX) (- call)) (gn-emit (gn-e-adr 30)))))
+  (-> m (gn-put (+ MM-FIX-BASE (* k MM-FIX-W) XF-AUX) (- call))
+      (gn-gs scfill-lr-n (inc (gn-g m scfill-lr-n)))
+      (gn-emit (gn-e-adr 30)))))
 (defn- scfill-lr-pending [M :vector-i64 k :i64 end :i64 i :i64] :bool
- (if (>= k end) false
-  (if (= (sf-x M k XF-AUX) (- i)) true (scfill-lr-pending M (inc k) end i))))
+ (if (= (gn-g M scfill-lr-n) 0) false
+  (loop [j k]
+   (if (>= j end) false
+    (if (= (sf-x M j XF-AUX) (- i)) true (recur (inc j)))))))
 (defn- scfill-lr-bl [M :vector-i64 k :i64 end :i64 f :i64 begin :i64 stop :i64 found :i64] :i64
  (if (>= k end) found
   (let [at (sf-x M k XF-AT)]
@@ -15146,7 +15171,8 @@
       (<= ret 0) (>= ret cn) (< (- ret at) -262144) (> (- ret at) 262143)
       (not= (sf-word M at) (gn-e-adr 30))) (gn-err M E-GEN-OP i)
      (scfill-lr-bind (-> M (gn-put (+ MM-LABEL-BASE label) ret)
-       (gn-put (+ MM-FIX-BASE (* k MM-FIX-W) XF-AUX) 0)) (inc k) end i ret))))))
+       (gn-put (+ MM-FIX-BASE (* k MM-FIX-W) XF-AUX) 0)
+       (gn-gs scfill-lr-n (gn-max 0 (dec (gn-g M scfill-lr-n))))) (inc k) end i ret))))))
 
 (defn- tbat-owner [M :vector-i64 j :i64 left :i64] :i64
  (cond (or (<= j 0) (<= left 0)) 0
@@ -23220,12 +23246,14 @@
 ;; words that only a divisor of -1 reaches (with deferral it publishes the counter as the stub does)
 (defn- t2-quot [M :vector-i64 d :i64 x :i64 y :i64] :vector-i64
   (let [M0 (t2-trapl M 1) l (t2-last M0) defer (= (t2-g M t2-s-defer) 1)
-        c (+ (t2-g M t2-s-curu) (t2-g M t2-s-pend)) c1 (if (and defer (> c 0)) 1 0) skip (+ 2 c1 (if defer 1 0))]
-    (-> M0 (cond-> (and defer (>= c 4096)) (t2-fail 27))
-        (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1)) (gn-emit (enc-bcond (enc-cond-ne) (+ 2 skip)))
-        (gn-emit (enc-cmp-i x 1)) (gn-emit (enc-bcond (enc-cond-vc) skip))
-        (cond-> (= c1 1) (gn-emit (enc-add-i 8 8 c)) defer (gn-emit (enc-str 8 7 CTX-FUEL)))
-        (gn-emit (gn-brkn 5)) (gn-emit (enc-sdiv d x y)))))
+        c (+ (t2-g M t2-s-curu) (t2-g M t2-s-pend)) n (t2-g M0 t2-s-ndst)
+        li (t2-l-dstub M0 n) ld (inc li) a (+ t2-a-dstub (* 3 n))
+        enc (- -1 (+ x (* 32 (if defer (inc c) 0))))]
+    (cond (and defer (>= c 4096)) (t2-fail M0 27)
+          (>= n 60) (t2-fail M0 26)
+          :else (-> M0 (t2-s a li) (t2-s (+ a 1) ld) (t2-s (+ a 2) enc) (t2-s t2-s-ndst (inc n))
+                    (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1))
+                    (t2-bcond (enc-cond-eq) li) (t2-deflab ld) (gn-emit (enc-sdiv d x y))))))
 ;; ---- loop versioning ------------------------------------------------------------------------------------------------------
 ;; An innermost natural loop (header h, call-free body) whose header ends in a test of an induction phi p (stepped by +1 or
 ;; -1 on every back edge) against a loop-invariant limit L gets a fast copy. Entering edges go to a precheck that computes
@@ -25210,10 +25238,15 @@
           (t2-deflab ld)))))
 (defn- t2-e-dstubs [M :vector-i64 k :i64] :vector-i64
   (if (>= k (t2-g M t2-s-ndst)) M
-    (let [a (+ t2-a-dstub (* 3 k))]
-      (t2-e-dstubs (if (< (t2-g M a) 0) M
-                     (-> M (t2-deflab (t2-g M a)) (gn-emit (enc-movz (t2-g M (+ a 2)) 0 0))
-                         (t2-jmp FX-B26 (t2-g M (+ a 1)) (enc-b 0))))
+    (let [a (+ t2-a-dstub (* 3 k)) v (t2-g M (+ a 2))]
+      (t2-e-dstubs (cond (< (t2-g M a) 0) M
+                         (< v 0) (let [q (- -1 v) x (bit-and q 31) cd (i64-shift-right q 5) defer (> cd 0) c (dec cd)]
+                                   (-> M (t2-deflab (t2-g M a)) (gn-emit (enc-cmp-i x 1))
+                                       (t2-bcond (enc-cond-vc) (t2-g M (+ a 1)))
+                                       (cond-> (and defer (> c 0)) (gn-emit (enc-add-i 8 8 c)) defer (gn-emit (enc-str 8 7 CTX-FUEL)))
+                                       (gn-emit (gn-brkn 5))))
+                         :else (-> M (t2-deflab (t2-g M a)) (gn-emit (enc-movz v 0 0))
+                                   (t2-jmp FX-B26 (t2-g M (+ a 1)) (enc-b 0))))
                    (inc k)))))
 ;; entry descriptor of slot s from vector parameter k. With at most 3 parameters (x3..x5 are not parameters) a
 ;; private-entry caller of the existing chain protocol may hand over a validated descriptor: key x5 = handle (nonzero),
