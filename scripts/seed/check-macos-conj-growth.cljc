@@ -126,7 +126,17 @@
     (if (and (= (vector-at v3 0) 99) (= (vector-at v3 4) 5)
              (= (vector-at v4 4) 6) (= (vector-at v5 0) 1) (= (vector-at v5 3) 7)
              (= (vector-count v) 3) (= (vector-count v1) 4)) 0 1)))"
-    false]])
+    false]
+   ["scope-conj-outer-loop-300k"
+    "(ns scol (:export [main]))
+(defn main [] :i64
+  (let [v (vector-alloc 1000)
+        r (loop [i 0 a v s 0]
+            (if (>= i 300000) (+ s (vector-at a 0))
+              (let [t (arena-scope (count (conj a i)))]
+                (recur (+ i 1) (vector-assoc! a 0 i) (+ s t)))))]
+    (if (= r 300599999) 0 1)))"
+    true]])
 
 (defn main [output]
   (when-not (mac/available?) (mac/fail "Apple Silicon native host required"))

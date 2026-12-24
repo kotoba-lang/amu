@@ -3057,7 +3057,10 @@
 ;;   - Vectors from vector-alloc, literals, bytes conversions, vector-assoc,
 ;;     and copying conj start with SHARED_BIT = 0.
 ;;   - An in-place conj (top-of-arena or region append) sets SHARED_BIT = 1 on
-;;     both parent handle h and new child handle vu+1.
+;;     both parent handle h and new child handle vu+1 — except when an open
+;;     arena-scope exists and h <= saved_vu[depth-1], in which case conj copies
+;;     into the scope without marking h shared (prevents outer-vector pinning
+;;     in loops doing arena-scope + conj + vector-assoc!).
 ;;   - RT-VECTOR-OWN (ABI slot 248, own(ctx, h) -> h) keeps the SAME handle h:
 ;;     if SHARED_BIT == 1 it copies n items to fresh memory [u, u+n), updates
 ;;     vecs[h-1].off = u (n unchanged), sets rmap[h-1] = 0, and raises
@@ -3143,6 +3146,15 @@
     (mh-subr 15 14 12) (mh-cmp 13 15) (mh-b 0x54000008 29)
     (mh-conj-movzh 15 0x0080) (mh-cmp 13 15) (mh-b 0x54000002 29)  ;; n < 8M
     (mh-conj-movzh 15 0x0040) (mh-cmp 9 15) (mh-b 0x54000002 29)   ;; vu < 4M
+    ;; If inside an arena-scope and parent h is older than the innermost scope
+    ;; (h <= saved_vu[depth-1]), copy via slow path without marking h shared so a
+    ;; loop doing (arena-scope (conj outer i)) + (vector-assoc! outer ...) stays
+    ;; in constant memory instead of pinning a new copy every iteration.
+    (mh-ldr 6 0 4096) (mh-b (bit-or 0xb4000000 6) 19)       ;; depth == 0 -> fast paths OK
+    (mh-sub 6 6 1) (mh-i 0x91400407) (mh-add 7 7 16)
+    (mh-ar 7 7 6 5) (mh-ldr 6 7 16)                         ;; x6 = saved_vu[depth-1]
+    (mh-cmp 1 6) (mh-b 0x54000009 4)                        ;; b.ls slow path (h <= saved_vu[depth-1])
+    (mh-label 19)
     (mh-ar 15 12 13 0) (mh-cmp 15 14) (mh-b 0x54000001 2)
     ;; Fast path 1: vector ends at top of items arena (off + n == u).
     (mh-conj-movzh 15 0x0800) (mh-cmp 14 15) (mh-b 0x54000002 29)  ;; u < 128M
