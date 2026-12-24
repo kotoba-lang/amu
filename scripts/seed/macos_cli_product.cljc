@@ -25,8 +25,11 @@
                                        " :string :string " (json/dumps request ** :ensure_ascii false) ")] 42))"))]
             (run (str name "-check") ["check" (.-name file)] :expected (u/geti without-grants "checkExit")
                  :stdout (b (str "ok\n" capability " is used in " (.-name file) ", line 2. amu run does not grant it.\n")))
-            (run (str name "-compile") ["compile" (.-name file) "-o" name] :expected (u/geti without-grants "compileExit"))
-            (run name ["run" name] :expected (u/geti without-grants "runExit")
+            (run (str name "-compile") ["compile" (.-name file) "-o" name] :expected (u/geti without-grants "compileExit")
+                 :stdout (b "")
+                 :stderr (b (str "amu: this program asks for " capability ", which a compiled program cannot have on macOS\n")))
+            (u/chk (not (.exists (.joinpath out name))) "a refused compile left a program")
+            (run name ["run" (.-name file)] :expected (u/geti without-grants "runExit")
                  :stdout (b (u/geti without-grants "stdout"))
                  :stderr (b (str "program stopped: it asked for " capability ", which is not allowed\n")))))
         (let [[ready] (select/select [peer] [] [] 0)]
@@ -300,7 +303,7 @@
             (run "source-path-run-with-lock" ["run" sp-app "--source-path" src-root "--source-lock" (.joinpath sp "x.ksl")] :expected 2 :diagnostic (b "usage"))
             (run "source-path-compile-dangling-flag" ["compile" sp-app "--source-path" src-root "-o"] :expected 2 :diagnostic (b "usage"))
             (run "source-path-compile-no-root-value" ["compile" sp-app "--source-path"] :expected 2 :diagnostic (b "usage"))
-            (run "source-path-run-no-separator" ["run" sp-app "--source-path" src-root "extra"] :expected 2 :diagnostic (b "usage"))
+            (run "source-path-run-no-separator" ["run" sp-app "--source-path" src-root "extra"] :expected 2 :diagnostic (b "write -- before the arguments of the program"))
             (run "source-path-run-receipt-refused" ["run" sp-app "--source-path" src-root "--receipt" "r.json"] :expected 2 :diagnostic (b "usage"))
             (run "source-path-too-many-roots" (concat ["check" sp-app] (mapcat (fn [_] ["--source-path" src-root]) (range 17)))
                  :expected 2 :diagnostic (b "usage"))))
@@ -399,9 +402,10 @@
                                               ["check" (.-name hello) "--source-path"]
                                               ["check" (.-name hello) "--source-path" "." "--source-lock" "x.ksl"]
                                               ["compile" (.-name hello) "-o"] ["garbage" (.-name hello)]
-                                              ["run" (.-name hello) "--receipt"]
-                                              ["run" (.-name hello) "--receipt" "r.json" "extra"]])]
+                                              ["run" (.-name hello) "--receipt"]])]
           (run (str "usage" i) args :expected 2 :diagnostic (b "usage:")))
+        (run "run-no-separator" ["run" (.-name hello) "--receipt" "r.json" "extra"] :expected 2
+             :stderr (b "amu: write -- before the arguments of the program: amu run hello.kotoba --receipt r.json -- extra\n"))
         (run "project-run-missing-lock" ["run" (.-name hello) "--source-lock" "missing"]
              :expected 1 :diagnostic (b "EINPUT expected a bounded regular source lock"))
         ;; removed with the C loader (docs/c-loader-removal.md): refused by name, not as unknown (JUN-282)
@@ -438,7 +442,7 @@
           (.append calls (u/pydict "name" "guest-grant-denied-fs" "exit" (.-returncode r))))
         (check-tcp-and-spawn security out run source)
         (let [lp (source "loop" "(defn main [] :i64 (loop [i 0] (recur (+ i 1))))")]
-          (run "deadline" ["run" (.-name lp)] :expected 124 :diagnostic (b "ETIME")))
+          (run "deadline" ["run" (.-name lp)] :expected 124 :diagnostic (b "program stopped: it used 5 seconds of processor time")))
         ;; Caller-controlled program bytes are recompiled and compared, never exec'd.
         (let [marker (.joinpath out "must-not-execute")
               fake (.joinpath out "untrusted")]

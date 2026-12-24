@@ -55,21 +55,38 @@
   (case n 0 "0" 1 "1" 2 "2" 3 "3" 4 "4" 5 "5" 6 "6" 7 "7" 8 "8" "9"))
 (defn- hc-dec [n :i64] :string
   (if (< n 10) (hc-digit n) (string-concat (hc-dec (quot n 10)) (hc-digit (rem n 10)))))
+;; KOTOBA-1073: the options of `amu run FILE` that say what the program may use stand anywhere before --. They are read by
+;; mo-* (seed/macos-cli.kotoba); hc-arg and hc-argc show the other arguments as if these were not written.
 (defn- hc-raw-arg [i :i64] :string
   (typed-cap-call :cli/args :string :string (hc-dec i)))
 (defn- hc-raw-argc [] :i64
   (let [s (hc-bytes (typed-cap-call :cli/args :string :string ""))]
     (loop [i 0 n 0]
       (if (= i (vector-count s)) n (recur (+ i 1) (+ (* n 10) (- (vector-at s i) 48)))))))
-;; KOTOBA-1094: s begins with the ASCII text w. Letter by letter: a cut at a counted byte can fall inside a letter
-(defn- hc-starts? [s :string w :string] :bool
-  (and (>= (string-length s) (string-length w))
-       (loop [i 0] (cond (= i (string-length w)) true
-                         (not= (string-code-point-at s i) (string-code-point-at w i)) false
-                         :else (recur (+ i 1))))))
+;; 1 --allow-read, 2 --allow-write, 3 --time-limit, 5 6 7 the same with = and the value, 0 another argument
+(defn- hc-option-is [s :string name :string k :i64] :i64
+  (let [n (string-length name)]
+    (cond (string=? s name) k
+;; no cut before the name has matched: it could fall inside a letter of another argument
+          (and (> (string-length s) n) (= (string-index-of s name) 0) (= (string-code-point-at s n) 61)) (+ k 4)
+          :else 0)))
+(defn- hc-option [s :string] :i64
+  (+ (hc-option-is s "--allow-read" 1) (+ (hc-option-is s "--allow-write" 2) (hc-option-is s "--time-limit" 3))))
+(defn- hc-step [k :i64] :i64 (if (> k 4) 1 2))
+;; the place of argument `want` among all arguments; -1 - (the arguments that options take) when want is -1
+(defn- hc-place [want :i64] :i64
+  (let [n (hc-raw-argc) run? (and (> n 2) (string=? (hc-raw-arg 0) "run"))]
+    (loop [r 2 v 2]
+      (let [s (if (and run? (< r n)) (hc-raw-arg r) "--")]
+        (cond (and (>= want 0) (< want 2)) want
+              (string=? s "--") (if (< want 0) (- -1 (- r v)) (+ r (- want v)))
+              (and (> (hc-option s) 0) (<= (+ r (hc-step (hc-option s))) n)) (recur (+ r (hc-step (hc-option s))) v)
+              (= v want) r
+              :else (recur (+ r 1) (+ v 1)))))))
 ;; `compile ENTRY ... --target T ...` (KOTOBA-1089): the index of the first --target or --target=T, or 0
+;; no cut at a place that could be inside a letter
 (defn- hc-target-form? [a :string] :bool
-  (hc-starts? a "--target="))
+  (= (string-index-of a "--target=") 0))
 (defn- hc-target-find [] :i64
   (let [n (hc-raw-argc)]
     (loop [i 1] (cond (>= i n) 0 (string=? (hc-raw-arg i) "--") 0
@@ -87,11 +104,13 @@
   (let [t (hc-target-word)] (if (hc-public-target? t) t "")))
 (defn- hc-target-width [] :i64
   (cond (= (string-length (hc-target)) 0) 0 (hc-target-form? (hc-raw-arg (hc-target-at))) 1 :else 2))
-;; the arguments as the forms of compile know them: without that option
+;; the place of argument i, and the number of arguments, as the forms of run and compile know them: without those options of
+;; run, and without that option of compile
 (defn- hc-arg [i :i64] :string
   (let [w (if (< i 1) 0 (hc-target-width))]
-    (hc-raw-arg (if (and (> w 0) (>= i (hc-target-at))) (+ i w) i))))
-(defn- hc-argc [] :i64 (- (hc-raw-argc) (hc-target-width)))
+    (hc-raw-arg (cond (= w 0) (hc-place i) (>= i (hc-target-at)) (+ i w) :else i))))
+(defn- hc-argc [] :i64
+  (let [w (hc-target-width)] (- (hc-raw-argc) (if (= w 0) (- -1 (hc-place -1)) w))))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]
     (if (or (>= i (vector-count v)) (= (vector-at v i) 0)) i (recur (+ i 1)))))

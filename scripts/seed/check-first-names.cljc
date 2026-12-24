@@ -5,7 +5,7 @@
 (ns check-first-names
   (:require [basilisp.string :as str]
             [gate-util :as u])
-  (:import [concurrent.futures :as futures] pathlib re subprocess sys tempfile))
+  (:import [concurrent.futures :as futures] pathlib re shutil subprocess sys tempfile))
 
 (def cases-file (pathlib/Path u/root "seed/tests/first-names/cases.txt"))
 (def kind-re (re/compile "^--- (out|err|stop)\\n" re/M))
@@ -59,6 +59,7 @@
         pool (futures/ThreadPoolExecutor 6)
         results (vec (.map pool (fn [c] (run-case amu dir c)) (python/list chosen)))
         bad (remove :ok results)]
+    (shutil/rmtree dir)
     (u/chk (seq chosen) "no case has this name")
     (doseq [{:keys [name got]} bad] (println "FAIL" name) (println got))
     (println (count (filter :ok results)) "of" (count results) "cases")
