@@ -31,19 +31,23 @@ allocation, so a path that allocates nothing does nothing.
 A handle can also be hidden in a number, because a pair is an `:i64`. If a number is made from a pair, the pair stays.
 
 Rule 3 covers `vector-assoc!` on a vector that shares its items. The first change copies the items into new memory
-behind the same handle (`RT-VECTOR-OWN`, slot 248, amu#2018). For the analysis this is a store of new memory into the
-vector. If the vector can be older than `p`, there is no release over that place.
+behind the same handle (`RT-VECTOR-OWN`, slot 248, ADR 0432). For the analysis this is a store of new memory into the
+vector. If the vector can be older than `p`, there is no release over that place. ADR 0432 also writes notes into the high
+bits of a vector's handle, with an addition. That addition does not make a number: the handle stays a handle.
 
 Each function gets a summary of three words: what its answer can reach, what it stores where, and which handles it uses
-as numbers. Functions are taken callee first, and a group that calls itself is repeated until nothing changes. In a project the summaries
-go from module to module. Everything unknown (function values, capabilities, functions without a summary) counts as "may keep everything".
+as numbers. Functions are taken callee first, and a group that calls itself is repeated until nothing changes. In a project
+the summaries go from module to module. An object of the compile cache keeps them in its `Y` line, and they are part of the
+interface hash: when a library changes what it does with memory, its callers are compiled again. A build with the cache and
+a build without it give the same bytes. Everything unknown (function values, capabilities, functions without a summary) counts as "may keep everything".
 
 ## Limits
 
 - What is read out of a pair can be a handle. A function that reads a pair out of a pair keeps that pair until its caller ends.
-- Runtime functions without an entry in `lw-ar-rt` are unknown, so nothing is released over them. That is safe; the map library
-  of KOTOBA-1086 needs entries before programs with large maps profit.
-- Not released automatically: `x86_64-linux --format kx64-v1`, object files, Kototama and AIUEOS images, and Wasm projects.
+- Runtime functions without an entry in `lw-ar-rt` are unknown, so nothing is released over them. That is safe.
+- The library of large maps (ADR 0431) is source text of the program and is analysed like it. In library functions
+  (`__` at the start of the name) a number made from a handle still counts as the handle.
+- Not released automatically: `x86_64-linux --format kx64-v1`, object files, Kototama and AIUEOS images, and JavaScript.
 - The number a program sees when it prints a handle can change. It was never defined.
 
 ## Tests

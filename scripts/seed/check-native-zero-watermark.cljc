@@ -6,8 +6,8 @@
             [gate-util :as u])
   (:import json operator pathlib platform sys time))
 
-(def mark "r (kxrt-store64 (+ (kxrt-gl 688) (* u 8)) 0) high (if (> (+ off n) (kxrt-gl 760)) (kxrt-gs 760 (+ off n)) 0) w (kxrt-gs 48 (inc u))")
-(def without "r (kxrt-store64 (+ (kxrt-gl 688) (* u 8)) 0) w (kxrt-gs 48 (inc u))")
+(def mark "e (+ off n) high (if (> e (kxrt-load64 (+ g 760))) (kxrt-store64 (+ g 760) e) 0) w (kxrt-store64 (+ g 48) (inc u))")
+(def without "w (kxrt-store64 (+ g 48) (inc u))")
 (def end-bound "byte-end (+ base (* 8 count))")
 (def short-bound "byte-end (+ base (* 8 (if (> count 0) (dec count) 0)))")
 
@@ -52,7 +52,7 @@
     (run "fresh-reused-partial-and-nested-scopes" [image] :execution true)
     (operator/setitem report "image" (u/pin image))
     (doseq [[name changed] [["missing-marker" (.replace original mark without)]
-                            ["relative-marker" (.replace original "(kxrt-gs 760 (+ off n))" "(kxrt-gs 760 n)")]
+                            ["relative-marker" (.replace original mark (.replace mark "(+ g 760) e)" "(+ g 760) n)"))]
                             ["last-word" (.replace original end-bound short-bound)]]]
       (let [src (.joinpath out (str "mutant-" name ".kotoba"))]
         (.write_text src changed)

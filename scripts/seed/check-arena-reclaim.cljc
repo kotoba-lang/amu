@@ -4,6 +4,8 @@
 ;;    all than its arena holds, so it only ends when memory is released on the way.
 ;; 3) Runs every program of fuzz/differential/cases and some random ones with fuzz/differential/run.py, which compares full results;
 ;;    once as one module and once as two (--project).
+;; 4) A library of a two-file program changes. Its caller must be compiled again when, and only when, the library now does something
+;;    else with memory; every build with the cache must give the bytes of a build without it.
 ;; Run: basilisp run -p scripts/seed scripts/seed/check-arena-reclaim.cljc -- --output DIR [--amu AMU]
 (ns check-arena-reclaim
   (:require [basilisp.string :as str]
@@ -31,6 +33,35 @@
     (println "PASS" name expected "peak bytes" (.group peak 1))
     (.flush sys/stdout)))
 
+(def caller "(ns main (:require [lib :as l]) (:export [main]))
+(defn- step [keep :vector-i64 n :i64] :i64 (let [v [n (+ n 1)] w (l/look keep v)] (+ w (vector-at v 1))))
+(defn main [] :i64 (let [keep (vector-alloc 4)] (loop [i 0 s 0] (if (= i 1000) (+ s (vector-at keep 0)) (recur (+ i 1) (+ s (step keep i)))))))
+")
+;; [body of lib/look, how many of the two files are compiled again, the result]
+(def libraries
+  [["(+ (vector-count k) (vector-at v 0))" 2 "1004000"]
+   ["(+ 1 (vector-count k) (vector-at v 0))" 1 "1005000"]
+   ["(let [p (pair (vector-at v 0) 7) k2 (vector-assoc! k 1 p)] (pair-first (vector-at k 1)))" 2 "1000000"]])
+(defn- cached [amu output]
+  (let [home (.joinpath output "home") dir (.joinpath output "cached")]
+    (doseq [d [home (.joinpath home "Library") (.joinpath home "Library/Caches") dir (.joinpath dir "src")]] (.mkdir d ** :mode 448 :exist_ok true))
+    (.write_text (.joinpath dir "src/main.kotoba") caller)
+    (doseq [[body again expected] libraries]
+      (.write_text (.joinpath dir "src/lib.kotoba") (str "(ns lib (:export [look]))\n(defn look [k :vector-i64 v :vector-i64] :i64 " body ")\n"))
+      (let [build (fn [name & more]
+                    (let [image (.joinpath dir name)]
+                      (.unlink image ** :missing_ok true)
+                      (let [r (subprocess/run (python/list (map str (concat [amu "compile" "src/main.kotoba" "--source-path" "src" "-o" image] more)))
+                                              ** :cwd (str dir) :env (u/pydict "HOME" (str home) "PATH" "/usr/bin:/bin") :capture_output true :text true)]
+                        (u/chk (zero? (.-returncode r)) [name (.-stdout r) (.-stderr r)])
+                        (.-stdout r))))
+            line (build "with-cache" "--cache-stats") _ (build "direct" "--no-cache")
+            ran (run [(.joinpath dir "with-cache")])]
+        (u/chk (= (.read_bytes (.joinpath dir "with-cache")) (.read_bytes (.joinpath dir "direct"))) ["cache and direct build differ" body])
+        (u/chk (re/search (str " tc=" again " ") line) ["compiled again" again line])
+        (u/chk (= expected (.strip (.-stdout ran))) [body (.-stdout ran) (.-stderr ran)])))
+    (println "PASS a changed library with the cache")))
+
 (defn main [amu output]
   (.mkdir output ** :parents true :exist_ok true)
   (doseq [[name dir entry expected] projects]
@@ -39,6 +70,7 @@
     (let [source (.joinpath cases (str "release-bounded-" kind ".kotoba"))
           expected (.group (re/match ";; expect: (\\S+)" (.read_text source)) 1)]
       (observe amu output (str "bounded-" kind) [source] nil expected)))
+  (cached amu output)
   (doseq [more [[] ["--project"]]]
     (let [r (run (concat [sys/executable (.joinpath u/root "fuzz/differential/run.py") "--compiler" amu "--target" "macos"
                           "--mode" "shared" "--count" "50" "--cases" cases] more))]
