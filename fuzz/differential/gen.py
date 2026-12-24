@@ -556,6 +556,43 @@ def owner(seed):
         f=(f"g{j}",k,ps,(s.v if k=="v" else s.i)([p for p in ps if p[0]=="v"],[p for p in ps if p[0]=="x"],r.randint(2,4)))
         out.append(f"(defn- {f[0]} ["+" ".join(f"{p} {':vector-i64' if p[0]=='v' else ':i64'}" for p in ps)+f"] {':vector-i64' if k=='v' else ':i64'} {s.text(f[3])})"); s.fns.append(f)
     return finish(s,r,out,r.randint(5,8))
+class P(O):
+    """Mode lines: short functions of a few plain statements. An old name is often read again after an append, a change or a call, and
+    the answer of a vector-assoc! is often ignored. Made for calls between modules, where a vector is given or only lent."""
+    def one(s,vs): return ("var",s.r.choice(vs[-2:] if s.r.random()<.5 else vs))
+    def args(s,vs,f): return tuple(s.one(vs) if p[0]=="v" else ("num",s.r.randint(0,9)) for p in f[2])
+    def some(s,vs,xs): return ("num",s.r.randint(0,99)) if not xs or s.r.random()<.7 else ("var",s.r.choice(xs))
+    def digest(s,vs,xs):
+        q=s.r.sample(vs,min(len(vs),s.r.randint(1,3))); t=("count",("var",q[0]))
+        for n in q: t=("add",t,("add",("at",("var",n),0),("at",("var",n),s.r.randint(1,2))))
+        for x in xs[-3:]: t=("add",t,("var",x))
+        return t
+    def lines(s,vs,xs,k,n):
+        r=s.r; c=r.random(); vf=[f for f in s.fns if f[1]=="v"]; nf=[f for f in s.fns if f[1]=="i"]
+        if n==0: return s.digest(vs,xs) if k=="i" else s.one(vs)
+        w=s.name("v"); x=s.name("x")
+        if not vs: return ("let",w,("new",[r.randint(0,9) for _ in range(3)]) if r.random()<.6 else ("conj",("new",[1,2,3]),("num",4)),s.lines([w],xs,k,n))
+        if c<.27: t=("conj",s.one(vs),s.some(vs,xs))
+        elif c<.42: t=("set",s.one(vs),r.randint(0,2),s.some(vs,xs)); return ("let",w,t,s.lines(vs+([w] if r.random()<.4 else []),xs,k,n-1))
+        elif c<.65 and vf: f=r.choice(vf); t=("call",f)+s.args(vs,f)
+        elif c<.88 and nf: f=r.choice(nf); return ("let",x,("call",f)+s.args(vs,f),s.lines(vs,xs+[x],k,n-1))
+        elif c<.93: t=s.one(vs)
+        elif s.loops==0:
+            i=s.name("i"); s.loops=1; q=r.random(); a=("conj",("var",w),("var",i)); f=r.choice(vf) if vf else None
+            b=a if q<.3 or not f else ("call",f)+tuple((("var",w) if z==0 or r.random()<.5 else s.one(vs)) if p[0]=="v" else ("var",i) for z,p in enumerate(f[2]))
+            if q>.7: b=("set",b,r.randint(0,2),("var",i))
+            if nf and r.random()<.5: g=r.choice(nf); y=s.name("x"); b=("let",y,("call",g)+s.args([w],g),("set",b,1,("var",y)))
+            t=("loop",w,i,r.randint(1,4),s.one(vs),b); s.loops=0
+        else: t=("conj",s.one(vs),("num",7))
+        return ("let",w,t,s.lines(vs+[w],xs,k,n-1))
+def lines(seed):
+    r=random.Random(f"lines:{seed}"); s=P(r); out=["(ns t (:export [main]))"]
+    for j in range(r.randint(2,6)):
+        k=r.choice("vi"); ps=[f"v{chr(97+n)}" for n in range(r.choice([1,1,1,2]))]+(["xa"] if r.random()<.4 else [])
+        f=(f"g{j}",k,ps,s.lines([p for p in ps if p[0]=="v"],[p for p in ps if p[0]=="x"],k,r.randint(1,4)))
+        out.append(f"(defn- {f[0]} ["+" ".join(f"{p} {':vector-i64' if p[0]=='v' else ':i64'}" for p in ps)+f"] {':vector-i64' if k=='v' else ':i64'} {s.text(f[3])})"); s.fns.append(f)
+    s.i=lambda vs,xs,d: s.lines([],[],"i",r.randint(3,7))
+    return finish(s,r,out,0)
 def split(src):
     """The same program as two modules: the functions of mode shared (g0, g1, ..) move to lib, main calls them there."""
     head,*rest=src.split("\n"); own=[l for l in rest if re.match(r"\(defn- g\d+ ",l)]; both=[l for l in rest if l and l not in own and not l.startswith("(defn main ")]
@@ -563,7 +600,7 @@ def split(src):
     lib="\n".join([f"(ns lib (:export [{names}]))"]+both+[l.replace("(defn- g","(defn g",1) for l in own])+"\n"
     return "\n".join(["(ns main (:require [lib :as l]) (:export [main]))"]+both+[re.sub(r"\((g\d+) ",r"(l/\1 ",l) for l in main])+"\n",lib
 def modules(src,mode):
-    """The same program as two or three modules, the last one main. Modes owner and holder: every function g0, g1, .. goes to a, b or
+    """The same program as two or three modules, the last one main. Modes owner, holder and lines: every function g0, g1, .. goes to a, b or
     main, in this order, so it calls only its own module and earlier ones; the m functions stay in main. Other modules make the
     records of a with its functions mkr and mkw."""
     if mode=="shared": m,l=split(src); return [("lib",l),("main",m)]
@@ -594,9 +631,9 @@ def modules(src,mode):
     return [x for x in out if x[0]!="a" or any("[a :as a]" in t for _,t in out)]
 def prog(seed,mode="general"):
     if mode=="shared": return shared(seed)
-    if mode in ("owner","holder"):
+    if mode in ("owner","holder","lines"):
         while True:
-            try: return (owner if mode=="owner" else holder)(seed)
+            try: return {"owner":owner,"holder":holder,"lines":lines}[mode](seed)
             except OverflowError: seed=f"{seed}x"   # too long: the next program of this seed
     r=random.Random(f"{mode}:{seed}"); g=G(r,mode); trap=g.trap; out=["(ns t (:export [main]))"]; calls=[]
     for k in range(4 if trap else 12):

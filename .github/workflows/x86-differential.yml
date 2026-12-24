@@ -31,15 +31,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Known cases and 500 fixed-seed programs in each of the seven modes
+      - name: Known cases and 500 fixed-seed programs in each of the eight modes
         run: >-
           python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64-linux
-          --mode general,vector,trap,diamond,shared,owner,holder --seed 0 --count 500 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,shared,owner,holder,lines --seed 0 --count 500 --jobs 4 --fuel
           --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - name: Known projects and 150 fixed-seed projects of two or three modules that share vectors (KOTOBA-1085)
         run: >-
           python3 fuzz/differential/run.py --compiler bin/amu-linux-x86_64 --target x86_64-kx64
-          --mode shared,owner,holder --seed 0 --count 150 --jobs 4
+          --mode shared,owner,holder,lines --seed 0 --count 150 --jobs 4
           --cases fuzz/differential/cases-modules --keep "$RUNNER_TEMP/failed"
       - name: 150 fixed-seed programs with maps and sets of every size (KOTOBA-1086)
         run: >-
