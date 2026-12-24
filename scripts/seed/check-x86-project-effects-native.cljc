@@ -93,7 +93,7 @@
             _ (build "network-not-opted-in" net :diagnostic "E7101" :caps "38")
             network (build "network-opted-in" net :caps "38,47")
             net-env (env+ env "KEXE_ALLOW" "38" "KEXE_STRUCTURED_REPORT" "1" "KEXE_FUEL" "10000000")
-            denied (call "network-ungranted" [runner network 0 0 "x86_64" "38" "--" "unused"] :custom net-env :expected 120)]
+            denied (call "network-ungranted" [runner network 0 0 "x86_64" "38" "--" "unused"] :custom net-env :expected 126)]
         (chk (u/has-bytes? (b "KEXE_CAP {:wire 47 :refused :not-granted}") (.-stderr denied)) (.-stderr denied)))
       (let [base (pathlib/Path out "scope")
             _ (.mkdir base)
@@ -103,9 +103,9 @@
                             :expected (or expected 0)))
             passed (execute "roundtrip" base "35,38")
             _ (chk (re/search (b ":result 42\\b") (.-stdout passed)) (.-stdout passed))
-            missing (execute "ungranted-fs" base "38" 120)
+            missing (execute "ungranted-fs" base "38" 126)
             _ (chk (u/has-bytes? (b "KEXE_CAP {:wire 35 :refused :not-granted}") (.-stderr missing)) "ungranted fs")
-            missing-cli (execute "ungranted-cli" base "35" 120)
+            missing-cli (execute "ungranted-cli" base "35" 126)
             _ (chk (u/has-bytes? (b "KEXE_CAP {:wire 38 :refused :not-granted}") (.-stderr missing-cli)) "ungranted cli")
             outside (pathlib/Path out "outside")
             _ (.mkdir outside)

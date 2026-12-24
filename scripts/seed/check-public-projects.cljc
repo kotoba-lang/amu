@@ -54,7 +54,7 @@
    ["arguments" (concat ["run" "args.kotoba"] P ["--" "ab" "cde"]) 0 :any nil]
    ["declared" (concat ["run" "declared.kotoba"] P ["--" "ab" "cde"]) 0 :any nil]
    ;; a program gets no files, declared or not
-   ["no-files" (concat ["run" "fs.kotoba"] P) {"macos" 133 "linux" 120} "" files-stop]
+   ["no-files" (concat ["run" "fs.kotoba"] P) 126 "" files-stop]
    ["type-error" (concat ["check" "bad.kotoba"] P) 1 "" named-error]
    ["run-type-error" (concat ["run" "bad.kotoba"] P) 1 "" named-error]
    ["missing-module" (concat ["run" "missing.kotoba"] P) 1 "" "E6002 required module my.gone is missing"]
@@ -117,7 +117,7 @@
 ;; [program exit stdout stderr folder?]: a compiled program is a normal file that needs no compiler, lock or setting.
 ;; Only an fs35 profile can read files, and only inside the folder it is given: macOS takes it as open
 ;; descriptor 3 and a request names it "/", Linux takes it as KEXE_CAP_RESOURCES_35 and a request is a path of
-;; the host. A program without a folder stops.
+;; the host. A program without a folder stops (without a sentence yet, ADR 0430).
 (def programs
   [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["sum-locked" 0 "42\n"]
    ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""]

@@ -44,13 +44,21 @@ about 200,000.
 11. **On macOS a signal from outside ends the program at once**: a stop without a number sets the default action and sends the
     signal again.
 
+12. **A permission that is missing is one more sentence, with an exit code of its own.** `it asked for :net/dial, which is not
+    allowed`, exit status **126**; every other stop keeps 120. The program itself says it, with the names of `io-cap-name`, on
+    Linux, macOS, Wasm and JavaScript, single file or project, with or without the compile cache. The number is 65536 + the
+    number of the capability, so it can be mixed up with no other stop. `amu run` no longer guesses it from the signal, as it did
+    on macOS. The report of `KEXE_STRUCTURED_REPORT` says `:exit 126` too. **This changes** the exit code from 120 (Linux) and
+    from 132 or 133 (macOS). A browser page that does not grant a capability, or whose broker says no, gives the same.
+
 ## Limits that remain
 
 An endless recursion uses its 64 MiB before it stops. Where the system gives a program less, for example a container with 48 MB,
 it kills the program and there is no sentence; `KEXE_STACK_BYTES` sets a smaller stack.
 
 A map of 31 entries, a set of 32 items and a document collection of 32 items are still limits; now the program names them.
-Stops of file, network and process operations have no sentence yet; a refused permission has its own (KOTOBA-1073).
+Stops of file, network and process operations have no sentence yet, for example a file that cannot be read, or an fs35 program
+started without a folder.
 `document-equal?` on two large documents that differ in their text needs memory that grows with the square of the length, as before.
 
 ## Checks

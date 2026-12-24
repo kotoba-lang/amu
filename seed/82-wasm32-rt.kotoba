@@ -220,10 +220,13 @@
 (defn- xw-rt-caps [] :string
 "
 ;; ---- capabilities: refused by name, or answered by the consent broker ----
-(defn- kxrt-cap-refused [id :i64] :i64
+(defn- kxrt-cap-refused [id :i64] :i64 (let [z (kxrt-cap-line id)] (kxrt-fail)))
+;; KOTOBA-1080: the page did not grant it, or its broker said no: exit 126 and the sentence of every other system
+(defn- kxrt-not-granted [id :i64] :i64 (let [z (kxrt-cap-line id)] (kxrt-stop (+ 65536 id))))
+(defn- kxrt-cap-line [id :i64] :i64
   (let [b (kxrt-gl 200) z (kxrt-flush) i (kxrt-w b (kxrt-w b 0 0x5041435f4558454b 8) 0x20657269773a7b20 8)
         j (+ i (kxrt-dec (+ b i) id)) y (kxrt-err-text b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b j 0x6573756665723a20 8) 0x336d7361773a2064 8) 0x6573776f72622d32 8) 0xa7d72 3))]
-    (kxrt-fail)))
+    y))
 ;; ---- the entry ABI: the run's own data (wires 35 read-only, 37, 38, 39) ----
 ;; input (kind, i, a, n) as a fresh pool string, or -1 when the host has none
 (defn- kxrt-in [kind :i64 i :i64 a :i64 n :i64] :i64
@@ -261,14 +264,14 @@
           (= (kxrt-host-input 3 0 0 0 (+ (kxrt-gl 24) u) n) n) (let [w (kxrt-gs 32 (+ u n))] (kxrt-pair-new (- -1 u) n))
           :else (kxrt-fail))))
 (defn- kxrt-typed-cap-call [id :i64 rk :i64 sk :i64 req :i64] :i64
-  (cond (not (kxrt-admitted? id)) (kxrt-cap-refused id)
+  (cond (not (kxrt-admitted? id)) (kxrt-not-granted id)
         (not= rk sk) (kxrt-fail)
         (and (= rk 1) (= id 37)) (kxrt-valid (kxrt-io-write req))
         (and (= rk 1) (= id 39)) (kxrt-valid (kxrt-io-error req))
         (and (= rk 1) (= id 38)) (kxrt-valid (kxrt-in-args req))
         (and (= rk 1) (= id 35)) (kxrt-valid (kxrt-in-fs req))
         (= rk 1) (let [v (kxrt-valid req) r (kxrt-host-cap id (kxrt-saddr req) (kxrt-ps req))]
-                   (if (< r 0) (kxrt-cap-refused id) (kxrt-valid (kxrt-cap-answer r))))
+                   (if (< r 0) (kxrt-not-granted id) (kxrt-valid (kxrt-cap-answer r))))
         :else (kxrt-cap-refused id)))
 
 ")

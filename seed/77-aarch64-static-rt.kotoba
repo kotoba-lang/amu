@@ -205,7 +205,7 @@
         v0 (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x4152545f4558454b 8) 0x646e696b3a7b2050 8) 0x2065756c61763a20 8) 0x206e6f736165723a 8) 0x3a 1)
         v1 (kxrt-value-name b v0 v)
         y2 (if (> v 0) (kxrt-err-text b (kxrt-w b v1 0xa7d 2)) 0)
-        t0 (kxrt-w b (kxrt-w b (kxrt-w b 0 0x7375746174733a7b 8) 0x3a20706172743a20 8) 0x3032312074697865 8)
+        t0 (kxrt-w b (kxrt-w b (kxrt-w b 0 0x7375746174733a7b 8) 0x3a20706172743a20 8) (if (>= (kxrt-gl 824) 65536) 0x3632312074697865 0x3032312074697865) 8)   ; exit 126 or 120
         t1 (kxrt-fuel-text b t0)
         y3 (if (= (kxrt-gl 160) 1) (kxrt-write-all 1 b (kxrt-w b t1 0xa7d 2)) 0)
         stop0 (cond (> (kxrt-gl 824) 0) (kxrt-gl 824) (> v 0) (case v 8 4 9 27 10 4 11 1 28) (and (> bud 0) (< bud 5)) 4 (= uc 0) info :else (kxrt-stop-at sig uc))
@@ -1719,7 +1719,7 @@
     (kxrt-intern hex 64)))
 
 ;; ---- context slots (C ABI: rdi = context) ----
-(defn- kxrt-slot-48 [c :i64 id :i64 v :i64] :i64 (if (kxrt-admitted? id) (+ v 1) (kxrt-fail)))
+(defn- kxrt-slot-48 [c :i64 id :i64 v :i64] :i64 (if (kxrt-admitted? id) (+ v 1) (kxrt-not-granted id)))
 (defn- kxrt-slot-56 [c :i64 a :i64 b :i64] :i64 (kxrt-pair-new a b))
 (defn- kxrt-slot-64 [c :i64 h :i64] :i64 (kxrt-pf h))
 (defn- kxrt-slot-72 [c :i64 h :i64] :i64 (kxrt-ps h))

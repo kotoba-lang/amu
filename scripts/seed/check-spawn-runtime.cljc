@@ -151,7 +151,7 @@
           (e2e name source :want-exit 126 :stderr-has [(operator/add (operator/add trap (b reason)) (b "}\n"))] :env env))
         (e2e "empty-program" (guest (lit "" "x")) :want-exit 120 :stderr-has [(b ":signal :SIGILL")])
         (e2e "request-over-65536" (guest (str "(string-concat \"/bin/echo" s "\" (dbl \"x\" 16))")) :want-exit 120 :stderr-has [(b ":signal :SIGILL")])
-        (e2e "wire-not-granted" (guest (lit "/bin/echo")) :want-exit 120
+        (e2e "wire-not-granted" (guest (lit "/bin/echo")) :want-exit 126
              :stderr-has [(b "KEXE_CAP {:wire 20 :refused :not-granted}\n") (b ":signal :SIGILL")] :env (pyenv "KEXE_ALLOW" "37"))
         ;; ---- part 3: the guest stays sandboxed ----
         (let [host (get {"aarch64" "aarch64-linux" "arm64" "aarch64-linux" "x86_64" "x86_64-linux" "AMD64" "x86_64-linux"} (platform/machine))

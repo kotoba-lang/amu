@@ -95,7 +95,7 @@
       (case "not-utf8" all- (u/bytes-of 0xff 0xfe) :want-exit 120 :stderr-has [sigill])
       ;; an ungranted wire is refused by name (KEXE_CAP, as seed/82 does); a granted wire's bad request is not
       (case "malformed-request" (compile- producer "malformed" src-malformed target) (b "abc") :want-exit 120 :stderr-has [sigill] :stderr-lacks [(b "KEXE_CAP")])
-      (case "wire-not-granted" all- (b "abc") :env (pyenv "KEXE_ALLOW" "37") :want-exit 120 :stderr-has [sigill named]))
+      (case "wire-not-granted" all- (b "abc") :env (pyenv "KEXE_ALLOW" "37") :want-exit 126 :stderr-has [sigill named]))
     (let [host (get {"aarch64" "aarch64-linux" "arm64" "aarch64-linux" "x86_64" "x86_64-linux" "AMD64" "x86_64-linux"} (platform/machine))
           [text unity-pins] (unity-text)
           control (compile- producer "control-compiler-no-read0-rule" (patched text no-read0-old no-read0-new 2) host)

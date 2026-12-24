@@ -72,6 +72,15 @@ C={ # name: program, sentence after "program stopped: " (None = runs and answers
  "pair-first-of-number":(M("(pair-first (+ 77 (zero)))",V),"position outside a vector, list or string"),
  "hash-of-large-number":(M('(string-length (document-sha256 (document-edn-read "1e400")))'),"a document: a number is outside the range of :f64"),
 }
+# A capability the program was not given. The exit code is 126 here and 120 for every other stop.
+CAPS=[":hash/sha256",":clock/now",":process/spawn",":entropy/draw",":env/read",":fs/browse",":fs/app-data",":sys/cwd",":io/read",":gpu/compute",":net/listen",":net/accept",":net/dial",":net/read",":net/write"]
+for c in CAPS: C["cap"+c.replace("/","-").replace(":","-")]=(M(f'(string-length (typed-cap-call {c} :string :string "x"))'),f"it asked for {c}, which is not allowed")
+C.update({
+ "cap-perform":(M("(perform :clock/now 0)"),"it asked for :clock/now, which is not allowed"),
+ "cap-deep":(M('(reduce + 0 (map (fn [i] (if (= i 3) (string-length (typed-cap-call :net/dial :string :string "x")) i)) [1 2 3]))'),"it asked for :net/dial, which is not allowed"),
+ "cap-after-other-work":(M("(let [v (vector-assoc! (vector-alloc 9) 8 7)] (+ (vector-at v 8) (perform :clock/now 0)))"),"it asked for :clock/now, which is not allowed"),
+ "stop-before-cap":(M("(+ (quot 5 (zero)) (perform :clock/now 0))",V),"division by zero"),
+})
 # used-up fuel; a macOS program has no limit
 FUEL={"fuel":(M("(loop [i 0] (if (= i 100000000) i (recur (+ i 1))))"),"it used up its fuel of 1000 steps; set KEXE_FUEL to a larger number for more (in a browser: the option fuel)")}
 # only macOS copies the vector for every conj, so only there this loop needs more memory than a program can have
@@ -81,9 +90,10 @@ def call(a,D,env=None,t=60):
     except subprocess.TimeoutExpired: return "timeout",""
     return r.returncode,(r.stdout+r.stderr).decode("utf8","replace")
 ANY="any sentence"
-def said(t):
+def said(t,code=None):
     m=re.search(r"program stopped: (.*)",t)
-    if m: return m[1]
+    right=126 if m and m[1].startswith("it asked for ") else 120
+    if m: return m[1] if code==right and (":status :trap" not in t or f":exit {right} " in t) else f"{m[1]} (exit {code})"
     m=re.search(r":status :ok :result (-?\d+)",t) or re.fullmatch(r"\s*(-?\d+)\s*",t)
     return int(m[1]) if m else "? "+t[-200:]
 def tables(path,names):
@@ -91,7 +101,7 @@ def tables(path,names):
     return [re.findall(r'\n    (\d+) ("[^"]*")',re.search(rf"\(defn- {x} .*?\n\(defn",t,re.S)[0]) for x in names]
 def main():
     o=A.parse_args(); bad=n=0
-    if os.path.exists(H+"/../../seed/02-io.kotoba") and tables("seed/02-io.kotoba",["io-stop-text","io-stop-op","io-stop-why"])!=tables("seed/macos-fs2-runtime-packager.kotoba",["mh-stop-text","mh-stop-op","mh-stop-why"]):
+    if os.path.exists(H+"/../../seed/02-io.kotoba") and tables("seed/02-io.kotoba",["io-stop-text","io-stop-op","io-stop-why","io-cap-name"])!=tables("seed/macos-fs2-runtime-packager.kotoba",["mh-stop-text","mh-stop-op","mh-stop-why","mh-cap-name"]):
         bad+=1; print("DIFFER the sentences of seed/02-io.kotoba and of the macOS packager")
     if o.macos and o.only in "outside-signal":   # one signal from outside ends a program, as without the handler
         with tempfile.TemporaryDirectory(prefix="amu-stops-") as D:
@@ -114,7 +124,7 @@ def main():
         D=os.path.realpath(D)
         def one(k):
             src,want,*num=C[k]; f=f"{D}/{k}"; open(f+".kotoba","w").write(src); out={}
-            if o.macos: out["macos"]=said(call([os.path.abspath(o.macos),"run",f+".kotoba"],D)[1])
+            if o.macos: z=call([os.path.abspath(o.macos),"run",f+".kotoba"],D); out["macos"]=said(z[1],z[0])
             for t,cc,args in ([("x86_64-linux",o.compiler,["--format","static"]),("aarch64-linux",o.arm_run and (o.arm_compiler or o.compiler),["--format","static"]),("wasm32-browser",o.node and o.compiler,[]),("js-browser",o.node and o.compiler,[])] if o.compiler else []):
                 if not cc: continue
                 p=f"{f}.{t}"+(".js" if t[0]=="j" else ""); c=call([os.path.abspath(cc),"compile",f+".kotoba","--target",t,"--output",p,*args],D,{"KEXE_ALLOW":"35,37,38,39","KEXE_STACK_BYTES":"8388608"})
@@ -122,8 +132,8 @@ def main():
                     if not (t=="js-browser" and "E7101" in c[1]): out[t]="refused "+c[1][-200:]
                     continue
                 if "linux" in t: os.chmod(p,0o755); r=call([*(shlex.split(o.arm_run) if t[0]=="a" else []),p],D,{"KEXE_STRUCTURED_REPORT":"1","KEXE_FUEL":"1000" if k=="fuel" else o.fuel})
-                else: r=call([o.node,"--no-warnings",H+"/web.mts","1000" if k=="fuel" else o.fuel,p],D); r=(r[0],"\n".join(json.loads(l)["text"] for l in r[1].splitlines() if l.startswith('{"file')) or r[1])
-                out[t]=said(r[1])
+                else: r=call([o.node,"--no-warnings",H+"/web.mts","1000" if k=="fuel" else o.fuel,p],D); w=[json.loads(l) for l in r[1].splitlines() if l.startswith('{"file')]; r=(w[0]["exit"],w[0]["text"]) if w else r
+                out[t]=said(r[1],r[0])
             return k,(want if want is not None else (num or [None])[0]),out
         for k,want,out in ex.map(one,[k for k in C if o.only in k]):
             if want==ANY: want=next((g for g in out.values() if isinstance(g,str) and g[:1]!="?" and not g.startswith("refused")),ANY)

@@ -147,7 +147,7 @@
       (chk (and (= (.read_text (pathlib/Path unlink-outside "outside-file")) "outside") (= (.read_text (pathlib/Path unlink-outside "parent-target")) "outside-parent")) "outside untouched")
       (let [ungranted (compile- producer "unlink-ungranted" (unlink-guest unlink-scope unlink-outside) target)]
         (case "unlink-wire-not-granted" ungranted (pyenv "KEXE_ALLOW" "37,38" "KEXE_CAP_RESOURCES_35" (str unlink-scope))
-              :want-exit 120 :stderr-has [sigill (b "KEXE_CAP {:wire 35 :refused :not-granted}\n")]))
+              :want-exit 126 :stderr-has [sigill (b "KEXE_CAP {:wire 35 :refused :not-granted}\n")]))
       (case "unlink-malformed-duplicate-token" (compile- producer "unlink-malformed" src-unlink-malformed target) unlink-env :want-exit 120 :stderr-has [sigill]))
     (let [fsync-one (compile- producer "fsync-one" src-fsync-only target)]
       (case "fsync-trailing-bytes" fsync-one fs-env :args [(str scope "/finalFSYNC_SEPx")] :want-exit 120 :stderr-has [sigill]))
@@ -156,7 +156,7 @@
       (let [req (compile- producer "sleep-request" src-sleep-req target)]
         (doseq [[name arg] [["sleep-over-60000" "sleep 60001"] ["sleep-not-decimal" "sleep 1x"] ["sleep-no-number" "sleep "]]]
           (case name req clock-env :args [arg] :want-exit 120 :stderr-has [sigill]))
-        (case "sleep-wire-not-granted" req (pyenv "KEXE_ALLOW" "37,38") :args ["sleep 1"] :want-exit 120
+        (case "sleep-wire-not-granted" req (pyenv "KEXE_ALLOW" "37,38") :args ["sleep 1"] :want-exit 126
               :stderr-has [sigill (b "KEXE_CAP {:wire 7 :refused :not-granted}\n")]))
       (let [host (get {"aarch64" "aarch64-linux" "arm64" "aarch64-linux" "x86_64" "x86_64-linux" "AMD64" "x86_64-linux"} (platform/machine))
             [text unity-pins] (unity-text)
