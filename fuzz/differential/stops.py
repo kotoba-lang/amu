@@ -85,6 +85,8 @@ C.update({
 FUEL={"fuel":(M("(loop [i 0] (if (= i 100000000) i (recur (+ i 1))))"),"it used up its fuel of 1000 steps; set KEXE_FUEL to a larger number for more (in a browser: the option fuel)")}
 # only macOS copies the vector for every conj, so only there this loop needs more memory than a program can have
 MACOS={"conj-memory":(M("(vector-count (loop [v [0] n 0] (if (> n 40000) v (recur (conj v n) (+ n 1)))))"),"out of memory")}
+# amu run always gives standard input
+MACOS["cap-io-read"]=(M('(string-length (typed-cap-call :io/read :string :string ""))'),None,0)
 def call(a,D,env=None,t=60):
     try: r=subprocess.run(a,cwd=D,env={"PATH":"/usr/bin:/bin","KEXE_ALLOW":"-","KEXE_CAP_RESOURCES_35":D,"TMPDIR":D,"HOME":D,**(env or {})},capture_output=True,timeout=t)
     except subprocess.TimeoutExpired: return "timeout",""

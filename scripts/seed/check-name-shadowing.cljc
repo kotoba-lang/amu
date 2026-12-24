@@ -2,7 +2,7 @@
 ;;
 ;; One table: every new name in every place where a program can bind a name. The word N of a place is replaced by the
 ;; name and by a word that nobody has taken (own-word); both programs must print the same number. So the place needs no
-;; expected answer, and a new name needs one entry in `names`.
+;; expected answer, and a new name needs one entry in `names`. A place that itself uses the name, such as (-> 4 N), is left out.
 ;; Compiling and running is amu's alone; this script writes the files and compares text.
 ;; Run (repo root): basilisp run -p scripts/seed scripts/seed/check-name-shadowing.cljc -- [--amu bin/amu] [--only NAME,..]
 (ns check-name-shadowing
@@ -14,7 +14,10 @@
 (def names
   ["println" "print" "for" "even?" "odd?" "abs" "last" "reverse" "concat" "take" "drop" "range" "sort" "first" "second"
    "rest" "empty?" "vec" "mapv" "filterv" "string-split" "string-trim" "string-starts-with?" "string-ends-with?"
-   "string-join" "min" "max" "==" "inc" "dec" "not=" "zero?" "pos?" "neg?" "str" "cons" "merge" "update"])
+   "string-join" "min" "max" "==" "inc" "dec" "not=" "zero?" "pos?" "neg?" "str" "cons" "merge" "update"
+   ;; forms of the language that are rewritten by their name
+   "-" "->" "->>" "as->" "cond->" "cond->>" "when" "when-not" "if-not" "case" "condp" "dotimes" "doseq" "assert" "swap!"
+   "if-let" "when-let" "if-some" "when-some"])
 
 (def f1 "[:fn [[:i64] :i64]]")
 (def f2 "[:fn [[:i64 :i64] :i64]]")
@@ -90,14 +93,17 @@
         own (run-all (for [p (sort (keys places))] [p own-word]))
         want (into {} (map (juxt :place identity) own))
         good (filterv #(zero? (:code %)) own)
-        got (run-all (for [w words {p :place} good] [p w]))
+        uses? (fn [p w] (re/search (str "(?<![^\\s()\\[\\]])" (re/escape w) "(?![^\\s()\\[\\]])") (get places p)))
+        ;; a program cannot define an operator such as - at the top: E2001, with file and line
+        operator? (fn [p w] (and (= w "-") (re/search "\\(defn?-? N\\b" (get places p))))
+        got (run-all (for [w words {p :place} good :when (not (or (uses? p w) (operator? p w)))] [p w]))
         bad (remove #(and (zero? (:code %)) (= (:out %) (:out (get want (:place %))))) got)]
     (u/chk (seq words) "no name")
     (doseq [{:keys [place code out err]} own]
       (when-not (zero? code) (println "FAIL the place itself:" place code out (.replace err (str dir "/") ""))))
     (doseq [{:keys [place word code out err]} bad]
       (println "FAIL" word "as" place ": exit" code (.strip out) "instead of" (.strip (:out (get want place))) (first (.splitlines (str (.replace err (str dir "/") "") "\n")))))
-    (println (- (count got) (count bad)) "of" (count got) "programs;" (count words) "names in" (count good) "places")
+    (println (- (count got) (count bad)) "of" (count got) "programs;" (count words) "names in up to" (count good) "places")
     (shutil/rmtree dir)
     (when (or (seq bad) (not= (count good) (count places))) (sys/exit 1))
     (println "PASS_NAME_SHADOWING")))

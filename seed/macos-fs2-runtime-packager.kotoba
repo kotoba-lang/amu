@@ -3359,7 +3359,8 @@
     ""))
 (defn- mh-dec [n :i64] :string
   (if (< n 10) (string-substring "0123456789" n (+ n 1)) (string-concat (mh-dec (quot n 10)) (mh-dec (rem n 10)))))
-(defn- mh-cap-text [w :i64] :string (let [name (mh-cap-name w)] (if (= (string-length name) 0) (mh-dec w) name)))
+; 48 and 49 are always granted where a program asks for them; without their names every other program keeps its bytes
+(defn- mh-cap-text [w :i64] :string (let [name (mh-cap-name w)] (if (or (= (string-length name) 0) (> w 47)) (mh-dec w) name)))
 ;; rows of key, length, text and a 0 at the end; key = the number below 64, 64 + the operation, 128 + the reason, 192 + the capability
 (defn- mh-stop-rows [] :vector-i64
   (loop [k 1 out (vector-alloc 0)]

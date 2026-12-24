@@ -73,7 +73,7 @@
    ["library-permission" (concat ["run" "stop-ask.kotoba"] P) 126 "" "program stopped: it asked for :clock/now, which is not allowed\n"]
    ["library-permission-check" (concat ["check" "stop-ask.kotoba"] P) 0 "ok\n:clock/now is used in lib/my/stops.kotoba, line 4. amu run does not grant it.\n" nil]
    ["library-println" (concat ["run" "say.kotoba"] P) 0 "library 7\n0\n" nil]
-   ["library-println-list" (concat ["check" "say.kotoba"] P ["--capabilities"]) 0 ":clock/now lib/my/stops.kotoba:4:30\n:io/write lib/my/stops.kotoba:5:25\n" nil]
+   ["library-println-list" (concat ["check" "say.kotoba"] P ["--capabilities"]) 0 ":clock/now lib/my/stops.kotoba:4:30\n:io/write lib/my/stops.kotoba:5:26\n" nil]
    ["own-refer" (concat ["run" "own-refer.kotoba"] P) 0 "746\n" nil]
    ["own-alias" (concat ["run" "own-alias.kotoba"] P) 0 "30\n" nil]
    ["type-error" (concat ["check" "bad.kotoba"] P) 1 "" named-error]

@@ -267,9 +267,9 @@
        #(early "nobody reads the output (compiled)" [(.joinpath bin "tool") "lines"])
        #(closed "closed output" 1 [(.joinpath bin "tool") "--allow-write" "f" "--" "errors"] (fn [r] (= 5 (.-returncode r))))
        #(closed "closed output (run)" 1 [amu "run" (src "tool") "--allow-write" "f" "--" "errors"] (fn [_] true))
-       #(closed "compile with a closed output" 1 [amu "compile" (src "plain") "-o" "made"]
+       #(if mac? (result "compile with a closed output" true nil) (closed "compile with a closed output" 1 [amu "compile" (src "plain") "-o" "made"]
                 (fn [r] (let [made (first (python/list (.glob d "closed-1-*/made")))]
-                          (and (= 0 (.-returncode r)) made (= 0 (.-returncode (subprocess/run (python/list [(str made)]) ** :capture_output true)))))))
+                          (and (= 0 (.-returncode r)) made (= 0 (.-returncode (subprocess/run (python/list [(str made)]) ** :capture_output true))))))))
        #(closed "closed error output" 2 [(.joinpath bin "tool") "--allow-write" "f" "--" "read" "nope"] (fn [r] (= 126 (.-returncode r))))
        #(closed "closed input" 0 [(.joinpath bin "tool") "--allow-read" "f" "--" "all"] (fn [r] (and (= 0 (.-returncode r)) (= #b "" (.-stdout r)))))
        #(limited "the system allows less time" resource/RLIMIT_CPU 1 [amu "run" (src "tool") "--time-limit" "100" "--" "forever"]

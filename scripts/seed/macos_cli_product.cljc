@@ -300,7 +300,7 @@
             (run "source-path-run-with-lock" ["run" sp-app "--source-path" src-root "--source-lock" (.joinpath sp "x.ksl")] :expected 2 :diagnostic (b "usage"))
             (run "source-path-compile-dangling-flag" ["compile" sp-app "--source-path" src-root "-o"] :expected 2 :diagnostic (b "usage"))
             (run "source-path-compile-no-root-value" ["compile" sp-app "--source-path"] :expected 2 :diagnostic (b "usage"))
-            (run "source-path-run-no-separator" ["run" sp-app "--source-path" src-root "extra"] :expected 2 :diagnostic (b "usage"))
+            (run "source-path-run-no-separator" ["run" sp-app "--source-path" src-root "extra"] :expected 2 :diagnostic (b "write -- before the arguments of the program"))
             (run "source-path-run-receipt-refused" ["run" sp-app "--source-path" src-root "--receipt" "r.json"] :expected 2 :diagnostic (b "usage"))
             (run "source-path-too-many-roots" (concat ["check" sp-app] (mapcat (fn [_] ["--source-path" src-root]) (range 17)))
                  :expected 2 :diagnostic (b "usage"))))
