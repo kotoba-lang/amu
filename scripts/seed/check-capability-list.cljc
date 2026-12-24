@@ -73,8 +73,8 @@
         want (fn [name got expected] (u/chk (= got expected) (str name "\n  got      " (pr-str got) "\n  expected " (pr-str expected))))
         ungranted (fn [file line] (str "ok\n:net/dial is used in " file ", line " line ". amu run does not grant it.\n"))
         stopped (fn [name [code out err]]
-                  (u/chk (and (not= 0 code) (= "" out)
-                              (.startswith err "program stopped: it asked for :net/dial, which is not allowed\n"))
+                  (u/chk (and (= 126 code) (= "" out)
+                              (.endswith err "program stopped: it asked for :net/dial, which is not allowed\n"))
                          (str name " " code " " (pr-str out) " " (pr-str err))))
         single (fn [clause body] (str "(ns p (:export [main])" clause ")\n" body "\n"))]
 
@@ -104,11 +104,29 @@
                            [code out err] (amu-in d "check" "p.kotoba" "--capabilities")
                            run (amu-in d "run" "p.kotoba")]
                        (u/chk (and (= 0 code) (= "" err) (.startswith out (str cap " p.kotoba:2:")) (= 1 (.count out "\n"))) (str cap " " code out err))
-                       (u/chk (.startswith (nth run 2) (str "program stopped: it asked for " cap ", which is not allowed\n")) (str cap run))
+                       (u/chk (and (= 126 (first run)) (.endswith (nth run 2) (str "program stopped: it asked for " cap ", which is not allowed\n"))) (str cap run))
                        1))
                    (concat (map-indexed (fn [i cap] [i cap (str "(string-length (typed-cap-call " cap " :string :string \"x\"))")]) other)
                            [["perform" ":clock/now" "(perform :clock/now 0)"]]))]
       (println "names" (count n)))
+
+    ;; the names of KOTOBA-1076: println and print bring :io/write, at their own place, and the others bring nothing
+    (let [n (pmap* (fn [[i at body]]
+                     (let [d (folder (str "first-" i) {"p.kotoba" (single "" (str "(defn main [] :i64 " body ")"))
+                                                       "q.kotoba" (single " (:capabilities [:cli/args])" (str "(defn main [] :i64 " body ")"))})
+                           limited (amu-in d "check" "q.kotoba")]
+                       (want body (amu-in d "check" "p.kotoba" "--capabilities") [0 (if at (str ":io/write p.kotoba:2:" at "\n") "") ""])
+                       (if at
+                         (u/chk (and (= 1 (first limited)) (str/includes? (nth limited 2) (str "q.kotoba:2:" at ": E2176 :io/write"))) (str body limited))
+                         (want body limited [0 "ok\n" ""]))
+                       1))
+                   (map-indexed (fn [i [at body]] [i at body])
+                                [[25 "(do (println 1) 0)"] [25 "(do (print 1) 0)"] [42 "(do (doseq [x [1 2]] (println x)) 0)"]
+                                 [37 "(let [f (fn [x] (println x))] (f 1))"] [32 "(do (->> 3 (println \"a\")) 0)"]
+                                 [nil "(let [println (fn [x] x)] (println 3))"] [nil "(count (for [x [1 2]] (inc x)))"]
+                                 [nil "(count (filterv even? [1 2 3]))"] [nil "(first (sort [3 1 2]))"] [nil "(last (reverse (take 2 (range 5))))"]
+                                 [nil "(string-length (string-join \",\" (string-split \"a b\" \" \")))"] [nil "(reduce max 0 (concat [1] [(min 3 2 4)]))"]]))]
+      (println "first names" (count n)))
 
     ;; granted ones are listed too, once each and in one order; check says plain ok
     (let [body (str "(defn main [] :i64 (do (typed-cap-call :io/write-error :string :string \"e\") (typed-cap-call :io/write :string :string \"o\")\n"

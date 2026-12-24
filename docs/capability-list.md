@@ -63,5 +63,6 @@ A program that asks for a capability it was not given stops, and `amu run` says 
 program stopped: it asked for :net/dial, which is not allowed
 ```
 
-On macOS the runtime reports that it stopped for a permission but not which one. If the program contains several
-capabilities that are not granted, the sentence names them all (`:net/dial or :net/listen`).
+The exit code is 126, on macOS, Linux and in a browser; a program that stops for any other reason ends with 120. The program
+prints the sentence itself, so a compiled program says the same. On Linux two lines for tools (`KEXE_CAP`, `KEXE_TRAP`) stand
+before it.

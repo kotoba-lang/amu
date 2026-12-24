@@ -125,7 +125,7 @@ def model(kind,vk,U,seqs,ops,seed0,mode,GROW):
 LARGE=None
 def main():
     A=argparse.ArgumentParser(); A.add_argument("--compiler",required=True); A.add_argument("--target",default="x86_64-linux"); A.add_argument("--seed",type=int,default=0); A.add_argument("--count",type=int,default=100)
-    A.add_argument("--jobs",type=int,default=2); A.add_argument("--ops",type=int,default=300); A.add_argument("--seqs",type=int,default=20); A.add_argument("--keep",default="model-failed"); A.add_argument("--node",default="node"); A.add_argument("--wasi",default="wasi.mts"); A.add_argument("--packager")
+    A.add_argument("--jobs",type=int,default=2); A.add_argument("--ops",type=int,default=300); A.add_argument("--seqs",type=int,default=20); A.add_argument("--keep",default="model-failed"); A.add_argument("--node",default="node"); A.add_argument("--wasi",default=os.path.join(os.path.dirname(os.path.abspath(__file__)),"wasi.mts")); A.add_argument("--packager")
     o=A.parse_args(); C=os.path.abspath(o.compiler); P=o.packager and os.path.abspath(o.packager); W=os.path.abspath(o.wasi); D=tempfile.mkdtemp(prefix="amu1086-"); S=collections.Counter(); t0=time.time()
     if o.target=="macos":
         global macbuild; import macbuild; macbuild.fd3(D)
