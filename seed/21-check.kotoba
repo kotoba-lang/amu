@@ -8849,7 +8849,11 @@
                         849497600466715016 256                 ; cons
                         5641795132494944871 512                ; merge
                         -6868719296298810284 1024              ; update
-                        (case (nm-sf M s SF-HEAD) HD-INC 2048 HD-DEC 4096 HD-NOT-EQ 8192 HD-ZERO 16384 HD-POS 32768 HD-NEG 65536 0)))))
+                        (let [hd (nm-sf M s SF-HEAD) o (ck-r6m-osome h)]
+                          (cond (and (>= hd HD-WHEN) (<= hd HD-DOSEQ)) (i64-shift-left 131072 (- hd HD-WHEN))   ; when .. doseq
+                                (pos? o) (i64-shift-left 1 (+ 32 o))   ; if-some when-some if-let when-let
+                                :else (case hd HD-INC 2048 HD-DEC 4096 HD-NOT-EQ 8192 HD-ZERO 16384 HD-POS 32768 HD-NEG 65536
+                                               HD-SUB 536870912 HD-ASSERT 1073741824 HD-SWAP 2147483648 0)))))))
 ;; the names that the binding form or parameter list n binds
 (defn- ck-nm-binds [M :vector-i64 n :i64] :i64
   (let [k (nm-kind M n)]
@@ -8876,10 +8880,10 @@
               (recur (ck-nm-own1 M1 (nm-next M p) s) (nm-next M (nm-next M p)) (bit-or s (ck-nm-binds M p)))))
           :else
           (let [hd (if (= (nm-kind M f) ND-SYM) (nm-head-of M f) 0)
-                s (if (= hd HD-AS-THREAD)
+                s (if (and (= hd HD-AS-THREAD) (zero? (bit-and sh (ck-nm-hbit M (nm-sym-of M f)))))
                     (bit-or sh (ck-nm-binds M (nm-nth M c 2)))
                     (loop [x f r sh] (if (zero? x) r (recur (nm-next M x) (if (= (nm-kind M x) ND-VEC) (bit-or r (ck-nm-binds M x)) r)))))]
-            (if (and (>= hd HD-THREAD-FIRST) (<= hd HD-COND-THREAD-LAST))
+            (if (and (and (>= hd HD-THREAD-FIRST) (<= hd HD-COND-THREAD-LAST)) (zero? (bit-and sh (ck-nm-hbit M (nm-sym-of M f)))))
               (loop [M1 (ck-nm-own2 M f s) x f] (if (zero? x) M1 (recur (ck-nm-mark M1 x s) (nm-next M x))))   ; (-> x inc)
               (ck-nm-own2 (ck-nm-mark M f sh) f s))))))
 ;; the nodes from c on
