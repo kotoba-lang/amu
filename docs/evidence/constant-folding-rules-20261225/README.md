@@ -42,7 +42,7 @@ Results are compared with an evaluator written in Python. Each program also ran 
 | ARM64 as written for macOS, T2 off | 1,000 | 0 |
 | ARM64 as written for macOS, T2 on | 1,000 | 13 |
 
-The 13 wrong programs (12 diamond, 1 general) are **not** caused by this change: the compiler without it gives the same wrong results. The fault came into `kotoba-preview-4` with `b900530a5`; at `36f11e8be`, the commit before it, 400 of 400 were right. It was reported and is repaired in another task. The random programs with T2 on have to run again after that repair.
+The 13 wrong programs (12 diamond, 1 general) are **not** caused by this change: the compiler without it gives the same wrong results. The fault came into `kotoba-preview-4` with `b900530a5`: with 200 general and 200 diamond programs, `36f11e8be` gives no wrong result and `b900530a5` gives 13, and no other commit between them changes `seed/`. It was reported and is repaired in another task. The random programs with T2 on have to run again after that repair.
 
 The fixed cases of `fuzz/differential/cases` passed: all 26 on Linux x86-64, and 19 on ARM64. The other 7 use maps and need the macOS runtime.
 
