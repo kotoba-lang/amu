@@ -7989,18 +7989,24 @@
   (let [h (nm-first M n)
         s (nm-sym-of M h)
         hh (if (= (nm-kind M h) ND-SYM) (nm-sf M s SF-HASH) 0)]
-    (and (= (nm-count M n) 2) (or (= hh 3988478846623731818) (= hh 645364649377164233))
+    (and (or (and (= (nm-count M n) 2) (or (= hh 3988478846623731818) (or (= hh 645364649377164233) (= hh -5110378306262118984))))
+             (and (= (nm-count M n) 3) (= hh 8206252138909507960)))
          (< (nm-local-slot M s) 0) (pos? (nm-sf M s SF-FN)))))
+;; KOTOBA-1076: option-some? and option-value of the library take the old :option-i64 (CT-B 1); on any other option
+;; (option-some? o) is (some? o) and (option-value o d) is (option-or o d).
 (defn- ck-r6f-optp [M :vector-i64 n :i64 fx :i64 ctx :i64] :vector-i64
   (let [h (nm-first M n)
         x (nm-next M h)
         M1 (ck-expr M x fx 0)
-        ty (ck-ty M1)]
+        ty (ck-ty M1)
+        hh (nm-sf M1 (nm-sym-of M1 h) SF-HASH)]
     (cond (nm-failed M1) (ck-touch M1)
           (nm-ne (ck-tcon M1 ty) TC-OPTION) (ck-list M1 n fx ctx)
+          (and (= (ck-tb M1 ty) 1) (or (= hh -5110378306262118984) (= hh 8206252138909507960))) (ck-list M1 n fx ctx)
+          (= hh 8206252138909507960) (ck-expr (ck-rehead M1 n HD-OPTION-OR x) n fx ctx)
           :else
           (let [tok (nm-nf M1 h NF-TOK)
-                some (= (nm-sf M1 (nm-sym-of M1 h) SF-HASH) 3988478846623731818)
+                some (nm-ne hh 645364649377164233)
                 M2 (ck-r6b-nkw M1 tok KW-I64 237)
                 ki (ck-r M2)
                 M3 (ck-r6b-nhead M2 tok HD-R6-AS 233)

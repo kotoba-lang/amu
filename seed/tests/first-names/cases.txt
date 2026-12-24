@@ -402,3 +402,12 @@ the value has another type than the parameter of vowel. A letter of a text as a 
 (println (count (conj [1] (parse-long "3"))))
 --- err
 for a number from text write (option-or (parse-long s) 0)
+## option-some-and-value
+(let [o (parse-long "3") xs (string-split "10,x,30" ",") e (option-none-of [:option :string])] (println (option-some? o) (option-some? (parse-long "x")) (option-value o 7) (option-value (parse-long "x") 7)) (println (count (filter (fn [s] (option-some? (parse-long s))) xs)) (option-some? e) (option-value e "none")))
+--- out
+true false 3 7
+2 false none
+## hint-option-equals
+(println (= (parse-long "3") 3))
+--- err
+for a value that may be missing (option-or x 0) in its place

@@ -684,7 +684,7 @@
         (and (= t 1) (or (string=? k "+") (or (string=? k "-") (or (string=? k "*") (or (string=? k "<") (or (string=? k ">") (or (string=? k "<=") (string=? k ">="))))))))
         "both sides must be :i64. For :f64 values write f64-add, f64-sub, f64-mul, f64-lt or f64-gt. A parameter without a type is an :i64"
         (string=? k "count") "count takes a vector, list, map or set. For text write (string-length s) and give the parameter its type, [s :string]"
-        (and (= t 2) (or (string=? k "if") (or (string=? k "cond") (string=? k "when")))) "a test must be true or false. For a number write (not= n 0)"
+        (and (= t 2) (or (string=? k "if") (or (string=? k "cond") (string=? k "when")))) "a test must be true or false. For a number write (not= n 0), for a value that may be missing (some? x)"
         (or (string=? k "if") (string=? k "cond")) "all possible results must have the same type"
         (= t 3) "text is expected here. (str n) makes text of a number, (string-join \" \" xs) of a vector or list"
         (= t TY-F64) "write a number with a point, 3.0. For an :i64 value write (i64-to-f64-rounded n)"
@@ -756,7 +756,7 @@
         (= c 2119) "write (defn name [x :i64] :i64 ...)"
         (= c 2123) (let [p (drv-hint-param src pos k)]
                      (if (= (string-length p) 0)
-                       "both sides must have the same type. For :f64 write (f64-eq a b)"
+                       "both sides must have the same type. For :f64 write (f64-eq a b), for a value that may be missing (option-or x 0) in its place"
                        (string-concat "both sides must have the same type. If " (string-concat p (string-concat " is a text write its type after its name: [" (string-concat p " :string]"))))))
         (= c 2124) (if (string=? k "main") "write (defn main [] :i64 ...)" "")
         (= c 2133) "for an empty map write (typed-map-new [:map :string :i64])"
