@@ -104,6 +104,7 @@ on:
       - 'native-product.json'
       - 'scripts/seed/check-host-default-target.cljc'
       - 'scripts/seed/check-public-projects.cljc'
+      - 'scripts/seed/check-small-tools.cljc'
       - 'examples/foundation-starter/MACOS-ARM64.md'
       - 'scripts/seed/check-macos-core-adoption.cljc'
       - 'scripts/seed/collect-macos-crash-summary.cljc'
@@ -203,6 +204,9 @@ jobs:
         run: >-
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-capability-list.cljc --
           --amu "$PWD/bin/amu" --output "$RUNNER_TEMP/capability-list" --projects --dev
+      - name: Small tools read standard input and granted files, by amu run and compiled (KOTOBA-1073)
+        if: steps.gate.outputs.skip != 'true'
+        run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-small-tools.cljc -- --amu bin/amu
       - name: compile --target of the macOS command (KOTOBA-1089); the Linux job compares the programs with its own
         if: steps.gate.outputs.skip != 'true'
         run: >-

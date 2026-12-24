@@ -15,7 +15,8 @@ Both take `--source-path DIR` and `--source-lock FILE` where the entry supports 
 program. A capability that is used in several places is listed once, with the first place the compiler meets; libraries
 come before the file that requires them.
 
-`amu run` grants `:io/write`, `:io/write-error` and `:cli/args`.
+`amu run` grants `:io/write`, `:io/write-error`, `:cli/args` and `:io/read` (standard input). `:fs/read` and `:fs/write` are
+allowed for the paths given with `--allow-read` and `--allow-write` ([small tools](small-tools.md)).
 
 ## The limit
 
