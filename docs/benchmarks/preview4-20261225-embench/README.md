@@ -12,9 +12,9 @@ Both Apple M4 hosts agree within 3% (`+0.43%` for `preview.2`, `+1.55%` for `pre
 
 ## Environments and toolchains
 
-- CPU / OS / C compiler (both hosts): Apple M4, 16 GiB RAM, `macOS-26.7.2-arm64-arm-64bit`, `Apple clang version 17.0.0 (clang-1700.6.4.2)` (`-O2`).
-- **Second run (quieter host, `raw/embench-quiet-m4.json`)**: no other compiler lane running; all 57 binaries were prebuilt and warmed once before timing. macOS `XprotectService` kept load average at `2.38 / 2.39 / 2.42` before timing (`Python` briefly `15.1%` at start).
-- **First run (`raw/embench-m4.json`)**: load average `5.07 / 3.27 / 2.60` before, `5.40 / 3.63 / 2.77` after (1-minute average decaying from the preceding test run).
+- CPU / OS (both hosts): Apple M4, 16 GiB RAM, `macOS-26.7.2-arm64-arm-64bit`.
+- **Second run (quieter host, `raw/embench-quiet-m4.json`)**: `Apple clang version 21.0.0 (clang-2100.0.123.102)` (`-O2`), no other compiler lane running; all 57 binaries were prebuilt and warmed once before timing. macOS `XprotectService` kept load average at `2.38 / 2.39 / 2.42` before timing (`Python` briefly `15.1%` at start).
+- **First run (`raw/embench-m4.json`)**: `Apple clang version 17.0.0 (clang-1700.6.4.2)` (`-O2`), load average `5.07 / 3.27 / 2.60` before, `5.40 / 3.63 / 2.77` after (1-minute average decaying from the preceding test run).
 - Toolchains (`aarch64-macos`, `amu-program` mode):
   - `preview.2` (`v0.1.0-preview.2`): compiler SHA-256 `67daa234abb07d71a92febd277de3e89ce579d0befbba5b97c72a2a927abb617`, packager SHA-256 `1c2490df64839244d428c43d6b1ac20257b33c2e5cf9b4a3a95f7bcdb1584fdd`
   - `preview.3` (`ce9bc4f08`): compiler SHA-256 `0907de9d41c552ebac4b8d4c2e9f97a7d6faa2037da782392b1e1b8965ede0c5`, packager SHA-256 `2b7b23f27dfb3b83baf8c2f19283ea16f51a535308ca45dcce690ea64d600c03`
