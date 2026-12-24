@@ -14,6 +14,8 @@ Status: proposal-only record (`Data != Authority`; `requiresOwner: false`, held 
 - Default cache currently applies to macOS (`$HOME/Library/Caches/amu`). Linux `x86_64` default cache is tracked separately in `KOTOBA-1083`.
 - Cache keys bind the live `amu` CLI binary SHA-256 (TOCTOU-safe via `pins.kci` stat-before/hash/stat-after), embedded `MC-CLI-SOURCE-SHA256`, and `kern.osversion` (`AMUH op 62` via raw `SYS___sysctl`), in addition to compiler/packager hashes and T2 budget metadata.
 - On `amu run`, macOS evaluates newly written executables at a fresh random temporary path (AMFI / code-signature assessment), so warm `run` still takes ~105–143 ms and does not drop to single-digit milliseconds like `compile` or `check`.
+- On an empty cache (first build for a given `amu` binary), hashing the `amu` executable itself adds cold overhead (single-file M4 median: `56.0 ms` cold vs `39.2 ms` `--no-cache`, then `2.30 ms` warm hit; `21`-module `check`: `4.31 ms` warm hit).
+- Verification/product test scripts (`macos_cli_product.cljc`, `check-macos-fs35.cljc`) explicitly strip `HOME` so tests never read or populate the user's real `~/Library/Caches/amu`.
 
 ## Decision 3 — Default Cache Location & Opt-Out Policy
 

@@ -39,7 +39,9 @@
       (finally (os/close fd)))))
 
 (defn run-cli [argv cwd timeout]
-  (subprocess/run (python/list (map str argv)) ** :cwd cwd :capture_output true :timeout timeout))
+  (subprocess/run (python/list (map str argv)) ** :cwd cwd
+                  :env (python/dict {"PATH" "/usr/bin:/bin" "LANG" "C"})
+                  :capture_output true :timeout timeout))
 
 (defn lock-text [entry module-name]
   (str "KSL2\nentry " entry "\nmodule " module-name " " entry "\nfile " (u/geti (u/pin entry) "sha256") " " entry "\n"))
