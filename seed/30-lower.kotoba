@@ -2728,10 +2728,12 @@
 (defn- lw-ow-open? [M :vector-i64 f :i64 proj :bool] :bool
   (or (not= (lw-ff M f FF-EXPORT) 0)
       (and proj (or (= (lw-ff M f FF-KIND) FK-DEFN) (lw-ow-stub? M f)))))
-;; the nodes of function f: its result, then its slots
+;; the nodes of function f: its result, then its slots, then its second answer. A function without code of its own (an unused one,
+;; a template) has no slots, but its parameters are counted (lw-ow-seen)
+(defn- lw-ow-width [M :vector-i64 f :i64] :i64 (+ 2 (lw-max (lw-ff M f FF-NSLOTS) (+ (lw-ff M f FF-NPARAMS) (if (lw-spec? M f) 1 0)))))
 (defn- lw-ow-classes [M :vector-i64] :vector-i64
   (let [proj (lw-ow-proj? M) n (vector-at M MM-SIR-N) nf (vector-at M MM-FN-N) la (+ n nf) sl (+ la (* 4 (vector-at M MM-LABEL-N)))
-        used (loop [f 1 x sl] (if (>= f nf) x (recur (inc f) (+ x (lw-ff M f FF-NSLOTS) 2)))) size (if proj (+ used lw-ow-spare) used)
+        used (loop [f 1 x sl] (if (>= f nf) x (recur (inc f) (+ x (lw-ow-width M f))))) size (if proj (+ used lw-ow-spare) used)
         all (+ lw-ow-n (* 4 size) (* 8 n) 16 (* lw-ow-bw (if (< n 8192) n 8192)))
         A0 (-> (vector-alloc (if proj (+ all (* 4 n)) all)) (lw-ow-p lw-ow-sz size) (lw-ow-p lw-ow-nw used) (lw-ow-p lw-ow-wa (if proj all 0)) (lw-ow-p lw-ow-kf (+ lw-ow-n size)) (lw-ow-p lw-ow-lv (+ lw-ow-n (* 2 size)))
                (lw-ow-p lw-ow-ed (+ lw-ow-n (* 2 size) n)) (lw-ow-p lw-ow-en (+ lw-ow-n (* 2 size) n)) (lw-ow-p lw-ow-m (+ lw-ow-n (* 2 size) (* 3 n)))
@@ -2739,7 +2741,7 @@
                (lw-ow-p lw-ow-be (+ lw-ow-n (* 4 size) (* 8 n) 16)) (lw-ow-p lw-ow-bx all) (lw-ow-p lw-ow-la la) (lw-ow-p lw-ow-fn (+ lw-ow-n n)))
         A1 (loop [A A0 x 0] (if (>= x size) A (recur (cond (< x n) (lw-ow-p A (+ lw-ow-n x) x) (< x sl) A :else (lw-ow-p A (+ lw-ow-n x) x)) (inc x))))
         A2 (loop [A A1 l 0] (if (>= l (vector-at M MM-LABEL-N)) A (recur (lw-ow-p (lw-ow-p A (+ lw-ow-n la (* 4 l)) (+ la (* 4 l))) (+ lw-ow-n la (* 4 l) 3) -1) (inc l))))
-        A3 (loop [A A2 f 1 x sl] (if (>= f nf) A (recur (lw-ow-p A (+ lw-ow-n n f) x) (inc f) (+ x (lw-ff M f FF-NSLOTS) 2))))
+        A3 (loop [A A2 f 1 x sl] (if (>= f nf) A (recur (lw-ow-p A (+ lw-ow-n n f) x) (inc f) (+ x (lw-ow-width M f)))))
         A4 (loop [A A3 f 1] (if (>= f nf) A (recur (cond (not (lw-ow-open? M f proj)) A
                                                                (not proj) (lw-ow-seen M A f)
                                                                (lw-ow-stub? M f) (lw-ow-note A (+ n f) (if (= (lw-ow-rkind M f) 0) 160 416))
@@ -2747,8 +2749,9 @@
                                                          (inc f))))]
     (loop [A A4 i 1] (if (>= i n) (if (= (vector-at A lw-ow-odd) 1) A (lw-ow-single M A)) (recur (lw-ow-step M A i) (inc i))))))
 ;; does the vector-assoc! at i change a vector of class 0, or one that may come from another module?
-(defn- lw-ow-set? [M :vector-i64 A :vector-i64 i :i64] :bool
-  (and (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) RT-VECTOR-ASSOC-IN-PLACE) (or (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A i) 0) (= (bit-and (lw-ow-bits A i) 64) 64))))
+;; Not in the library of large maps (seed/21 ck-mt-lib): it writes only to vectors it has just made with vector-alloc
+(defn- lw-ow-set? [M :vector-i64 A :vector-i64 i :i64 f :i64] :bool
+  (and (not (lw-mt? M f)) (= (lw-sir M i IF-OP) OP-RT) (= (lw-sir M i IF-A) RT-VECTOR-ASSOC-IN-PLACE) (or (= (vector-at A lw-ow-odd) 1) (= (lw-ow-root A i) 0) (= (bit-and (lw-ow-bits A i) 64) 64))))
 ;; where the step for the vector-assoc! at i belongs: before the returned instruction. The place is right after the vector is
 ;; in its temp t, when only plain reads and arithmetic for the index and the value follow (none of them can share the vector).
 ;; 0 = not needed, -1 = directly before i, with the index and the value kept in two slots meanwhile
@@ -2885,7 +2888,7 @@
           :else
             (let [Q (if (= (vector-at A lw-ow-wa) 0) Q0 (lw-ow-before M A Q0 i (lw-sir M s IF-A))) k (vector-at Q 0)
                   M1 (if (= k 0) M (let [f (lw-sir M s IF-A) W (if (lw-ow-slots? Q 0) (lw-ow-widen M A s) M)] (lw-put (lw-ow-deep W f (vector-at Q 1)) MM-R0 (+ k (vector-at W MM-R0)))))
-                  w (if (lw-ow-set? M A i) (lw-ow-at M i) 0)]
+                  w (if (lw-ow-set? M A i (lw-sir M s IF-A)) (lw-ow-at M i) 0)]
               (recur (cond (= w 0) M1
                            (> w 0) (lw-put M1 MM-R0 (inc (vector-at M1 MM-R0)))
                            :else (let [W (lw-ow-widen M1 A s)] (lw-put W MM-R0 (+ 5 (vector-at W MM-R0)))))
@@ -2895,7 +2898,7 @@
   (loop [M (lw-put M0 MM-SIR-N (+ n x)) i (dec n) j (dec (+ n x)) at 0 t 0 f0 0]
     (if (or (< i 1) (= i j)) M
       (let [op (lw-sir M i IF-OP) a (lw-sir M i IF-A) b (lw-sir M i IF-B) f (if (= op OP-END) a f0)
-            w (if (lw-ow-set? M A i) (lw-ow-at M i) 0) at1 (if (> w 0) w at) t1 (if (> w 0) b t)
+            w (if (lw-ow-set? M A i f) (lw-ow-at M i) 0) at1 (if (> w 0) w at) t1 (if (> w 0) b t)
             Q (if (= (vector-at A lw-ow-wa) 0) Q0 (lw-ow-before M A Q0 i f)) k (vector-at Q 0)
             M1 (cond-> (lw-ow-w M j op a b (lw-sir M i IF-C)) (= op OP-FN) (lw-set-ff a FF-SIR j))
             M2 (cond (= w -1)
