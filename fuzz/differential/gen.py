@@ -408,18 +408,154 @@ class O:
         if k=="count": return len(R(t[1]))
         if k=="add": a=R(t[1]); return (3*a+R(t[2]))&1048575
         a=[R(u) for u in t[2:]]; return s.run(t[1][3],dict(zip(t[1][2],a)))
+class H(O):
+    """Mode holder: like owner, and the vectors also live in records, in a record in a record, in lists, options and atoms, and go through
+    function values. A name says its type: v vector, r record R, w record W, l list, o option, a atom, x or i number."""
+    LT="[:list :vector-i64]"; OT="[:option :vector-i64]"
+    def of(s,vs,k): return [n for n in vs if n[0]==k]
+    def pick(s,k,vs,xs,d): return {"v":s.v,"i":s.i,"r":s.rec,"w":s.out}[k](vs,xs,d)
+    def bind(s,vs,xs,d,k,body):                             # a new name for a holder, then a tree that can use it
+        h=s.r.choice("rrrwwlloa"); n=s.name(h)
+        t=s.lst(vs,xs,d-1) if h=="l" else s.opt(vs,xs,d-1) if h=="o" else ("atom",s.v(vs,xs,d-1)) if h=="a" else s.pick(h,vs,xs,d-1)
+        return ("let",n,t,body(vs+[n]*3,xs,d-1))
+    def lst(s,vs,xs,d):
+        l=s.of(vs,"l"); c=s.r.random()
+        if l and (d<=0 or c<.5): return ("var",s.r.choice(l))
+        return ("list",)+tuple(s.v(vs,xs,d-1) for _ in range(2)) if c<.8 or d<=0 else ("lconj",s.lst(vs,xs,d-1),s.v(vs,xs,d-1))
+    def opt(s,vs,xs,d): return ("some",s.v(vs,xs,d-1)) if s.r.random()<.8 else ("none",)
+    def rec(s,vs,xs,d):
+        r=s.r; c=r.random(); l=s.of(vs,"r"); w=s.of(vs,"w")
+        if l and (d<=0 or c<.35): return ("var",r.choice(l))
+        if d<=0 or c<.5: return ("R",s.v(vs,xs,d-1),s.v(vs,xs,d-1),s.i(vs,xs,d-2))
+        if c<.62: return ("get","r",s.out(vs,xs,d-1))
+        if c<.8: f=r.choice("abn"); q=s.rec(vs,xs,d-1); return ("put",f,q,s.i(vs,xs,d-2) if f=="n" else s.v(vs,xs,d-1))
+        if c<.86 and l:                                     # (assoc r :a (conj (:a r) x))
+            n=("var",r.choice(l)); f=r.choice("ab"); return ("put",f,n,("conj",("get",f,n),s.i(vs,xs,d-2)))
+        if c<.92: return ("if",s.b(vs,xs,d-2),s.rec(vs,xs,d-1),s.rec(vs,xs,d-1))
+        if c<.95 and s.loops<2:
+            s.loops+=1; n,i=s.name("r"),s.name("i"); t=("loop",n,i,r.randint(1,3),s.rec(vs,xs,d-1),s.rec([m for m in vs if m[0]!="a"]+[n]*3,xs+[i],d-1)); s.loops-=1; return t
+        return s.call("r",vs,xs,d) or ("R",s.v(vs,xs,d-1),s.v(vs,xs,d-1),("num",1))
+    def out(s,vs,xs,d):
+        r=s.r; c=r.random(); l=s.of(vs,"w")
+        if l and (d<=0 or c<.5): return ("var",r.choice(l))
+        if d<=0 or c<.7: return ("W",s.rec(vs,xs,d-1),s.v(vs,xs,d-1))
+        return ("put","r",s.out(vs,xs,d-1),s.rec(vs,xs,d-1)) if c<.85 else ("put","v",s.out(vs,xs,d-1),s.v(vs,xs,d-1))
+    def v(s,vs,xs,d):
+        r=s.r; c=r.random(); p=s.of(vs,"v"); hs=[n for n in vs if n[0]!="v"]
+        if hs and c<(.34 if d>0 else .6):
+            n=r.choice(hs); h=n[0]; q=("var",n)
+            if h=="r": return ("get",r.choice("ab"),q)
+            if h=="w": return ("get","v",q) if r.random()<.4 else ("get",r.choice("ab"),("get","r",q))
+            if h=="l": return ("nth",q,("num",r.randint(0,1)) if not xs or r.random()<.5 else ("low",("var",r.choice(xs))))
+            if h=="o": return ("or",q,s.v(vs,xs,d-1))
+            return ("deref",q)
+        if d>0 and c<.46: return s.bind(vs,xs,d,"v",s.v)
+        if d>0 and c<.52: return ("get",r.choice("ab"),s.rec(vs,xs,d-1))
+        if d>0 and c<.56: return ("ap",r.choice(["ap1","ap2"]),*s.fn(xs,d-1),s.v(vs,xs,d-1))
+        if d>0 and c<.59 and s.of(vs,"a"): return ("do",("reset",r.choice(s.of(vs,"a")),s.v(vs,xs,d-1)),s.v(vs,xs,d-1))
+        return O.v(s,p,xs,d) if not hs else s.plain(vs,xs,d)
+    def src(s,vs):                                          # a way to a vector that is in a name or in a holder; none when there is no
+        r=s.r; n=r.choice(vs); q=("var",n)
+        return {"v":q,"r":("get",r.choice("ab"),q),"w":r.choice([("get","v",q),("get",r.choice("ab"),("get","r",q))]),"l":("nth",q,("num",r.randint(0,1))),
+                "o":("or",q,("new",[7,8,9])),"a":("deref",q)}[n[0]]
+    def mix(s,vs,xs,d):                                     # append to a vector, change the new or the old one, read both and some more
+        r=s.r; a=s.src(vs); n=s.name("v"); up=("conj",a,s.i(vs,xs,d-2)); h=[x for x in vs if x[0]=="r"]
+        if h and r.random()<.4: n=s.name("r"); q=("var",r.choice(h)); f=r.choice("ab"); up=("put",f,q,("conj",("get",f,q),s.i(vs,xs,d-2)))
+        elif r.random()<.25: n=s.name("r"); up=("R",up,s.src(vs),("num",1))
+        elif r.random()<.2: up=s.call("v",vs,xs,1) or up
+        new=vs+[n]*4; b=s.src(new); w=s.name("v"); read=lambda k:("at",s.src(new+[w]),r.randint(0,2)) if k==0 else ("add",read(k-1),("at",s.src(new+[w]),r.randint(0,2)))
+        ch=("set",b,r.randint(0,2),s.i(vs,xs,d-2)); rest=("add",("at",s.src(new),0),("at",s.src(new),1))
+        return ("let",n,up,("let",w,ch,read(3)) if r.random()<.6 else ("add",("at",ch,0),rest) if d<3 or r.random()<.5 else ("let",w,ch,s.i(new+[w],xs,d-1)))
+    def fn(s,xs,d): n=s.name("v"); return n,s.v([n]*3,[],d)
+    def plain(s,vs,xs,d):                                   # the rules of owner; a variable there must be a vector
+        p=s.of(vs,"v"); c=s.r.random()
+        if d<=0: return ("var",s.r.choice(p)) if p else ("new",[4,5,6])
+        if c<.35: return ("conj",s.v(vs,xs,d-1),s.i(vs,xs,d-2))
+        if c<.6: return ("set",s.v(vs,xs,d-1),s.r.randint(0,2),s.i(vs,xs,d-2))
+        if c<.72: return ("if",s.b(vs,xs,d-2),s.v(vs,xs,d-1),s.v(vs,xs,d-1))
+        if c<.86: w=s.name("v"); return ("let",w,s.v(vs,xs,d-1),s.v(vs+[w,w],xs,d-1))
+        if c<.9 and s.loops<2:
+            s.loops+=1; w,i=s.name("v"),s.name("i"); t=("loop",w,i,s.r.randint(1,3),s.v(vs,xs,d-1),s.v([m for m in vs if m[0]!="a"]+[w]*3,xs+[i],d-1)); s.loops-=1; return t
+        return s.call("v",vs,xs,d) or ("new",[1,2,3])
+    def i(s,vs,xs,d):
+        r=s.r; c=r.random()
+        if d<=0 or c<.25: return ("at",s.v(vs,xs,min(d-1,2)),r.randint(0,2)) if r.random()<.7 else ("num",r.randint(0,9)) if not xs else ("var",r.choice(xs))
+        if c<.33: return ("get","n",s.rec(vs,xs,d-1))
+        if c<.56 and vs: return s.mix(vs,xs,d)
+        if c<.59: return ("count",s.v(vs,xs,d-1))
+        if c<.66: return ("add",s.i(vs,xs,d-1),s.i(vs,xs,d-1))
+        if c<.71: return ("if",s.b(vs,xs,d-2),s.i(vs,xs,d-1),s.i(vs,xs,d-1))
+        if c<.86: return s.bind(vs,xs,d,"i",lambda a,b,e:("add",s.i(a,b,e),s.i(a,b,e-1)))
+        if c<.9: w=s.name("v"); return ("let",w,s.v(vs,xs,d-1),("add",s.i(vs+[w,w],xs,d-1),s.i(vs+[w,w],xs,d-2)))
+        return s.call("i",vs,xs,d) or ("num",3)
+    def call(s,k,vs,xs,d):
+        f=[f for f in s.fns if f[1]==k]
+        if not f: return None
+        f=s.r.choice(f); return ("call",f)+tuple(s.pick("i" if p[0]=="x" else p[0],vs,xs,d-2 if p[0]=="x" else d-1) for p in f[2])
+    def text(s,t):
+        k=t[0]; T=s.text
+        if k=="R": return f"(->R {T(t[1])} {T(t[2])} {T(t[3])})"
+        if k=="W": return f"(->W {T(t[1])} {T(t[2])})"
+        if k=="get": return f"(:{t[1]} {T(t[2])})"
+        if k=="put": return f"(assoc {T(t[2])} :{t[1]} {T(t[3])})"
+        if k=="list": return f"(typed-list-new {s.LT} {T(t[1])} {T(t[2])})"
+        if k=="lconj": return f"(typed-list-conj {s.LT} {T(t[1])} {T(t[2])})"
+        if k=="nth": return f"(typed-list-nth {s.LT} {T(t[1])} {T(t[2])})"
+        if k=="low": return f"(bit-and {T(t[1])} 1)"
+        if k=="some": return f"(option-some-of {s.OT} {T(t[1])})"
+        if k=="none": return f"(option-none-of {s.OT})"
+        if k=="or": return f"(option-value-of {s.OT} {T(t[1])} {T(t[2])})"
+        if k=="atom": return f"(atom {T(t[1])})"
+        if k=="deref": return f"(deref {T(t[1])})"
+        if k=="reset": return f"(reset! {t[1]} {T(t[2])})"
+        if k=="ap": return f"({t[1]} (fn [{t[2]}] {T(t[3])}) {T(t[4])})"
+        return O.text(s,t)
+    def run(s,t,e):
+        k=t[0]; R=lambda u: s.run(u,e)
+        if k=="R": a=R(t[1]); b=R(t[2]); return {"a":a,"b":b,"n":R(t[3])}
+        if k=="W": a=R(t[1]); return {"r":a,"v":R(t[2])}
+        if k=="get": return R(t[2])[t[1]]
+        if k=="put": q=R(t[2]); return {**q,t[1]:R(t[3])}
+        if k=="list": a=R(t[1]); return (a,R(t[2]))
+        if k=="lconj": a=R(t[1]); return a+(R(t[2]),)
+        if k=="nth": a=R(t[1]); return a[R(t[2])]
+        if k=="low": return R(t[1])&1
+        if k=="some": return (R(t[1]),)
+        if k=="none": return ()
+        if k=="or": o=R(t[1]); d=R(t[2]); return o[0] if o else d
+        if k=="atom": return Cell(R(t[1]))
+        if k=="deref": return R(t[1]).x
+        if k=="reset": e[t[1]].x=R(t[2]); return e[t[1]].x
+        if k=="ap":
+            v=R(t[4])
+            for _ in range(int(t[1][2])): v=s.run(t[3],{t[2]:v})
+            return v
+        return O.run(s,t,e)
+class Cell:
+    def __init__(s,x): s.x=x
+TYPES={"v":":vector-i64","x":":i64","i":":i64","r":"[:ref :t/R]","w":"[:ref :t/W]"}
+def holder(seed):
+    r=random.Random(f"holder:{seed}"); s=H(r); f1="[f [:fn [[:vector-i64] :vector-i64]] v :vector-i64] :vector-i64"
+    out=["(ns t (:export [main]))","(defrecord R [a :vector-i64 b :vector-i64 n :i64])","(defrecord W [r [:ref :t/R] v :vector-i64])",f"(defn- ap1 {f1} (f v))",f"(defn- ap2 {f1} (f (f v)))"]
+    for j in range(r.randint(1,5)):
+        k=r.choice("vrri"); ps=[f"{h}{n}" for n,h in enumerate(r.choice(["r","r","v","w","rv","rr","vv","rx","vx","wr"]))]
+        f=(f"g{j}",k,ps,s.pick(k,[p for p in ps if p[0]!="x"]*2,[p for p in ps if p[0]=="x"],r.randint(2,4)))
+        out.append(f"(defn- {f[0]} ["+" ".join(f"{p} {TYPES[p[0]]}" for p in ps)+f"] {TYPES[k]} {s.text(f[3])})"); s.fns.append(f)
+    return finish(s,r,out,r.randint(4,6))
+def finish(s,r,out,d):
+    ms=[(f"m{j}",s.i([],[],d)) for j in range(r.randint(2,5))]; w=0
+    for n,t in ms: out.append(f"(defn- {n} [] :i64 {s.text(t)})")
+    for n,t in ms: s.steps=0; w=(w*31+s.run(t,{}))%1000000007
+    e="0"
+    for n,_ in ms: e=f"(rem (+ (* 31 {e}) ({n})) 1000000007)"
+    return "\n".join(out+[f"(defn main [] :i64 {e})"])+"\n",str(w)
 def owner(seed):
     r=random.Random(f"owner:{seed}"); s=O(r); out=["(ns t (:export [main]))"]
     for j in range(r.randint(1,5)):
         k=r.choice("vvi"); ps=[f"v{chr(97+n)}" for n in range(r.choice([1,1,1,2]))]+(["xa"] if r.random()<.5 else [])
         f=(f"g{j}",k,ps,(s.v if k=="v" else s.i)([p for p in ps if p[0]=="v"],[p for p in ps if p[0]=="x"],r.randint(2,4)))
         out.append(f"(defn- {f[0]} ["+" ".join(f"{p} {':vector-i64' if p[0]=='v' else ':i64'}" for p in ps)+f"] {':vector-i64' if k=='v' else ':i64'} {s.text(f[3])})"); s.fns.append(f)
-    ms=[(f"m{j}",s.i([],[],r.randint(5,8))) for j in range(r.randint(2,5))]; w=0
-    for n,t in ms: out.append(f"(defn- {n} [] :i64 {s.text(t)})")
-    for n,t in ms: s.steps=0; w=(w*31+s.run(t,{}))%1000000007
-    e="0"
-    for n,_ in ms: e=f"(rem (+ (* 31 {e}) ({n})) 1000000007)"
-    return "\n".join(out+[f"(defn main [] :i64 {e})"])+"\n",str(w)
+    return finish(s,r,out,r.randint(5,8))
 def split(src):
     """The same program as two modules: the functions of mode shared (g0, g1, ..) move to lib, main calls them there."""
     head,*rest=src.split("\n"); own=[l for l in rest if re.match(r"\(defn- g\d+ ",l)]; both=[l for l in rest if l and l not in own and not l.startswith("(defn main ")]
@@ -428,9 +564,9 @@ def split(src):
     return "\n".join(["(ns main (:require [lib :as l]) (:export [main]))"]+both+[re.sub(r"\((g\d+) ",r"(l/\1 ",l) for l in main])+"\n",lib
 def prog(seed,mode="general"):
     if mode=="shared": return shared(seed)
-    if mode=="owner":
+    if mode in ("owner","holder"):
         while True:
-            try: return owner(seed)
+            try: return (owner if mode=="owner" else holder)(seed)
             except OverflowError: seed=f"{seed}x"   # too long: the next program of this seed
     r=random.Random(f"{mode}:{seed}"); g=G(r,mode); trap=g.trap; out=["(ns t (:export [main]))"]; calls=[]
     for k in range(4 if trap else 12):
