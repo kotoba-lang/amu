@@ -11,9 +11,9 @@ Descriptors and pinned images are not part of this measurement.
 
 | | Before | After | Ratio | First version |
 |---|---|---|---|---|
-| Linux x86-64, instructions | 60,599 M | 61,865 M | +2.1 % | +11.6 % |
-| macOS ARM64, instructions | 327,235 M | 328,845 M | +0.5 % | |
-| macOS ARM64, user time | 14.5 s | 13.9 s | | |
+| Linux x86-64, instructions | 60,609 M | 61,879 M | +2.1 % | +11.6 % |
+| macOS ARM64, instructions | 327,328 M | 328,958 M | +0.5 % | |
+| macOS ARM64, user time, two runs | 14.5 s, 13.8 s | 13.9 s, 14.0 s | | |
 | macOS ARM64, largest memory | 530 MB | 303 MB | | |
 
 The limit set for this work was 3 %.
@@ -28,7 +28,7 @@ Instructions after / before. The limit was 3 %.
 | `arm_loop`: an arm that is never taken allocates | 1.000 | 1.000 | 4.50 |
 | `rare_fn`: a function that allocates on a rare path | 1.000 | 1.000 | 3.74 |
 | `rare_loop`: the same in a loop | 1.000 | 1.000 | 3.56 |
-| 19 Embench ports | 0.990 – 1.007 | 0.965 – 1.006 | |
+| 19 Embench ports | 0.990 – 1.007 | 0.964 – 1.006 | |
 
 The largest are `md5-mix` (1.007 Linux, 1.004 macOS) and `sha256-mix` (1.006 on both). `slre-match` (0.990 and 0.965) and
 `huff-freq` (0.997 and 0.973) need fewer instructions than before.
@@ -38,7 +38,7 @@ The largest are `md5-mix` (1.007 Linux, 1.004 macOS) and `sha256-mix` (1.006 on 
 | Program | Linux, instructions | macOS, instructions | macOS, cycles | Memory before → after (macOS) | First version, macOS instructions |
 |---|---|---|---|---|---|
 | `small_pair_fn` | 1.022 | 0.999 | 0.92 | 131 → 1 MiB | 1.42 |
-| `small_str_fn` | 1.005 | 0.951 | 0.83 | 162 → 1 MiB | 1.27 |
+| `small_str_fn` | 1.005 | 0.953 | 0.83 | 162 → 1 MiB | 1.27 |
 | `small_vec_fn` | 1.040 | 1.095 | 0.86 | 93 → 1 MiB | 1.85 |
 | `small_alloc_fn` | stopped before | stopped before | | 129 → 1 MiB | |
 | 3,000 maps of 100 entries (Linux) | 1.053 | | | 186 MB → 0 of the arena in use at the end | |
@@ -69,7 +69,30 @@ machine), so differences of a few hundredths of a second say nothing.
 
 ## Are the results right
 
-@@CHECKS@@
+The programs of `fuzz/differential` know their own result, so these checks need no second compiler.
+
+| Target | Fixed programs | Random programs | Wrong |
+|---|---|---|---|
+| Linux x86-64, one file | 137 | 900 (nine modes, fuel compared too) and 1,500 with maps | 0 |
+| Linux x86-64, projects | 130 (7 do not apply) | 160 | 0 |
+| Linux ARM64, one file, under emulation | 137 | 360 | 0 |
+| `kx64-v1`, projects | 13 | 100 | 0 |
+| WebAssembly, one file | 137 | 360 | 0 |
+| WebAssembly, projects | 130 (7 do not apply) | 120 | 0 |
+| macOS ARM64, one file | 137 | 50 and 500 with maps | 0 |
+| macOS ARM64, projects | 130 (7 do not apply) | 120 | 0 |
+| Large maps against a model, and in projects | | 80 sequences, 196 programs | 0 |
+
+`scripts/seed/check-arena-reclaim.cljc` also passes: the memory a process holds stays small, and a library that changes what it does
+with memory makes its callers compile again when they come from the cache.
+
+Two results of the long run needed a second look. Eight of the 1,500 programs with maps did not compile within 30 seconds on the
+busy machine; run again on their own, all eight give the right result. `release-number-texts` was too long for the emulated ARM64
+machine (4,000,000 rounds); it now has 700,000, which still run out of vector records without this change.
+
+Random programs that change vectors through other names, compared with the compiler before this change:
+
+@@LONG@@
 
 ## What each rule is for
 
