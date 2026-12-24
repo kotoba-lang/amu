@@ -44,6 +44,20 @@
    "own-refer.kotoba" "(ns own-refer (:require [my.own :refer [min println even? inc first]]) (:export [main]))\n(defn main [] :i64\n  (+ (min 1 2) (+ (println 5) (+ (even? 6) (+ (inc 7) (first 9))))))\n"
    "own-alias.kotoba" "(ns own-alias (:require [my.own :as min]) (:export [main]))\n(defn main [] :i64\n  (+ (min/min 1 2) (+ (min/println 5) (min 9 4 3))))\n"})
 
+;; big/: a program of 256 files (the entry, 15 files it names, 240 files they name) and a library of exactly 1 MiB
+(def big
+  (let [sum (fn [names] (reduce (fn [e n] (str "(+ (" n "/f 1) " e ")")) "0" names))
+        module (fn [name names body] (str "(ns " name (if (seq names) (str " (:require " (str/join " " (map (fn [n] (str "[" n " :as " n "]")) names)) ")") "") " (:export [" (if (= name "many") "main" "f") "]))\n" body "\n"))
+        leaves (fn [i] (mapv (fn [k] (str "l" (+ (* 16 i) k))) (range 16)))
+        hubs (mapv (fn [i] (str "h" i)) (range 15))
+        head "(ns full (:export [f]))\n(defn f [x :i64] :i64 (+ x 1))\n; "]
+    (merge {"many.kotoba" (module "many" hubs (str "(defn main [] :i64 " (sum hubs) ")"))
+            "full-app.kotoba" "(ns full-app (:require [full :as b]) (:export [main]))\n(defn main [] :i64 (b/f 41))\n"
+            "big/full.kotoba" (str head (str/join "" (repeat (- 1048576 (count head) 1) "x")) "\n")}
+           (into {} (mapcat (fn [i] (cons [(str "big/h" i ".kotoba") (module (str "h" i) (leaves i) (str "(defn f [x :i64] :i64 " (sum (leaves i)) ")"))]
+                                          (map (fn [n] [(str "big/" n ".kotoba") (module n [] "(defn f [x :i64] :i64 x)")]) (leaves i))))
+                            (range 15))))))
+
 (def entry "src/x86_project/entry.kotoba")
 (def P ["--source-path" "lib"])
 (def L ["--source-lock" "k.ksl"])
@@ -76,6 +90,11 @@
    ["library-println-list" (concat ["check" "say.kotoba"] P ["--capabilities"]) 0 ":clock/now lib/my/stops.kotoba:4:30\n:io/write lib/my/stops.kotoba:5:26\n" nil]
    ["own-refer" (concat ["run" "own-refer.kotoba"] P) 0 "746\n" nil]
    ["own-alias" (concat ["run" "own-alias.kotoba"] P) 0 "30\n" nil]
+   ["256-files-check" ["check" "many.kotoba" "--source-path" "big"] 0 "ok\n" nil]
+   ["256-files-run" ["run" "many.kotoba" "--source-path" "big"] 0 "240\n" nil]
+   ["256-files-compile" ["compile" "many.kotoba" "--source-path" "big" "-o" "many-out"] 0 :any nil]
+   ["full-library-run" ["run" "full-app.kotoba" "--source-path" "big"] 0 "42\n" nil]
+   ["full-library-compile" ["compile" "full-app.kotoba" "--source-path" "big" "-o" "full-out"] 0 :any nil]
    ["type-error" (concat ["check" "bad.kotoba"] P) 1 "" named-error]
    ["run-type-error" (concat ["run" "bad.kotoba"] P) 1 "" named-error]
    ["missing-module" (concat ["run" "missing.kotoba"] P) 1 "" "E6002 required module my.gone is missing"]
@@ -140,7 +159,7 @@
 ;; descriptor 3 and a request names it "/", Linux takes it as KEXE_CAP_RESOURCES_35 and a request is a path of
 ;; the host. A program without a folder stops (without a sentence yet, ADR 0430).
 (def programs
-  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["sum-locked" 0 "42\n"]
+  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["many-out" 0 "240\n"] ["full-out" 0 "42\n"] ["sum-locked" 0 "42\n"]
    ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""]
    ["p-fs" 0 "6\n" "" true] ["p-command-fs" 6 "" "" true]
    ["p-fs" {"macos" -5 "linux" 120} "" {"macos" "" "linux" "KEXE_TRAP {:kind :signal :signal :SIGILL}\n"}]])
@@ -148,7 +167,7 @@
 (defn on [system v] (if (map? v) (get v system) v))
 
 (defn write-fixtures [d system]
-  (doseq [[name text] (if (= system "macos") (assoc sources "fs.kotoba" (str/replace (get sources "fs.kotoba") "\"x\"" "\"/x\"")) sources)]
+  (doseq [[name text] (merge big (if (= system "macos") (assoc sources "fs.kotoba" (str/replace (get sources "fs.kotoba") "\"x\"" "\"/x\"")) sources))]
     (let [p (pathlib/Path d name)] (.mkdir (.-parent p) ** :parents true :exist_ok true) (.write_text p text)))
   (.mkdir (pathlib/Path d "src/x86_project") ** :parents true)
   (doseq [p (python/list (.glob (pathlib/Path u/root "seed/tests/x86-project") "*.kotoba"))]

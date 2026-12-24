@@ -317,6 +317,9 @@ What is different from a native program:
 - **Memory:** the program asks for 443 MB of address space when it starts and
   uses only what it needs (about 15 MB with wasmtime for `hello`). A host that
   limits the memory of a Wasm program to less cannot start it.
+- **Vectors:** a Wasm program can make about 1,048,576 vectors in one run, a
+  native one 4,194,304. A loop that calls `conj` 1,000,000 times stops with
+  `out of memory` on Wasm.
 - `bytes-sha256` and `bytes-blake3` cannot be compiled to Wasm yet (`ETARGET`).
 - `--runtime-profile` other than `amu-program` is for native programs.
 

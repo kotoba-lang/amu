@@ -22,12 +22,15 @@
 (defn- hc-path-call [op :i64 path :string] :vector-i64
   (hc-call op (hc-bytes (hc-field path))))
 (defn- hc-read [path :string] :vector-i64 (hc-path-call 1 path))
-(defn- hc-write [path :string bytes :vector-i64] :vector-i64
-  (hc-call 2 (hc-cat (hc-bytes (hc-field path)) bytes)))
 (defn- hc-ok? [reply :vector-i64] :bool
   (and (> (vector-count reply) 0) (= (vector-at reply 0) 0)))
 (defn- hc-errno [reply :vector-i64] :i64
   (if (>= (vector-count reply) 2) (vector-at reply 1) 22))
+;; the request holds the bytes twice; the scope gives that memory back
+(defn- hc-write [path :string bytes :vector-i64] :vector-i64
+  (let [status (arena-scope (let [reply (hc-call 2 (hc-cat (hc-bytes (hc-field path)) bytes))]
+                              (if (hc-ok? reply) 0 (+ 1 (hc-errno reply)))))]
+    (if (= status 0) [0] [1 (- status 1) 0])))
 (defn- hc-hex-value [c :i64] :i64
   (cond (and (>= c 48) (<= c 57)) (- c 48)
         (and (>= c 65) (<= c 70)) (- c 55) :else -1))
