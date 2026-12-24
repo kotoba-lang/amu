@@ -318,8 +318,9 @@
     (cond (pos? (lw-sx-slot M f)) (-> M (lw-args a t) (lw-emit OP-RT (lw-sx-slot M f) t (lw-count M a)))   ; SEEDFIX
           (lw-variadic? M f) (lw-call-var M f a t)
           (and (= f (vector-at M 92)) (= (lw-kt k) 1)) (lw-jump M a t 0)
+          (and (lw-mt? M f) (= f (lw-mt-fn M lw-mt-ccmp)) (not (lw-mt-has? M 4096))) (lw-emit M OP-CONST t)   ; never reached
           :else (let [n (lw-count M a)]
-                  (-> M (lw-args a t) (lw-emit OP-CALL f t n) (cond-> (lw-aborts? M f) (lw-abort-check h t)))))))
+                  (-> (lw-mt-use M f) (lw-args a t) (lw-emit OP-CALL f t n) (cond-> (lw-aborts? M f) (lw-abort-check h t)))))))
 
 (defn- lw-cap [M :vector-i64 w :i64 t :i64] :vector-i64
   (let [req (lw-next M w)
@@ -555,15 +556,18 @@
         (-> M (lw-labels 3)
             (cond-> valcb (-> (lw-expr cb t 0) (lw-emit OP-LSET (+ s 10) t)))
             (lw-expr x t 0) (lw-emit OP-LSET s t)
-            (lw-expr y t 0) (lw-emit OP-LSET (+ s 7) t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET (+ s 8) t)
+            (lw-expr y t 0) (lw-plain (+ s 7) 0 2 t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET (+ s 8) t)
             (lw-emit OP-CONST t) (lw-emit OP-LSET (+ s 9) t)
             (lw-emit OP-LABEL l)
             (lw-emit OP-LGET t (+ s 9)) (lw-emit OP-LGET (inc t) (+ s 8)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 2))
             (lw-item (+ s 7) (+ s 9) t) (lw-emit OP-LSET (inc s) t)
             (lw-emit OP-LGET t (+ s 7)) (lw-emit OP-LGET (inc t) (+ s 9)) (lw-emit OP-CONST (+ t 2) 1)
             (lw-emit OP-BIN BOP-ADD (inc t)) (lw-emit OP-RT RT-VECTOR-AT t 2) (lw-emit OP-LSET (+ s 4) t)
+            ;; the scan may move its collection slot into a node of a large map: s+6 (free until lw-ins) keeps the map
+            (lw-emit OP-LGET t s) (lw-emit OP-LSET (+ s 6) t)
             (lw-scan (lw-p3 s (+ s 1) (+ s 2)) md t) (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRNZ t (inc l))
-            (lw-mval s t) (lw-emit OP-LGET (inc t) (+ s 4)) (lw-cbcall cb 2 t (+ s 10)) (lw-emit OP-LSET (+ s 4) t)
+            (lw-mval s t) (lw-emit OP-LGET (inc t) (+ s 6)) (lw-emit OP-LSET s (inc t))
+            (lw-emit OP-LGET (inc t) (+ s 4)) (lw-cbcall cb 2 t (+ s 10)) (lw-emit OP-LSET (+ s 4) t)
             (lw-emit OP-LABEL (inc l)) (lw-ins s md t) (lw-step (+ s 9) 2 t) (lw-emit OP-BR l)
             (lw-emit OP-LABEL (+ l 2)) (lw-emit OP-LGET t s))))))
 (defn- lw-assoc-fields [M :vector-i64 i :i64 n :i64 q [:ref :seed/lw-asf] t :i64]
@@ -605,7 +609,7 @@
       ;; Context ABI v6, structural only: no source head names these slots.
       ;; The scalar body stays in temp t across leave's separate result temp.
       ck-r6m-hd-arena (-> M (lw-emit OP-RT 224 t 0) (lw-expr a t 0) (lw-emit OP-RT 232 (inc t) 0))
-      HD-TRAP (lw-emit M OP-TRAP 0)
+      HD-TRAP (lw-emit M OP-TRAP (lw-nf M n NF-AUX))
       HD-RECORD-NEW (lw-recnew M (lw-next M a) t)
       HD-RECORD-CTOR (lw-recnew M a t)
       HD-RECORD-GET (lw-field M (lw-next M a) (lw-next M (lw-next M a)) t)
@@ -665,7 +669,7 @@
         M1 (-> M (lw-labels (inc nc)) (lw-expr v t 0) (lw-emit OP-LSET s t))]
     (loop [M2 M1 c c0 i 0]
       (if (zero? c)
-        (-> M2 (lw-emit OP-TRAP 0) (lw-emit OP-LABEL (+ l nc)))
+        (-> M2 (lw-emit OP-TRAP 19) (lw-emit OP-LABEL (+ l nc)))
         (let [tg (lw-first M2 c)
               x (lw-next M2 tg)
               body (lw-next M2 x)]
@@ -797,10 +801,107 @@
     (cond (>= f lim) M
           (= (lw-ff M f FF-KIND) FK-DEF) (lw-fns M (inc f))
           (lw-tmpl? M f) (lw-fns M (inc f))   ; R5B: a stateful defn has no code of its own (its specializations do)
+          (lw-mt? M f) (lw-fns M (inc f))   ; KOTOBA-1086: after all others, and only when called
           :else (lw-fns (lw-fn M f) (inc f)))))
+;; KOTOBA-1086: the functions of the large-map library (21-check ck-mt-lib) are the FNs from __mt-put to __mt-v. They get
+;; FN2-FLAGS bit 9; a call sets bit 10. After all other functions, those with bit 10 are lowered: callers stand before
+;; callees in the library, so one walk is enough. The others get no code (FK-DEF), and a program without maps is unchanged.
+(def lw-mt-put -4511113378520176322)
+(def lw-mt-del 3001722031716663802)
+(def lw-mt-eq -5632592047703451085)
+(def lw-mt-nth -9187129621446891419)
+(def lw-mt-find -4861882498419977110)
+(def lw-mt-list 5820046897811588753)
+(def lw-mt-ccmp -5357535640367731074)
+(def lw-mt-last -7663950288208769751)
+(def lw-mt-opn 8358877547782604121)
+;; the FN whose name has hash h, 0 when the library is absent; searched from the end, where the library stands
+(defn- lw-mt-fn [M :vector-i64 h :i64] :i64
+  (loop [f (dec (vector-at M MM-FN-N))]
+    (cond (< f 1) 0
+          (and (= (lw-ff M f FF-KIND) FK-PRIV) (= (vector-at M (+ MM-SYM-BASE (* (lw-ff M f FF-SYM) MM-SYM-W) SF-HASH)) h)) f
+          :else (recur (dec f)))))
+(defn- lw-mt? [M :vector-i64 f :i64] :bool (= (bit-and (lw-f2 M f FN2-FLAGS) 512) 512))
+(defn- lw-mt-flag [M :vector-i64 f :i64 b :i64] :vector-i64
+  (lw-put M (+ (vector-at M MM-FN2) (* f FN2-W) FN2-FLAGS) (bit-or (lw-f2 M f FN2-FLAGS) b)))
+;; the library function f is called
+(defn- lw-mt-use [M :vector-i64 f :i64] :vector-i64 (if (lw-mt? M f) (lw-mt-flag M f 1024) M))
+;; Can a large map or set exist in this module at all? Bit 11 of __mt-put says so (lw-open?): a node that adds an item, a
+;; module of a project, which can get one from another module (21-check ck-r6b-lib-t then adds __mt-open to the library), or
+;; an export with a parameter that is not a scalar. Without it the module gets the code for small ones only, as before KOTOBA-1086.
+(defn- lw-mt-grow? [M :vector-i64 n :i64] :bool
+  (and (= (lw-nf M n NF-KIND) ND-LIST)
+       (let [hd (lw-nf M n NF-RES)]
+         (or (= hd HD-MAP-ASSOC) (= hd HD-SET-CONJ) (= hd 3004)
+             (and (or (= hd HD-ASSOC) (= hd HD-CONJ)) (>= (lw-ct M (lw-nf M n NF-TYPE) CT-CTOR) TC-MAP) (<= (lw-ct M (lw-nf M n NF-TYPE) CT-CTOR) TC-SET))))))
+(defn- lw-mt-wide? [M :vector-i64 f :i64] :bool
+  (let [n (lw-ff M f FF-NPARAMS)]
+    (and (pos? (lw-ff M f FF-EXPORT)) (not (= (lw-ff M f FF-KIND) FK-DEF))
+         (or (> n 5) (loop [i 0] (cond (>= i n) false (>= (lw-ff M f (+ FF-PT0 i)) TY-REC-BASE) true :else (recur (inc i))))))))
+(defn- lw-mt-open? [M :vector-i64 a :i64] :bool
+  (or (pos? (lw-mt-fn M lw-mt-opn))
+      (loop [f 1] (cond (>= f a) false (lw-mt-wide? M f) true :else (recur (inc f))))
+      (loop [n 1] (cond (>= n (vector-at M MM-NODE-N)) false (lw-mt-grow? M n) true :else (recur (inc n))))))
+;; some set or map type has collections as items or keys: only then __mt-cmp needs __mt-ccmp (bit 12 of __mt-put)
+(defn- lw-mt-coll? [M :vector-i64] :bool
+  (let [base (vector-at M MM-CT)]
+    (and (pos? base)
+         (loop [i 1]
+           (cond (>= i (vector-at M (+ base CT-N))) false
+                 (let [ty (+ TY-COMP-BASE i) c (lw-ct M ty CT-CTOR)] (and (or (= c TC-SET) (= c TC-MAP)) (pos? (lw-cmd M (lw-ct M ty CT-A))))) true
+                 :else (recur (inc i)))))))
+(defn- lw-mt-mark [M :vector-i64] :vector-i64
+  (let [a (lw-mt-fn M lw-mt-put) z (if (zero? a) -1 (lw-mt-fn M lw-mt-last))]
+    (if (zero? a) M
+      (loop [f a M1 (lw-mt-flag M a (+ (if (lw-mt-open? M a) 2048 0) (if (lw-mt-coll? M) 4096 0)))]
+        (if (> f z) M1 (recur (inc f) (lw-mt-flag M1 f 512)))))))
+(defn- lw-mt-has? [M :vector-i64 b :i64] :bool
+  (let [a (lw-mt-fn M lw-mt-put)] (and (pos? a) (pos? (bit-and (lw-f2 M a FN2-FLAGS) b)))))
+(defn- lw-open? [M :vector-i64] :bool (lw-mt-has? M 2048))
+(defn- lw-mt-fns [M :vector-i64] :vector-i64
+  (let [a (lw-mt-fn M lw-mt-put) z (if (zero? a) -1 (lw-mt-fn M lw-mt-last))]
+    ;; first every function that is called (it calls only later ones), then the others are switched off: __mt-put holds the
+    ;; flags that lw-open? and __mt-cmp ask for, also when nothing calls it
+    (loop [f a M1 M]
+      (if (or (> f z) (not (zero? (vector-at M1 MM-ERR))))
+        (loop [g a M2 M1]
+          (if (> g z) M2 (recur (inc g) (if (zero? (bit-and (lw-f2 M2 g FN2-FLAGS) 1024)) (lw-set-ff M2 g FF-KIND FK-DEF) M2))))
+        (recur (inc f) (if (zero? (bit-and (lw-f2 M1 f FN2-FLAGS) 1024)) M1 (lw-fn M1 f)))))))
+;; temp t := the library function h of the n arguments in t ..
+(defn- lw-mt-call [M :vector-i64 h :i64 t :i64 n :i64] :vector-i64
+  (let [f (lw-mt-fn M h)]
+    (if (zero? f) (lw-fail M E-LOWER-NODE -1 1086) (lw-emit (lw-mt-use M f) OP-CALL f t n))))
+;; temp t := (the vector in temp t has more than 62 words: it is a large map or set, lw-mt-put)
+(defn- lw-big [M :vector-i64 t :i64] :vector-i64
+  (-> M (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-CONST (inc t) 62) (lw-emit OP-CMP CC-GT t)))
+;; temp t := the small or large set or map in temp t as a plain vector (mode, stride: __mt-list), slot cs is used
+(defn- lw-plain [M :vector-i64 cs :i64 mode :i64 w :i64 t :i64] :vector-i64
+  (let [l (vector-at M MM-LABEL-N)]
+    (-> M (lw-labels 1) (lw-emit OP-LSET cs t) (lw-big t) (lw-emit OP-BRZ t l)
+        (lw-emit OP-LGET t cs) (lw-emit OP-CONST (inc t) mode) (lw-emit OP-CONST (+ t 2) w) (lw-mt-call lw-mt-list t 3)
+        (lw-emit OP-LSET cs t) (lw-emit OP-LABEL l) (lw-emit OP-LGET t cs))))
+;; temp t := the number of items (w = 1) or entries (w = 2) of the set or map in temp t
+(defn- lw-mcount [M :vector-i64 w :i64 t :i64] :vector-i64
+  (let [cs (lw-cbase M) l (vector-at M MM-LABEL-N)]
+    (if (not (lw-open? M)) (-> M (lw-emit OP-RT RT-VECTOR-COUNT t 1) (cond-> (= w 2) (lw-halve t)))
+    (-> (lw-cuse M) (lw-labels 2)
+        (lw-emit OP-LSET cs t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET (inc cs) t)
+        (lw-emit OP-CONST (inc t) 62) (lw-emit OP-CMP CC-GT t) (lw-emit OP-BRZ t l)
+        (lw-emit OP-LGET t cs) (lw-emit OP-CONST (inc t)) (lw-emit OP-RT RT-VECTOR-AT t 2) (lw-emit OP-BR (inc l))
+        (lw-emit OP-LABEL l) (lw-emit OP-LGET t (inc cs)) (cond-> (= w 2) (lw-halve t))
+        (lw-emit OP-LABEL (inc l))))))
+;; temp t := the item of rank temp t+1 of the set in temp t
+(defn- lw-snth [M :vector-i64 t :i64] :vector-i64
+  (let [cs (lw-cbase M) l (vector-at M MM-LABEL-N)]
+    (if (not (lw-open? M)) (lw-emit M OP-RT RT-VECTOR-AT t 2)
+    (-> (lw-cuse M) (lw-labels 2)
+        (lw-emit OP-LSET (inc cs) (inc t)) (lw-emit OP-LSET cs t) (lw-big t) (lw-emit OP-BRZ t l)
+        (lw-emit OP-LGET t cs) (lw-emit OP-LGET (inc t) (inc cs)) (lw-mt-call lw-mt-nth t 2) (lw-emit OP-BR (inc l))
+        (lw-emit OP-LABEL l) (lw-emit OP-LGET t cs) (lw-emit OP-LGET (inc t) (inc cs)) (lw-emit OP-RT RT-VECTOR-AT t 2)
+        (lw-emit OP-LABEL (inc l))))))
 
 (defn- lw-run-raw [M :vector-i64] :vector-i64
-  (let [M1 (lw-fns (lw-sx-exports M 1) 1)   ; SEEDFIX: late exports of the KIR route
+  (let [M1 (lw-mt-fns (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1))   ; SEEDFIX: late exports of the KIR route
         nl (vector-at M1 MM-LABEL-N)
         ns (vector-at M1 MM-SIR-N)]
     (-> M1
@@ -832,17 +933,18 @@
   (not (zero? (vector-at M (+ MM-SYM-BASE (* (lw-ff M f FF-SYM) MM-SYM-W) SF-ABORT)))))
 ;; the walk mode of a set or map type: stride (1 set, 2 map) + 4 when the items/keys are strings + 8 when map values are
 ;; KOTOBA-1045 (ADR 0419): a set item that is itself a collection (:vector-i64, [:list T], [:map K V], T K V keyable) is
-;; compared word by word: md bit 64, + 128 when its even words are strings, + 256 when its odd words are
+;; compared word by word: md bit 64, + 128 when its even words are strings, + 256 when its odd words are, + 512 when it
+;; is a map (which may be large). lw-scan and lw-ins only: + 1024 = the collection is known to be small
 (defn- lw-cmd [M :vector-i64 a :i64] :i64
   (let [c (lw-ct M a CT-CTOR)]
     (cond (= a TY-VEC) 64
           (and (>= a TY-COMP-BASE) (= c TC-LIST)) (+ 64 (if (lw-strty? (lw-ct M a CT-A)) 384 0))
-          (and (>= a TY-COMP-BASE) (= c TC-MAP)) (+ 64 (if (lw-strty? (lw-ct M a CT-A)) 128 0) (if (lw-strty? (lw-ct M a CT-B)) 256 0))
+          (and (>= a TY-COMP-BASE) (= c TC-MAP)) (+ (if (lw-open? M) 576 64) (if (lw-strty? (lw-ct M a CT-A)) 128 0) (if (lw-strty? (lw-ct M a CT-B)) 256 0))
           :else 0)))
 (defn- lw-md [M :vector-i64 ty :i64] :i64
   (let [map? (= (lw-ct M ty CT-CTOR) TC-MAP)]
     (+ (if map? 2 1) (if (lw-strty? (lw-ct M ty CT-A)) 4 0) (if (and map? (lw-strty? (lw-ct M ty CT-B))) 8 0)
-       (lw-cmd M (lw-ct M ty CT-A)))))
+       (lw-cmd M (lw-ct M ty CT-A)) (if (lw-open? M) 0 1024))))   ; KOTOBA-1086
 ;; the first of the three compare slots after the current FN's own slots (A, B, J); marks them used
 (defn- lw-cbase [M :vector-i64] :i64 (inc (lw-sir M (lw-ff M (vector-at M 92) FF-SIR) IF-C)))
 (defn- lw-cuse [M :vector-i64] :vector-i64
@@ -866,8 +968,10 @@
             (lw-emit OP-LABEL (inc l)))))))
 ;; temp t := (temp t = temp t+1) for set items (md, see lw-md); a collection item compares count and words
 (defn- lw-eqm [M :vector-i64 md :i64 t :i64] :vector-i64
-  (if (zero? (bit-and md 64))
-    (lw-eq M (= (bit-and md 4) 4) t)
+  (cond (zero? (bit-and md 64)) (lw-eq M (= (bit-and md 4) 4) t)
+        (= (bit-and md 512) 512)   ; KOTOBA-1086: maps, which may be large
+        (-> M (lw-emit OP-CONST (+ t 2) md) (lw-mt-call lw-mt-ccmp t 3) (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-EQ t))
+        :else
     (let [cs (lw-cbase M) l (vector-at M MM-LABEL-N)]
       (-> (lw-cuse M) (lw-labels 4)
           (lw-emit OP-LSET (inc cs) (inc t)) (lw-emit OP-LSET cs t)
@@ -885,8 +989,10 @@
           (lw-emit OP-LABEL (+ l 3))))))
 ;; temp t := (temp t < temp t+1) for set items: a collection item orders by count, then by its first differing word
 (defn- lw-ltm [M :vector-i64 md :i64 t :i64] :vector-i64
-  (if (zero? (bit-and md 64))
-    (lw-lt M (= (bit-and md 4) 4) t)
+  (cond (zero? (bit-and md 64)) (lw-lt M (= (bit-and md 4) 4) t)
+        (= (bit-and md 512) 512)   ; KOTOBA-1086: maps, which may be large
+        (-> M (lw-emit OP-CONST (+ t 2) md) (lw-mt-call lw-mt-ccmp t 3) (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t))
+        :else
     (let [cs (lw-cbase M) l (vector-at M MM-LABEL-N)]
       (-> (lw-cuse M) (lw-labels 5)
           (lw-emit OP-LSET (inc cs) (inc t)) (lw-emit OP-LSET cs t)
@@ -928,18 +1034,46 @@
       (lw-emit OP-RT RT-VECTOR-AT (inc t) 2) (lw-emit OP-RT RT-VECTOR-CONJ t 2)))
 
 ;; temp t := the index of the value in slot x within the vector in slot c, stepping by the stride of md, or -1.
-;; sp = lw-p3 c x w; afterwards slot w = the vector's count and slot w+1 = the index.
+;; sp = lw-p3 c x w; afterwards slot w = the vector's count and slot w+1 = the index. In a large map or set (unless md has
+;; 1024) the index is a place in one of its nodes, and slot c is set to the vector of that node.
 (defn- lw-scan [M :vector-i64 sp :i64 md :i64 t :i64] :vector-i64
   (let [c (lw-b0 sp) x (lw-b1 sp) n (lw-b2 sp) i (inc (lw-b2 sp))
         l (vector-at M MM-LABEL-N)]
-    (-> M (lw-labels 3)
+    (if (lw-open? M) (lw-scan-open M sp md t)
+      (-> M (lw-labels 3)
+          (lw-emit OP-LGET t c) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET n t)
+          (lw-emit OP-CONST t) (lw-emit OP-LSET i t)
+          (lw-emit OP-LABEL l)
+          (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 1))
+          (lw-item c i t) (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRNZ t (+ l 2))
+          (lw-step i (bit-and md 3) t) (lw-emit OP-BR l)
+          (lw-emit OP-LABEL (+ l 1)) (lw-emit OP-CONST t -1) (lw-emit OP-LSET i t)
+          (lw-emit OP-LABEL (+ l 2)) (lw-emit OP-LGET t i)))))
+;; the same where large ones can exist. One test, (count - 1) >>> 6, sends an empty and a large collection (65 words or
+;; more) away from the loop, so the first item needs no test of its own; i64 items are compared two per round, which
+;; pays for that test and for the call in the function.
+(defn- lw-scan-open [M :vector-i64 sp :i64 md :i64 t :i64] :vector-i64
+  (let [c (lw-b0 sp) x (lw-b1 sp) n (lw-b2 sp) i (inc (lw-b2 sp)) w (bit-and md 3)
+        l (vector-at M MM-LABEL-N)]
+    (-> M (lw-labels 5)
         (lw-emit OP-LGET t c) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET n t)
+        (lw-emit OP-LGET t n) (lw-emit OP-CONST (inc t) 1) (lw-emit OP-BIN BOP-SUB t) (lw-emit OP-CONST (inc t) 6) (lw-emit OP-BIN BOP-USHR t)
+        (lw-emit OP-BRNZ t (+ l 3))
         (lw-emit OP-CONST t) (lw-emit OP-LSET i t)
         (lw-emit OP-LABEL l)
-        (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 1))
-        (lw-emit OP-LGET t c) (lw-emit OP-LGET (inc t) i) (lw-emit OP-RT RT-VECTOR-AT t 2)
-        (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRNZ t (+ l 2))
-        (lw-step i (bit-and md 3) t) (lw-emit OP-BR l)
+        (lw-item c i t) (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRNZ t (+ l 2))
+        (lw-step i w t) (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 1))
+        (cond-> (zero? (bit-and md 68))
+                (-> (lw-item c i t) (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRNZ t (+ l 2))
+                    (lw-step i w t) (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 1))))
+        (lw-emit OP-BR l)
+        (lw-emit OP-LABEL (+ l 3)) (lw-emit OP-LGET t n) (lw-emit OP-BRZ t (+ l 1))
+        (cond-> (zero? (bit-and md 1024))
+                (-> (lw-emit OP-LGET t c) (lw-emit OP-LGET (inc t) x) (lw-emit OP-CONST (+ t 2) md) (lw-mt-call lw-mt-find t 3)
+                    (lw-emit OP-LSET i t) (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRNZ t (+ l 1))
+                    (lw-emit OP-LGET t i) (lw-emit OP-CONST (inc t) 16) (lw-emit OP-BIN BOP-USHR t) (lw-emit OP-LSET c t)
+                    (lw-emit OP-LGET t i) (lw-emit OP-CONST (inc t) 65535) (lw-emit OP-BIN BOP-AND t) (lw-emit OP-LSET i t)
+                    (lw-emit OP-BR (+ l 2))))
         (lw-emit OP-LABEL (+ l 1)) (lw-emit OP-CONST t -1) (lw-emit OP-LSET i t)
         (lw-emit OP-LABEL (+ l 2)) (lw-emit OP-LGET t i))))
 
@@ -953,23 +1087,26 @@
     (lw-emit M OP-CMP CC-LT t)))
 ;; insert the item/key in slot s+1 (a map: with the value in slot s+4) into the sorted set/map in slot s, at its place
 ;; in key order (the reference keeps typed sets and maps sorted: lang/guest-grammar.edn :map-literal :order). Present:
-;; a set keeps it, a map replaces the value, a map constructor (md bit 32) traps (a duplicate key). A set holds at most
-;; 32 items, a map 31 entries: one more traps. Slots s+2 n, s+3 i, s+5 the new vector, s+6 j.
+;; a set keeps it, a map replaces the value, a map constructor (md bit 32) traps (a duplicate key). A small set holds at
+;; most 32 items, a small map 31 entries: with one more it becomes a large one (21-check ck-mt-lib). Slots s+2 n, s+3 i, s+5 the new vector, s+6 j.
 (defn- lw-ins [M :vector-i64 s :i64 md :i64 t :i64] :vector-i64
   (let [x (+ s 1) n (+ s 2) i (+ s 3) v (+ s 4) nv (+ s 5) j (+ s 6) w (bit-and md 3) str? (= (bit-and md 4) 4)
         l (vector-at M MM-LABEL-N)]
-    (-> M (lw-labels 8)
+    (-> M (lw-labels 10)
         (lw-emit OP-LGET t s) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET n t)
+        (cond-> (zero? (bit-and md 1024)) (-> (lw-emit OP-CONST (inc t) 62) (lw-emit OP-CMP CC-GT t) (lw-emit OP-BRNZ t (+ l 8))))
         (lw-emit OP-CONST t) (lw-emit OP-LSET i t)
         ;; l: find the first item >= x
         (lw-emit OP-LABEL l)
         (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 2))
-        (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRNZ t (+ l 1))
-        (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-ltm md t) (lw-emit OP-BRZ t (+ l 2))
+        (cond-> (not (lw-open? M)) (-> (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRNZ t (+ l 1))))
+        (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-ltm md t) (lw-emit OP-BRZ t (+ l (if (lw-open? M) 9 2)))
         (lw-step i w t) (lw-emit OP-BR l)
+        ;; l+9: item i is the first one >= x (KOTOBA-1086: one comparison per item, equality only here)
+        (cond-> (lw-open? M) (-> (lw-emit OP-LABEL (+ l 9)) (lw-item s i t) (lw-emit OP-LGET (inc t) x) (lw-eqm md t) (lw-emit OP-BRZ t (+ l 2))))
         ;; l+1: present at i
         (lw-emit OP-LABEL (+ l 1))
-        (cond-> (= (bit-and md 32) 32) (lw-emit OP-TRAP 0)
+        (cond-> (= (bit-and md 32) 32) (lw-emit OP-TRAP 18)
                 (and (zero? (bit-and md 32)) (= w 2))
                 (-> (lw-emit OP-LGET t s) (lw-emit OP-LGET (inc t) i) (lw-emit OP-CONST (+ t 2) 1)
                     (lw-emit OP-BIN BOP-ADD (inc t)) (lw-emit OP-LGET (+ t 2) v) (lw-emit OP-RT RT-VECTOR-ASSOC t 3)
@@ -978,7 +1115,12 @@
         ;; l+2: insert at i (room left, else trap), copying the items around it
         (lw-emit OP-LABEL (+ l 2))
         (lw-emit OP-LGET t n) (lw-emit OP-CONST (inc t) (if (= w 2) 62 32)) (lw-emit OP-CMP CC-LT t)
-        (lw-emit OP-BRNZ t (+ l 5)) (lw-emit OP-TRAP 0)
+        (lw-emit OP-BRNZ t (+ l 5))
+        ;; l+8: a full small one becomes a large one, or it is large already; a constructor never gets here (21-check)
+        (cond-> (pos? (bit-and md 1024)) (lw-emit OP-TRAP 0)
+                (zero? (bit-and md 1024))
+                (-> (lw-emit OP-LABEL (+ l 8)) (lw-emit OP-LGET t s) (lw-emit OP-LGET (inc t) x) (lw-emit OP-LGET (+ t 2) (if (= w 2) v x)) (lw-emit OP-CONST (+ t 3) md)
+                    (lw-mt-call lw-mt-put t 4) (lw-emit OP-LSET s t) (lw-emit OP-BR (+ l 6))))
         (lw-emit OP-LABEL (+ l 5))
         (lw-emit OP-VEC t) (lw-emit OP-LSET nv t) (lw-emit OP-CONST t) (lw-emit OP-LSET j t)
         (lw-emit OP-LABEL (+ l 3))
@@ -997,7 +1139,13 @@
 (defn- lw-sdel [M :vector-i64 sp :i64 md :i64 t :i64] :vector-i64
   (let [c (lw-b0 sp) x (lw-b1 sp) n (lw-b2 sp) i (inc n) nv (+ n 3) w (bit-and md 3)
         l (vector-at M MM-LABEL-N)]
-    (-> M (lw-labels 4) (lw-scan sp md t)
+    (-> M (lw-labels 5)
+        (cond-> (zero? (bit-and md 1024))
+                (-> (lw-emit OP-LGET t c) (lw-big t) (lw-emit OP-BRZ t (+ l 4))
+                    (lw-emit OP-LGET t c) (lw-emit OP-LGET (inc t) x) (lw-emit OP-CONST (+ t 2) md) (lw-mt-call lw-mt-del t 3)
+                    (lw-emit OP-LSET c t) (lw-emit OP-BR (+ l 3))
+                    (lw-emit OP-LABEL (+ l 4))))
+        (lw-scan sp (bit-or md 1024) t)
         (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRNZ t (+ l 3))
         (lw-emit OP-LGET t i) (lw-emit OP-LSET x t)
         (lw-emit OP-VEC t) (lw-emit OP-LSET nv t) (lw-emit OP-CONST t) (lw-emit OP-LSET i t)
@@ -1030,7 +1178,7 @@
       (lw-dels (-> M (lw-expr c t 0) (lw-emit OP-LSET (+ s 1) t) (lw-sdel (lw-p3 s (+ s 1) (+ s 2)) md t)) nx s md t))))
 ;; a new set/map from the items/pairs of chain c (#{..}, {..}, typed-set-new, typed-map-new): a duplicate map key traps
 (defn- lw-newcoll [M :vector-i64 c :i64 s :i64 md :i64 t :i64] :vector-i64
-  (-> M (lw-emit OP-VEC t) (lw-emit OP-LSET s t) (lw-adds c s (if (= (bit-and md 3) 2) (+ md 32) md) t)
+  (-> M (lw-emit OP-VEC t) (lw-emit OP-LSET s t) (lw-adds c s (bit-or md (if (= (bit-and md 3) 2) 1056 1024)) t)
       (lw-emit OP-LGET t s)))
 ;; [e -> slot s], then add (md < 16) or remove (md + 16) the items/pairs that follow e; temp t := the result
 (defn- lw-upd [M :vector-i64 e :i64 s :i64 md :i64 t :i64] :vector-i64
@@ -1087,15 +1235,22 @@
         (lw-emit OP-LABEL (inc l)) (lw-emit OP-LGET t nv))))
 ;; keys (off 0) or vals (off 1) of the map e
 (defn- lw-kv [M :vector-i64 e :i64 s :i64 off :i64 t :i64] :vector-i64
-  (-> M (lw-expr e t 0) (lw-emit OP-LSET s t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET (+ s 1) t)
-      (lw-proj s (+ (* 4 off) 2) t)))
+  (let [l (vector-at M MM-LABEL-N)]
+    (-> M (lw-labels 2)
+        (lw-expr e t 0) (lw-emit OP-LSET s t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET (+ s 1) t)
+        (cond-> (lw-open? M)
+                (-> (lw-emit OP-CONST (inc t) 62) (lw-emit OP-CMP CC-GT t) (lw-emit OP-BRZ t l)
+                    (lw-emit OP-LGET t s) (lw-emit OP-CONST (inc t) (inc off)) (lw-emit OP-CONST (+ t 2) 2) (lw-mt-call lw-mt-list t 3)
+                    (lw-emit OP-BR (inc l)) (lw-emit OP-LABEL l)))
+        (lw-proj s (+ (* 4 off) 2) t)
+        (cond-> (lw-open? M) (lw-emit OP-LABEL (inc l))))))
 ;; (pop v): all items but the last; an empty vector traps
 (defn- lw-pop [M :vector-i64 e :i64 s :i64 t :i64] :vector-i64
   (let [l (vector-at M MM-LABEL-N)]
     (-> M (lw-labels 1)
         (lw-expr e t 0) (lw-emit OP-LSET s t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-CONST (inc t) 1)
         (lw-emit OP-BIN BOP-SUB t) (lw-emit OP-LSET (+ s 1) t) (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t)
-        (lw-emit OP-BRZ t l) (lw-emit OP-TRAP 0)
+        (lw-emit OP-BRZ t l) (lw-emit OP-TRAP 20)
         (lw-emit OP-LABEL l) (lw-proj s 1 t))))
 ;; (peek v): the last item (an empty vector traps in vector_at)
 (defn- lw-peek [M :vector-i64 e :i64 s :i64 t :i64] :vector-i64
@@ -1123,15 +1278,21 @@
 ;; second (maps: with an equal value). Order does not matter.
 (defn- lw-equal [M :vector-i64 s :i64 md :i64 t :i64] :vector-i64
   (let [n (+ s 2) i (+ s 3) x (+ s 4) w (bit-and md 3) l (vector-at M MM-LABEL-N)]
-    (-> M (lw-labels 4)
+    (-> M (lw-labels 5)
         (lw-emit OP-LGET t s) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET n t)
+        ;; large: equal only when both are, by the library
+        (cond-> (zero? (bit-and md 1024))
+                (-> (lw-emit OP-CONST (inc t) 62) (lw-emit OP-CMP CC-GT t) (lw-emit OP-BRZ t (+ l 4))
+                    (lw-emit OP-LGET t (inc s)) (lw-big t) (lw-emit OP-BRZ t (+ l 2))
+                    (lw-emit OP-LGET t s) (lw-emit OP-LGET (inc t) (inc s)) (lw-emit OP-CONST (+ t 2) md) (lw-mt-call lw-mt-eq t 3) (lw-emit OP-BR (+ l 3))
+                    (lw-emit OP-LABEL (+ l 4))))
         (lw-emit OP-LGET t (inc s)) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LGET (inc t) n)
         (lw-emit OP-CMP CC-EQ t) (lw-emit OP-BRZ t (+ l 2))
         (lw-emit OP-CONST t) (lw-emit OP-LSET i t)
         (lw-emit OP-LABEL l)
         (lw-emit OP-LGET t i) (lw-emit OP-LGET (inc t) n) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRZ t (+ l 1))
         (lw-emit OP-LGET t s) (lw-emit OP-LGET (inc t) i) (lw-emit OP-RT RT-VECTOR-AT t 2) (lw-emit OP-LSET x t)
-        (lw-scan (lw-p3 (inc s) x (+ s 5)) (bit-or (bit-and md 7) (bit-and md 448)) t)
+        (lw-scan (lw-p3 (inc s) x (+ s 5)) (+ 1024 (bit-and md 967)) t)
         (lw-emit OP-CONST (inc t)) (lw-emit OP-CMP CC-LT t) (lw-emit OP-BRNZ t (+ l 2))
         (cond-> (= w 2) (-> (lw-eqval s (= (bit-and md 8) 8) t) (lw-emit OP-BRZ t (+ l 2))))
         (lw-step i w t) (lw-emit OP-BR l)
@@ -1265,10 +1426,11 @@
       HD-RESULT-VALUE (lw-pick M e s 1 t)
       HD-RESULT-ERROR (lw-pick M e s 2 t)
       HD-LIST-NEW (-> M (lw-args e t) (lw-emit OP-VEC t (lw-count M e)))
-      (HD-LIST-NTH HD-SET-NTH) (-> M (lw-args e t) (lw-emit OP-RT RT-VECTOR-AT t 2))
+      HD-LIST-NTH (-> M (lw-args e t) (lw-emit OP-RT RT-VECTOR-AT t 2))
+      HD-SET-NTH (lw-snth (lw-args M e t) t)
       HD-LIST-CONJ (-> M (lw-args e t) (lw-emit OP-RT RT-VECTOR-CONJ t 2))
-      HD-SET-COUNT (-> M (lw-expr e t 0) (lw-emit OP-RT RT-VECTOR-COUNT t 1))
-      HD-MAP-COUNT (-> M (lw-expr e t 0) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-halve t))
+      HD-SET-COUNT (lw-mcount (lw-expr M e t 0) 1 t)
+      HD-MAP-COUNT (lw-mcount (lw-expr M e t 0) 2 t)
       (HD-SET-NEW HD-MAP-NEW) (lw-newcoll M e s md t)
       (HD-SET-CONTAINS HD-MAP-CONTAINS) (lw-has M e s md t)
       (HD-SET-CONJ HD-MAP-ASSOC) (lw-upd M e s md t)
@@ -1288,8 +1450,11 @@
         ctor (lw-ct M ty CT-CTOR)
         md (lw-md M ty)]
     (case hd
-      HD-GCOUNT (-> M (lw-expr a t 0) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (cond-> (= ctor TC-MAP) (lw-halve t)))
-      HD-NTH (if (= (lw-count M a) 3) (lw-nthd M a s t) (-> M (lw-args a t) (lw-emit OP-RT RT-VECTOR-AT t 2)))
+      HD-GCOUNT (if (or (= ctor TC-MAP) (= ctor TC-SET)) (lw-mcount (lw-expr M a t 0) (if (= ctor TC-MAP) 2 1) t)
+                  (-> M (lw-expr a t 0) (lw-emit OP-RT RT-VECTOR-COUNT t 1)))
+      HD-NTH (cond (= (lw-count M a) 3) (lw-nthd M a s t)
+                   (= ctor TC-SET) (lw-snth (lw-args M a t) t)
+                   :else (-> M (lw-args a t) (lw-emit OP-RT RT-VECTOR-AT t 2)))
       HD-CONTAINS (lw-has M a s md t)
       HD-CONJ (if (= ctor TC-SET) (lw-upd M a s md t) (-> M (lw-expr a t 0) (lw-vconj (lw-next M a) t)))
       (HD-DISJ HD-DISSOC) (lw-upd M a s (+ md 16) t)
@@ -1701,7 +1866,7 @@
         u (+ t m)
         M4 (-> M2 (lw-expr l u 0) (lw-emit OP-LSET (inc s) u)
                (lw-emit OP-RT RT-VECTOR-COUNT u 1) (lw-emit OP-CONST (inc u) (- ar m)) (lw-emit OP-CMP CC-EQ u)
-               (lw-emit OP-BRNZ u lok) (lw-emit OP-TRAP 0) (lw-emit OP-LABEL lok))
+               (lw-emit OP-BRNZ u lok) (lw-emit OP-TRAP 22) (lw-emit OP-LABEL lok))
         M5 (lw-times M4 (- ar m)
                      (fn [M6 j] (-> M6 (lw-emit OP-LGET (+ u j) (inc s)) (lw-emit OP-CONST (+ u j 1) j) (lw-emit OP-RT RT-VECTOR-AT (+ u j) 2))))]
     (-> M5 (lw-emit OP-LGET (+ t ar) s) (lw-emit OP-RT RT-PAIR-SECOND (+ t ar) 1)
@@ -1753,7 +1918,9 @@
         l (vector-at M MM-LABEL-N)
         M1 (-> M (lw-labels 4)
                (cond-> (= (lw-cbkind M cb) 3) (-> (lw-expr cb t 0) (lw-emit OP-LSET (+ s 4) t)))
-               (lw-expr coll t 0) (lw-emit OP-LSET s t) (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET (inc s) t)
+               (lw-expr coll t 0) (lw-emit OP-LSET s t)
+               (cond-> (and (lw-open? M) (= (lw-ct M (lw-nf M coll NF-TYPE) CT-CTOR) TC-SET)) (lw-plain s 0 1 t))   ; KOTOBA-1086
+               (lw-emit OP-RT RT-VECTOR-COUNT t 1) (lw-emit OP-LSET (inc s) t)
                (lw-emit OP-CONST t) (lw-emit OP-LSET (+ s 2) t))
         M2 (cond (= na 3) (-> M1 (lw-expr (lw-next M1 cb) t 0) (lw-emit OP-LSET (+ s 3) t))
                  noinit (lw-hseed M1 cb s t (+ l 2))
@@ -1773,7 +1940,7 @@
     (-> M (lw-labels 1)
         (lw-emit OP-LGET t (inc s)) (lw-emit OP-BRNZ t lne)
         (cond-> (pos? z) (-> (lw-emit OP-CALL z t) (lw-emit OP-BR lend))
-                (zero? z) (lw-emit OP-TRAP 0))
+                (zero? z) (lw-emit OP-TRAP 21))
         (lw-emit OP-LABEL lne)
         (lw-hitem s t) (lw-emit OP-LSET (+ s 3) t) (lw-emit OP-CONST t 1) (lw-emit OP-LSET (+ s 2) t))))
 

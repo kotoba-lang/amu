@@ -1,0 +1,13 @@
+(defn insert-sorted [x sorted]
+  (if (empty? sorted)
+    [x]
+    (if (<= x (first sorted))
+      (cons x sorted)
+      (cons (first sorted) (insert-sorted x (rest sorted))))))
+
+(defn insertion-sort [xs]
+  (reduce (fn [acc x] (insert-sorted x acc)) [] xs))
+
+(defn main []
+  (println (apply str (interpose " " (insertion-sort [5 3 8 1 9 2]))))
+  0)

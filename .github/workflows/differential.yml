@@ -10,7 +10,7 @@ on:
     paths: &paths
       - "seed/**"
       - "bin/amu-linux-x86_64"
-      - "fuzz/differential/**"
+      - "fuzz/**"
       - ".github/workflows/differential.yml"
   # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
@@ -42,6 +42,14 @@ jobs:
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
           --mode general,vector,trap,diamond --seed 0 --count 500 --jobs 4 --fuel
           --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
+      - name: 150 fixed-seed programs with maps and sets of every size (KOTOBA-1086)
+        if: matrix.target == 'x86_64-linux'
+        run: >-
+          python3 fuzz/maps/model.py --compiler ${{ matrix.compiler }} --seed 0 --count 150 --jobs 4
+          --keep "$RUNNER_TEMP/failed"
+      - name: Maps and sets that cross module borders (KOTOBA-1086)
+        if: matrix.target == 'x86_64-linux'
+        run: python3 fuzz/maps/projects.py ${{ matrix.compiler }} seed/x86_64-kx64-runner.kotoba
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

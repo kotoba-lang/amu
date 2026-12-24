@@ -147,3 +147,133 @@
     (if (and (> (vector-count answer) 0) (= (vector-at answer 0) 1))
       (io-lock-copy answer (vector-alloc (- (vector-count answer) 1)))
       (vector-alloc 0))))
+
+;; KOTOBA-1076 / KOTOBA-1080: the one table of sentences for a program that stops while it runs. The number n is what the
+;; stop site carries; the runtimes print "program stopped: " and this sentence. 16 and up: documents. "" = no such number.
+(defn- io-stop-text [n :i64] :string
+  (case n
+    1 "position outside a vector, list or string"
+    2 "division by zero"
+    3 "assert was false"
+    4 "out of memory"
+    5 "number does not fit in an integer"
+    6 "recursion too deep"
+    7 "first of an empty vector or list"
+    8 "second of a vector or list with fewer than two items"
+    9 "last of an empty vector or list"
+    10 "range with a step of 0"
+    11 "range with a start and an end too far apart"
+    12 "it asked for "
+    13 ", which is not allowed"
+    18 "the same key twice in a map"
+    19 "no branch matches the value"
+    20 "pop of an empty vector"
+    21 "reduce of an empty collection without a start value"
+    22 "apply with the wrong number of arguments"
+    23 "a vector cannot have a negative length"
+    24 "position inside a character"
+    25 "only ASCII letters can change between upper and lower case"
+    26 "the byte to look for must be between 0 and 127"
+    27 "a byte must be between 0 and 255"
+    28 "the bytes are not UTF-8 text"
+    29 "the text to look for is empty"
+    30 "it used up its fuel of "
+    31 " steps; set KEXE_FUEL to a larger number for more (in a browser: the option fuel)"
+    ""))
+;; the name of capability w; also in a stop for a missing permission (KOTOBA-1079): sentence 12, the name, sentence 13, exit 126
+(defn- io-cap-name [w :i64] :string
+  (case w
+    3 ":hash/sha256"
+    7 ":clock/now"
+    11 ":llm/generate"
+    20 ":process/spawn"
+    23 ":entropy/draw"
+    33 ":env/read"
+    34 ":fs/browse"
+    35 ":fs/app-data"
+    37 ":io/write"
+    38 ":cli/args"
+    39 ":io/write-error"
+    40 ":sys/cwd"
+    41 ":io/read"
+    42 ":gpu/compute"
+    43 ":net/listen"
+    44 ":net/accept"
+    45 ":net/dial"
+    46 ":net/read"
+    47 ":net/write"
+    ""))
+;; 64 and up name an operation and a reason: n = 64 * reason + operation, printed "operation: reason". The macOS packager
+;; (seed/macos-fs2-runtime-packager.kotoba, mh-stop-table) holds the same three tables; fuzz/differential/stops.py compares.
+(defn- io-stop-op [n :i64] :string
+  (case n
+    1 "document-count"
+    2 "document-get"
+    3 "document-contains"
+    4 "document-set-contains?"
+    5 "document-assoc"
+    6 "document-dissoc"
+    7 "document-merge"
+    8 "document-map-entry-at"
+    9 "document-vector-at"
+    10 "document-list-at"
+    11 "document-set-at"
+    12 "document-vector-conj"
+    13 "document-vector-assoc"
+    14 "document-vector-remove"
+    15 "document-vector-drop"
+    16 "document-vector-sort"
+    17 "document-set"
+    18 "document-map"
+    19 "document-edn-read"
+    20 "document-symbol"
+    21 "a document"
+    22 "document-read"
+    23 "document-print"
+    ""))
+(defn- io-stop-why [n :i64] :string
+  (case n
+    1 "one vector, list, set or map can hold at most 32 items"
+    2 "values can be nested at most 32 levels deep"
+    3 "a document can have at most 4096 values"
+    4 "this value is not a map"
+    5 "this value is not a vector"
+    6 "this value is not a list"
+    7 "this value is not a set"
+    8 "this value is not a map or a set"
+    9 "this value is not a vector, list, set or map"
+    10 "position outside the vector"
+    11 "the same key or item twice"
+    12 "not a valid name for a symbol"
+    13 "the text ends too early"
+    14 "text after the end of the value"
+    15 "unknown escape in a string"
+    16 "unknown tag"
+    17 "number does not fit in an integer"
+    18 "a key without a value"
+    19 "a closing bracket that does not match"
+    20 "a colon without a name"
+    21 "this is not the text of a document"
+    22 "the document is larger than 32768 bytes"
+    23 "a number is outside the range of :f64"
+    ""))
+;; the runtime (seed/76, seed/77, seed/82) has no strings: the sentences become 8-byte stores into its text buffer.
+;; (kxrt-stop-part b i k) writes part k at offset i and answers the new offset: k = the number below 64, 64 + the operation,
+;; 128 + the reason, 192 + the capability.
+(defn- io-stop-words [text :string at :i64 inner :string] :string
+  (let [n (string-length text)]
+    (if (>= at n) inner
+      (let [m (if (> (- n at) 8) 8 (- n at))
+            w (loop [k (- m 1) v 0] (if (< k 0) v (recur (- k 1) (+ (* v 256) (string-code-point-at text (+ at k))))))]
+        (io-stop-words text (+ at m)
+          (string-concat "(kxrt-w b " (string-concat inner (string-concat " " (string-concat (mem-u2dec w)
+            (string-concat " " (string-concat (mem-u2dec m) ")")))))))))))
+(defn- io-stop-parts [k :i64 acc :string] :string
+  (if (> k 255) acc
+    (let [text (cond (< k 64) (io-stop-text k) (< k 128) (io-stop-op (- k 64)) (< k 192) (io-stop-why (- k 128)) :else (io-cap-name (- k 192)))]
+      (io-stop-parts (+ k 1)
+        (if (= (string-length text) 0) acc
+          (string-concat acc (string-concat "\n    " (string-concat (mem-u2dec k) (string-concat " " (io-stop-words text 0 "i"))))))))))
+(defn- io-stop-source [] :string
+  (string-concat "(defn- kxrt-stop-part [b :i64 i :i64 k :i64] :i64\n  (case k"
+    (string-concat (io-stop-parts 1 "") "\n    i))\n")))

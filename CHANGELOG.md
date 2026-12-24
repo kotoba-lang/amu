@@ -1,31 +1,97 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to `amu` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Preview releases are published as GitHub prereleases with matching `v0.1.0-preview.N`
+tags (`VERSION` is the single source of truth). Entries under each release explain
+what changed for a person who uses `amu` and what action, if any, is required.
+Older pre-release notes reconstructed before the first tagged preview stay below
+under "Earlier changes (pre-release)" and "History".
 
-This project has no formal release process yet: there are no git tags, and
-neither `package.json` nor `deps.edn` carries a version field (confirmed
-2026-07-18). Entries below are therefore dateless/version-less at the top
-(`[Unreleased]`) rather than numbered, since numbering would imply a release
-scheme that does not exist.
+## [v0.1.0-preview.3] — Unreleased
 
-This file starts now (2026-07-18). The "Unreleased" section below is a
-snapshot of accumulated capability, not a diff against a prior tagged
-release — there is no prior release to diff against. The dated entries under
-"History" summarize real, chronologically-ordered milestones reconstructed
-from `git log` (263 commits, 2026-07-11 through 2026-07-18 at the time of
-writing) grouped by day; they are an honest summary of that log, not an
-entry-by-entry reconstruction of every commit, and no commit before this
-file's own addition was written with a changelog in mind.
+Drafted from `kotoba-preview-3` (`bd8d3e20a`). `amu#2018` (macOS `conj` in place
+and copies of shared vectors) needs one more repair and moves to
+`v0.1.0-preview.4`; `#2010` and `#2011` stay known problems in this release.
 
-## [Unreleased]
+### What changed for you
 
-### Fixed: wrong results on Linux x86-64 for `recur` in both arms of an `if` (amu#2002)
+- **Caching is on by default on macOS (`KOTOBA-1064`).** Repeat `check`, `compile`, and `run` calls reuse compiled modules from `$HOME/Library/Caches/amu`. Use `--no-cache` to bypass it, `--cache-dir DIR` to pick another directory, `--cache-domain user-v1|ci-v1` to separate domains, and `--cache-stats` to see cache hits. If `HOME` is unset or invalid, `amu` disables the default cache cleanly and still builds without failing. Non-ASCII namespaces and UTF-8 paths work cleanly with caching.
+- **What a program may touch, shown before it runs (`KOTOBA-1079`).**
+  - `amu check` names each permission used anywhere in the program (libraries included) that `amu run` does not grant, with file and line.
+  - `amu check FILE --capabilities` prints the full list, one permission per line, for scripts and reviews. See `docs/capability-list.md`.
+  - `(:capabilities [...])` in the entry file now limits the **whole program**, libraries included. An unknown permission name is refused (`E2185`), and a library using an unlisted permission is refused (`E2176`, with updated messages for `E2176` and `E2177`).
+  - Comments now end at CR as well as LF (code after a lone CR is no longer swallowed into the comment).
+  - Multi-file errors name the file as you wrote it on macOS too.
+  - Fixed: with `--source-path`, a file with a docstring or `:capabilities` clause and an untyped parameter could fail with `E2104` (since `#1843`).
+- **Programs of several files on Linux (`KOTOBA-1081`).** `amu check`, `amu compile`, and `amu run` on Linux x86-64 now accept `--source-path DIR`, `--source-lock FILE.ksl`, and `--runtime-profile` (`amu-program`, `amu-program-fs35`, `amu-command`, `amu-command-fs35`), matching macOS. `./` relative paths work on macOS too.
+- **Stops say why, with the same sentence on every system (`KOTOBA-1080`, ADR 0429 / 0430).**
+  - Runtime stops now print `program stopped: <reason>` and exit with `120` for all stop reasons (for example: `position outside a vector, list or string`, `division by zero`, `recursion too deep`, `out of memory`, and exhausted fuel).
+  - Stopping because a program asked for something that is not allowed prints `program stopped: it asked for <cap>, which is not allowed` and exits with `126`.
+  - Equal sets and maps read from EDN now compare as equal regardless of entry order (`amu#1915`).
+  - `f64` to `i64` conversions that are NaN or out of range now stop cleanly instead of returning a wrong number (`amu#2005`).
+  - A project's `main` signature is checked by one rule on every route (`amu#1894`).
+  - Programs get 64 MiB of stack (`amu#2014`), and deeply nested EDN/documents read in one pass.
+  - A program may use the name of a library function; `def true`, `false`, and `nil` are refused with file and line.
+  - A parameter, `let` or loop variable named like a function or a form of the language (`inc`, `min`, `-`, `->`, `when`, `case`) is the one that is called. Before, a call of a parameter named `inc` added 1 without a message. A core form such as `if` or `let` cannot be replaced; such a program is refused with file and line.
+  - The checker reuses its table on refinement retry and reports a full item arena as `out of memory` (`amu#1988` / `amu#2019`).
+  - A definition with `assert` now has a CID.
+- **Large maps and sets (`KOTOBA-1086`, ADR 0431, `amu#2012`).** A map can grow past 31 entries and a set past 32 items with `assoc`, `conj` and `merge-with`. Counting 10,000 different words takes 0.14 seconds on a Mac mini. A map written out in the source can have at most 31 entries and a set 32 items; `amu check` says so (`E2187`, `E2188`).
+- **Common names work first try, with one-line hints (`KOTOBA-1076`).** Functions such as `println`, `print`, `str`, `map`, `filter`, `reduce`, `for`, `sort`, `reverse`, `concat`, `take`, `drop`, `rest`, `range`, `first`, `second`, `last`, `option-some?`, and `option-value` work as expected, with single-line hints for common mistakes. `sort`, `reverse`, `concat`, `take`, `drop`, `rest`, and `range` allocate their result once.
 
-A `loop` with an `if` whose two arms are both `recur` could give a wrong result with exit code 0. The merge of the two
-arms into conditional moves overwrote a variable that was still needed, or gave two loop variables the same value.
-Present since #1953, including `v0.1.0-preview.1`. The compiler now merges the arms only when neither can happen.
+### Known problems
+
+- **macOS `conj` in a loop (`amu#2010`):** `conj` in a loop copies the vector or list each time. Above about 16,000 elements the program runs out of memory (now exiting with `120` and a message instead of signal 5). Linux does not have this problem. Deferred to `v0.1.0-preview.4` (`amu#2018`).
+- **`vector-assoc` and shared vectors (`amu#2011`):** `vector-assoc` copies the whole vector each time. A loop that changes a vector of several thousand elements is slow, and with 20,000 elements it runs out of memory. `vector-assoc!` changes a vector of integers in place: pass its result on, and do not use the old vector again. The compiler does not check this rule yet, and a program that breaks it can give different results on macOS and Linux. Deferred to `v0.1.0-preview.4` (`amu#2018`).
+- **Many changes to large maps:** one run can do about 1 to 4 million changes to large maps on Linux and macOS, and less in Wasm, before it stops with `out of memory`.
+
+### What you must do
+
+- **Symlinks inside a granted folder are refused on Linux** (matching macOS and the capability catalog). Pass the real path instead.
+- **The compile cache is used only in a folder that belongs to you alone.** If amu says it does not use the folder of `--cache-dir`, make one that no other user can write to.
+- **Check your `(:capabilities [...])` clause.** Because it now limits the whole program including libraries, a program whose library uses an unlisted permission will be refused with `E2176` until you list it or remove the call.
+- **If you track Definition CIDs:** CIDs for EDN/document functions, `string-find-byte`, and definitions calling them have changed. Other definitions keep their CIDs.
+- **If you check runtime stop exit codes:** a program that stops ends with `120` (all stop reasons), and with `126` when it asked for something that is not allowed. On macOS it was `132` or `133`.
+- **Cache folders from `preview.2`:** if you used experimental `--cache-dir` in `preview.2`, you can leave it or delete it; `preview.3` keys cache entries to the new compiler/CLI digest and safely ignores or replaces incompatible entries.
+
+## [v0.1.0-preview.2] — 2026-12-25
+
+Commit: `3cf320598102adc9dc063e59472ee78e81cce3dc` (merged `amu#2004`, including `amu#1992`, `amu#1989`, `amu#1995`, and `amu#2002`).
+
+### What changed for you
+
+- **Fixed: wrong results on Linux x86-64 for `recur` in both arms of an `if` (`amu#2002`, `amu#2004`).** A `loop` with an `if` whose two arms both call `recur` could return a wrong number with exit code `0` (present in `v0.1.0-preview.1` since `#1953`). Verified across 55,000 random differential programs on Linux x86-64 (`fuzz/differential`).
+- **Linux x86-64 needs no environment variables (`amu#1992`).** `amu check`, `amu compile [-o OUT]`, `amu run [-- ARG...]`, and `./OUT` work with plain arguments and no manual `chmod +x`. Compiled programs run under `--format public` with only `:io/write`, `:cli/args`, and `:io/write-error` (no file, process, network, hash, or env access) and a 5-second `run` timeout (`ETIME`, exit `124`). Explicit `KEXE_*` environment variables and legacy `--format static` callers continue to work.
+- **Errors show file, line, column, and a caret (`^`).** Columns count Unicode code points, tabs are preserved, CRLF is handled, and multi-module errors name the failing file.
+- **On macOS, `amu run` and `amu compile` show the real error.** Lex, read, name, and type errors are no longer masked behind `EABI`. `EABI` appears only when `main`'s shape or return type is wrong.
+- **On macOS, refused permissions print a sentence** (`amu: stopped: this program asked for :net/dial, which is not granted`), and `(:capabilities [...])` works on single-file `run` and `compile` when granted.
+- **`amu --version`** prints the version, target, and 12-character source digest on both macOS and Linux. `VERSION` is now checked in CI against `seed/75-x86_64-static.kotoba`, `cli.json`, and release tags.
+- **All bundled examples run as-is:** replaced `hash.kotoba` (which called ungranted `:hash/sha256`) with `primes.kotoba` (`1229`) and `printing.kotoba` (3 lines + `0`), alongside `hello.kotoba` (`42`) and `sum.kotoba` (`55`).
+- **Experimental opt-in `amu compile --cache-dir DIR` on macOS (`amu#1989`, `amu#1995`).** Reuses per-module `KSEEDO1` objects (in a 61-module chain, a leaf-body rebuild dropped from 290 ms to 101 ms on Apple M4; first builds are 14–48 ms slower). Fixed `KSEEDO1` `E`-line truncation (`amu#1995`).
+- **Multi-module issues resolved:** `amu#1912` (reader error in multi-module entry no longer masked as `E6015`) and `amu#1913` (`amu run` accepts `--source-path`).
+- **Homebrew formula updated (`kotoba-lang/homebrew-kotoba#49`)** so macOS and Linux share the same env-var-free `test do`.
+
+### What you must do
+
+- **If you built Linux x86-64 programs with `v0.1.0-preview.1`, rebuild them with `v0.1.0-preview.2` (or newer)** because of `amu#2002`.
+- You can drop the `KEXE_*` env vars and manual `chmod +x` from your Linux commands.
+
+## [v0.1.0-preview.1] — 2026-12-24
+
+Commit: `a4c3bed6b514118c4d36fe0cd93f20ee3281f035`.
+
+### What changed for you
+
+- **First standalone preview release (no 2.2 GB clone required).** Published prerelease tarballs (`SHA-256` only, unsigned, macOS ad-hoc signed / not notarized) for Apple Silicon macOS (`aarch64-macos`) and Linux x86-64 (`x86_64-linux`), with `SHA256SUMS` and `provenance.json`.
+- **Homebrew tap formula added (`kotoba-lang/homebrew-kotoba#48`)** for `brew install kotoba-lang/kotoba/amu`.
+- **Shortened `README.md` (`amu#1987`)** putting quick start, an example, and benchmark links up front, moving product/CDCI lineage details to `docs/native-product-and-cdci.md`.
+
+### What you must do
+
+- Do **not** use `v0.1.0-preview.1` on Linux x86-64: it is affected by `amu#2002` (wrong results with exit code `0` for `recur` in both arms of an `if`). Upgrade to `v0.1.0-preview.2` or newer.
+
+## Earlier changes (pre-release)
 
 ### Each public entry names its own host target (2026-10-31, KOTOBA-174, ADR 0396)
 

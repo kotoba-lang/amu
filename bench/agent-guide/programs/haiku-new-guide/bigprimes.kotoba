@@ -1,0 +1,22 @@
+(ns big-primes (:export [main]))
+
+(defn- has-divisor [n :i64 d :i64] :bool
+  (cond
+    (> (* d d) n) false
+    (zero? (rem n d)) true
+    :else (has-divisor n (+ d 1))))
+
+(defn- prime? [n :i64] :bool
+  (and (> n 1) (not (has-divisor n 2))))
+
+(defn- count-primes-below [limit :i64] :i64
+  (loop [i 2
+         c 0]
+    (if (= i limit)
+      c
+      (recur (+ i 1)
+             (if (prime? i) (+ c 1) c)))))
+
+(defn main [] :i64
+  (println (count-primes-below 2000000))
+  0)

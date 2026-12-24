@@ -1,0 +1,42 @@
+name: native-capability-list
+# KOTOBA-1079: `amu check --capabilities` lists all a program can ask for, and (:capabilities [...]) limits the whole program.
+# This is the Linux x86-64 command. The macOS command runs the same script in mac-selfhost-aiueos.
+on:
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "seed/**"
+      - "bin/x86_64-linux/amu"
+      - "scripts/seed/check-capability-list.cljc"
+      - ".github/workflows/native-capability-list.yml"
+  push:
+    branches: [main]
+    paths:
+      - "seed/**"
+      - "bin/x86_64-linux/amu"
+      - "scripts/seed/check-capability-list.cljc"
+      - ".github/workflows/native-capability-list.yml"
+permissions:
+  contents: read
+concurrency:
+  group: native-capability-list-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  list:
+    runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Basilisp (pinned) for the .cljc scripts
+        run: |
+          python3 -m venv "$RUNNER_TEMP/basilisp-venv"
+          "$RUNNER_TEMP/basilisp-venv/bin/pip" install --quiet basilisp==0.5.1 pytest
+          echo "$RUNNER_TEMP/basilisp-venv/bin" >> "$GITHUB_PATH"
+      - name: Listed, limited and refused capabilities of the Linux x86-64 command
+        run: >-
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=scripts/seed basilisp run scripts/seed/check-capability-list.cljc --
+          --amu "$PWD/bin/x86_64-linux/amu" --output "$RUNNER_TEMP/capability-list" --projects

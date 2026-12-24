@@ -1,0 +1,13 @@
+(ns collatz (:export [main]))
+
+(defn- steps-to-one [start :i64] :i64
+  (loop [n start
+         steps 0]
+    (if (= n 1)
+      steps
+      (recur (if (even? n) (quot n 2) (+ (* n 3) 1))
+             (+ steps 1)))))
+
+(defn main [] :i64
+  (println (steps-to-one 27))
+  0)

@@ -20,7 +20,7 @@
  ;; Index 0 of every table is the NULL record: it is never written, fills start at 1, and a field value 0
  ;; means "none" (no child, no symbol, no function, no label ...). `mem-new` sets every *-N fill to 1.
  :constants
- [[:c MM-WORDS 17432576 "words in M; below the native static runtime's 2^25-item vector limit"]
+ [[:c MM-WORDS 17694720 "words in M; below the native static runtime's 2^25-item vector limit"]
   [:c MM-NULL 0 "the null index of every table"]
   [:c MM-LAYOUT-VERSION 1 "value of M[MM-VERSION] after mem-new"]
 
@@ -111,17 +111,24 @@
   ;; docs/evidence/same-algo-m104-20261015).
   [:c MM-SIR-BASE 8782080] [:c MM-SIR-W 4] [:c MM-SIR-CAP 491520]
   [:c MM-LABEL-BASE 10748160] [:c MM-LABEL-W 1] [:c MM-LABEL-CAP 131072]
-  [:c MM-CODE-BASE 10879232] [:c MM-CODE-W 1] [:c MM-CODE-CAP 655360]
-  [:c MM-FIX-BASE 11534592] [:c MM-FIX-W 4] [:c MM-FIX-CAP 98304]
-  [:c MM-LIT-BASE 11927808] [:c MM-LIT-W 4] [:c MM-LIT-CAP 16384]
+  ;; CODE growth (2026-12-25, KOTOBA-1071): the core image (seed/MANIFEST) with the value-origin/element-taint
+  ;; auto arena reclamation pass exceeded 655360 words (~659.6k words). Raise core MM-CODE-CAP by +131072 words
+  ;; (+512 KiB of ARM64 code); every later core base, MM-HEAP-END and MM-WORDS +131072 (heap size unchanged;
+  ;; static profile overrides MM-CODE-CAP to 2097152 so 00-ns-static.kotoba is unchanged).
+  [:c MM-CODE-BASE 10879232] [:c MM-CODE-W 1] [:c MM-CODE-CAP 786432]
+  ;; FIX growth (2026-12-25, KOTOBA-1076): the core image needed about 98,000 of 98304 fix-up records before the names people
+  ;; write first and their hints, and more after them. FIX +32768 records (+131072 words); every later core base, MM-HEAP-END
+  ;; and MM-WORDS +131072 (heap size unchanged; the static profile overrides MM-FIX-CAP, so 00-ns-static.kotoba is unchanged).
+  [:c MM-FIX-BASE 11665664] [:c MM-FIX-W 4] [:c MM-FIX-CAP 131072]
+  [:c MM-LIT-BASE 12189952] [:c MM-LIT-W 4] [:c MM-LIT-CAP 16384]
   ;; Decimal lowering grows this compiler's literal bytes past 262144. Keep
   ;; every other capacity and the heap size unchanged; shift following bases.
-  [:c MM-LITB-BASE 11993344] [:c MM-LITB-W 1] [:c MM-LITB-CAP 524288]
-  [:c MM-EXP-BASE 12517632] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
+  [:c MM-LITB-BASE 12255488] [:c MM-LITB-W 1] [:c MM-LITB-CAP 524288]
+  [:c MM-EXP-BASE 12779776] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
   ;; OUT growth (2026-10-15): the compiler's own image neared 2 MiB (T2 + certified kernels); MM-OUT-CAP +2097152 bytes,
   ;; MM-HEAP-BASE, MM-HEAP-END and MM-WORDS +2097152 (heap size unchanged; MM-WORDS 16252928 < 16M items).
-  [:c MM-OUT-BASE 12521728] [:c MM-OUT-W 1] [:c MM-OUT-CAP 3145728]
-  [:c MM-HEAP-BASE 15667456] [:c MM-HEAP-END 17432576]
+  [:c MM-OUT-BASE 12783872] [:c MM-OUT-W 1] [:c MM-OUT-CAP 3145728]
+  [:c MM-HEAP-BASE 15929600] [:c MM-HEAP-END 17694720]
 ;; Static profile (2026-10-22, JUN-29 / M2): seed/00-ns-static.kotoba, used by the loaderless static closures, is this
 ;; block with MM-TOK-CAP 786432, MM-CODE-CAP 2097152, MM-FIX-CAP 262144, MM-LITB-CAP 1048576 and MM-OUT-CAP 12582912 (every later base, MM-HEAP-END
 ;; and MM-WORDS shifted by 12845056; MM-WORDS 29491200, heap size unchanged). The stack-machine static
@@ -246,7 +253,9 @@
   [:c FN2-FLAGS 0 "bit 0: a stateful defn (a TEMPLATE: never checked or lowered itself; its specializations are); bit 1: a
                    specialization; bit 2: a handler's get clause; bit 3: a handler's put clause. JUN-733: bit 5 (with bit 0, so
                    it is not lowered): a ROW GENERIC (a defn with a row parameter, checked as its specializations); bit 6: a
-                   row specialization (21-check ck-row-spec)"]
+                   row specialization (21-check ck-row-spec). KOTOBA-1086: bit 9: a function of the map library
+                   (__mt-*, kept out of the interface); bit 10: it is called, so it is lowered. On __mt-put only: bit 11: a set
+                   or map can grow in this module (30-lower lw-mt-open?); bit 12: some set or map has sets or maps as keys"]
   [:c FN2-ORIGIN 1 "a specialization: its template FN (JUN-733: a row specialization's row generic); a handler clause: the handler's name symbol"]
   [:c FN2-HAND 2 "a specialization: the handler (its get clause FN; put = get + 1); a handler clause: the get clause FN"]
   [:c FN2-CAPS 3 "direct effect mask (wire w < 47 = bit w; :state = bit 47; wire 47 = bit 48)"]

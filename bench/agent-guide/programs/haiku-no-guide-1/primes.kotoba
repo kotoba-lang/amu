@@ -1,0 +1,15 @@
+(defn prime? [n]
+  (if (< n 2)
+    false
+    (loop [d 2]
+      (if (> (* d d) n)
+        true
+        (if (= 0 (mod n d))
+          false
+          (recur (+ d 1)))))))
+
+(defn main []
+  (doseq [i (range 2 30)]
+    (when (prime? i)
+      (println i)))
+  0)

@@ -83,7 +83,7 @@
   ;; -- FLOAT (r6j) --
   [:c UOP-F64-NEG 16 "f64-neg: fneg d"] [:c UOP-F64-ABS 17 "f64-abs: fabs d"] [:c UOP-F64-SQRT 18 "f64-sqrt: fsqrt d"]
   [:c UOP-F32-NEG 24 "f32-neg: fneg s"] [:c UOP-F32-ABS 25 "f32-abs: fabs s"] [:c UOP-F32-SQRT 26 "f32-sqrt: fsqrt s"]
-  [:c UOP-F64-TO-I64 32 "f64-to-i64-truncating: fcvtzs x, d (saturating, NaN -> 0)"]
+  [:c UOP-F64-TO-I64 32 "f64-to-i64-truncating: fcvtzs x, d; NaN and |x| >= 2^63 (but -2^63) trap"]
   [:c UOP-I64-TO-F64 33 "i64-to-f64-rounded: scvtf d, x (round to nearest even)"]
   [:c UOP-F64-TO-F32 34 "f64-to-f32-rounded: fcvt s, d"] [:c UOP-F32-TO-F64 35 "f32-to-f64-exact: fcvt d, s"]
   [:c UOP-I64-TO-F32 36 "i64-to-f32-rounded: scvtf s, x"] [:c UOP-F32-TO-I64 37 "f32-to-i64-truncating: fcvtzs x, s"]]
@@ -200,8 +200,8 @@
   "sets and maps"            "inline loops over the vector, no FUEL inside (30-lower lw-scan lw-ins lw-sdel lw-proj lw-equal):
                               scan = index of the item/key (stride 1/2) or -1 (contains, get, typed-map-get); insert = find the
                               first item >= x, a present item is kept (set), its value replaced (assoc) or TRAP (a duplicate key
-                              in typed-map-new / a map literal), else a copy with x at its place (TRAP beyond 32 items / 31
-                              entries); disj/dissoc/pop/keys/vals = a copy loop with RT VECTOR-AT + VECTOR-CONJ; equal = same
+                              in typed-map-new / a map literal), else a copy with x at its place (a small collection
+                              that would pass 32 items / 31 entries becomes a large one, :r3-large); disj/dissoc/pop/keys/vals = a copy loop with RT VECTOR-AT + VECTOR-CONJ; equal = same
                               count and every item/key of the first found in the second (maps: equal values). Hidden slots:
                               hs collection, s1 item/key, s2 count, s3 index, s4 map value, s5 new vector, s6 inner index"
   "(string-from-i64 x)"      "digits of m = -|x| (no overflow at MIN) by quot 10 into a reversed vector, '-' when x < 0, reversed
@@ -209,6 +209,27 @@
   "strings and pairs"        "string=? RT STRING-EQUAL, string-substring RT STRING-SUBSTRING (byte offsets), string-compare RT
                               STRING-COMPARE, string-index-of RT STRING-INDEX-OF, string-byte-length / pair-second RT PAIR-SECOND,
                               pair RT PAIR-NEW, pair-first RT PAIR-FIRST"}
+
+ ;; KOTOBA-1086 (ADR 0431): sets above 32 items and maps above 31 entries. The value stays ONE vector handle.
+ :r3-large
+ {"small or large"     "vector-count n decides, and nothing else: n <= 62 = the sorted vector above (set 0..32 words, map 0..62 words);
+                        n >= 65 = the large form (it is padded to 65 words, 63 and 64 never occur). The form follows from the size
+                        alone: a set of 0..32 items and a map of 0..31 entries is ALWAYS small, also after disj/dissoc of a large
+                        one, so two equal small values are the same words. Two equal large values may have different trees
+                        (the order of insertion decides); equality and order compare the items"
+  "large form"         "word 0 = items / entries, word 1 = the root's reference, then nodes. A node: header size * 256 + 2 * n + leaf
+                        (size = items below it, n = 1..8 items or children, leaf = 1), a leaf goes on with its items (map: k v ..),
+                        an inner node with r0 s1 r1 s2 .. (s = the smallest key below the child after it). All leaves have the same
+                        depth, items are sorted as in the small form"
+  "reference"          "r < 65536: the word offset of a node in the SAME vector; else vector handle * 65536 + offset in that vector.
+                        It is an i64 that holds a handle: a pass that follows handles must treat it as an escape"
+  "change"             "a change writes the nodes on the path from the root to the leaf into one new vector and refers to all others;
+                        a vector that a version can reach is never written again. One vector of 65 or more words per changed
+                        value; a run has a fixed number of vectors and of words (ADR 0431), then the program stops"
+  "code"               "the library functions __mt-* (Kotoba text, 21-check ck-mt-lib), added when the source uses a set or a map and
+                        lowered only when they are called. The inline loops stay in front of them for the small form. A module
+                        in which no set or map can grow (30-lower lw-mt-open?: no assoc / conj / merge-with on one, no project, no
+                        exported parameter that could bring one) gets the old code, byte for byte"}
 
  ;; R4 (2026-10-03, agent R4): functions. Two new opcodes (FADDR, CALLI) and one fixup (FX-ADR19); everything else is CALL, RT,
  ;; LGET/LSET, VEC and the R3 loop shapes. A fn literal is lifted into FN g (FK-LAMBDA) with parameters p1..pn (slots 1..n)

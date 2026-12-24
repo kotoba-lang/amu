@@ -1,0 +1,31 @@
+(ns city-temps (:export [main]))
+
+(defrecord City [city-name :string temp :i64])
+
+(defn- cities [] [:list [:ref :city-temps/City]]
+  [(->City "Osaka" 31)
+   (->City "Sapporo" 24)
+   (->City "Naha" 33)])
+
+(defn- hottest [xs [:list [:ref :city-temps/City]]] [:ref :city-temps/City]
+  (loop [i 1
+         best (nth xs 0)]
+    (if (= i (count xs))
+      best
+      (recur (+ i 1)
+             (if (> (:temp (nth xs i)) (:temp best))
+               (nth xs i)
+               best)))))
+
+(defn- total-temp [xs [:list [:ref :city-temps/City]]] :i64
+  (loop [i 0
+         sum 0]
+    (if (= i (count xs))
+      sum
+      (recur (+ i 1) (+ sum (:temp (nth xs i)))))))
+
+(defn main [] :i64
+  (let [xs (cities)]
+    (println (:city-name (hottest xs)))
+    (println (quot (total-temp xs) (count xs))))
+  0)

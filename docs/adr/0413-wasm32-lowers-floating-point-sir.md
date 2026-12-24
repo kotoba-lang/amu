@@ -62,7 +62,7 @@ trap on both sides. A mutant (f64-lt replaced by f64-gt) must change the hash. O
 validates each program with `--target wasm32-browser`. The Linux variant runs in Amu's Awai CI (`.awai/ci.json`,
 job `wasm32`).
 
-On x86_64-linux the native reference differs in one place that predates this ADR: the x86_64-linux static route
+*Superseded by ADR 0429 (KOTOBA-1080): x86_64-linux now traps as well.* On x86_64-linux the native reference differed in one place that predates this ADR: the x86_64-linux static route
 (seed/70) saturates `f64-to-i64-truncating` (NaN gives 0, out-of-range values give INT64_MIN / INT64_MAX), where
 aarch64 traps (JUN-846) and x86_64-linux traps for `f32-to-i64-truncating`. The test records that value as a
 diagnostic and still requires the wasm32 build to trap. Aligning seed/70 with JUN-846 is left to its own change.

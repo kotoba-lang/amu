@@ -21,7 +21,7 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `trap` | `quot` by zero, `quot` overflow, indexes out of range |
 | `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
 
-Not generated: floats, strings, records, documents, maps and closures.
+Not generated: floats, strings, records, documents, maps and closures. Maps and sets have their own test: `../maps`.
 
 `.github/workflows/differential.yml` runs both Linux commands with these fixed seeds on every change, and 8,000 programs
 per mode with new seeds every night. A failed night opens an issue, or adds a comment if that issue is already open.

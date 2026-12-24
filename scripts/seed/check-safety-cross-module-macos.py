@@ -30,9 +30,11 @@ def main():
     pins = {str(p):sha(p) for p in inputs}
     out = a.output.resolve(); out.mkdir(parents=True,exist_ok=False); (out/'data').write_bytes(b'abc')
     original_entry, original_lib = entry.read_bytes(), library.read_bytes()
-    if original_entry.count(b'(lib/read-size) 3)') != 1 or original_lib.count(b'[:fs/app-data]') != 1:
+    if original_entry.count(b'(lib/read-size) 3)') != 1 or original_entry.count(b'[:fs/app-data]') != 1 or original_lib.count(b'[:fs/app-data]') != 1:
         raise ValueError('fixture mutation anchors changed')
-    cases = [('root-empty',original_entry,original_lib,42,None),
+    # KOTOBA-1079: the entry's list is the limit for the whole program, so an entry that lists nothing refuses its library's use
+    cases = [('root-listed',original_entry,original_lib,42,None),
+             ('root-empty',original_entry.replace(b'[:fs/app-data]',b'[]'),original_lib,None,'E2176'),
              ('wrong-result',original_entry.replace(b'(lib/read-size) 3)',b'(lib/read-size) 4)'),original_lib,7,None),
              ('library-empty',original_entry,original_lib.replace(b'[:fs/app-data]',b'[]'),None,'E2176')]
     fd=os.open(out,os.O_RDONLY|os.O_DIRECTORY);saved=None

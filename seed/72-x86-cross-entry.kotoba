@@ -1,4 +1,8 @@
 ;; Full optional AArch64-hosted cross-compiler keeps the adopted driver routes.
+;; KOTOBA-1079: this entry has no (:capabilities ..) limit: the clause stays in the text and seed/20-names refuses it.
+(defn- xs-caps-open [_original :string] :vector-i64 [0 0 0 0 0])
+(defn- xs-caps-text [original :string _open :vector-i64] :string original)
+(defn- xs-caps-front [s :string _original :string _n :i64 _open :vector-i64] :vector-i64 (xg-front s))
 (defn- xg-default [] :i64 (drv-main))
 (defn- seed-main [] :i64
   (if (and (>= (io-argc) 4) (string=? (io-arg 0) "compile") (string=? (io-arg 2) "--target")
