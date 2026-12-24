@@ -637,6 +637,28 @@
           (let [rn (hc-call 7 (hc-bytes (string-concat (hc-field tmp) (hc-field dst))))]
             (if (hc-ok? rn) true (let [rm (hc-path-call 4 tmp)] false))))))))
 
+;; Sweep orphaned *.<ext> entries not present in cur-idx and any stale tmp-* files
+;; while the exclusive flock on dom-dir is held. Returns number of files unlinked.
+(defn- kpc-sweep-orphans-locked [dom-dir :string ext :string cur-idx :string] :i64
+  (let [r (hc-path-call 60 dom-dir)
+        ext-len (string-length ext)
+        want-len (+ 64 ext-len)]
+    (if (or (not (hc-ok? r)) (= (vector-count r) 1) (not (ksl-utf8? (mc-read-data r)))) 0
+      (let [lst (hc-text (mc-read-data r))
+            n (string-length lst)]
+        (loop [at 0 unlinked 0]
+          (if (>= at n) unlinked
+            (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
+                  name (string-substring lst at nl)
+                  len (string-length name)
+                  stale-tmp? (and (> len 4) (string=? (string-substring name 0 4) "tmp-"))
+                  match-ext? (and (= len want-len)
+                                  (string=? (string-substring name 64 want-len) ext)
+                                  (kpc-digest? (string-substring name 0 64)))
+                  orphan? (and match-ext? (< (string-index-of cur-idx (string-substring name 0 64)) 0))
+                  rm (if (or stale-tmp? orphan?) (hc-path-call 4 (mc-join dom-dir name)) [1 22 0])]
+              (recur (+ nl 1) (+ unlinked (if (hc-ok? rm) 1 0))))))))))
+
 ;; Store whole-program KPC1 entry into an ALREADY-LOCKED verified 0700 dom-dir (no second flock).
 (defn- kpc-store-locked [dom-dir :string key :string domain :string compiler :string packager :string
                          target :string profile :string dialect :string inline-meta :string
@@ -666,7 +688,8 @@
                     new-idx (kpc-idx-batch-plan old-idx row KPC-MAX-ENTRIES KPC-MAX-TOTAL-BYTES now0)
                     removed (kpc-idx-removed-keys old-idx new-idx)
                     unlinked (kpc-unlink-list dom-dir removed)
-                    idx-ok (kpc-atomic-write dom-dir idx-path (hc-bytes new-idx) rand-hex "idx.tmp")]
+                    idx-ok (kpc-atomic-write dom-dir idx-path (hc-bytes new-idx) rand-hex "idx.tmp")
+                    swept (if idx-ok (kpc-sweep-orphans-locked dom-dir ".kpc" new-idx) 0)]
                 (if idx-ok "store" "error"))))))
 
 ;; Store returns status string: "store" | "contended" | "insecure" | "oversized" | "error"

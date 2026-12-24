@@ -30,17 +30,22 @@
   (hc-slice reply 1 (- (vector-count reply) 1)))
 (defn- mc-pinned? [path :string digest :string] :bool
   (let [r (hc-read path)] (and (hc-ok? r) (string=? (kpc-sha256-bytes (mc-read-data r)) digest))))
-;; Verified stat pin check: returns 0 (pin cache hit), 1 (full SHA-256 verified, dirty), -1 (fail/EPROVENANCE).
-(defn- mc-pin-verify [path :string digest :string pins-lines :string use-pin? :bool] :i64
+;; Verified TOCTOU-safe stat pin check: returns "" (fail/EPROVENANCE), "H" (pin cache hit),
+;; "R" (full SHA-256 verified, stat changed during read -> do not record),
+;; or the exact 128-hex fstat tuple observed both BEFORE and AFTER hashing.
+(defn- mc-pin-verify [path :string digest :string pins-lines :string use-pin? :bool] :string
   (if (not use-pin?)
-    (if (mc-pinned? path digest) 0 -1)
-    (let [shex (kpc-fstat-hex path)]
-      (cond (= (string-length shex) 0) -1
-            (kpc-pin-has? pins-lines digest shex path) 0
-            (mc-pinned? path digest) 1
-            :else -1))))
-(defn- mc-pin-upsert-if [lines :string st :i64 path :string digest :string] :string
-  (if (= st 1) (kpc-pin-upsert lines digest (kpc-fstat-hex path) path) lines))
+    (if (mc-pinned? path digest) "H" "")
+    (let [s1 (kpc-fstat-hex path)]
+      (cond (= (string-length s1) 0) ""
+            (kpc-pin-has? pins-lines digest s1 path) "H"
+            (not (mc-pinned? path digest)) ""
+            :else (let [s2 (kpc-fstat-hex path)]
+                    (if (and (= (string-length s2) 128) (string=? s1 s2)) s1 "R"))))))
+(defn- mc-pin-ok? [st :string] :bool (> (string-length st) 0))
+(defn- mc-pin-dirty? [st :string] :bool (= (string-length st) 128))
+(defn- mc-pin-upsert-if [lines :string st :string path :string digest :string] :string
+  (if (mc-pin-dirty? st) (kpc-pin-upsert lines digest st path) lines))
 (defn- mc-pin-flush-if [cache-dir :string domain :string pins-out :string rand-hex :string] :i64
   (if (or (= (string-length pins-out) 0)
           (not (kpc-ensure-dir cache-dir)))
@@ -228,21 +233,7 @@
 ;; Sweep any orphaned *.kmod not in cur-idx and any stale tmp-* file under exclusive flock.
 ;; Returns number of files unlinked.
 (defn- mc-mod-sweep-orphans-locked [dom-dir :string cur-idx :string] :i64
-  (let [r (hc-path-call 60 dom-dir)]
-    (if (or (not (hc-ok? r)) (= (vector-count r) 1) (not (ksl-utf8? (mc-read-data r)))) 0
-      (let [lst (hc-text (mc-read-data r))
-            n (string-length lst)]
-        (loop [at 0 unlinked 0]
-          (if (>= at n) unlinked
-            (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
-                  name (string-substring lst at nl)
-                  len (string-length name)
-                  stale-tmp? (and (> len 4) (string=? (string-substring name 0 4) "tmp-"))
-                  kmod? (and (= len 69) (string=? (string-substring name 64 69) ".kmod")
-                             (kpc-digest? (string-substring name 0 64)))
-                  orphan? (and kmod? (< (string-index-of cur-idx (string-substring name 0 64)) 0))
-                  rm (if (or stale-tmp? orphan?) (hc-path-call 4 (mc-join dom-dir name)) [1 22 0])]
-              (recur (+ nl 1) (+ unlinked (if (hc-ok? rm) 1 0))))))))))
+  (kpc-sweep-orphans-locked dom-dir ".kmod" cur-idx))
 ;; Store all newly emitted .kso objects under the ALREADY-LOCKED verified dom-dir (single flock + single dir fsync).
 (defn- mc-mod-store-emitted-locked [dom-dir :string domain :string text :string parsed :vector-i64 objdir :string rand-hex :string] :i64
   (let [lr (hc-read (mc-join objdir "emitted.list"))]
@@ -872,6 +863,27 @@
                                                      (if (string=? sr "store") "miss-store" sr))))]
                                   (hc-out (mc-cache-compiled-line output cache-stats? st key)))
                                 (mc-error "EOUTPUT cannot create output (existing files are preserved)" 1))))))))))))))))))
+;; Retry without --object-dir only on crashes, empty/unreadable logs, or object-cache errors;
+;; normal user source diagnostics fail once without retrying or printing ECACHE.
+(defn- mc-obj-should-retry? [log-path :string cst0 :i64] :bool
+  (cond (= cst0 0) false
+        (not= cst0 1) true
+        :else
+          (let [r (hc-read log-path)]
+            (if (or (not (hc-ok? r)) (not (ksl-utf8? (mc-read-data r)))) true
+              (let [txt (hc-text (mc-read-data r))]
+                (cond (= (string-length txt) 0) true
+                      (< (string-index-of txt "seed: E") 0) true
+                      (>= (string-index-of txt "KSEEDO1") 0) true
+                      (>= (string-index-of txt ".kso") 0) true
+                      (>= (string-index-of txt "/obj/") 0) true
+                      (>= (string-index-of txt "emitted.list") 0) true
+                      (>= (string-index-of txt "seed: E3 ") 0) true
+                      (>= (string-index-of txt "seed: E4 ") 0) true
+                      (>= (string-index-of txt "E6026") 0) true
+                      (>= (string-index-of txt "E6027") 0) true
+                      (>= (string-index-of txt "E6028") 0) true
+                      :else false))))))
 (defn- mc-project-compile-fast [compiler :string packager :string text :string parsed :vector-i64 profile :string output :string dir :string cache-dir :string cache-domain :string cache-bypass? :bool cache-stats? :bool rand-hex :string already-verified? :bool pre-unit :string pins-out :string] :i64
   (let [count (mc-ksl2-count parsed)
         entry-idx (mc-ksl2-entry-idx parsed)
@@ -934,7 +946,7 @@
                                        cargv (if use-obj? (string-concat cargv-base (string-concat (mc-argv "--object-dir") (mc-argv "/obj"))) cargv-base)
                                        compiled (hc-spawn 1 dir (mc-join dir "compile.log") compiler (if use-obj? 13 11) cargv)
                                        cst0 (mc-exit compiled)
-                                       fb? (and use-obj? (not= cst0 0))
+                                       fb? (and use-obj? (mc-obj-should-retry? (mc-join dir "compile.log") cst0))
                                        fb-note (if fb? (hc-err "amu: ECACHE object build failed; retrying fresh build\n") 0)
                                        fb-rm (if fb? (hc-path-call 4 (mc-join dir "program.kseed")) [0])
                                        fb-res (if fb? (hc-spawn 1 dir (mc-join dir "compile-fb.log") compiler 11 cargv-base) compiled)
@@ -1006,17 +1018,17 @@
         lock-reply (hc-read abs-lock)
         use-pin? (and (string=? mode "compile") (> (string-length cache-dir) 0) (not cache-bypass?))
         pins-in (if (and use-pin? (hc-ok? lock-reply)) (kpc-pin-load cache-dir cache-domain) "")
-        cv (if (hc-ok? lock-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) -1)
-        pv (cond (string=? mode "check") 0
-                 (< cv 0) -1
+        cv (if (hc-ok? lock-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) "")
+        pv (cond (string=? mode "check") "H"
+                 (not (mc-pin-ok? cv)) ""
                  :else (mc-pin-verify packager MC-PACKAGER-SHA256 pins-in use-pin?))
-        pins-dirty? (and use-pin? (or (= cv 1) (= pv 1)))
+        pins-dirty? (and use-pin? (or (mc-pin-dirty? cv) (mc-pin-dirty? pv)))
         pins-out (if pins-dirty?
                    (mc-pin-upsert-if (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) pv packager MC-PACKAGER-SHA256)
                    "")]
     (cond (not (hc-ok? lock-reply)) (mc-error "EINPUT expected a bounded regular source lock (symlinks are refused)" 1)
-          (< cv 0) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
-          (< pv 0) (mc-error "EPROVENANCE native packager digest mismatch" 70)
+          (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
+          (not (mc-pin-ok? pv)) (mc-error "EPROVENANCE native packager digest mismatch" 70)
           (and (string=? mode "compile") (or (string=? output abs-entry) (string=? output abs-lock)))
             (mc-error "EOUTPUT cannot replace the project entry or source lock" 1)
           :else
@@ -1237,11 +1249,11 @@
                        (ksl-utf8? bytes) (mc-ends? abs-entry ".kotoba"))
         use-pin? (and (= mode 2) (> (string-length cache-dir) 0) (not cache-bypass?))
         pins-in (if (and use-pin? entry-ok?) (kpc-pin-load cache-dir cache-domain) "")
-        cv (if entry-ok? (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) -1)
-        pv (cond (= mode 1) 0
-                 (< cv 0) -1
+        cv (if entry-ok? (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) "")
+        pv (cond (= mode 1) "H"
+                 (not (mc-pin-ok? cv)) ""
                  :else (mc-pin-verify packager MC-PACKAGER-SHA256 pins-in use-pin?))
-        pins-dirty? (and use-pin? (or (= cv 1) (= pv 1)))
+        pins-dirty? (and use-pin? (or (mc-pin-dirty? cv) (mc-pin-dirty? pv)))
         pins-out (if pins-dirty?
                    (mc-pin-upsert-if (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) pv packager MC-PACKAGER-SHA256)
                    "")]
@@ -1249,8 +1261,8 @@
           (or (<= (vector-count bytes) 0) (> (vector-count bytes) 1048576) (not (ksl-utf8? bytes)))
             (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
           (not (mc-ends? abs-entry ".kotoba")) (mc-error "ELOCK project files must use canonical .kotoba paths" 1)
-          (< cv 0) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
-          (< pv 0) (mc-error "EPROVENANCE native packager digest mismatch" 70)
+          (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
+          (not (mc-pin-ok? pv)) (mc-error "EPROVENANCE native packager digest mismatch" 70)
           (and (= mode 2) (string=? abs-output abs-entry)) (mc-error "EOUTPUT cannot replace the project entry" 1)
           :else
             (let [text (mc-sp-derive abs-entry bytes roots)
@@ -1283,15 +1295,15 @@
         artifact (and (string=? command "run") (not (mc-ends? source-path ".kotoba")))
         use-pin? (and (string=? command "compile") (> (string-length cache-dir) 0) (not cache-bypass?))
         pins-in (if (and use-pin? (hc-ok? input-reply)) (kpc-pin-load cache-dir cache-domain) "")
-        cv (if (hc-ok? input-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) -1)
-        pv (if (< cv 0) -1 (mc-pin-verify packager MC-PACKAGER-SHA256 pins-in use-pin?))
-        pins-dirty? (and use-pin? (or (= cv 1) (= pv 1)))
+        cv (if (hc-ok? input-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-pin?) "")
+        pv (if (not (mc-pin-ok? cv)) "" (mc-pin-verify packager MC-PACKAGER-SHA256 pins-in use-pin?))
+        pins-dirty? (and use-pin? (or (mc-pin-dirty? cv) (mc-pin-dirty? pv)))
         pins-out (if pins-dirty?
                    (mc-pin-upsert-if (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) pv packager MC-PACKAGER-SHA256)
                    "")]
     (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
-      (< cv 0) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
-      (< pv 0) (mc-error "EPROVENANCE native packager digest mismatch" 70)
+      (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
+      (not (mc-pin-ok? pv)) (mc-error "EPROVENANCE native packager digest mismatch" 70)
       :else (let [input (mc-read-data input-reply) source (mc-source input artifact)
                   dir (string-concat "/private/tmp/amu-" (hc-info-random info))
                   project-artifact? (and artifact (mc-project-bundle? source))]
@@ -1393,11 +1405,11 @@
         abs-cache (if (> (string-length cache-dir) 0) (mc-absolute (hc-info-cwd info) cache-dir) "")
         dom (kpc-normalize-domain cache-domain)
         pins-in (if (and use-cache? (hc-ok? input-reply)) (kpc-pin-load abs-cache dom) "")
-        cv (if (hc-ok? input-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-cache?) -1)
-        pins-dirty? (and use-cache? (= cv 1))
+        cv (if (hc-ok? input-reply) (mc-pin-verify compiler MC-COMPILER-SHA256 pins-in use-cache?) "")
+        pins-dirty? (and use-cache? (mc-pin-dirty? cv))
         pins-out (if pins-dirty? (mc-pin-upsert-if pins-in cv compiler MC-COMPILER-SHA256) "")]
     (cond (not (hc-ok? input-reply)) (mc-error "EINPUT expected a bounded regular input file (symlinks are refused)" 1)
-          (< cv 0) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
+          (not (mc-pin-ok? cv)) (mc-error "EPROVENANCE full compiler digest mismatch" 70)
           :else (let [src (mc-read-data input-reply)]
                   (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
                           (mc-error "EINPUT expected bounded UTF-8 Kotoba source" 1)
