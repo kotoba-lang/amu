@@ -2193,9 +2193,13 @@
 (defn- kxrt-h-no-room? [path :i64 n :i64 t :i64 buf :i64] :bool
   (or (kxrt-h-exists? path buf) (> n 4090)
       (let [c (kxrt-copy t path n) d (kxrt-store8 (+ t n) 47) e (kxrt-store8 (+ t n 1) 46) z (kxrt-store8 (+ t n 2) 0)] (< (kxrt-syscall 21 t 3 0 0 0 0) 0))))
-(defn- kxrt-h-eoutput [b :i64] :i64
-  (let [n (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x554f45203a756d61 8) 0x6e61632054555054 8) 0x6165726320746f6e 8) 0x757074756f206574 8) 0x7473697865282074 8) 0x656c696620676e69 8) 0x7270206572612073 8) 0x2964657672657365 8) 0xa 1)
-        w (kxrt-write-all 2 b n)] 1))
+;; the sentence for kxrt-h-no-room?: name as the user wrote it, t as that function left it (the folder and /.)
+(defn- kxrt-h-eoutput [b :i64 name :i64 path :i64 t :i64] :i64
+  (let [w (kxrt-write-all 2 b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x554f45203a756d61 8) 0x6e61632054555054 8) 0x6165726320746f6e 8) 0x206574 3)) x (kxrt-write-all 2 name (kxrt-cstrlen name))
+        n (cond (kxrt-h-exists? path b) (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6e2074616874203a 8) 0x7420736920656d61 8) 0x786528206e656b61 8) 0x6620676e69747369 8) 0x6572612073656c69 8) 0x7672657365727020 8) 0xa296465 4)
+                (kxrt-h-exists? t b) (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6f6620737469203a 8) 0x6e6163207265646c 8) 0x7720656220746f6e 8) 0xa6e6574746972 7)
+                :else (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6f6620737469203a 8) 0x656f64207265646c 8) 0x786520746f6e2073 8) 0x6320726f20747369 8) 0x656220746f6e6e61 8) 0xa64656e65706f20 8))
+        y (kxrt-write-all 2 b n)] 1))
 ;; the disk is full, or the file may not be so large: the part that was written goes away again
 (defn- kxrt-h-cut-off [sk :i64 path :i64 pn :i64] :i64
   (let [u (kxrt-f2-mutate sk 9 path pn) b (kxrt-gl 200)]
@@ -2216,12 +2220,25 @@
   (if (= r -13)
     (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x4d5445203a756d61 8) 0x206f6e2052494450 8) 0x206d6172676f7270 8) 0x72617473206e6163 8) 0x656874206e692074 8) 0x20524944504d5420 8) 0x28207265646c6f66 8) 0x65687720706d742f 8) 0x207369207469206e 8) 0x2974657320746f6e 8) 0x79616d207469203a 8) 0x6e756f6d20656220 8) 0x78656f6e20646574 8) 0x20746573203b6365 8) 0x7420524944504d54 8) 0x6568746f6e61206f 8) 0x7265646c6f662072 8) 0xa 1) 127)
     (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x4f4845203a756d61 8) 0x7320656874205453 8) 0x6163206d65747379 8) 0x61747320746f6e6e 8) 0x7020656874207472 8) 0xa6d6172676f72 7) 127)))
-;; the entry is there but is a folder, a pipe or a device
-(defn- kxrt-h-not-file? [path :i64 st :i64] :bool
-  (and (>= (kxrt-syscall 4 path st 0 0 0 0) 0) (not= (bit-and (kxrt-load64 (+ st 24)) 61440) 32768)))
+;; 5 when a source file of n bytes is empty, larger than 8 MiB or not UTF-8, else 0
+(defn- kxrt-h-source [path :i64 n :i64] :i64
+  (if (or (<= n 0) (> n 8388607)) 5
+    (let [fd (kxrt-syscall 257 -100 path 524288 0 0 0) m (if (< fd 0) -1 (kxrt-syscall 9 0 n 1 2 fd 0)) c (if (< fd 0) 0 (kxrt-syscall 3 fd 0 0 0 0 0))]
+      (if (< m 0) 0 (let [r (kxrt-utf8 m n) u (kxrt-syscall 11 m n 0 0 0 0)] (if (= r 0) 0 5))))))
+;; why the file cannot be read: 0 it can, 1 not there, 2 a link, 3 a folder, a pipe or a device, 4 no permission, 5 no source. A program
+;; that is no source text may be a link and may be executable only.
+(defn- kxrt-h-not-file [path :i64 st :i64] :i64
+  (let [r (kxrt-syscall 6 path st 0 0 0 0) src (or (kxrt-h-ends? path 0x61626f746f6b2e 7) (kxrt-h-ends? path 0x6b6c6a632e 5))
+        q (if (and (>= r 0) (not src)) (kxrt-syscall 4 path st 0 0 0 0) r) m (if (< q 0) 0 (bit-and (kxrt-load64 (+ st 24)) 61440))]
+    (cond (= q -13) 4 (< q 0) 1 (= m 40960) 2 (not= m 32768) 3 (not src) 0
+          (< (kxrt-syscall 21 path 4 0 0 0 0) 0) 4 :else (kxrt-h-source path (kxrt-load64 (+ st 48))))))
 (defn- kxrt-h-no-file [b :i64 path :i64] :i64
-  (let [x (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x4e4945203a756d61 8) 0x20545550 4) 0) y (kxrt-write-all 2 path (kxrt-cstrlen path))]
-    (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6f66206120736920 8) 0x2061202c7265646c 8) 0x20726f2065706970 8) 0x6563697665642061 8) 0x742065766967203b 8) 0x20656d616e206568 8) 0x6f6b2e206120666f 8) 0x6c69662061626f74 8) 0xa65 2) 1)))
+  (let [why (kxrt-h-not-file path b) x (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x4e4945203a756d61 8) 0x20545550 4) 0) y (kxrt-write-all 2 path (kxrt-cstrlen path))]
+    (case why 1 (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x6f6e2073656f6420 8) 0xa74736978652074 8) 1)
+      2 (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x696c206120736920 8) 0x65766967203b6b6e 8) 0x6c69662065687420 8) 0x696f702074692065 8) 0xa6f742073746e 7) 1)
+      5 (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x20746f6e20736920 8) 0x732061626f746f4b 8) 0x69203a656372756f 8) 0x706d652073692074 8) 0x6772616c202c7974 8) 0x206e616874207265 8) 0x726f2042694d2038 8) 0x46545520746f6e20 8) 0xa7478657420382d 8) 1)
+      4 (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x20746f6e6e616320 8) 0x3a64616572206562 8) 0x76616820756f7920 8) 0x726570206f6e2065 8) 0xa6e6f697373696d 8) 1)
+      (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6f66206120736920 8) 0x2061202c7265646c 8) 0x20726f2065706970 8) 0x6563697665642061 8) 0x742065766967203b 8) 0x20656d616e206568 8) 0x6f6b2e206120666f 8) 0x6c69662061626f74 8) 0xa65 2) 1))))
 ;; a child ends with the command (PR_SET_PDEATHSIG, SIGKILL): the command keeps the time limit, also when it is killed itself
 (defn- kxrt-h-bound [] :i64 (kxrt-syscall 157 1 9 0 0 0 0))
 (defn- kxrt-h-mute-out [page :i64] :i64
@@ -2420,9 +2437,10 @@
               (kxrt-h-defout raw-out src))
         abs-out (+ page 8192) ol (kxrt-h-abs abs-out cwd cl raw-out)
         d2 (+ page 16384) d2l (kxrt-h-dir d2 abs-out ol)]
-    (if (kxrt-h-no-room? abs-out (if (= d2l 1) 0 d2l) (+ page 24576) (+ page 52000))
-      (kxrt-h-eoutput (+ page 49000))
-      (let [rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) abs-out d1 d1l d2 d2l true false)]
+    (cond (= (kxrt-load8 raw-out) 0) (kxrt-m-long page)
+          (kxrt-h-no-room? abs-out (if (= d2l 1) 0 d2l) (+ page 24576) (+ page 52000))
+      (kxrt-h-eoutput (+ page 49000) raw-out abs-out (+ page 24576))
+      :else (let [rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) abs-out d1 d1l d2 d2l true false)]
         (if (not= rc 0) rc
           (if (< (kxrt-syscall 90 abs-out 493 0 0 0 0) 0) 70
             (let [b (+ page 49000)
@@ -2552,16 +2570,26 @@
       (loop [i 0] (let [c (kxrt-load8 (+ s i))] (cond (= c 0) false (< c 32) true :else (recur (inc i)))))))
 (defn- kxrt-m-odd [page :i64] :i64
   (kxrt-h-say (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) 0 0x415045203a756d61 8) 0x7461702061204854 8) 0x69687420666f2068 8) 0x6172676f72702073 8) 0x206120736168206d 8) 0x65726220656e696c 8) 0x61742061202c6b61 8) 0x73206120726f2062 8) 0x632072616c696d69 8) 0x7265746361726168 8) 0x20736920726f202c 8) 0x2d46545520746f6e 8) 0x6d616e6572203b38 8) 0x6620746168742065 8) 0x726f207265646c6f 8) 0xa656c696620 6) 1))
+;; the folder at (as the user wrote it: arg) cannot be opened
+(defn- kxrt-m-no-root [b :i64 arg :i64 at :i64] :i64
+  (let [r (kxrt-syscall 257 -100 at 2686976 0 0 0) x (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x415045203a756d61 8) 0x756f732d2d204854 8) 0x687461702d656372 8) 0x20 1) 0) y (kxrt-write-all 2 arg (kxrt-cstrlen arg))
+        z (case r -2 (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x6f6e2073656f6420 8) 0xa74736978652074 8) 0)
+            -20 (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x20746f6e20736920 8) 0x7265646c6f662061 8) 0xa 1) 0)
+            -13 (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x20746f6e6e616320 8) 0x656e65706f206562 8) 0x6820756f79203a64 8) 0x70206f6e20657661 8) 0x6f697373696d7265 8) 0xa6e 2) 0)
+            (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x20746f6e6e616320 8) 0x656e65706f206562 8) 0xa64 2) 0))] -2))
 ;; big (128 KiB): 16 roots of 4096 bytes, then lock path, program path, work directory, arguments, words
 (defn- kxrt-m-roots [sp :i64 e :i64 page :i64 cl :i64 big :i64 av :i64 s :i64] :i64
   (loop [i 3 k 2 at big]
     (if (>= i e) k
-      (if (or (= (kxrt-m-abs at page cl (kxrt-h-arg sp (inc i))) 0) (< (kxrt-m-real at (kxrt-cstrlen at) (+ big 90112)) 0)) 0
-        (if (kxrt-m-odd? at) -1 (recur (+ i 2) (kxrt-m-arg av (kxrt-m-arg av k (+ s 224)) at) (+ at 4096)))))))
+      (cond (= (kxrt-m-abs at page cl (kxrt-h-arg sp (inc i))) 0) 0
+            (kxrt-m-odd? at) -1
+            (= (kxrt-m-real at (kxrt-cstrlen at) (+ big 90112)) 0) (kxrt-m-no-root (+ page 49000) (kxrt-h-arg sp (inc i)) at)
+            (kxrt-m-odd? at) -1
+            :else (recur (+ i 2) (kxrt-m-arg av (kxrt-m-arg av k (+ s 224)) at) (+ at 4096))))))
 (defn- kxrt-m-lock [sp :i64 e :i64 page :i64 cl :i64 big :i64 av :i64 s :i64 env :i64] :i64
   (let [lock (+ big 65536) a0 (kxrt-m-arg av 0 (+ s 256)) a1 (kxrt-m-arg av 1 (+ page 4096))
         k (kxrt-m-roots sp e page cl big av s)]
-    (if (<= k 0) (if (= k 0) (kxrt-m-long page) (kxrt-m-odd page))
+    (if (<= k 0) (case k 0 (kxrt-m-long page) -1 (kxrt-m-odd page) 1)
       (let [n (kxrt-m-arg av (kxrt-m-arg av k (+ s 96)) lock) z (kxrt-store64 (+ av (* 8 n)) 0)]
         (kxrt-m-child sp page av n env false)))))
 ;; --shown-cwd: a message names a file below the current directory as the user does; list = the word --capabilities or 0
@@ -2626,7 +2654,7 @@
           (and wasm (> pr 1)) (kxrt-h-say (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) (kxrt-w (+ page 49000) 0 0x415445203a756d61 8) 0x6968742054454752 8) 0x6d69746e75722073 8) 0x6c69666f72702065 8) 0x726f662073692065 8) 0x766974616e206120 8) 0x6172676f72702065 8) 0x657661656c203b6d 8) 0x69746e75722d2d20 8) 0x69666f72702d656d 8) 0x772074756f20656c 8) 0x61742d2d20687469 8) 0x7361772074656772 8) 0x697361772d32336d 8) 0xa 1) 1)
           bad (kxrt-m-long page)
           (and (not one) (or (kxrt-m-odd? page) (kxrt-m-odd? (+ page 4096)) (and locked (kxrt-m-odd? lock)) (and (= form 2) (kxrt-m-odd? out)))) (kxrt-m-odd page)
-          (and (= form 2) (kxrt-h-no-room? out (kxrt-m-parent out) (+ big 90112) (+ page 52000))) (kxrt-h-eoutput (+ page 49000))
+          (and (= form 2) (kxrt-h-no-room? out (kxrt-m-parent out) (+ big 90112) (+ page 52000))) (kxrt-h-eoutput (+ page 49000) name out (+ big 90112))
           :else
             (let [work (or (not locked) (= form 3)) dn (if work (kxrt-m-dir envp page dir (+ big 90112)) 1)]
               (if (<= dn 0) (if (= dn 0) (kxrt-h-no-tmp (+ page 49000) dir) (kxrt-m-odd page))
@@ -2657,7 +2685,7 @@
           (= form 5) (let [b (kxrt-syscall 9 0 4096 3 16418 -1 0) x (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x415045203a756d61 8) 0x6d6f632061204854 8) 0x6b617420646e616d 8) 0x6f6d207461207365 8) 0x2d2d203631207473 8) 0x702d656372756f73 8) 0x646c6f6620687461 8) 0xa737265 4) 0)]
                        (kxrt-syscall 231 (kxrt-h-usage) 0 0 0 0 0))
           (and (>= argc 3) (or (kxrt-cstr= cmd 0x6e7572 0 3) (and (not has-sc) (or (kxrt-cstr= cmd 0x6b63656863 0 5) (kxrt-cstr= cmd 0x656c69706d6f63 0 7))))
-               (kxrt-h-not-file? (kxrt-h-arg sp 2) st))
+               (not= (kxrt-load8 (kxrt-h-arg sp 2)) 45) (> (kxrt-h-not-file (kxrt-h-arg sp 2) st) 0))
             (kxrt-syscall 231 (kxrt-h-no-file st (kxrt-h-arg sp 2)) 0 0 0 0 0)
           (> form 0) (kxrt-syscall 231 (kxrt-m-main sp argc envp form false) 0 0 0 0 0)
           (and (= argc 2) (kxrt-cstr= cmd 0x6f69737265762d2d 0x6e 9))
@@ -2743,7 +2771,7 @@
 (defn- kxrt-t-wasm [sp :i64 argc :i64 envp :i64] :i64
   (let [f (kxrt-m-form sp argc false) st (kxrt-syscall 9 0 4096 3 16418 -1 0)]
     (cond (not (or (= f 2) (kxrt-t-one? sp argc))) (kxrt-h-usage)
-          (kxrt-h-not-file? (kxrt-h-arg sp 2) st) (kxrt-h-no-file st (kxrt-h-arg sp 2))
+          (> (kxrt-h-not-file (kxrt-h-arg sp 2) st) 0) (kxrt-h-no-file st (kxrt-h-arg sp 2))
           :else (kxrt-m-main sp argc envp 2 true))))
 (defn- kxrt-start [sp0 :i64] :i64
   (let [nul (kxrt-h-standard) n0 (kxrt-load64 sp0) env0 (+ sp0 (* 8 (+ n0 2))) cmd (if (>= n0 3) (kxrt-h-arg sp0 1) 0)

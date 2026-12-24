@@ -46,7 +46,8 @@
 (def wasm "wasm32-wasi")
 (def no-main "amu: EABI no 'main' function found (add (defn main [] :i64 42))\n")
 (def no-require "amu: EABI single-file compile/run does not support :require (use --source-path or --source-lock)\n")
-(def exists "amu: EOUTPUT cannot create output (existing files are preserved)\n")
+(defn exists [o] (str "amu: EOUTPUT cannot create " o ": that name is taken (existing files are preserved)\n"))
+(defn no-folder [o] (str "amu: EOUTPUT cannot create " o ": its folder does not exist or cannot be opened\n"))
 (def fs-line "(defn main [] :i64 (string-length (typed-cap-call :fs/app-data :string :string \"x\")))")
 (def net-line "(defn go [] :i64 (string-length (typed-cap-call :net/dial :string :string \"x\")))")
 
@@ -88,7 +89,7 @@
                (doseq [f ["a" "b"] [end first-one] [["" "p"] [".wasm" "p.wasm"]]]
                  (u/chk (= (bytes-of d (str f end)) (bytes-of d first-one)) (str name ": the same command gave other bytes")))
                (u/chk (= (python/bytes [0 97 115 109]) (python/bytes (take 4 (bytes-of d "p.wasm")))) (str name ": not a Wasm file"))
-               (want (str name " again") (c "--target" wasm) [1 "" exists])
+               (want (str name " again") (c "--target" wasm) [1 "" (exists "p.wasm")])
                (u/chk (os/access (.joinpath d "p") os/X_OK) (str name ": the native program cannot be started"))
                (shutil/copy (.joinpath d "p") (.joinpath kept (str name ".elf")))
                (shutil/copy (.joinpath d "p.wasm") (.joinpath kept (str name ".wasm")))
@@ -181,7 +182,7 @@
       (want "an argument of the program" (amu-in d "run" "p.kotoba" "--" "--target" wasm) [0 "42\n" ""])
       ;; no folder for the output
       (doseq [t [[] ["--target" host] ["--target" native] ["--target" wasm]] files [[] ["--source-path" "."]] o ["no/such/folder/x" "p.kotoba/x"]]
-        (want (pr-str t files o) (apply amu-in d "compile" "p.kotoba" (concat files t ["-o" o])) [1 "" exists]))
+        (want (pr-str t files o) (apply amu-in d "compile" "p.kotoba" (concat files t ["-o" o])) [1 "" (no-folder o)]))
       (doseq [t [native wasm]]
         (want "no main" (amu-in d "compile" "nomain.kotoba" "--target" t) [1 "" no-main])
         (want "require" (amu-in d "compile" "requires.kotoba" "--target" t) [1 "" no-require]))

@@ -81,7 +81,7 @@
 (def twice "EPATH module my.util is found under more than one --source-path")
 (def files-stop "program stopped: it asked for :fs/app-data, which is not allowed\n")
 ;; [name arguments exit stdout stderr]; stdout is exact, stderr is a part of the text (nil: empty).
-;; A map gives the answer per system. A sixth value is the TMPDIR of the case.
+;; A map gives the answer per system. A sixth value is the TMPDIR of the case, a seventh the folder it starts in.
 (def cases
   [["check" ["check" entry "--source-path" "src"] 0 "ok\n" nil]
    ;; three files that also use SHA-256 and BLAKE3 from the entry and from two libraries
@@ -112,8 +112,8 @@
    ["run-type-error" (concat ["run" "bad.kotoba"] P) 1 "" named-error]
    ["missing-module" (concat ["run" "missing.kotoba"] P) 1 "" "E6002 required module my.gone is missing"]
    ["module-twice" ["check" "sum.kotoba" "--source-path" "lib" "--source-path" "two"] 1 "" twice]
-   ["no-such-root" ["check" "sum.kotoba" "--source-path" "none"] 1 "" "E6002 required module my.util is missing"]
-   ["no-such-entry" (concat ["check" "none.kotoba"] P) 1 "" {"macos" "EINPUT" "linux" "E3 cannot read input file"}]
+   ["no-such-root" ["check" "sum.kotoba" "--source-path" "none"] 1 "" "amu: EPATH --source-path none does not exist\n"]
+   ["no-such-entry" (concat ["check" "none.kotoba"] P) 1 "" "amu: EINPUT none.kotoba does not exist\n"]
    ["lock-check" (concat ["check" "sum.kotoba"] L) 0 "ok\n" nil]
    ["lock-run" (concat ["run" "sum.kotoba"] L) 0 "42\n" nil]
    ["lock-run-arguments" (concat ["run" "sum.kotoba"] L ["--" "zz"]) 0 "42\n" nil]
@@ -121,7 +121,7 @@
    ["lock-changed-file" ["run" "sum.kotoba" "--source-lock" "changed.ksl"] 1 "" {"macos" "EINPUT" "linux" "E6015"}]
    ["lock-missing" ["run" "sum.kotoba" "--source-lock" "none.ksl"] 1 "" {"macos" "EINPUT" "linux" "E6015"}]
    ["linked-root" ["check" "sum.kotoba" "--source-path" "lib-link"] 0 "ok\n" nil]
-   ["linked-entry" (concat ["check" "sum-link.kotoba"] P) 1 "" {"macos" "EINPUT" "linux" "E3 cannot read input file"}]
+   ["linked-entry" (concat ["check" "sum-link.kotoba"] P) 1 "" "amu: EINPUT sum-link.kotoba is a link; give the file it points to\n"]
    ["linked-folder" ["run" "sum.kotoba" "--source-path" "abs-link"] 0 "42\n" nil]
    ["linked-folder-twice" ["run" "sum.kotoba" "--source-path" "abs-link" "--source-path" "two"] 1 "" twice]
    ["linked-folder-lock" ["run" "sum.kotoba" "--source-lock" "abs.ksl"] 0 "42\n" nil]
@@ -135,9 +135,27 @@
    ["below-a-file" ["run" "sum.kotoba" "--source-path" "plain" "--source-path" "lib"] 0 "42\n" nil]
    ["folder-entry" (concat ["run" "folder.kotoba"] P) 1 "" "EINPUT"]
    ["folder-one-file" ["run" "folder.kotoba"] 1 "" "EINPUT"]
-   ["sixteen-roots" (concat ["check" "sum.kotoba"] P (apply concat (repeat 15 ["--source-path" "none"]))) 0 "ok\n" nil]
+   ["sixteen-roots" (concat ["check" "sum.kotoba"] P (apply concat (repeat 15 ["--source-path" "tmp"]))) 0 "ok\n" nil]
    ["seventeen-roots" (concat ["check" "sum.kotoba"] P (apply concat (repeat 16 ["--source-path" "none"]))) 2 "" "(up to 16)"]
-   ["line-break" ["check" "sum.kotoba" "--source-path" "line\nbreak"] {"macos" 2 "linux" 1} "" {"macos" "usage: amu check" "linux" "EPATH a path of this program has a line break"}]
+   ["line-break" ["check" "sum.kotoba" "--source-path" "line\nbreak"] 1 "" "amu: EPATH a path of this program has a line break"]
+   ;; .. and . in every path, also behind a link to a folder; the seventh value is the folder amu is started in
+   ["up-run" ["run" "../sum.kotoba" "--source-path" "../lib"] 0 "42\n" nil nil "src"]
+   ["up-check" ["check" ".././sum.kotoba" "--source-path" "../src/../lib/."] 0 "ok\n" nil nil "src"]
+   ["up-compile" ["compile" "../sum.kotoba" "--source-path" "../lib" "-o" "../src/../up-out"] 0 :any nil nil "src"]
+   ["up-wasm" ["compile" "../sum.kotoba" "--source-path" "../lib" "--target" "wasm32-wasi" "-o" "../up-out.wasm"] 0 :any nil nil "src"]
+   ["up-one-file" ["run" "../one.kotoba"] 0 "7\n" nil nil "src"]
+   ["up-one-file-compile" ["compile" "../one.kotoba" "-o" "../src/../up-one"] 0 :any nil nil "src"]
+   ["up-behind-a-link" ["run" "sum.kotoba" "--source-path" "deep-link/../../lib"] 0 "42\n" nil]
+   ["up-lock" ["run" "../sum.kotoba" "--source-lock" "../k.ksl"] 0 "42\n" nil nil "src"]
+   ;; what is still refused names the path and the reason
+   ["up-no-folder" ["run" "../sum.kotoba" "--source-path" "../none"] 1 "" "amu: EPATH --source-path ../none does not exist\n" nil "src"]
+   ["file-as-folder" ["run" "sum.kotoba" "--source-path" "one.kotoba"] 1 "" "amu: EPATH --source-path one.kotoba is not a folder\n"]
+   ["empty-path" ["run" "sum.kotoba" "--source-path" ""] 1 "" "amu: EINPUT a path is empty or too long\n"]
+   ["up-output-folder" ["compile" "../one.kotoba" "-o" "../none/x"] 1 "" "amu: EOUTPUT cannot create ../none/x: its folder does not exist or cannot be opened\n" nil "src"]
+   ["up-output-taken" (concat ["compile" "sum.kotoba"] P ["-o" "lib/../one.kotoba"]) 1 "" "amu: EOUTPUT cannot create lib/../one.kotoba: that name is taken (existing files are preserved)\n"]
+   ["not-text" ["run" "not-text.kotoba"] 1 "" "amu: EINPUT not-text.kotoba is not Kotoba source: "]
+   ["not-text-folder" (concat ["check" "not-text.kotoba"] P) 1 "" "amu: EINPUT not-text.kotoba is not Kotoba source: "]
+   ["empty-file" ["check" "empty.kotoba"] 1 "" "amu: EINPUT empty.kotoba is not Kotoba source: "]
    ;; macOS keeps its work files in /private/tmp
    ["no-tmpdir" (concat ["run" "sum.kotoba"] P) {"macos" 0 "linux" 70} {"macos" "42\n" "linux" ""} {"macos" nil "linux" "none; set TMPDIR to a folder that exists"} "none"]
    ["no-tmpdir-one-file" ["run" "one.kotoba"] {"macos" 0 "linux" 70} {"macos" "7\n" "linux" ""} {"macos" nil "linux" "none; set TMPDIR to a folder that exists"} "none"]
@@ -205,7 +223,7 @@
 ;; descriptor 3 and a request names it "/", Linux takes it as KEXE_CAP_RESOURCES_35 and a request is a path of
 ;; the host. A program without a folder stops (without a sentence yet, ADR 0430).
 (def programs
-  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["many-out" 0 "240\n"] ["full-out" 0 "42\n"] ["sum-locked" 0 "42\n"]
+  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["many-out" 0 "240\n"] ["full-out" 0 "42\n"] ["up-out" 0 "42\n"] ["up-one" 0 "7\n"] ["sum-locked" 0 "42\n"]
    ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""] ["any-1" 0 "42\n"] ["any-2" 42 ""]
    ["p-fs" 0 "6\n" "" true] ["p-command-fs" 6 "" "" true]
    ["p-fs" {"macos" -5 "linux" 120} "" {"macos" "" "linux" "KEXE_TRAP {:kind :signal :signal :SIGILL}\n"}]])
@@ -221,6 +239,9 @@
   (.mkdir (pathlib/Path d "tmp"))
   (.mkdir (pathlib/Path d "file-link/my") ** :parents true)
   (os/symlink "lib" (pathlib/Path d "lib-link"))
+  (os/symlink "src/x86_project" (pathlib/Path d "deep-link"))
+  (.write_bytes (pathlib/Path d "not-text.kotoba") (python/bytes [255 254]))
+  (.write_text (pathlib/Path d "empty.kotoba") "")
   (os/symlink "sum.kotoba" (pathlib/Path d "sum-link.kotoba"))
   (os/symlink (pathlib/Path d "lib/my/util.kotoba") (pathlib/Path d "file-link/my/util.kotoba"))
   (doseq [n ["abs-link" "rel-link"]] (.mkdir (pathlib/Path d n)))
@@ -262,8 +283,8 @@
     (println (if problems "FAIL" "ok  ") "modes" (str/join problems))
     {"name" "modes" "problems" (vec problems)}))
 
-(defn check-case [amu d system env [name args exit out err tmp]]
-  (let [r (run-in d (concat [amu] args) (if tmp (python/dict env ** :TMPDIR (str (pathlib/Path d tmp))) env))
+(defn check-case [amu d system env [name args exit out err tmp from]]
+  (let [r (run-in (if from (pathlib/Path d from) d) (concat [amu] args) (if tmp (python/dict env ** :TMPDIR (str (pathlib/Path d tmp))) env))
         out (on system out) err (on system err)
         problems (concat (when (not= (.-returncode r) (on system exit)) [(str "exit " (.-returncode r) ", expected " (on system exit))])
                          (when (and (not= out :any) (not= (.-stdout r) out)) [(str "stdout " (pr-str (.-stdout r)))])
