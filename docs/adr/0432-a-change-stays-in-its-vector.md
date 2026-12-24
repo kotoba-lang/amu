@@ -42,6 +42,8 @@ it was made from this one with `vector-conj`, `vector-drop` or something else, o
    would stay after the scope has ended. 300,000 rounds that append one item to a vector of 1,000 items take 0.30 s instead of
    0.02 s; the memory does not grow.
 5. **The library of large maps needs no test.** It writes only to vectors it has just made with `vector-alloc`.
+6. **Room behind a copy.** When an append has to copy, the new vector gets room for an eighth more items (at least 4). It gets room for
+   as many items again only when it was the last user of a memory region that is full.
 
 ## Where a copy in every round can still happen
 
@@ -61,6 +63,7 @@ vector up once now, which pays for most of the mark); programs with maps +1 to +
 
 ## Tests
 
-`fuzz/differential`: the modes `shared`, `owner` and `holder` write random programs that share vectors and change them; the expected answers
-come from a model in Python. With `--target x86_64-kx64` each program becomes two or three modules. `cases/one-user-*` and
+`fuzz/differential`: the modes `shared`, `owner`, `holder` and `lines` write random programs that share vectors and change them; the expected answers
+come from a model in Python. With `--target x86_64-kx64` each program becomes two or three modules. Before this
+change `lines` finds a wrong answer in 168 of its first 300 programs. `cases/one-user-*` and
 `cases-modules/heap-*`, `record-stack-*` are heaps, stacks and queues that would run out of memory if they copied in every round.
