@@ -1,0 +1,7 @@
+;; expect: 19
+;; a vector is appended to and then lent to a library that changes it: the longer one keeps its item
+(ns lib (:export [app put]))
+(defn app [p :vector-i64 x :i64] :vector-i64 (vector-conj p x))
+(defn put [p :vector-i64 x :i64] :i64 (let [_ (vector-assoc! p 0 x)] (vector-at p 0)))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn main [] :i64 (let [v (vector-conj [1 2] 3) w1 (vector-conj v 4) x (l/put v 9)] (+ (* 10 (vector-at w1 0)) x)))
