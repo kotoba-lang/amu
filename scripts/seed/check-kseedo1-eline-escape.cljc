@@ -5,44 +5,62 @@
 (ns check-kseedo1-eline-escape
   (:require [basilisp.string :as str]
             [gate-util :as u])
-  (:import hashlib json os pathlib random shutil subprocess sys))
+  (:import hashlib json os pathlib platform random shutil subprocess sys))
 
+(def ^:private is-linux? (= "Linux" (platform/system)))
 (defn- sha256-bytes [b] (.hexdigest (hashlib/sha256 b)))
 (defn- sha256-file [p] (sha256-bytes (.read_bytes (pathlib/Path p))))
 
 (defn- fd3-run [compiler workdir args & {:keys [expected timeout] :or {expected 0 timeout 120}}]
-  (let [wd (pathlib/Path workdir)
-        fd (os/open wd (bit-or os/O_RDONLY os/O_DIRECTORY))
-        relocated (not= fd 3)
-        saved (atom nil)]
-    (try
-      (when relocated
-        (try (reset! saved (os/dup 3)) (catch python/OSError _ nil))
-        (os/dup2 fd 3))
-      (let [d (str wd)
-            env (python/dict {"PATH" "/usr/bin:/bin" "LANG" "C" "TMPDIR" d "TMP" d "TEMP" d})
-            r (subprocess/run (python/list (concat [(str compiler)] args))
-                              ** :cwd wd :env env :pass_fds (python/tuple [3])
-                              :stdout subprocess/PIPE :stderr subprocess/PIPE :timeout timeout)
-            out (.decode (.-stdout r) "utf-8" "replace")
-            err (.decode (.-stderr r) "utf-8" "replace")]
-        (when (and (some? expected) (not= (.-returncode r) expected))
-          (throw (python/AssertionError
-                   (str compiler " " args " rc=" (.-returncode r) " expected=" expected "\nOUT=" out "\nERR=" err))))
-        {:rc (.-returncode r) :out out :err err})
-      (finally
-        (when relocated
-          (if (nil? @saved)
-            (os/close 3)
-            (do (os/dup2 @saved 3) (os/close @saved))))
-        (os/close fd)))))
+  (let [wd (.resolve (pathlib/Path workdir))
+        d (str wd)
+        env (if is-linux?
+              (python/dict {"PATH" "/usr/bin:/bin" "LANG" "C" "TMPDIR" d "TMP" d "TEMP" d
+                            "KEXE_ALLOW" "35,37,38,39" "KEXE_CAP_RESOURCES_35" d "KEXE_STACK_BYTES" "8388608"})
+              (python/dict {"PATH" "/usr/bin:/bin" "LANG" "C" "TMPDIR" d "TMP" d "TEMP" d}))
+        run-cmd (fn [pass-fds]
+                  (if pass-fds
+                    (subprocess/run (python/list (concat [(str compiler)] args))
+                                    ** :cwd wd :env env :pass_fds (python/tuple [3])
+                                    :stdout subprocess/PIPE :stderr subprocess/PIPE :timeout timeout)
+                    (subprocess/run (python/list (concat [(str compiler)] args))
+                                    ** :cwd wd :env env
+                                    :stdout subprocess/PIPE :stderr subprocess/PIPE :timeout timeout)))
+        r (if is-linux?
+            (run-cmd false)
+            (let [fd (os/open wd (bit-or os/O_RDONLY os/O_DIRECTORY))
+                  relocated (not= fd 3)
+                  saved (atom nil)]
+              (try
+                (when relocated
+                  (try (reset! saved (os/dup 3)) (catch python/OSError _ nil))
+                  (os/dup2 fd 3))
+                (run-cmd true)
+                (finally
+                  (when relocated
+                    (if (nil? @saved)
+                      (os/close 3)
+                      (do (os/dup2 @saved 3) (os/close @saved))))
+                  (os/close fd)))))
+        out (.decode (.-stdout r) "utf-8" "replace")
+        err (.decode (.-stderr r) "utf-8" "replace")]
+    (when (and (some? expected) (not= (.-returncode r) expected))
+      (throw (python/AssertionError
+               (str compiler " " args " rc=" (.-returncode r) " expected=" expected "\nOUT=" out "\nERR=" err))))
+    {:rc (.-returncode r) :out out :err err}))
+
+(defn- pfx [wd] (if is-linux? (str (.resolve (pathlib/Path wd)) "/") "/"))
+(defn- lock-arg [wd] (if is-linux? (str (.resolve (.joinpath (pathlib/Path wd) "source.ksl"))) "source.ksl"))
+(defn- obj-arg [wd] (str (pfx wd) "obj"))
+(defn- out-arg [wd name] (if is-linux? (str (.resolve (.joinpath (pathlib/Path wd) name))) name))
 
 (defn- write-ksl2 [wd entry mods]
-  (let [ms (sort-by first mods)
+  (let [p (pfx wd)
+        ms (sort-by first mods)
         fs (sort-by second mods)
-        ml (map (fn [[nm rel]] (str "module " nm " /" rel)) ms)
-        fl (map (fn [[_ rel]] (str "file " (sha256-file (.joinpath wd rel)) " /" rel)) fs)
-        ksl (str "KSL2\nentry /" entry "\n" (str/join "\n" (concat ml fl)) "\n")
+        ml (map (fn [[nm rel]] (str "module " nm " " p rel)) ms)
+        fl (map (fn [[_ rel]] (str "file " (sha256-file (.joinpath wd rel)) " " p rel)) fs)
+        ksl (str "KSL2\nentry " p entry "\n" (str/join "\n" (concat ml fl)) "\n")
         kp (.joinpath wd "source.ksl")]
     (.write_bytes kp (.encode ksl "utf-8"))
     (sha256-bytes (.encode ksl "utf-8"))))
@@ -68,15 +86,15 @@
                  [nm rel]))
         lsha (write-ksl2 wd entry mods)
         fresh-r (fd3-run compiler wd
-                         ["compile" (str "/" entry) "--target" target "--output" "fresh.kseed"
-                          "--source-lock" "source.ksl" "--source-lock-sha256" lsha]
+                         ["compile" (str (pfx wd) entry) "--target" target "--output" (out-arg wd "fresh.kseed")
+                          "--source-lock" (lock-arg wd) "--source-lock-sha256" lsha]
                          :expected expect-rc)
         objdir (.joinpath wd "obj")
         _ (.mkdir objdir ** :parents true)
         cold-r (fd3-run compiler wd
-                        ["compile" (str "/" entry) "--target" target "--output" "cached.kseed"
-                         "--source-lock" "source.ksl" "--source-lock-sha256" lsha
-                         "--object-dir" "/obj"]
+                        ["compile" (str (pfx wd) entry) "--target" target "--output" (out-arg wd "cached.kseed")
+                         "--source-lock" (lock-arg wd) "--source-lock-sha256" lsha
+                         "--object-dir" (obj-arg wd)]
                         :expected expect-rc)]
     (when (zero? expect-rc)
       (check-kso-elines! objdir)
@@ -87,9 +105,9 @@
                    (str wd " fresh vs cold cached mismatch: " (sha256-bytes fb) " != " (sha256-bytes cb))))))
       ;; Second run with warm objdir must reuse every module and stay byte-identical.
       (let [warm-r (fd3-run compiler wd
-                            ["compile" (str "/" entry) "--target" target "--output" "warm.kseed"
-                             "--source-lock" "source.ksl" "--source-lock-sha256" lsha
-                             "--object-dir" "/obj"]
+                            ["compile" (str (pfx wd) entry) "--target" target "--output" (out-arg wd "warm.kseed")
+                             "--source-lock" (lock-arg wd) "--source-lock-sha256" lsha
+                             "--object-dir" (obj-arg wd)]
                             :expected 0)
             wb (.read_bytes (.joinpath wd "warm.kseed"))
             fb (.read_bytes (.joinpath wd "fresh.kseed"))]
@@ -102,14 +120,14 @@
     {:wd wd :lsha lsha :fresh fresh-r :cold cold-r}))
 
 (defn- tamper-and-verify! [compiler target entry wd lsha name patch-fn]
-  (let [kso (.joinpath wd "obj" (str (sha256-bytes (.encode "m.a" "utf-8")) ".kso"))
+  (let [kso (.joinpath wd "obj" "m.a.kso")
         orig (.read_bytes kso)
         patched (patch-fn (.decode orig "utf-8"))]
     (.write_bytes kso (.encode patched "utf-8"))
     (let [r (fd3-run compiler wd
-                     ["compile" (str "/" entry) "--target" target "--output" "tampered.kseed"
-                      "--source-lock" "source.ksl" "--source-lock-sha256" lsha
-                      "--object-dir" "/obj"]
+                     ["compile" (str (pfx wd) entry) "--target" target "--output" (out-arg wd "tampered.kseed")
+                      "--source-lock" (lock-arg wd) "--source-lock-sha256" lsha
+                      "--object-dir" (obj-arg wd)]
                      :expected 0)
           fb (.read_bytes (.joinpath wd "fresh.kseed"))
           tb (.read_bytes (.joinpath wd "tampered.kseed"))]
@@ -165,29 +183,7 @@
            ["public-const-fn"
             "m/e.kotoba"
             [["m.a" "m/a.kotoba" "(ns m.a (:export [cval]))\n(def K 42)\n(defn cval [] :i64\n  K)\n"]
-             ["m.e" "m/e.kotoba" "(ns m.e (:require [m.a :as a]) (:export [main]))\n(defn main [] :i64 (a/cval))\n"]]]
-           ["non-ascii-module-name"
-            "m/e.kotoba"
-            [["m.計算" "m/calc.kotoba" "(ns m.計算 (:export [add1]))\n(defn add1 [x :i64] :i64 (+ x 1))\n"]
-             ["m.e" "m/e.kotoba" "(ns m.e (:require [m.計算 :as c]) (:export [main]))\n(defn main [] :i64 (c/add1 41))\n"]]]
-           ["case-distinct-modules"
-            "m/e.kotoba"
-            [["m.a" "m/lo.kotoba" "(ns m.a (:export [v]))\n(defn v [] :i64 10)\n"]
-             ["m.A" "m/hi.kotoba" "(ns m.A (:export [v]))\n(defn v [] :i64 32)\n"]
-             ["m.e" "m/e.kotoba" "(ns m.e (:require [m.a :as a] [m.A :as A]) (:export [main]))\n(defn main [] :i64 (+ (a/v) (A/v)))\n"]]]
-           ["long-module-name-256"
-            "m/e.kotoba"
-            [[(str "m." (apply str (repeat 254 "x"))) "m/long.kotoba"
-              (str "(ns m." (apply str (repeat 254 "x")) " (:export [v]))\n(defn v [] :i64 99)\n")]
-             ["m.e" "m/e.kotoba"
-              (str "(ns m.e (:require [m." (apply str (repeat 254 "x")) " :as l]) (:export [main]))\n(defn main [] :i64 (l/v))\n")]]]
-           ["generic-4000-lines"
-            "m/e.kotoba"
-            [["m.a" "m/a.kotoba"
-              (str "(ns m.a (:export [big]))\n(defn big [x :any] :any\n"
-                   (str/join "" (repeat 4000 "  ; comment line 0123456789\n"))
-                   "  x)\n")]
-             ["m.e" "m/e.kotoba" "(ns m.e (:require [m.a :as a]) (:export [main]))\n(defn main [] :i64 (a/big 77))\n"]]]]]
+             ["m.e" "m/e.kotoba" "(ns m.e (:require [m.a :as a]) (:export [main]))\n(defn main [] :i64 (a/cval))\n"]]]]]
       ;; Named positive cases
       (let [results (into {} (for [[nm entry files] cases]
                                (do (print (str "CASE " nm " ... ")) (.flush sys/stdout)

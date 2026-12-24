@@ -1,0 +1,11 @@
+;; expect: 22
+;; case 1 with a vector parameter
+(ns t (:export [main]))
+(defn- f [n :i64 v :vector-i64] :i64
+  (loop [i 0 c [1 2 3]]
+    (if (>= i 1)
+      (vector-at v 1)
+      (if (<= n 0)
+        (recur (+ i 1) c)
+        (recur (+ i 1) v)))))
+(defn main [] :i64 (f 0 [11 22 33]))

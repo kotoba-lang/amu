@@ -26,7 +26,8 @@
             (run (str name "-check") ["check" (.-name file)] :expected (u/geti without-grants "checkExit") :stdout (b "ok\n"))
             (run (str name "-compile") ["compile" (.-name file) "-o" name] :expected (u/geti without-grants "compileExit"))
             (run name ["run" name] :expected (u/geti without-grants "runExit")
-                 :stdout (b (u/geti without-grants "stdout")) :stderr (b (u/geti without-grants "stderr")))))
+                 :stdout (b (u/geti without-grants "stdout"))
+                 :stderr (b (str "amu: stopped: this program asked for " capability ", which is not granted\n")))))
         (let [[ready] (select/select [peer] [] [] 0)]
           (u/chk (zero? (python/len ready)) "ungranted guest connected to the loopback peer"))))
     (u/chk (not (.exists marker)) "ungranted guest launched the marker child")))
@@ -339,14 +340,15 @@
             (run-ok (str "integer" i) ["run" (.-name p)] (b (str value "\n")))))
         (let [scoped (source "scoped" "(defn main [] :i64 (arena-scope (+ (arena-scope 40) 2)))")]
           (run-ok "scoped-result" ["run" (.-name scoped)] (b "42\n")))
-        (doseq [[name body] [["string" "(defn main [] :string \"hello\")"]
-                             ["bool" "(defn main [] :bool true)"]
-                             ["parameter" "(defn main [x :i64] :i64 x)"]
-                             ["no-main" "(defn other [] :i64 42)"]
-                             ["invalid" "(defn main [] :i64 \"bad\")"]
-                             ["trailing-reader-discard" "(defn main [] :string \"bad\")\n#_"]]]
+        (doseq [[name body expected-diag]
+                [["string" "(defn main [] :string \"hello\")" (b "EABI")]
+                 ["bool" "(defn main [] :bool true)" (b "EABI")]
+                 ["parameter" "(defn main [x :i64] :i64 x)" (b "EABI")]
+                 ["no-main" "(defn other [] :i64 42)" (b "E2005")]
+                 ["invalid" "(defn main [] :i64 \"bad\")" (b "E2121")]
+                 ["trailing-reader-discard" "(defn main [] :string \"bad\")\n#_" (b "E1")]]]
           (let [p (source name body)]
-            (run (str "reject-" name) ["compile" (.-name p) "-o" (str name ".out")] :expected 1 :diagnostic (b "EABI"))
+            (run (str "reject-" name) ["compile" (.-name p) "-o" (str name ".out")] :expected 1 :diagnostic expected-diag)
             (u/chk (not (.exists (.joinpath out (str name ".out")))))))
         (let [bad (source "bad" "(defn main [] :i64 \"bad\")")]
           (run "check-type-error" ["check" (.-name bad)] :expected 1 :diagnostic (b "E")))

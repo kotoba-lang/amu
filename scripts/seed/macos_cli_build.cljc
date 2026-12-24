@@ -60,15 +60,24 @@
     (u/chk (and (= 19 (count core)) (= 19 (count (set core))) (contains? (set core) "seed/19-decimal.kotoba")))
     core))
 
+(defn cli-version []
+  (.strip (.read_text (.joinpath u/root "VERSION"))))
+
+(defn cli-source-sha12 []
+  (let [d (u/read-json mac/root-descriptor)]
+    (subs (u/geti (u/geti d "fullSource") "sha256") 0 12)))
+
 (defn cli-pins
-  ([compiler-digest packager-digest] (cli-pins compiler-digest packager-digest "" "" ""))
+  ([compiler-digest packager-digest] (cli-pins compiler-digest packager-digest "" ""))
   ([compiler-digest packager-digest peer-digest peer-cdhash]
-   (cli-pins compiler-digest packager-digest peer-digest peer-cdhash ""))
-  ([compiler-digest packager-digest peer-digest peer-cdhash cli-source-digest]
+   (cli-pins compiler-digest packager-digest peer-digest peer-cdhash (cli-version) (cli-source-sha12) ""))
+  ([compiler-digest packager-digest peer-digest peer-cdhash version source-sha12 cli-source-digest]
    (str "(def MC-COMPILER-SHA256 \"" compiler-digest "\")\n"
         "(def MC-PACKAGER-SHA256 \"" packager-digest "\")\n"
         "(def MC-RESIDENT-PEER-SHA256 \"" peer-digest "\")\n"
         "(def MC-RESIDENT-PEER-CDHASH \"" peer-cdhash "\")\n"
+        "(def MC-VERSION \"" version "\")\n"
+        "(def MC-SOURCE-SHA12 \"" source-sha12 "\")\n"
         "(def MC-CLI-SOURCE-SHA256 \"" cli-source-digest "\")\n")))
 
 (defn cli-source-sha256 [root names]
@@ -110,7 +119,8 @@
           names (cli-core-names)
           cli-src-sha (cli-source-sha256 root names)
           _ (.write_text pins (cli-pins (u/geti (mac/pin compiler) "sha256") (u/geti (mac/pin bootstrap) "sha256")
-                               (u/geti fixture "sha256") (u/geti fixture "cdhash") cli-src-sha))
+                               (u/geti fixture "sha256") (u/geti fixture "cdhash")
+                               (cli-version) (cli-source-sha12) cli-src-sha))
           cli (native-image compiler bootstrap out "amu-cli" "amu-cli-host" (cli-unity-bytes root names (.read_text pins)))
           report (u/pydict "schema" "amu.macos-native-cli-build.v1" "status" "BUILT_NATIVE_MACOS_CLI"
                            "compiler" (mac/pin compiler) "packager" (mac/pin bootstrap) "rebuiltPackager" (mac/pin packager)

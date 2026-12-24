@@ -1,0 +1,11 @@
+;; expect: 7
+;; case 1 behind a short-circuit and
+(ns t (:export [main]))
+(defn- f [n :i64 p :i64] :i64
+  (loop [i 0 c 0]
+    (if (>= i 1)
+      p
+      (if (and (or (= n i) (< c n)) (<= n c))
+        (recur (+ i 1) c)
+        (recur (+ i 1) p)))))
+(defn main [] :i64 (f 0 7))
