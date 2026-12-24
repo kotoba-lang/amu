@@ -323,13 +323,18 @@
         (if (> nm nh) -1
           (loop [i 0] (cond (> (+ i nm) nh) -1 (kxrt-same (+ a i) b nm) i :else (recur (inc i)))))))))
 (defn- kxrt-compare [x :i64 y :i64] :i64
-  (let [nx (kxrt-ps x) ny (kxrt-ps y)]
-    (if (or (< nx 0) (< ny 0)) (kxrt-fail)
-      (let [a (kxrt-saddr x) b (kxrt-saddr y) v1 (kxrt-valid x) v2 (kxrt-valid y) n (if (< nx ny) nx ny)]
-        (loop [i 0]
-          (if (= i n) (cond (< nx ny) -1 (> nx ny) 1 :else 0)
-            (let [c (kxrt-load8 (+ a i)) d (kxrt-load8 (+ b i))]
-              (cond (< c d) -1 (> c d) 1 :else (recur (inc i))))))))))
+  ;; one look at each pair record; whole words while they are equal, then bytes
+  (let [px (kxrt-pair x) py (kxrt-pair y) nx (kxrt-load64 (+ px 8)) ny (kxrt-load64 (+ py 8))
+        a (kxrt-span (kxrt-load64 px) nx) b (kxrt-span (kxrt-load64 py) ny)]
+    (if (or (< a 0) (< b 0)) (kxrt-fail)
+      (let [marks (kxrt-gl 16)
+            v1 (if (= (kxrt-load8 (+ marks (dec x))) 1) 0 (kxrt-valid x)) v2 (if (= (kxrt-load8 (+ marks (dec y))) 1) 0 (kxrt-valid y))
+            n (if (< nx ny) nx ny) e (+ a n) d (- b a)
+            w (loop [p a] (if (> (+ p 8) e) p (if (= (kxrt-load64 p) (kxrt-load64 (+ p d))) (recur (+ p 8)) p)))]
+        (loop [p w]
+          (if (= p e) (cond (< nx ny) -1 (> nx ny) 1 :else 0)
+            (let [c (kxrt-load8 p) f (kxrt-load8 (+ p d))]
+              (if (= c f) (recur (inc p)) (if (< c f) -1 1)))))))))
 
 ;; ---- bounded append-only keyword graph, context v11 slots 80/88 ----
 ;; Matches owning native/linux_static_graph.kotoba: 4096 datoms, backwards
