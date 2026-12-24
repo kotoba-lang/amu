@@ -28,7 +28,7 @@ jobs:
     if: github.event_name != 'schedule' && !github.event.pull_request.draft
     strategy:
       fail-fast: false
-      matrix: &machines
+      matrix:
         include:
           - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
           - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
@@ -62,8 +62,14 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
-      matrix: *machines
-    name: nightly (${{ matrix.target }})
+      # arm64 runs about 3.4 times fewer programs a second than x86-64: all four modes need about 70 minutes there
+      # (measured 2026-12-24, 22,786 of 32,010 in 50 minutes), so two machines share them.
+      matrix:
+        include:
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64, modes: "general,vector,trap,diamond", part: ""}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf, modes: "general,vector", part: ", general and vector"}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf, modes: "trap,diamond", part: ", trap and diamond"}
+    name: nightly (${{ matrix.target }}${{ matrix.part }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -71,15 +77,15 @@ jobs:
         with:
           persist-credentials: false
       # The run number makes the seeds new every time; the same run repeated by hand uses the same seeds.
-      - name: 8,000 programs with new seeds in each of the four modes
+      - name: 8,000 programs with new seeds in each mode
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode general,vector,trap,diamond --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
+          --mode ${{ matrix.modes }} --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
           --seconds 3000 --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: differential-nightly-failed-${{ matrix.target }}
+          name: differential-nightly-failed-${{ matrix.target }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/failed
           if-no-files-found: ignore
   report-nightly-failure:
