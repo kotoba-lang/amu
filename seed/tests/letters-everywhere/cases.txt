@@ -913,3 +913,21 @@ $ run app.kotoba --source-path src
 (ns WORD.lib (:export [f]))
 ; BADBYTE
 (defn f [x :i64] :i64 x)
+
+## allowed-files
+$0 run a.kotoba --allow-read WORD.txt -- WORD.txt WORD
+$0 run a.kotoba --allow-read=WORD.txt -- WORD.txt WORD
+$ run a.kotoba -- WORD.txt
+$ run a.kotoba --allow-read other.txt -- WORD.txt
+$ run a.kotoba --allow-read WORD -- WORD.txt
+$ run a.kotoba --allow-write=WORD -- WORD.txt
+$ run a.kotoba --time-limit WORD
+$ run a.kotoba --time-limit=WORD
+$ run a.kotoba --time-limitWORD
+=== WORD.txt
+WORD
+=== other.txt
+other
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 (println (slurp (first *command-line-args*))) 0)
