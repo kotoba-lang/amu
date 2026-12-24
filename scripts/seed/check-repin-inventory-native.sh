@@ -8,7 +8,7 @@ mkdir -p "$out/mutant/repin"
 
 run_case() {
   local name="$1" source="$2" paths="$3" expected="$4" actual status=0
-  "$compiler" compile "$source" --source-path "$paths" --source-path src -o "$out/$name" > "$out/$name.build.log" 2>&1
+  "$compiler" compile "$source" --source-path "$paths" --source-path src -o "$out/$name" --no-cache > "$out/$name.build.log" 2>&1
   # The pinned CLI's native fixtures print the verdict and exit successfully.
   "$out/$name" > "$out/$name.run.log" 2> "$out/$name.stderr.log" || status=$?
   actual=$(<"$out/$name.run.log")

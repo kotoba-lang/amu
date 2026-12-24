@@ -1,0 +1,11 @@
+(defrecord City [name temp])
+
+(defn main []
+  (let [cities [(->City "Osaka" 31)
+                (->City "Sapporo" 24)
+                (->City "Naha" 33)]
+        hottest (apply max-key :temp cities)
+        avg (quot (reduce + (map :temp cities)) (count cities))]
+    (println (:name hottest))
+    (println avg))
+  0)

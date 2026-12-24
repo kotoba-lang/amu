@@ -1,0 +1,5 @@
+;; expect: 1351
+;; KOTOBA-1086 / amu#1991: a function that adds one entry to a small map and gives back a number, called many times
+(ns small-map-one-added (:export [main]))
+(defn- one [i :i64] :i64 (let [m {1 10 2 20} n (assoc m 3 i)] (+ (count n) (count m) (- (get n 3 0) i))))
+(defn main [] :i64 (loop [i 0 s 0] (if (= i 270) (+ s 1) (recur (+ i 1) (+ s (one i))))))

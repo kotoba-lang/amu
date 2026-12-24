@@ -1,0 +1,20 @@
+(ns bank-account (:export [main]))
+
+(defrecord Account [owner :string balance :i64])
+
+(defn- withdraw [acc [:ref :bank-account/Account] amount :i64] [:option [:ref :bank-account/Account]]
+  (if (< (:balance acc) amount)
+    (option-none-of [:option [:ref :bank-account/Account]])
+    (option-some-of [:option [:ref :bank-account/Account]]
+                    (assoc acc :balance (- (:balance acc) amount)))))
+
+(defn main [] :i64
+  (let [acc (->Account "Mei" 100)]
+    (if-some [a (withdraw acc 30)]
+      (do
+        (println (:owner a) (:balance a))
+        (if-some [b (withdraw a 500)]
+          (println (:owner b) (:balance b))
+          (println "refused")))
+      (println "refused")))
+  0)

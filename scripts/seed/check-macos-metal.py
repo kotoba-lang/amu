@@ -46,7 +46,7 @@ def build(work, name, source, profile=None):
     command = [AMU, "compile", path]
     if profile:
         command += ["--runtime-profile", profile]
-    subprocess.run([*command, "-o", output], check=True, capture_output=True, timeout=600)
+    subprocess.run([*command, "-o", output, "--no-cache"], check=True, capture_output=True, timeout=600)
     return output
 
 

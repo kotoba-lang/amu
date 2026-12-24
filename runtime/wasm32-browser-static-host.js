@@ -269,6 +269,9 @@ function kotobaWasm32BrowserStaticHost() {
     // A wasm trap outside the runtime's handler (for example stack exhaustion)
     // ends the run as a native signal would: exit 120.
     if (exit === null) exit = 120;
+    // KOTOBA-1080: the engine ends a too deep recursion (RangeError in V8 and JavaScriptCore, InternalError in SpiderMonkey);
+    // say it as the program's own runtime says its other stops.
+    if (wasmTrap && /call stack size|too much recursion/i.test(wasmTrap)) stderr.push(new TextEncoder().encode("program stopped: recursion too deep\n"));
     const out = concat(stdout);
     const cut = out.lastIndexOf("{:status ", out.length - 2);
     // A locally streamed program may end its output without a newline; its

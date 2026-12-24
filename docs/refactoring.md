@@ -56,7 +56,9 @@ sub-command, and it covers `.edn` data files too.
   chunks, nested `(merge (merge ...) ...)` beyond that; entry bytes are the original and the layout between entries is
   re-spaced. The RESIDUAL wall is named `:record-type-node-wall`: the merged record's value type exceeds the node
   limit already at 40 entries (measured, `adt-node-limit` 512) -- chunking moves the count wall, not the type wall.
-- A STRING/i64-keyed map over 31 entries is a NAMED LANGUAGE WALL (`:typed-map-over-limit`, ADR 0354), not a guessed
+- Since KOTOBA-1086 (ADR 0431) the limits of 31 entries and 32 items hold only for a map or set WRITTEN OUT in the source
+  (E2187, E2188). A map built with `assoc` or a set built with `conj` may be larger. The next bullet describes the literal.
+- A STRING/i64-keyed map literal over 31 entries is a NAMED LANGUAGE WALL (`:typed-map-over-limit`, ADR 0354), not a guessed
   rewrite: `merge` refuses typed maps (":row-operation-receiver: merge is a row operation on a record") and
   `typed-map-new` is capped at the same entry limit ("typed map constructor shape or entry limit is invalid"), both
   measured. A SEQUENCE over its limit (`vector-literal-item-limit` 128, `typed-set-item-limit` 32) is an

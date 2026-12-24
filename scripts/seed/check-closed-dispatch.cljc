@@ -66,7 +66,7 @@
  ["multimethod-control" "(ns d (:export [main]))\n(defn kind [x :i64] :i64 x)\n(defn render [x :i64] (case (kind x) 1 (+ x 11) 2 (+ x 20) 99))\n(defn main [] :i64 (+ (render 2) (render 7)))\n"]
 ])
 (def mutants [
- ["no-dispatch-expansion" "seed/20-names.kotoba" [["  (nm-run-defs (nm-dp-norm (nm-pure-norm (nm-r6b-norm (nm-intern-nodes M S 1))))))" "  (nm-run-defs (nm-pure-norm (nm-r6b-norm (nm-intern-nodes M S 1)))))"]] "E2003 unsupported top-level form 'defmethod'"]
+ ["no-dispatch-expansion" "seed/20-names.kotoba" [["  (nm-run-defs (nm-dp-norm (nm-pure-norm (nm-r6b-norm (nm-lib-scope (nm-intern-nodes M S 1)))))))" "  (nm-run-defs (nm-pure-norm (nm-r6b-norm (nm-lib-scope (nm-intern-nodes M S 1))))))"]] "E2003 unsupported top-level form 'defmethod'"]
  ["no-protocol-call" "seed/21-check.kotoba" [["          (ck-pr-head? M n) (ck-pr-call M n fx ctx)   ; JUN-730: a protocol method\n" ""]] "E2101 unknown or unsupported form 'area'"]
  ["no-receiver-local" "seed/21-check.kotoba" [["          (ck-pr-wrap? M n) (ck-ds-walk (ck-pr-wrap M n) S n)   ; JUN-730: a protocol call's receiver is a fresh local\n" ""]] "E2180 no static implementation of protocol method 'area'"]
  ["dispatch-ignores-record" "seed/21-check.kotoba" [["                   (or (zero? blk) (= (nm-sf M (nm-sym-of M (nm-nth M (nm-nth M (nm-nth M d 2) 1) 1)) SF-REC) blk)))" "                   true)"]] "E2104 type mismatch"]

@@ -1,0 +1,20 @@
+(ns palindromes (:export [main]))
+
+(defn- reverse-text [s :string] :string
+  (loop [i (- (string-length s) 1)
+         out ""]
+    (if (< i 0)
+      out
+      (recur (- i 1)
+             (str out (string-substring s i (+ i 1)))))))
+
+(defn- check-word [w :string] :i64
+  (if (= w (reverse-text w))
+    (println w "yes")
+    (println w "no")))
+
+(defn main [] :i64
+  (check-word "level")
+  (check-word "kotoba")
+  (check-word "noon")
+  0)

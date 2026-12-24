@@ -1,0 +1,20 @@
+(ns caesar-shift (:export [main]))
+
+(defn- shift-piece [s :string i :i64] :string
+  (let [c (string-byte-at s i)
+        k (mod (+ (- c 97) 3) 26)]
+    (if (and (>= c 97) (<= c 122))
+      (string-substring "abcdefghijklmnopqrstuvwxyz" k (+ k 1))
+      (string-substring s i (+ i 1)))))
+
+(defn- shift-text [s :string] :string
+  (loop [i 0
+         out ""]
+    (if (= i (string-length s))
+      out
+      (recur (+ i 1)
+             (str out (shift-piece s i))))))
+
+(defn main [] :i64
+  (println (shift-text "xyz abc"))
+  0)

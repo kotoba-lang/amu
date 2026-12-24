@@ -4,11 +4,11 @@
 In Lisp, programs are data: Amu compiles canonical `.kotoba` forms directly to
 native AArch64, x86-64, and Wasm code without a JVM, Node.js, or C compiler.
 
-## Quick start (preview `v0.1.0-preview.2`, no 2.2 GB clone)
+## Quick start (preview `v0.1.0-preview.3`, no 2.2 GB clone)
 
 Preview binaries are distributed as **prerelease, SHA-256 only (unsigned)** with
 commit mapping and checksums in
-[`provenance.json`](https://github.com/kotoba-lang/amu/releases/tag/v0.1.0-preview.2).
+[`provenance.json`](https://github.com/kotoba-lang/amu/releases/tag/v0.1.0-preview.3).
 
 ### Homebrew (macOS arm64 and Linux x86_64)
 
@@ -22,29 +22,31 @@ Nothing to install: [run it in your browser](https://kotoba-lang.org/play/#code=
 ### Apple Silicon macOS (arm64, ~2.0 MB download)
 
 ```sh
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/amu-v0.1.0-preview.2-aarch64-macos.tar.gz
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/SHA256SUMS
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.3/amu-v0.1.0-preview.3-aarch64-macos.tar.gz
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.3/SHA256SUMS
 grep aarch64-macos SHA256SUMS | shasum -a 256 -c -
-tar -xzf amu-v0.1.0-preview.2-aarch64-macos.tar.gz
-./amu-v0.1.0-preview.2-aarch64-macos/amu run ./amu-v0.1.0-preview.2-aarch64-macos/examples/hello.kotoba
+tar -xzf amu-v0.1.0-preview.3-aarch64-macos.tar.gz
+./amu-v0.1.0-preview.3-aarch64-macos/amu run ./amu-v0.1.0-preview.3-aarch64-macos/examples/hello.kotoba
 ```
 
-### Linux x86_64 (static ELF64, ~1.7 MB download)
+### Linux x86_64 (static ELF64, ~1.8 MB download)
 
 ```sh
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/amu-v0.1.0-preview.2-x86_64-linux.tar.gz
-curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.2/SHA256SUMS
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.3/amu-v0.1.0-preview.3-x86_64-linux.tar.gz
+curl -fsSLO https://github.com/kotoba-lang/amu/releases/download/v0.1.0-preview.3/SHA256SUMS
 grep x86_64-linux SHA256SUMS | sha256sum -c -
-tar -xzf amu-v0.1.0-preview.2-x86_64-linux.tar.gz
-./amu-v0.1.0-preview.2-x86_64-linux/amu run ./amu-v0.1.0-preview.2-x86_64-linux/examples/hello.kotoba
+tar -xzf amu-v0.1.0-preview.3-x86_64-linux.tar.gz
+./amu-v0.1.0-preview.3-x86_64-linux/amu run ./amu-v0.1.0-preview.3-x86_64-linux/examples/hello.kotoba
 ```
 
 Expected output on both platforms: `42` (exit `0`). No environment variables are required.
 The macOS binary is ad-hoc signed, not notarized by Apple; downloading via
 `curl` or Homebrew avoids browser quarantine warnings.
 
-Windows and Linux ARM64 are not included in this preview. Independent
-third-party release qualification is incomplete.
+Windows and Linux ARM64 are not included in this preview. The command of
+`v0.1.0-preview.3` builds programs for the system it runs on; Wasm and Linux
+programs with `--target` come with [the next preview](#compile-for-another-system-from-the-next-preview). Independent third-party release
+qualification is incomplete.
 
 ## Example
 
@@ -73,15 +75,63 @@ examples work as-is: `hello.kotoba` (`42`), `sum.kotoba` (`55`),
 `primes.kotoba` (`1229`), and `printing.kotoba` (3 lines + `0`).
 
 Errors print file, line, column, and a caret pointing at the location.
+A program that stops prints why and exits with `120` (all stop reasons), or
+`126` when it asked for something that is not allowed.
 The preview CLI accepts a single canonical `.kotoba` file up to 1 MiB (`.cljk`
 for `check` only) with one exported `main [] :i64` and a 5-second `run`
 timeout. Compiled programs receive only stdout, stderr, and argv by default
 (no file, process, or network access).
 
+Known problems in `v0.1.0-preview.3` (see [`CHANGELOG.md`](CHANGELOG.md)):
+on macOS, `conj` in a loop copies the vector or list each time, and above
+about 16,000 elements the program runs out of memory (Linux does not have this
+problem; [`#2010`](https://github.com/kotoba-lang/amu/issues/2010)).
+`vector-assoc` copies the whole vector each time; `vector-assoc!` changes a
+vector of integers in place, so pass its result on and do not use the old
+vector again — the compiler does not check this rule yet, and breaking it can
+give different results on macOS and Linux ([`#2011`](https://github.com/kotoba-lang/amu/issues/2011)).
+
+### Compile for another system (from the next preview)
+
+```console
+$ amu compile hello.kotoba --target wasm32-wasi -o hello.wasm
+compiled hello.wasm
+$ wasmtime hello.wasm
+42
+```
+
+| `--target` | amu on macOS | amu on Linux | runs on |
+| --- | --- | --- | --- |
+| `wasm32-wasi` | yes | yes | wasmtime, Node 24 or newer |
+| `x86_64-linux` | yes | yes (the default) | Linux x86-64 |
+| `aarch64-macos` | yes (the default) | no | macOS arm64 |
+
+Programs of several files work too, and both systems write the same bytes.
+[Node, Node 22, permissions and limits](docs/native-public-entry.md#compile-for-another-system---target-kotoba-1089).
+
+### What a program may touch
+
+`amu check` names every permission a program asks for that `amu run` does not grant, with the file and the line, libraries included.
+`(:capabilities [...])` in the first file is the limit for the whole program: the compiler refuses anything beyond it, in your code and in every library.
+`amu check FILE --capabilities` prints the full list, one permission per line, for a script or a review.
+
+```console
+$ amu check report.kotoba --source-path .
+ok
+:net/dial is used in chart.kotoba, line 14. amu run does not grant it.
+
+$ amu check report.kotoba --source-path .    # after adding (:capabilities [:io/write]) to report.kotoba
+chart.kotoba:14:18: E2176 :net/dial is used here, but report.kotoba does not allow it. Its (:capabilities ...) is the limit for the whole program.
+  (string-length (typed-cap-call :net/dial :string :string "127.0.0.1:9")))
+                 ^
+```
+
+Code that is never called counts too. [How the list is made, and what it does not cover](docs/capability-list.md).
+
 ## Performance (published benchmarks, including slower cases)
 
 Measured on an Apple M4 unless the row names another machine, and on earlier snapshots
-(not the `v0.1.0-preview.2` commit). Reproduce
+(not the `v0.1.0-preview.3` commit). Reproduce
 from the linked directories with raw data and SHA-256 sums:
 
 | Condition (median) | Amu | Apple Clang 17 | rustc 1.95 | Source |

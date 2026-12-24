@@ -1,0 +1,10 @@
+;; expect: 111111
+;; KOTOBA-1086: a map that grew past 31 entries and shrank again is the same as one that never grew; the old one stays
+(ns large-map-shrinks (:export [main]))
+(defn- mk [n :i64] [:map :i64 :i64] (loop [i 0 m (typed-map-new [:map :i64 :i64])] (if (= i n) m (recur (+ i 1) (assoc m i i)))))
+(defn- drop-to [m [:map :i64 :i64] n :i64] [:map :i64 :i64] (loop [i (count m) m m] (if (= i n) m (recur (- i 1) (dissoc m (- i 1))))))
+(defn- same [a [:map :i64 :i64] b [:map :i64 :i64]] :i64 (if (typed-map-equal [:map :i64 :i64] a b) 1 0))
+(defn main [] :i64
+  (let [big (mk 500) a (drop-to big 32) b (drop-to big 31) c (drop-to big 0)]
+    (+ (same a (mk 32)) (* 10 (same (mk 31) b)) (* 100 (same c (typed-map-new [:map :i64 :i64])))
+       (* 1000 (same (assoc b 31 31) a)) (* 10000 (same big (mk 500))) (* 100000 (- (count (drop-to (mk 40) 33)) 32)))))
