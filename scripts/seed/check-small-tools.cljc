@@ -248,6 +248,17 @@
                       r (run [(.joinpath bin "tool") "--allow-write" "." "--" "write" "f" "new"] :cwd w)
                       st (.stat f) mode (bit-and 511 (.-st_mode st))]
                   (result name (and (= 0 (first r)) (= "new" (.read_text f)) (= mode (if (or (nil? other) (= other (.-st_gid st))) before after))) [r mode other (.-st_gid st)])))
+        files-from-cache
+        (fn [name form]
+          (if-not mac? (result name true nil)
+            (let [c (.joinpath d (str "cache" (count form))) _ (.mkdir c ** :mode 448)
+                  go (fn [& more] (run (concat [amu "run" (src "tool")] form more) :cwd d))
+                  one (fn [] [(go "--allow-read" "clause.kotoba" "--cache-dir" c "--" "read" "clause.kotoba") (go "--cache-dir" c "--" "read" "clause.kotoba") (go "--cache-dir" c "--" "exit" "7")])
+                  first-time (one) again (one)
+                  ;; a program in the cache that is not the one that was built is replaced, not started
+                  images (vec (.rglob c "*.macho")) _ (doseq [f images] (.chmod f 448) (.write_bytes f (.read_bytes (pathlib/Path "/usr/bin/true"))))
+                  changed (one)]
+              (result name (and (= first-time again changed) (= [0 126 7] (mapv first again)) (seq images)) [first-time again changed (count images)]))))
         ;; as an ordinary user: the superuser may raise a limit of the system again
         limited (fn [name which n argv expected]
                   (let [_ (.write_text (.joinpath d "small.txt") "small")
@@ -320,12 +331,8 @@
                     (= got [[0 (str "1 " n1 "\n300\n") ""] [0 (str "1 " n2 "\n300\n") ""] [0 "ok\n" ""] (strange "--allow-readé") (strange "--time-limité=3")
                             [2 "" (str "amu: write -- before the arguments of the program: amu run " n1 " -- 日本語テスト\n")]]) got)))
        ;; the second run takes the program from the cache of the macOS command: the same permissions and exit codes
-       #(if-not mac? (result "from the cache" true nil)
-          (let [c (.joinpath d "cache") _ (.mkdir c ** :mode 448)
-                go (fn [& more] (run (concat [amu "run" (src "tool")] more) :cwd d))
-                one (fn [] [(go "--allow-read" "clause.kotoba" "--cache-dir" c "--" "read" "clause.kotoba") (go "--cache-dir" c "--" "read" "clause.kotoba") (go "--cache-dir" c "--" "exit" "7")])
-                first-time (one) again (one)]
-            (result "from the cache" (and (= first-time again) (= [0 126 7] (mapv first again)) (seq (python/list (.iterdir c)))) [first-time again])))
+       #(files-from-cache "from the cache" [])
+       #(files-from-cache "from the cache, by --source-path" ["--source-path" (str sources)])
        #(want "check says what it needs" [amu "check" (src "wc")]
               [0 (str "ok\n:fs/read is used in " (src "wc") ", line 8. amu run allows it for the paths you give with --allow-read.\n") ""])
        #(want "check --capabilities" [amu "check" (src "wc") "--capabilities"]
