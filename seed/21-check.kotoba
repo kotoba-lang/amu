@@ -8428,9 +8428,8 @@
                 :else (recur (+ i (lx-cpw c)) used own (if (lx-ws? c) pd false) st rf)))))))
 (defn- ck-nm-sorts [k :string T :string] :string
   (let [t (string-concat "" (string-concat "(defn- __nm-mn$ [a :i64 b :i64 w :any] :i64 (if (< a b) a b))\n"
-    (string-concat "(defn- __nm-pass$ [v T k :i64 z T w :any] T (let [n (count v)] (loop [lo 0 i 0 j (__nm-mn$ k n 0) r z] (let [mid (__nm-mn$ (+ lo k) n 0) hi (__nm-mn$ (+ lo (* 2 k)) n 0)] (cond (and (>= i mid) (>= j hi)) (if (>= hi n) r (recur hi hi (__nm-mn$ (+ hi k) n 0) r)) (>= i mid) (recur lo i (+ j 1) (conj r (nth v j))) (>= j hi) (recur lo (+ i 1) j (conj r (nth v i))) (__nm-lt$ (nth v j) (nth v i) 0) (recur lo i (+ j 1) (conj r (nth v j))) :else (recur lo (+ i 1) j (conj r (nth v i))))))))\n"
-    (string-concat "(defn- __nm-sort$ [v T w :any] T (__nm-by$ v (typed-list-new T) 0))\n"
-    "(defn- __nm-by$ [v T z T w :any] T (loop [k 1 v v] (if (>= k (count v)) v (recur (* k 2) (__nm-pass$ v k z 0)))))\n"))))]
+    (string-concat "(defn- __nm-pass$ [x T v :vector-i64 k :i64 w :any] :vector-i64 (let [n (vector-count v)] (loop [lo 0 i 0 j (__nm-mn$ k n 0) r (vector-alloc n)] (let [mid (__nm-mn$ (+ lo k) n 0) hi (__nm-mn$ (+ lo (* 2 k)) n 0) o (- (+ i j) mid)] (cond (and (>= i mid) (>= j hi)) (if (>= hi n) r (recur hi hi (__nm-mn$ (+ hi k) n 0) r)) (>= i mid) (recur lo i (+ j 1) (vector-assoc! r o (vector-at v j))) (>= j hi) (recur lo (+ i 1) j (vector-assoc! r o (vector-at v i))) (__nm-lt$ x (vector-at v j) (vector-at v i) 0) (recur lo i (+ j 1) (vector-assoc! r o (vector-at v j))) :else (recur lo (+ i 1) j (vector-assoc! r o (vector-at v i))))))))\n"
+    "(defn- __nm-by$ [x T v :vector-i64 w :any] :vector-i64 (loop [k 1 v v] (if (>= k (vector-count v)) v (recur (* k 2) (__nm-pass$ x v k 0)))))\n")))]
     (ck-nm-sub (ck-nm-sub t 36 k) 84 T)))
 ;; t with every code point c replaced by r
 (defn- ck-nm-sub [t :string c :i64 r :string] :string
@@ -8461,16 +8460,19 @@
     (string-concat "(defn- __nm-empty-s [s :string w :any] :bool (= (string-byte-length s) 0))\n"
     (string-concat "(defn- __nm-empty-set [s [:set :any] w :any] :bool (= (count s) 0))\n"
     (string-concat "(defn- __nm-empty-map [m [:map :any :any] w :any] :bool (= (count m) 0))\n"
-    (string-concat "(defn- __nm-slice [xs [:list :any] a :i64 b :i64 z [:list :any]] [:list :any] (loop [i a r z] (if (>= i b) r (recur (+ i 1) (conj r (nth xs i))))))\n"
+    (string-concat "(defn- __nm-slice [xs :vector-i64 a :i64 b :i64 w :any] :vector-i64 (let [n (if (< b a) 0 (- b a))] (loop [i 0 r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (vector-assoc! r i (vector-at xs (+ a i))))))))\n"
     (string-concat "(defn- __nm-clamp [n :i64 c :i64 w :any] :i64 (if (< n 0) 0 (if (> n c) c n)))\n"
-    (string-concat "(defn- __nm-rest [xs [:list :any] z [:list :any]] [:list :any] (__nm-slice xs 1 (count xs) z))\n"
-    (string-concat "(defn- __nm-take [n :i64 xs [:list :any] z [:list :any]] [:list :any] (__nm-slice xs 0 (__nm-clamp n (count xs) 0) z))\n"
-    (string-concat "(defn- __nm-drop [n :i64 xs [:list :any] z [:list :any]] [:list :any] (__nm-slice xs (__nm-clamp n (count xs) 0) (count xs) z))\n"
-    (string-concat "(defn- __nm-reverse [xs [:list :any] z [:list :any]] [:list :any] (loop [i (- (count xs) 1) r z] (if (< i 0) r (recur (- i 1) (conj r (nth xs i))))))\n"
-    (string-concat "(defn- __nm-concat [a [:list :any] b [:list :any] w :any] [:list :any] (loop [i 0 r a] (if (>= i (count b)) r (recur (+ i 1) (conj r (nth b i))))))\n"
-    "(defn- __nm-range [a :i64 b :i64 s :i64 w :any] :vector-i64 (if (if (> s 0) (>= a b) (<= a b)) (vector-alloc 0) (loop [i a r (vector-alloc 0)] (let [q (vector-conj r i)] (if (if (> s 0) (<= (- b i) s) (>= (- b i) s)) q (recur (+ i s) q))))))\n"))))))))))))))))))))
-          (string-concat (ck-r6b-pick m 8192 (string-concat "(defn- __nm-lti [a :i64 b :i64 w :any] :bool (< a b))\n" (ck-nm-sorts "i" "[:list :i64]"))))
-          (string-concat (ck-r6b-pick m 8192 (string-concat "(defn- __nm-lts [a :string b :string w :any] :bool (loop [i 0] (cond (>= i (string-byte-length b)) false (>= i (string-byte-length a)) true :else (let [x (string-code-point-at a i) y (string-code-point-at b i)] (cond (= x y) (recur (+ i (cond (< x 128) 1 (< x 2048) 2 (< x 65536) 3 :else 4))) (= (< x 65536) (< y 65536)) (< x y) (< x 65536) (< x 57344) :else (>= y 57344))))))\n" (ck-nm-sorts "s" "[:list :string]"))))
+    (string-concat "(defn- __nm-rest [xs :vector-i64 w :any] :vector-i64 (__nm-slice xs 1 (vector-count xs) 0))\n"
+    (string-concat "(defn- __nm-take [n :i64 xs :vector-i64 w :any] :vector-i64 (__nm-slice xs 0 (__nm-clamp n (vector-count xs) 0) 0))\n"
+    (string-concat "(defn- __nm-drop [n :i64 xs :vector-i64 w :any] :vector-i64 (__nm-slice xs (__nm-clamp n (vector-count xs) 0) (vector-count xs) 0))\n"
+    (string-concat "(defn- __nm-reverse [xs :vector-i64 w :any] :vector-i64 (let [n (vector-count xs)] (loop [i 0 r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (vector-assoc! r i (vector-at xs (- (- n 1) i))))))))\n"
+    (string-concat "(defn- __nm-concat [a :vector-i64 b :vector-i64 w :any] :vector-i64 (let [m (vector-count a) n (+ m (vector-count b))] (loop [i 0 r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (vector-assoc! r i (if (< i m) (vector-at a i) (vector-at b (- i m)))))))))\n"
+    "(defn- __nm-range [a :i64 b :i64 s :i64 w :any] :vector-i64 (let [n (if (> s 0) (if (>= a b) 0 (+ (quot (- (- b a) 1) s) 1)) (if (<= a b) 0 (+ (quot (- (- a b) 1) (- 0 s)) 1)))] (loop [i 0 x a r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (+ x s) (vector-assoc! r i x))))))\n"))))))))))))))))))))
+          (string-concat (ck-r6b-pick m 8192 (string-concat (string-concat "(defn- __nm-lti [x :i64 a :i64 b :i64 w :any] :bool (< a b))\n"
+    "(defn- __nm-sorti [v :vector-i64 w :any] :vector-i64 (__nm-byi 0 v 0))\n") (ck-nm-sorts "i" ":i64"))))
+          (string-concat (ck-r6b-pick m 8192 (string-concat (string-concat "(defn- __nm-lss [a :string b :string w :any] :bool (loop [i 0] (cond (>= i (string-byte-length b)) false (>= i (string-byte-length a)) true :else (let [x (string-code-point-at a i) y (string-code-point-at b i)] (cond (= x y) (recur (+ i (cond (< x 128) 1 (< x 2048) 2 (< x 65536) 3 :else 4))) (= (< x 65536) (< y 65536)) (< x y) (< x 65536) (< x 57344) :else (>= y 57344))))))\n"
+    (string-concat "(defn- __nm-lts [x [:list :string] a :i64 b :i64 w :any] :bool (__nm-lss (nth x a) (nth x b) 0))\n"
+    "(defn- __nm-sorts [x [:list :string] w :any] [:list :string] (let [n (count x) p (__nm-bys x (__nm-range 0 n 1 0) 0)] (loop [i 0 r (typed-list-new [:list :string])] (if (>= i n) r (recur (+ i 1) (conj r (nth x (vector-at p i))))))))\n")) (ck-nm-sorts "s" "[:list :string]"))))
           (string-concat (ck-r6b-pick m 33800192 (string-concat "(defn- __nm-at [s :string p :string i :i64 w :any] :bool (let [n (string-byte-length p)] (if (> (+ i n) (string-byte-length s)) false (loop [k 0] (cond (>= k n) true (= (string-code-point-at s (+ i k)) (string-code-point-at p k)) (recur (+ k (__nm-w (string-code-point-at p k) 0))) :else false)))))\n"
     (string-concat "(defn- __nm-w [c :i64 w :any] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))\n"
     (string-concat "(defn- __nm-starts [s :string p :string w :any] :bool (__nm-at s p 0 0))\n"
@@ -8668,6 +8670,8 @@
   (if (= (ck-nm-ty M w) TY-VEC)
     (let [M1 (ck-ct-intern M TC-LIST TY-I64 0)] (nm-set-nf M1 (nm-first M1 w) NF-AUX (ck-r M1)))
     (ck-touch M)))
+;; the reverse: w's items as plain words, for the functions that only move them (the result gets w's type back, rt below)
+(defn- ck-nm-asvec [M :vector-i64 w :i64] :vector-i64 (nm-set-nf M (nm-first M w) NF-AUX TY-VEC))
 ;; list n (its arguments from a are checked) becomes a call of the library function fh with one more argument: an empty list
 ;; like w's (w > 0) or 0. rt = the type of the result, 0 = the function's own
 (defn- ck-nm-go [M :vector-i64 n :i64 fh :i64 a :i64 w :i64 rt :i64 fx :i64] :vector-i64
@@ -8806,8 +8810,8 @@
                      (= it TY-STR) (ck-nm-go M n 1705159618089237034 a 0 0 fx)
                      :else (ck-err M E-CHECK-TYPE h TY-STR))
       (or (= c 20) (and (= c 9) (= na 1))) (ck-mark M n T HD-DO)
-      (= c 9) (if (= ta tb) (ck-nm-go (ck-nm-aslist (ck-nm-aslist M a) b) n 2890307836779496761 a 0 T fx) (if (zero? (ck-nm-item M b)) (ck-nm-terr M b h ta) (ck-err M E-CHECK-TYPE h ta)))
-      (= c 13) (cond (= it TY-I64) (ck-nm-go (ck-nm-aslist M a) n -4779907185422671500 a 0 T fx)
+      (= c 9) (if (= ta tb) (ck-nm-go (ck-nm-asvec (ck-nm-asvec M a) b) n 2890307836779496761 a 0 T fx) (if (zero? (ck-nm-item M b)) (ck-nm-terr M b h ta) (ck-err M E-CHECK-TYPE h ta)))
+      (= c 13) (cond (= it TY-I64) (ck-nm-go M n -4779907185422671500 a 0 T fx)
                      (= it TY-STR) (ck-nm-go M n -4779931374678492142 a 0 T fx)
                      :else (ck-err M E-CHECK-TYPE h TY-VEC))
       :else (let [M1 (ck-nm-aslist M w)]
@@ -8816,8 +8820,8 @@
                 22 (ck-nm-go M1 n -6828726874217452799 a 0 0 fx)
                 7 (ck-nm-go M1 n -4875548179264601763 a 0 0 fx)
                 24 (ck-nm-go M1 n -5396049881370034222 a 0 0 fx)
-                23 (ck-nm-go M1 n -7063660239171747509 a w T fx)
-                8 (ck-nm-go M1 n 171364158358056785 a w T fx)
-                10 (ck-nm-go M1 n -1818027625438989174 a w T fx)
-                (ck-nm-go M1 n -4841281595903085008 a w T fx))))))
+                23 (ck-nm-go (ck-nm-asvec M1 w) n -7063660239171747509 a 0 T fx)
+                8 (ck-nm-go (ck-nm-asvec M1 w) n 171364158358056785 a 0 T fx)
+                10 (ck-nm-go (ck-nm-asvec M1 w) n -1818027625438989174 a 0 T fx)
+                (ck-nm-go (ck-nm-asvec M1 w) n -4841281595903085008 a 0 T fx))))))
 ;; ==== END KOTOBA-1076 ====
