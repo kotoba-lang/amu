@@ -44,8 +44,10 @@
        (+ (* 16 (hc-hex-value (vector-at v 1))) (hc-hex-value (vector-at v 2)))
        (+ (* 16 (hc-hex-value (vector-at v 3))) (hc-hex-value (vector-at v 4)))]
       [1 22 0])))
-(defn- hc-spawn [mode :i64 directory :string capture :string executable :string argc :i64 argv :string] :vector-i64
-  (let [fields (string-concat (hc-field directory)
+(defn- hc-spawn [mode :i64 directory :string capture :string executable :string argc0 :i64 argv0 :string] :vector-i64
+  (let [old? (and (= (string-index-of argv0 "amu-bootstrap") 0) (hc-old-names?))
+        argc (if old? (+ argc0 1) argc0) argv (if old? (string-concat argv0 (hc-field "--old-vector-names")) argv0)
+        fields (string-concat (hc-field directory)
                  (string-concat (hc-field capture) (string-concat (hc-field executable) argv)))
         request (hc-frame 9 (hc-cat [mode argc] (hc-bytes fields)))]
     (hc-proc-reply (typed-cap-call :process/spawn :string :string (hc-text request)))))
@@ -57,8 +59,16 @@
   (if (< n 10) (hc-digit n) (string-concat (hc-dec (quot n 10)) (hc-digit (rem n 10)))))
 ;; KOTOBA-1073: the options of `amu run FILE` that say what the program may use stand anywhere before --. They are read by
 ;; mo-* (seed/macos-cli.kotoba); hc-arg and hc-argc show the other arguments as if these were not written.
-(defn- hc-raw-arg [i :i64] :string
+;; KOTOBA-1085: --old-vector-names (for old files that must keep their bytes) stands anywhere before --. It is shown as
+;; --no-cache, so a result made with it answers no other call, and hc-spawn gives it to the compiler, which reads it (seed/02-io)
+(defn- hc-plain-arg [i :i64] :string
   (typed-cap-call :cli/args :string :string (hc-dec i)))
+(defn- hc-raw-arg [i :i64] :string
+  (let [s (hc-plain-arg i)]
+    (if (and (string=? s "--old-vector-names") (loop [k 0] (cond (= k i) true (string=? (hc-plain-arg k) "--") false :else (recur (+ k 1))))) "--no-cache" s)))
+(defn- hc-old-names? [] :bool
+  (let [n (hc-raw-argc)]
+    (loop [i 0] (cond (>= i n) false (string=? (hc-plain-arg i) "--") false (string=? (hc-plain-arg i) "--old-vector-names") true :else (recur (+ i 1))))))
 (defn- hc-raw-argc [] :i64
   (let [s (hc-bytes (typed-cap-call :cli/args :string :string ""))]
     (loop [i 0 n 0]
