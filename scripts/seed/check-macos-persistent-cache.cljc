@@ -401,6 +401,33 @@
         (verify-and-run cli pb-c2 "7"))
       (println "PASS non-ASCII namespace/file/folder/function names (cold and warm cache)"))
 
+    ;; ---- 10. Non-ASCII identifiers without a normal "(ns " header (cold, warm, --no-cache) ----
+    (let [ndir (.joinpath out "unicode-no-ns")
+          _ (.mkdir ndir)
+          cache (.joinpath ndir "cache")
+          cases [["e-param" "(defn- f [é :i64] :i64 (+ é 1))\n(defn main [] :i64 (f 1))\n" "2"]
+                 ["jp-param" "(defn- f [日本 :i64] :i64 (* 日本 2))\n(defn main [] :i64 (f 3))\n" "6"]
+                 ["jp-fn" "(defn- f日 [x :i64] :i64 (+ x 4))\n(defn main [] :i64 (f日 5))\n" "9"]
+                 ["ns-tab" "(ns\tq (:export [main]))\n(defn- f [é :i64] :i64 (+ é 1))\n(defn main [] :i64 (f 6))\n" "7"]
+                 ["ns-nl" "(ns\n q (:export [main]))\n(defn- f [日本 :i64] :i64 (+ 日本 1))\n(defn main [] :i64 (f 7))\n" "8"]]]
+      (doseq [[label src-text want] cases]
+        (let [sf (.joinpath ndir (str label ".kotoba"))
+              _ (.write_text sf src-text)
+              b-nc (.joinpath ndir (str label "-nc"))
+              b-c1 (.joinpath ndir (str label "-c1"))
+              b-c2 (.joinpath ndir (str label "-c2"))
+              _ (run-cmd [cli "compile" sf "-o" b-nc "--no-cache"])
+              rc1 (run-cmd [cli "compile" sf "-o" b-c1 "--cache-dir" cache "--cache-stats"])
+              rc2 (run-cmd [cli "compile" sf "-o" b-c2 "--cache-dir" cache "--cache-stats"])
+              rr (run-cmd [cli "run" sf "--cache-dir" cache])
+              _ (run-cmd [cli "check" sf "--cache-dir" cache])]
+          (u/chk (= "miss-store" (first (cache-status (u/geti rc1 "out")))))
+          (u/chk (= "hit" (first (cache-status (u/geti rc2 "out")))))
+          (u/chk (= (sha256-file b-nc) (sha256-file b-c1) (sha256-file b-c2)))
+          (u/chk (= (str want "\n") (u/geti rr "out")))
+          (verify-and-run cli b-c2 want)))
+      (println "PASS non-ASCII identifiers without normal '(ns ' header"))
+
     (println "PASS_KOTOBA_1063_PERSISTENT_CACHE" (sha256-file cli))))
 
 (let [args *command-line-args*

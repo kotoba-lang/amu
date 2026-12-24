@@ -418,7 +418,11 @@
                   (.seek f 0)
                   (.write f (python/bytes [(bit-xor (operator/getitem first-byte 0) 1)])))
                 (finally (.close f))))
-            (run (str "corrupted-" name) ["check" hello] :expected 70 :diagnostic (b "EPROVENANCE") :image isolated-cli)
+            (run (str "corrupted-" name)
+                 (if (= name "kotoba-packager-root.macho")
+                   ["compile" hello "-o" (.joinpath isolated (str "out-" name))]
+                   ["check" hello])
+                 :expected 70 :diagnostic (b "EPROVENANCE") :image isolated-cli)
             (shutil/copy2 (.joinpath cli-dir name) (.joinpath isolated name))))))
     (u/chk (u/deq (tmp-amu) before-tmp) "private CLI directories leaked")
     (let [result (u/pydict "schema" "amu.macos-cli-product-observation.v1" "status" "PASS_ORDINARY_MACOS_CLI"
