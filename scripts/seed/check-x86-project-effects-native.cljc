@@ -80,7 +80,7 @@
                   "--source-path" src-root "--source-lock" lock "--source-lock-sha256" (sha (.read_bytes lock))]]
         (doseq [[label options] [["unsorted" ["--project-capabilities" "38,35"]]
                                  ["duplicate-wire" ["--project-capabilities" "35,35"]]
-                                 ["out-of-range" ["--project-capabilities" "48"]]
+                                 ["out-of-range" ["--project-capabilities" "50"]]
                                  ["leading-zero" ["--project-capabilities" "035"]]
                                  ["trailing-comma" ["--project-capabilities" "35,"]]
                                  ["duplicate-flag" ["--project-capabilities" "35" "--project-capabilities" "38"]]]]

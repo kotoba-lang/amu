@@ -364,7 +364,7 @@ describe("Objective 2b: standalone --target wasm32", () => {
       const wasmPath = path.join(work, "wasm_sa.wasm");
       writeFileSync(srcPath, src);
 
-      const cliRes = runCmd(AMU_CLI, ["compile", srcPath, "--target", "wasm32", "--output", wasmPath], work);
+      const cliRes = runCmd(AMU_CLI, ["compile", srcPath, "--target", "internal-wasm32", "--output", wasmPath], work);
       assert.equal(cliRes.status, 0, `bin/amu --target wasm32 failed: ${cliRes.stderr}`);
       assert.match(cliRes.stdout, /compiled .*wasm_sa\.wasm/);
 
@@ -401,9 +401,10 @@ describe("Objective 2b: standalone --target wasm32", () => {
       const lowEx = lowInst.exports as { readonly spin: (n: bigint) => bigint };
       assert.throws(() => lowEx.spin(100n), WebAssembly.RuntimeError, "spin(100) with --fuel 5 must trap");
 
-      // Public macOS CLI boundary check: --target x86_64-linux must still be refused with exit 2.
+      // A Linux program can be written on macOS (KOTOBA-1089); this file has no main, which is said as without --target.
       const refX86 = runCmd(AMU_CLI, ["compile", srcPath, "--target", "x86_64-linux", "--output", path.join(work, "nope.elf")], work);
-      assert.equal(refX86.status, 2, "bin/amu compile --target x86_64-linux must still refuse with exit 2");
+      assert.equal(refX86.status, 1, refX86.stderr);
+      assert.match(refX86.stderr, /EABI no 'main' function found/);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

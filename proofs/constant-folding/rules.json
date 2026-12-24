@@ -1,0 +1,125 @@
+{
+  "schema": "amu.rule-spec.v2",
+  "module": "constant-folding",
+  "about": "The source of these rules. proofs/generate_rules.py writes the compiler code from it, and the Lean definitions from that compiler code. Expressions are s-expressions over 64-bit words; the operators are listed in that script.",
+
+  "constants": {
+    "BOP-ADD": 1, "BOP-SUB": 2, "BOP-MUL": 3, "BOP-QUOT": 4, "BOP-AND": 5,
+    "BOP-OR": 6, "BOP-XOR": 7, "BOP-SHL": 8, "BOP-USHR": 9, "BOP-SSHR": 10,
+    "CC-EQ": 1, "CC-LT": 2, "CC-GT": 3, "CC-LE": 4, "CC-GE": 5, "t2-cc-ne": 6,
+    "UOP-NOT": 1, "UOP-BITNOT": 2,
+    "OP-CONST": 3, "OP-BIN": 6, "OP-FUEL": 18, "OP-TRAP": 20
+  },
+
+  "fold": [
+    {"id": "fold-add",  "op": "BOP-ADD",  "value": "(add x y)"},
+    {"id": "fold-sub",  "op": "BOP-SUB",  "value": "(sub x y)"},
+    {"id": "fold-mul",  "op": "BOP-MUL",  "value": "(mul x y)"},
+    {"id": "fold-quot", "op": "BOP-QUOT", "value": "(quot x y)",
+     "when": "(all (ne y 0) (no (all (eq y -1) (eq x -9223372036854775808))))"},
+    {"id": "fold-and",  "op": "BOP-AND",  "value": "(and x y)"},
+    {"id": "fold-or",   "op": "BOP-OR",   "value": "(or x y)"},
+    {"id": "fold-xor",  "op": "BOP-XOR",  "value": "(xor x y)"},
+    {"id": "fold-shl",  "op": "BOP-SHL",  "value": "(shl x (and y 63))"},
+    {"id": "fold-ushr", "op": "BOP-USHR", "value": "(ushr x (and y 63))"},
+    {"id": "fold-sshr", "op": "BOP-SSHR", "value": "(sshr x (and y 63))"}
+  ],
+
+  "compare": [
+    {"id": "compare-eq", "cc": "CC-EQ",    "when": "(eq x y)"},
+    {"id": "compare-lt", "cc": "CC-LT",    "when": "(lt x y)"},
+    {"id": "compare-gt", "cc": "CC-GT",    "when": "(gt x y)"},
+    {"id": "compare-le", "cc": "CC-LE",    "when": "(le x y)"},
+    {"id": "compare-ne", "cc": "t2-cc-ne", "when": "(ne x y)"},
+    {"id": "compare-ge", "cc": "CC-GE",    "when": "(ge x y)"}
+  ],
+
+  "unary": [
+    {"id": "unary-not",    "op": "UOP-NOT",    "value": "(xor x 1)"},
+    {"id": "unary-bitnot", "op": "UOP-BITNOT", "value": "(bitnot x)"}
+  ],
+
+  "commutative": ["BOP-ADD", "BOP-MUL", "BOP-AND", "BOP-OR", "BOP-XOR"],
+
+  "identity": [
+    {"id": "identity-right-zero",     "constant": "right", "when": "(eq k 0)",          "ops": ["BOP-ADD", "BOP-SUB", "BOP-OR", "BOP-XOR"]},
+    {"id": "identity-left-zero",      "constant": "left",  "when": "(eq k 0)",          "ops": ["BOP-ADD", "BOP-OR", "BOP-XOR"]},
+    {"id": "identity-shift-zero",     "constant": "right", "when": "(eq (and k 63) 0)", "ops": ["BOP-SHL", "BOP-USHR", "BOP-SSHR"]},
+    {"id": "identity-right-one",      "constant": "right", "when": "(eq k 1)",          "ops": ["BOP-MUL", "BOP-QUOT"]},
+    {"id": "identity-left-one",       "constant": "left",  "when": "(eq k 1)",          "ops": ["BOP-MUL"]},
+    {"id": "identity-right-all-ones", "constant": "right", "when": "(eq k -1)",         "ops": ["BOP-AND"]},
+    {"id": "identity-left-all-ones",  "constant": "left",  "when": "(eq k -1)",         "ops": ["BOP-AND"]}
+  ],
+
+  "power-of-two": {
+    "tz":   {"stop": "(any (ge n 63) (eq (and k 1) 1))", "k": "(ushr k 1)", "n": "(inc n)"},
+    "pow2": "(if (all (gt k 1) (eq (and k (sub k 1)) 0)) (tz k 0) 0)"
+  },
+
+  "immediate": [
+    {"id": "immediate-add-sub", "kind": 1, "ops": ["BOP-ADD", "BOP-SUB"],
+     "when": ["(gt k -4096)", "(lt k 4096)"],
+     "let": [["add", "(if (op BOP-ADD) (ge k 0) (lt k 0))"], ["m", "(if (lt k 0) (sub 0 k) k)"]],
+     "code": "(if (eq m 0) (copy) (emit (if add (add-imm m) (sub-imm m))))"},
+    {"id": "immediate-shift", "kind": 2, "ops": ["BOP-SHL", "BOP-USHR", "BOP-SSHR"],
+     "when": [],
+     "let": [["s", "(and k 63)"]],
+     "code": "(cond (eq s 0) (copy) (op BOP-SHL) (emit (lsl s)) (op BOP-USHR) (emit (lsr s)) else (emit (asr s)))"},
+    {"id": "multiply-by-power-of-two", "kind": 4, "ops": ["BOP-MUL"],
+     "when": ["(gt (pow2 k) 0)"],
+     "let": [],
+     "code": "(emit (lsl (pow2 k)))"},
+    {"id": "multiply-by-power-of-two-plus-one", "kind": 6, "ops": ["BOP-MUL"],
+     "when": ["(gt k 2)", "(gt (pow2 (dec k)) 0)"],
+     "let": [],
+     "code": "(emit (add-lsl (pow2 (dec k))))"}
+  ],
+
+  "late-immediate": [
+    {"id": "late-add-sub", "ops": ["BOP-ADD", "BOP-SUB"],
+     "when": ["(ge k 0)", "(lt k 4096)"], "let": [], "fast": true,
+     "code": "(emit (if (op BOP-ADD) (add-imm k) (sub-imm k)))"},
+    {"id": "late-add-sub-negative", "ops": ["BOP-ADD", "BOP-SUB"],
+     "when": ["(lt k 0)", "(gt k -4096)"], "let": [],
+     "code": "(emit (if (op BOP-ADD) (sub-imm (sub 0 k)) (add-imm (sub 0 k))))"},
+    {"id": "late-shift", "ops": ["BOP-SHL", "BOP-USHR", "BOP-SSHR"],
+     "when": [], "let": [["s", "(and k 63)"]],
+     "code": "(emit (cond (op BOP-SHL) (lsl s) (op BOP-USHR) (lsr s) else (asr s)))"}
+  ],
+
+  "scaled-operand": {
+    "shift": "(if (op BOP-SHL) (and k 63) (pow2 k))",
+    "when": {"BOP-MUL": "(gt (pow2 k) 0)", "BOP-SHL": "(gt (and k 63) 0)"}
+  },
+
+  "windows": [
+    {"schema": "amu.sir-rule-spec.v1",
+     "ruleId": "sir-i64-add",
+     "ruleVersion": 1,
+     "receiptSchema": "amu.sir-i64-add-receipt.v1",
+     "wordBits": 64,
+     "maxTemp": 1048576,
+     "sliceLength": 3,
+     "opcodes": {"OP_CONST": 3, "OP_BIN": 6, "BOP_ADD": 1, "OP_FUEL": 18, "OP_TRAP": 20},
+     "ssaIds": {"lhs": 1, "rhs": 2, "dst": 3},
+     "rawFields": ["op", "a", "b", "c"],
+     "fold": "fold-add"}
+  ],
+
+  "equations": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["sub_as_add", "add_together", "scale_sum"]},
+
+  "coverage": [
+    {"section": "fold", "target": "aarch64-macos", "prefix": "arm64-", "blocks": ["fold-arm64"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["fold_sound", "foldable_never_hides_a_stop", "float_never_folded"]}, "tests": ["fuzz/differential/cases/fold-float-kept.kotoba", "fuzz/differential/cases/fold-values.kotoba", "fuzz/differential/cases/fold-main.kotoba", "fuzz/differential/cases/fold-shift-counts.kotoba", "fuzz/differential/cases/fold-quot-stop.kotoba", "fuzz/differential/cases/fold-quot-overflow-stop.kotoba"], "notCovered": "finding that both operands are constants (t2-res, t2-isconst?, gn-isk) and replacing the uses of the result"},
+    {"section": "fold", "target": "x86_64-linux", "prefix": "x86-64-", "except": ["fold-quot"], "blocks": ["fold-x86-64"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["x64Fold_sound"]}, "tests": ["fuzz/differential/cases/fold-values.kotoba", "fuzz/differential/cases/fold-shift-counts.kotoba", "fuzz/differential/cases/fold-quot-stop.kotoba", "fuzz/differential/cases/fold-quot-overflow-stop.kotoba"], "notCovered": "that xg-tkind = 1 marks a constant, that callers pass only the operation codes 1 to 10, and that the second operand is not used again"},
+    {"section": "compare", "target": "aarch64-macos", "blocks": ["compare-arm64", "compare-old-arm64"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["compareFold_sound", "compareFoldOld_sound"]}, "tests": ["fuzz/differential/cases/fold-compare.kotoba", "fuzz/differential/cases/fold-main.kotoba"], "notCovered": "finding the constants; that the callers pass only the codes of the table (not-equal is used only by t2-foldk; gn-cmp-fold, the older ARM64 writer, does not have it)"},
+    {"section": "unary", "target": "aarch64-macos", "blocks": ["unary-arm64", "unary-old-arm64"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["unaryFold_sound", "unaryFoldOld_sound"]}, "tests": ["fuzz/differential/cases/fold-bitnot-only.kotoba", "fuzz/differential/cases/fold-compare.kotoba", "fuzz/differential/cases/fold-main.kotoba"], "notCovered": "finding the constant, in the late stage (t2-foldable?) and in the older ARM64 writer (gn-op-un)"},
+    {"section": "commutative", "target": "aarch64-macos", "blocks": ["commutative"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["commutes_sound"]}, "tests": ["fuzz/differential/cases/fold-immediate.kotoba"], "notCovered": "the swap of the operands in t2-e-bin; the older ARM64 writer (gn-bin-emit), which has its own list of these operations, written by hand, and its own swap"},
+    {"section": "identity", "target": "aarch64-macos", "blocks": ["identity-arm64"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["identity_sound"]}, "tests": ["fuzz/differential/cases/fold-identity.kotoba", "fuzz/differential/cases/fold-shift-unknown.kotoba"], "notCovered": "finding the constant and replacing the uses of the result (t2-gvn-vals)"},
+    {"section": "power-of-two", "target": "aarch64-macos", "blocks": ["tz", "pow2"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["pow2_sound", "tz_steps_enough"]}, "tests": ["fuzz/differential/cases/fold-immediate.kotoba"], "notCovered": "other uses of gn-tz and gn-pow2, in copies of whole loops and in division"},
+    {"section": "immediate", "target": "aarch64-macos", "blocks": ["immediate-kinds-1-2", "immediate-kinds-4-6", "immediate-arms-1-2", "immediate-arms-4-6"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["immediate_sound", "immediate_encodable"]}, "tests": ["fuzz/differential/cases/fold-immediate.kotoba", "fuzz/differential/cases/fold-shift-unknown.kotoba"], "notCovered": "kinds 3 (bit masks) and 5 (division) of the same functions; the bits of the instruction words; the choice of registers"},
+    {"section": "late-immediate", "target": "aarch64-macos", "blocks": ["late-add-sub", "late-shift"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["lateImmediate_sound", "lateImmediate_encodable"]}, "tests": ["fuzz/differential/cases/fold-immediate.kotoba", "fuzz/differential/cases/fold-shift-unknown.kotoba"], "notCovered": "the other arms of t2-e-bin, among them and, or, xor with a constant; the bits of the instruction words; the choice of registers"},
+    {"section": "immediate", "target": "aarch64-macos", "prefix": "late-", "only": ["multiply-by-power-of-two", "multiply-by-power-of-two-plus-one"], "blocks": ["late-multiply"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["lateMultiply_sound"]}, "tests": ["fuzz/differential/cases/fold-immediate.kotoba"], "notCovered": "the division half of the same condition"},
+    {"section": "scaled-operand", "target": "aarch64-macos", "blocks": ["scaled-multiply", "scaled-shift-left", "scaled-shift"], "proof": {"file": "proofs/constant-folding/ConstantFolding.lean", "theorems": ["scaled_sound"]}, "tests": ["fuzz/differential/cases/fold-immediate.kotoba", "fuzz/differential/cases/fold-shift-unknown.kotoba"], "notCovered": "that the product has no other use (t2-x-uses = 1), and the instruction words of t2-e-fused"},
+    {"section": "windows", "target": "aarch64-linux, aarch64-macos, x86_64-linux, wasm32, wasm32-browser, wasm32-wasi, js-browser", "blocks": ["sir-i64-add-rule"], "proof": {"file": "proofs/sir-i64-add/Fold.lean", "theorems": ["accepts_sound", "rawAccepts_sound", "lw_sfa_accepts_at_sound"]}, "tests": ["proofs/sir-i64-add/witness.kotoba", "seed/tests/sir-i64-add-verify.kotoba"], "notCovered": "the search for unused values (lw-sfa-rhs-live?) and the loop that rewrites the program"}
+  ]
+}

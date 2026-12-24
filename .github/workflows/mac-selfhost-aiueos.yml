@@ -87,6 +87,7 @@ on:
       - 'scripts/seed/check-descriptor-writer-ci.cljc'
       - 'scripts/seed/check-public-macos-product.cljc'
       - 'scripts/seed/check-capability-list.cljc'
+      - 'scripts/seed/check-compile-target.cljc'
       - 'scripts/seed/check-repin-inventory-native.sh'
       - 'tools/repin/**'
       - 'test/fixtures/repin/**'
@@ -103,6 +104,7 @@ on:
       - 'native-product.json'
       - 'scripts/seed/check-host-default-target.cljc'
       - 'scripts/seed/check-public-projects.cljc'
+      - 'scripts/seed/check-small-tools.cljc'
       - 'examples/foundation-starter/MACOS-ARM64.md'
       - 'scripts/seed/check-macos-core-adoption.cljc'
       - 'scripts/seed/collect-macos-crash-summary.cljc'
@@ -202,6 +204,14 @@ jobs:
         run: >-
           PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-capability-list.cljc --
           --amu "$PWD/bin/amu" --output "$RUNNER_TEMP/capability-list" --projects --dev
+      - name: Small tools read standard input and granted files, by amu run and compiled (KOTOBA-1073)
+        if: steps.gate.outputs.skip != 'true'
+        run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-small-tools.cljc -- --amu bin/amu
+      - name: compile --target of the macOS command (KOTOBA-1089); the Linux job compares the programs with its own
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-compile-target.cljc --
+          --amu "$PWD/bin/amu" --output "$RUNNER_TEMP/compile-target-mac"
       - name: The macOS command answers programs of several files and runtime profiles as the shared table says (KOTOBA-1081)
         if: steps.gate.outputs.skip != 'true'
         run: >-
@@ -638,6 +648,13 @@ jobs:
           name: mac-aiueos-core-adoption
           path: ${{ runner.temp }}/mac-core/mac-core-adoption.json
           if-no-files-found: warn
+      - name: Upload the programs the macOS command compiled for other systems (KOTOBA-1089)
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-compile-target-programs
+          path: ${{ runner.temp }}/compile-target-mac/programs/
+          if-no-files-found: error
       - name: Upload Mac-produced Linux candidates
         if: steps.gate.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -707,6 +724,11 @@ jobs:
         with:
           name: mac-cross-linux-candidates
           path: ${{ runner.temp }}/mac-cross
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          name: mac-compile-target-programs
+          path: ${{ runner.temp }}/compile-target-mac
       - name: Execute Mac-produced x86 compiler and verify native fixed point
         if: steps.gate.outputs.skip != 'true'
         run: >-
@@ -724,6 +746,11 @@ jobs:
         run: >-
           basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc --
           --amu bin/x86_64-linux/amu --output "$RUNNER_TEMP/public-projects-x86"
+      - name: The same program and target give the same bytes on macOS and on Linux (KOTOBA-1089)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-compile-target.cljc --
+          --amu bin/x86_64-linux/amu --output "$RUNNER_TEMP/compile-target-x86" --same-as "$RUNNER_TEMP/compile-target-mac"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && steps.gate.outputs.skip != 'true'
         with:

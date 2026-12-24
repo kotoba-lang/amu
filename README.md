@@ -43,9 +43,9 @@ Expected output on both platforms: `42` (exit `0`). No environment variables are
 The macOS binary is ad-hoc signed, not notarized by Apple; downloading via
 `curl` or Homebrew avoids browser quarantine warnings.
 
-Windows and Linux ARM64 are not included in this preview. The command builds
-programs for the system it runs on. Writing Wasm, or a program for another
-system, is not in the command yet. Independent third-party release
+Windows and Linux ARM64 are not included in this preview. The command of
+`v0.1.0-preview.3` builds programs for the system it runs on; Wasm and Linux
+programs with `--target` come with [the next preview](#compile-for-another-system-from-the-next-preview). Independent third-party release
 qualification is incomplete.
 
 ## Example
@@ -91,6 +91,24 @@ vector of integers in place, so pass its result on and do not use the old
 vector again — the compiler does not check this rule yet, and breaking it can
 give different results on macOS and Linux ([`#2011`](https://github.com/kotoba-lang/amu/issues/2011)).
 
+### Compile for another system (from the next preview)
+
+```console
+$ amu compile hello.kotoba --target wasm32-wasi -o hello.wasm
+compiled hello.wasm
+$ wasmtime hello.wasm
+42
+```
+
+| `--target` | amu on macOS | amu on Linux | runs on |
+| --- | --- | --- | --- |
+| `wasm32-wasi` | yes | yes | wasmtime, Node 24 or newer |
+| `x86_64-linux` | yes | yes (the default) | Linux x86-64 |
+| `aarch64-macos` | yes (the default) | no | macOS arm64 |
+
+Programs of several files work too, and both systems write the same bytes.
+[Node, Node 22, permissions and limits](docs/native-public-entry.md#compile-for-another-system---target-kotoba-1089).
+
 ### What a program may touch
 
 `amu check` names every permission a program asks for that `amu run` does not grant, with the file and the line, libraries included.
@@ -109,6 +127,33 @@ chart.kotoba:14:18: E2176 :net/dial is used here, but report.kotoba does not all
 ```
 
 Code that is never called counts too. [How the list is made, and what it does not cover](docs/capability-list.md).
+
+### Write a command (from the next preview)
+
+```clojure
+(ns size (:command main))
+
+(defn main [] :i64
+  (let [args *command-line-args*
+        text (if (empty? args) (slurp *in*) (slurp (first args)))]
+    (if (= text "")
+      (do (eprintln "nothing to read") 1)
+      (do (println (string-length text) "bytes") 0))))
+```
+
+`(:command main)` makes the value of `main` the exit code. Standard input is always there. A file is not: the person who
+runs the program allows it, by `amu run` and for the compiled program alike.
+
+```console
+$ echo hello | amu run size.kotoba
+6 bytes
+$ amu run size.kotoba -- notes.txt
+program stopped: it asked to read notes.txt, which is not allowed. To allow it, start it with --allow-read notes.txt -- before its arguments
+$ amu run size.kotoba --allow-read notes.txt -- notes.txt
+8 bytes
+```
+
+[All names, limits and refusals](docs/small-tools.md), and [`wc` in 18 lines](seed/tests/small-tools/wc.kotoba).
 
 ## Performance (published benchmarks, including slower cases)
 
@@ -135,7 +180,7 @@ Apple M4 machines. These are **not** measurements of the current preview release
 
 ## Proofs and documentation
 
-- [Lean proof of one optimisation rule, checked against the compiler source (`proofs/sir-i64-add/`)](proofs/sir-i64-add/), and [ten more Lean proofs, with what each one does and does not cover](proofs/)
+- [Lean proofs of constant-folding rules, about definitions that are translated from the compiler code (`proofs/`)](proofs/), with what they do not cover
 - [Native product, compiler lineage, and CDCI details](docs/native-product-and-cdci.md) (moved verbatim from the previous README)
 - [Native public entry and `compile-dev` contract](docs/native-public-entry.md)
 - [Mac ARM64 first run (from checkout)](examples/foundation-starter/MACOS-ARM64.md) and [pinned Linux starter](examples/foundation-starter/README.md)

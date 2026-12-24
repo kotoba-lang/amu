@@ -320,3 +320,13 @@
 ;; fd or -errno, pread / read one call's byte count or -errno, size the file's length), write (flushing the runtime's
 ;; own output first, seed/77's kxrt-flush), the monotonic clock and exit.
 ;; (That text is the wasi branch of xw-rt-head, above.)
+;; KOTOBA-1089, --format public: as a public native program (seed/76 xs-rt-public-rt): the result of main on a line of
+;; its own instead of the report, no report after a trap, and only 37, 38 and 39. "" when a place is not found (E7106).
+(defn- xw-rt-swap [T :string a :string b :string] :string
+  (let [i (string-index-of T a)]
+    (if (< i 0) "" (string-concat (string-substring T 0 i) (string-concat b (string-substring T (+ i (string-length a)) (string-length T)))))))
+(defn- xw-rt-public [] :string
+  (xw-rt-swap (xw-rt-swap (xw-rt-swap (xw-rt-src true)
+    "(= kind 2) (if (or (= i 35) (= i 37)" "(= kind 2) (if (or (= i 37)")
+    "rp (kxrt-gs 160 1)" "rp (kxrt-gs 160 0)")
+    "z (kxrt-report r)]" "b (kxrt-gl 200) n (kxrt-sdec b r) nl (kxrt-store8 (+ b n) 10) z (kxrt-write-all 1 b (inc n))]"))

@@ -1068,11 +1068,19 @@
     (case md 0 m1 1 (xg-byte m1 disp) (xg-bytes m1 disp 4))))
 (defn- xg-bin-opt [M :vector-i64 S :vector-i64 op :i64 t :i64] :vector-i64
   (let [lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))]
+;; BEGIN GENERATED fold-x86-64
     (if (and (= lk 1) (= rk 1) (not= op 4))
       (let [v (case op
-                1 (+ lv rv) 2 (- lv rv) 3 (* lv rv) 5 (bit-and lv rv) 6 (bit-or lv rv) 7 (bit-xor lv rv)
-                8 (i64-shift-left lv (bit-and rv 63)) 9 (u64-shift-right lv (bit-and rv 63))
+                1 (+ lv rv)
+                2 (- lv rv)
+                3 (* lv rv)
+                5 (bit-and lv rv)
+                6 (bit-or lv rv)
+                7 (bit-xor lv rv)
+                8 (i64-shift-left lv (bit-and rv 63))
+                9 (u64-shift-right lv (bit-and rv 63))
                 (i64-shift-right lv (bit-and rv 63)))
+;; END GENERATED fold-x86-64
             z0 (xg-clear-t S (inc t)) z1 (xg-set-t S t 1 v)] M)
       (let [rt (vector-at S 176)
             m0 (if (and (>= rt 0) (not= rt t) (not= rt (inc t))) (xg-demote-rax M S) M)
@@ -2287,5 +2295,7 @@
           (and (or (= (io-argc) 10) (= (io-argc) 12)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "packed")) (xs-command 2)
           (and (or (= (io-argc) 8) (= (io-argc) 10)) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "launcher")) (xs-command 4)
           (and (= (io-argc) 8) (string=? (io-arg 6) "--format") (string=? (io-arg 7) "b2")) (xs-command 5)
-          (and (= (io-argc) 8) (string=? (io-arg 6) "--format") (>= (xs-public-kind (io-arg 7)) 0)) (xs-command 7)
+          ;; KOTOBA-1089: --shown-paths FILE, from the macOS command, which compiles a copy of the file
+          (and (or (= (io-argc) 8) (and (= (io-argc) 10) (string=? (io-arg 8) "--shown-paths")))
+               (string=? (io-arg 6) "--format") (>= (xs-public-kind (io-arg 7)) 0)) (xs-command 7)
           :else (xg-command)) (xg-default)))
