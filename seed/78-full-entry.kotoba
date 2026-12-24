@@ -5,27 +5,6 @@
 ;; compile, extract-native, compile-kir) is the core driver, unchanged.
 (defn- full-target? [t :string] :i64
   (if (and (>= (io-argc) 4) (string=? (io-arg 0) "compile") (string=? (io-arg 2) "--target") (string=? (io-arg 3) t)) 1 0))
-;; KOTOBA-1079: the front end of a program of one file with a (:capabilities ..) clause: the clause is taken out of the text,
-;; and the checked program is refused when it uses a capability the clause does not list. Without a clause: xg-front, unchanged.
-;; a cheap look first, so that a program without a clause is read once: does a form up to the first list spell the clause?
-;; (forms, not text: a comment may spell "(ns ", and any whitespace may follow ns)
-(defn- xs-caps-clause? [original :string] :bool
-  (loop [p (lx-sk-ws original 0)]
-    (let [e (if (>= p (string-length original)) -1 (lx-sk-form original p))]
-      (cond (< e 0) false
-            (>= (string-index-of (string-substring original p e) ":capabilities") 0) true
-            (= (lx-ch original p) 40) false
-            :else (recur (lx-sk-ws original e))))))
-(defn- xs-caps-open [original :string] :vector-i64
-  (if (not (xs-caps-clause? original)) [0 0 0 0 0]
-    (let [M (pj-read (mem-new) original) open (if (= (vector-at M MM-ERR) 0) (pj-caps-open M original) [0 0 0 0])]
-      [(vector-at open 0) (vector-at open 1) (vector-at open 2) (vector-at open 3) (vector-at M MM-ERR)])))
-;; an error of the clause itself, found again on the text as it was written
-(defn- xs-caps-error [original :string] :vector-i64
-  (let [M (pj-read (mem-new) original) open (if (= (vector-at M MM-ERR) 0) (pj-caps-open M original) [0 0 0 0])] M))
-(defn- xs-caps-text [original :string open :vector-i64] :string (pj-caps-blank original open))
-(defn- xs-caps-front [s :string original :string n :i64 open :vector-i64] :vector-i64
-  (if (= (vector-at open 4) 0) (pj-caps-own (xg-front s) n open) (xs-caps-error original)))
 ;; The public entry must never silently ignore an unsupported lock, profile,
 ;; seal or format. The original core driver remains unchanged; this boundary
 ;; checks every flag before dispatching to it or a native emitter.
