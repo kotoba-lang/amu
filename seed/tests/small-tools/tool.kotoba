@@ -1,0 +1,47 @@
+;; One command with every name for small tools (scripts/seed/check-small-tools.cljc): the first argument says what to do.
+(ns tool (:command main))
+
+(defn number [text :string] :i64
+  (loop [i (if (= (first-char text) 45) 1 0) n 0]
+    (if (>= i (string-length text))
+      (if (= (first-char text) 45) (- 0 n) n)
+      (recur (+ i 1) (+ (* n 10) (- (string-code-point-at text i) 48))))))
+(defn first-char [text :string] :i64 (if (= text "") 0 (string-code-point-at text 0)))
+(defn show-text [r [:result :string :string]] :i64
+  (if (result-ok?-of [:result :string :string] r)
+    (do (print "ok" (result-value-of [:result :string :string] r "")) 0)
+    (do (println "error" (result-error-of [:result :string :string] r "")) 3)))
+(defn show-done [r [:result :i64 :string]] :i64
+  (if (result-ok?-of [:result :i64 :string] r)
+    (do (println "ok" (result-value-of [:result :i64 :string] r 9)) 0)
+    (do (println "error" (result-error-of [:result :i64 :string] r "")) 3)))
+(defn lines [] :i64
+  (loop [n 0]
+    (let [line (read-line)]
+      (if (option-some?-of [:option :string] line)
+        (do (println (str "[" (option-value-of [:option :string] line "") "]")) (recur (+ n 1)))
+        (do (println n) 0)))))
+(defn pieces [n :i64] :i64
+  (loop [k 0]
+    (let [text (read-input n)]
+      (if (= text "") (do (println k) 0)
+        (do (println (str "[" text "]")) (recur (+ k 1)))))))
+(defn forever [] :i64 (loop [i 0] (if (< i 0) 1 (recur (bit-and (+ i 1) 255)))))
+
+(defn main [] :i64
+  (let [args *command-line-args* what (first args) a (nth args 1 "") b (nth args 2 "")]
+    (cond (= what "read") (do (print (slurp a)) 0)
+          (= what "try-read") (show-text (try-slurp a))
+          (= what "part") (do (print (read-part a (number b) (number (nth args 3 "")))) 0)
+          (= what "write") (do (println (spit a b)) 0)
+          (= what "append") (do (println (spit a b :append true)) 0)
+          (= what "try-write") (show-done (try-spit a b))
+          (= what "all") (do (print (slurp *in*)) 0)
+          (= what "lines") (lines)
+          (= what "pieces") (pieces (number a))
+          (= what "line-then-all") (do (println (str "[" (option-value-of [:option :string] (read-line) "") "]")) (print (slurp *in*)) 0)
+          (= what "errors") (do (eprintln "to stderr" 1) (println "to stdout") 5)
+          (= what "exit") (number a)
+          (= what "args") (do (println (count args)) (println (str "[" a "][" b "]")) 0)
+          (= what "forever") (forever)
+          :else 9)))

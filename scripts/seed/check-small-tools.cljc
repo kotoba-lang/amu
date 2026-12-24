@@ -1,0 +1,254 @@
+;; Small tools (KOTOBA-1073): a program that reads standard input or a file, prints, and ends with an exit code. One table
+;; for macOS (Apple silicon) and Linux x86-64: every step runs a program twice, by `amu run` and compiled, and both must
+;; give the same exit code, output and sentence. Compiling and running is amu's alone; this script writes files and
+;; compares text. The programs are in seed/tests/small-tools.
+;; Run (repo root): basilisp run -p scripts/seed scripts/seed/check-small-tools.cljc -- [--amu bin/amu] [--only NAME]
+(ns check-small-tools
+  (:require [basilisp.string :as str]
+            [gate-util :as u])
+  (:import [concurrent.futures :as futures] operator os pathlib platform re shutil subprocess sys tempfile threading time))
+
+(def sources (pathlib/Path u/root "seed/tests/small-tools"))
+(def mac? (= "Darwin" (platform/system)))
+(def limit (* 64 1024 1024))
+(def text "a\r\n\nété\nlast")
+(def words "one two\nthree\tfour  five\n\n été, 日本語 x 🙂 end\nno newline at the end")
+
+;; ---- the folder of a step ----
+(defn fixture [d]
+  (let [p (fn [& names] (apply pathlib/Path d names))
+        put (fn [path s] (.write_bytes path (.encode s "utf-8")))]
+    (.mkdir (p "d/sub") ** :parents true)
+    (.mkdir (p "other"))
+    (put (p "d/a.txt") "hello\n") (.chmod (p "d/a.txt") 416) (put (p "d/sub/b") "bb") (put (p "d/sp ace") "sp")
+    (put (p "out.txt") "secret") (put (p "other/x") "xx") (put (p "words.txt") words) (put (p "empty.txt") "")
+    (.write_bytes (p "d/bad") #b "\xff\xfe") (.write_bytes (p "d/cut") #b "ok\xc3")
+    (os/mkfifo (p "d/fifo"))
+    (.touch (p "d/big")) (os/truncate (p "d/big") (inc limit))
+    (.touch (p "d/full")) (os/truncate (p "d/full") limit)
+    (os/symlink "../out.txt" (p "d/leak")) (os/symlink "sub" (p "d/linked")) (os/symlink "d" (p "dl")) (os/symlink "d/a.txt" (p "al"))
+    (os/symlink "../new-outside" (p "d/dangling"))))
+
+(defn need [what path] (str "program stopped: it asked to " what " " path ", which is not allowed. To allow it, add --allow-" what " " path "\n"))
+(defn stop [& s] (str "program stopped: " (apply str s) "\n"))
+(def linked " is reached through a link, and links are not followed. Allow the file it points to instead")
+(def dots " has .. after a folder name. Write the path without it")
+(def too-large " is larger than 64 MiB, the most that can be read at once. Read it in pieces with read-part")
+(def R ["--allow-read" "d"])
+(def W ["--allow-write" "d"])
+
+;; [name program options arguments code out err {:in text, :after {path text-or-nil}}]
+(def steps
+  (concat
+   ;; what was not allowed: 126, the name, and the option that allows it
+   [["nothing allowed" "tool" [] ["read" "d/a.txt"] 126 "" (need "read" "d/a.txt")]
+    ["another file" "tool" R ["read" "out.txt"] 126 "" (need "read" "out.txt")]
+    ["reading does not allow writing" "tool" R ["write" "d/n" "x"] 126 "" (need "write" "d/n") {:after {"d/n" nil}}]
+    ["writing does not allow reading" "tool" W ["read" "d/a.txt"] 126 "" (need "read" "d/a.txt")]
+    ["nothing allowed to write" "tool" [] ["write" "d/n" "x"] 126 "" (need "write" "d/n") {:after {"d/n" nil}}]
+    ["one file allows no other" "tool" ["--allow-read" "d/a.txt"] ["read" "d/sub/b"] 126 "" (need "read" "d/sub/b")]
+    ["a name that begins the same" "tool" R ["read" "dx"] 126 "" (need "read" "dx")]
+    ["the folder above" "tool" R ["read" "../x"] 126 "" (stop "it asked to read ../x, which is outside what was allowed. To allow it, add --allow-read ../x")]
+    ["dots" "tool" R ["read" "d/../out.txt"] 126 "" (stop "d/../out.txt" dots)]
+    ["dots when writing" "tool" W ["write" "d/../out.txt" "x"] 126 "" (stop "d/../out.txt" dots) {:after {"out.txt" "secret"}}]
+    ["a link that leads out" "tool" R ["read" "d/leak"] 126 "" (stop "d/leak" linked)]
+    ["writing through a link" "tool" W ["write" "d/leak" "x"] 126 "" (stop "d/leak" linked) {:after {"out.txt" "secret"}}]
+    ["adding through a link" "tool" W ["append" "d/leak" "x"] 126 "" (stop "d/leak" linked) {:after {"out.txt" "secret"}}]
+    ["a link to nothing yet" "tool" W ["append" "d/dangling" "x"] 126 "" (stop "d/dangling" linked) {:after {"new-outside" nil}}]
+    ["a linked folder inside" "tool" R ["read" "d/linked/b"] 126 "" (stop "d/linked/b" linked)]
+    ["another name of the allowed folder" "tool" R ["read" "dl/a.txt"] 126 "" (need "read" "dl/a.txt")]
+    ["options after -- are arguments" "tool" [] ["read" "--allow-read" "d/a.txt"] 126 "" (need "read" "--allow-read")]
+    ["a name to be typed again" "tool" R ["read" "q'x y"] 126 "" (stop "it asked to read 'q'\\''x y', which is not allowed. To allow it, add --allow-read 'q'\\''x y'")]
+    ["control characters are not printed" "tool" R ["read" "d/\u001b[31m"] 1 "" (stop "'d/?[31m' does not exist")]
+    ["another capability" "network" [] [] 126 "" (stop "it asked for :net/dial, which is not allowed")]]
+   ;; what is allowed
+   [["a file in the folder" "tool" R ["read" "d/a.txt"] 0 "hello\n" ""]
+    ["a file below it" "tool" R ["read" "d/sub/b"] 0 "bb" ""]
+    ["the same file written differently" "tool" R ["read" "./d//a.txt"] 0 "hello\n" ""]
+    ["one file" "tool" ["--allow-read" "d/a.txt"] ["read" "d/a.txt"] 0 "hello\n" ""]
+    ["a space in the name" "tool" R ["read" "d/sp ace"] 0 "sp" ""]
+    ["the person allows a link" "tool" ["--allow-read" "al"] ["read" "al"] 0 "hello\n" ""]
+    ["the person allows a linked folder" "tool" ["--allow-read" "dl"] ["read" "dl/a.txt"] 0 "hello\n" ""]
+    ["this folder" "tool" ["--allow-read" "."] ["read" "out.txt"] 0 "secret" ""]
+    ["two options" "tool" ["--allow-read" "other" "--allow-read" "d"] ["read" "d/a.txt"] 0 "hello\n" ""]
+    ["a new file" "tool" W ["write" "d/n" "new"] 0 "0\n" "" {:after {"d/n" "new"}}]
+    ["an existing file" "tool" W ["write" "d/a.txt" "changed"] 0 "0\n" "" {:after {"d/a.txt" "changed"} :mode {"d/a.txt" 416}}]
+    ["at the end" "tool" W ["append" "d/a.txt" "more"] 0 "0\n" "" {:after {"d/a.txt" "hello\nmore"}}]
+    ["at the end of a new file" "tool" W ["append" "d/n" "more"] 0 "0\n" "" {:after {"d/n" "more"}}]
+    ["one file to write" "tool" ["--allow-write" "out.txt"] ["write" "out.txt" "x"] 0 "0\n" "" {:after {"out.txt" "x"}}]
+    ["one new file to write" "tool" ["--allow-write" "new"] ["write" "new" "x"] 0 "0\n" "" {:after {"new" "x"}}]
+    ["exactly the limit" "tool" R ["try-read" "d/full"] 0 (str "ok " (apply str (repeat 8 "\u0000")) "...") ""]]
+   ;; what goes wrong with a file: 1, and one sentence
+   [["not there" "tool" R ["read" "d/none"] 1 "" (stop "d/none does not exist")]
+    ["a folder" "tool" R ["read" "d/sub"] 1 "" (stop "d/sub is a directory, not a file")]
+    ["not UTF-8" "tool" R ["read" "d/bad"] 1 "" (stop "d/bad is not UTF-8 text")]
+    ["a character cut off" "tool" R ["read" "d/cut"] 1 "" (stop "d/cut is not UTF-8 text")]
+    ["not a regular file" "tool" R ["read" "d/fifo"] 1 "" (stop "d/fifo is not a regular file")]
+    ["not a regular file to write" "tool" W ["append" "d/fifo" "x"] 1 "" (stop "d/fifo is not a regular file")]
+    ["too large" "tool" R ["read" "d/big"] 1 "" (stop "d/big" too-large)]
+    ["no name" "tool" R ["read" ""] 1 "" (stop "the name of the file is empty")]
+    ["writing a folder" "tool" W ["write" "d/sub" "x"] 1 "" (stop "d/sub is a directory, not a file")]
+    ["no folder to write to" "tool" W ["write" "d/zz/q" "x"] 1 "" (stop "the folder of d/zz/q does not exist")]]
+   ;; the same as a value
+   [["value" "tool" R ["try-read" "d/a.txt"] 0 "ok hello\n" ""]
+    ["value: not there" "tool" R ["try-read" "d/none"] 3 "error d/none does not exist\n" ""]
+    ["value: not allowed" "tool" [] ["try-read" "d/none"] 3 "error it asked to read d/none, which is not allowed. To allow it, add --allow-read d/none\n" ""]
+    ["value: written" "tool" W ["try-write" "d/n" "x"] 0 "ok 0\n" "" {:after {"d/n" "x"}}]
+    ["value: not written" "tool" W ["try-write" "d/leak" "x"] 3 (str "error d/leak" linked "\n") "" {:after {"out.txt" "secret"}}]]
+   ;; parts
+   [["part" "tool" R ["part" "d/a.txt" "1" "3"] 0 "ell" ""]
+    ["part after the end" "tool" R ["part" "d/a.txt" "99" "3"] 0 "" ""]
+    ["part of a character" "tool" ["--allow-read" "words.txt"] ["part" "words.txt" "28" "1"] 1 "" nil]
+    ["part before the start" "tool" R ["part" "d/a.txt" "-1" "3"] 1 "" (stop "read-part needs an offset of 0 or more and a count of 1 or more")]]
+   ;; standard input
+   [["all of it" "tool" [] ["all"] 0 text "" {:in text}]
+    ["empty" "tool" [] ["all"] 0 "" ""]
+    ["lines" "tool" [] ["lines"] 0 "[a]\n[]\n[été]\n[last]\n4\n" "" {:in text}]
+    ["no lines" "tool" [] ["lines"] 0 "0\n" ""]
+    ["one empty line" "tool" [] ["lines"] 0 "[]\n1\n" "" {:in "\n"}]
+    ["pieces keep characters whole" "tool" [] ["pieces" "3"] 0 "[a\r\n]\n[\né]\n[té]\n[\nla]\n[st]\n5\n" "" {:in text}]
+    ["a line, then the rest" "tool" [] ["line-then-all"] 0 "[a]\n\nété\nlast" "" {:in text}]
+    ["input that is not UTF-8" "tool" [] ["all"] 1 "" (stop "the input is not UTF-8 text") {:in #b "a\xffb"}]
+    ["a piece of nothing" "tool" [] ["pieces" "0"] 0 "0\n" "" {:in text}]
+    ["a piece of less than nothing" "tool" [] ["pieces" "-1"] 1 "" (stop "read-input needs a count of 0 or more") {:in text}]]
+   ;; a command
+   [["both outputs" "tool" [] ["errors"] 5 "to stdout\n" "to stderr 1\n"]
+    ["code 0" "tool" [] ["exit" "0"] 0 "" ""] ["code 1" "tool" [] ["exit" "1"] 1 "" ""] ["code 124" "tool" [] ["exit" "124"] 124 "" ""]
+    ["code 132" "tool" [] ["exit" "132"] 132 "" ""] ["code 141" "tool" [] ["exit" "141"] 141 "" ""] ["code 255" "tool" [] ["exit" "255"] 255 "" ""]
+    ["code above 255" "tool" [] ["exit" "256"] 255 "" ""] ["code below 0" "tool" [] ["exit" "-1"] 255 "" ""]
+    ["arguments" "tool" R ["args" "é x" ""] 0 "3\n[é x][]\n" ""]
+    ["arguments like options" "tool" R ["args" "--allow-read" "--"] 0 "3\n[--allow-read][--]\n" ""]
+    ["its own names" "own-names" [] [] 0 "8 3 5\n" ""]]
+   ;; the options themselves
+   [["allowing what is not there" "tool" ["--allow-read" "none"] ["exit" "0"] 2 "" (stop "--allow-read names none, which does not exist")]
+    ["allowing a FIFO" "tool" ["--allow-read" "d/fifo"] ["exit" "0"] 2 "" (stop "--allow-read names d/fifo, which is neither a file nor a directory")]
+    ["allowing a new file nowhere" "tool" ["--allow-write" "zz/n"] ["exit" "0"] 2 "" (stop "--allow-write names zz/n, which does not exist")]]))
+
+;; the same count as wc for a text, by standard input and by file
+(def counted {"words" words "empty" "" "one-line" "x\n" "no-end" "x" "spaces" " \t \n\n  \n" "crlf" "a b\r\nc\r\n"
+              "long" (str (apply str (repeat 20000 "the quick brown fox été 日本語\n")) "end")})
+
+(defn run [argv & {:keys [cwd in timeout] :or {in "" timeout 60}}]
+  (let [r (subprocess/run (python/list (map str argv)) ** :cwd (str cwd) :input (if (string? in) (.encode in "utf-8") in)
+                          :capture_output true :timeout timeout :env (python/dict {"PATH" "/nonexistent" "LANG" "C"}))]
+    [(.-returncode r) (.decode (.-stdout r) "utf-8" "replace") (.decode (.-stderr r) "utf-8" "replace")]))
+
+(defn pmap* [f xs]
+  (let [pool (futures/ThreadPoolExecutor ** :max_workers (min 6 (or (os/cpu-count) 2)))]
+    (try (vec (.map pool f (python/list xs))) (finally (.shutdown pool)))))
+
+(defn same-out? [want got]
+  (if (.endswith want "...") (.startswith got (subs want 0 (- (count want) 3))) (= want got)))
+
+(defn run-step [amu bin work [n [name program options args code out err more]]]
+  (vec (for [how ["run" "compiled"]]
+         (let [d (.joinpath work (str n "-" how))
+               _ (.mkdir d)
+               _ (fixture d)
+               argv (concat (if (= how "run") [amu "run" (.joinpath sources (str program ".kotoba"))] [(.joinpath bin program)]) options ["--"] args)
+               [c o e] (run argv :cwd d :in (get more :in ""))
+               left (sort (map str (os/listdir (.joinpath d "d"))))
+               files (every? (fn [[f want]]
+                               (let [p (.joinpath d f)]
+                                 (if (nil? want) (not (or (.exists p) (.is_symlink p))) (and (.exists p) (= want (.decode (.read_bytes p) "utf-8"))))))
+                             (get more :after {}))
+               modes (every? (fn [[f m]] (= m (bit-and 511 (.-st_mode (.stat (.joinpath d f)))))) (get more :mode {}))
+               clean (not (some #(.startswith % ".") left))
+               ok (and (= c code) (same-out? out o) (or (nil? err) (= err e)) files modes clean)]
+           (shutil/rmtree d)
+           {:name (str name " (" how ")") :ok ok :got (str "exit " c " " (pr-str (subs o 0 (min 300 (count o)))) " " (pr-str e) " files " files " modes " modes " in d " (pr-str left))}))))
+
+(defn result [name ok got] {:name name :ok (boolean ok) :got (pr-str got)})
+
+(defn wc-counts [f]
+  (vec (.split (.decode (.-stdout (subprocess/run (python/list ["/usr/bin/wc" "-l" "-w" "-c"]) ** :stdin (python/open f "rb") :capture_output true
+                                                  :env (python/dict {"LC_ALL" (if mac? "en_US.UTF-8" "C.UTF-8")})))))))
+
+(defn count-steps [amu bin work]
+  (let [d (.joinpath work "wc") src (.joinpath sources "wc.kotoba")]
+    (.mkdir d)
+    (apply concat
+      (pmap* (fn [[name s]]
+               (let [f (.joinpath d (str name ".txt")) _ (.write_bytes f (.encode s "utf-8")) want (str (str/join " " (wc-counts f)) "\n")]
+                 (for [[how argv in] [["run, input" [amu "run" src] s] ["compiled, input" [(.joinpath bin "wc")] s]
+                                      ["run, file" [amu "run" src "--allow-read" (.-name f) "--" (.-name f)] ""]
+                                      ["compiled, file" [(.joinpath bin "wc") "--allow-read" "." "--" (.-name f)] ""]]]
+                   (let [r (run argv :cwd d :in in)] (result (str "wc " name " " how) (= r [0 want ""]) [r want])))))
+             (vec counted)))))
+
+;; what is said before a program starts, and by check and compile
+(defn command-steps [amu bin work]
+  (let [d (.joinpath work "commands") system (if mac? "macOS" "Linux")
+        src (fn [n] (str (.joinpath sources (str n ".kotoba"))))
+        file (fn [n s] (.write_text (.joinpath d n) s) n)
+        _ (.mkdir d)
+        slow (fn [name ok-fn argv] (let [t (time/time) r (run argv :cwd d)] (result name (ok-fn r (- (time/time) t)) r)))
+        waits (fn [name argv]
+                (let [p (subprocess/Popen (python/list (map str argv)) ** :cwd (str d) :stdin subprocess/PIPE :stdout subprocess/PIPE :stderr subprocess/PIPE)
+                      _ (time/sleep 6.5) [o e] (.communicate p #b "late\n")]
+                  (result name (and (= 0 (.-returncode p)) (= o #b "late\n")) [(.-returncode p) (str o) (str e)])))
+        early (fn [name argv]
+                (let [p (subprocess/Popen (python/list (map str argv)) ** :cwd (str d) :stdin subprocess/PIPE :stdout subprocess/PIPE :stderr subprocess/PIPE)
+                      _ (.close (.-stdout p))
+                      _ (try (do (.write (.-stdin p) (operator/mul #b "x\n" 200000)) (.close (.-stdin p))) (catch python/BrokenPipeError _ nil))
+                      c (.wait p ** :timeout 60) e (.read (.-stderr p))]
+                  (result name (and (= e #b "") (contains? #{141 -13 0} c)) [c (str e)])))
+        over (fn [name argv] (slow name (fn [[c o e] t] (and (= c 124) (= o "") (= e (stop "it used 1 second of processor time. To allow more, add --time-limit 60")) (< t 30))) argv))
+        lack (file "lack.kotoba" "(ns lack (:export [main]))\n(defn main [] :i64 (string-length (typed-cap-call :env/read :string :string \"x\")))\n")
+        both (file "clause.kotoba" "(ns clause (:command run))\n(defn main [] :i64 1)\n")
+        want (fn [name argv expected] (let [r (run argv :cwd d)] (result name (= r expected) [r expected])))
+        starts (fn [name argv code part] (let [r (run argv :cwd d)] (result name (and (= code (first r)) (= "" (second r)) (str/includes? (nth r 2) part)) [r part])))
+        number "amu: --time-limit needs a whole number of seconds from 1 to 86400\n"]
+    (pmap* (fn [f] (f))
+      [#(waits "waiting for input is not stopped (run)" [amu "run" (src "tool") "--" "all"])
+       #(waits "waiting for input is not stopped (compiled)" [(.joinpath bin "tool") "all"])
+       #(over "a loop without an end" [amu "run" (src "tool") "--time-limit" "1" "--" "forever"])
+       #(early "nobody reads the output (run)" [amu "run" (src "tool") "--" "lines"])
+       #(early "nobody reads the output (compiled)" [(.joinpath bin "tool") "lines"])
+       #(want "not a time" [amu "run" (src "tool") "--time-limit" "x"] [2 "" number])
+       #(want "no time" [amu "run" (src "tool") "--time-limit" "0"] [2 "" number])
+       #(want "too much time" [amu "run" (src "tool") "--time-limit" "86401"] [2 "" number])
+       #(starts "an option without a path" [amu "run" (src "tool") "--allow-read"] 2 "usage: amu check")
+       #(want "compiled: an option without a path" [(.joinpath bin "tool") "--allow-read"] [2 "" (stop "--allow-read needs a path after it")])
+       #(want "compiled: options without --" [(.joinpath bin "tool") "--allow-read" "." "exit" "0"]
+              [2 "" (stop "after --allow-read and --allow-write, write -- before the arguments of the program")])
+       #(want "a plain program keeps its arguments" [amu "run" (src "plain") "--allow-read" "." "--" "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
+       #(want "a plain compiled program keeps its arguments" [(.joinpath bin "plain") "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
+       #(want "check says what it needs" [amu "check" (src "wc")]
+              [0 (str "ok\n:fs/read is used in " (src "wc") ", line 8. amu run allows it for the paths you give with --allow-read.\n") ""])
+       #(want "check --capabilities" [amu "check" (src "wc") "--capabilities"]
+              [0 (apply str (for [[c at] [[":cli/args" "7:14"] [":fs/read" "8:46"] [":io/read" "8:33"] [":io/write" "12:14"]]] (str c " " (src "wc") ":" at "\n"))) ""])
+       #(starts "the clause names another function" [amu "check" both] 1 "E2010 (:command run): a command always starts with its function main; write (:command main)")
+       #(want "what the system does not have" [amu "compile" lack "-o" "lack"]
+              [1 "" (str "amu: this program asks for :env/read, which a compiled program cannot have on " system "\n")])
+       #(want "and when it is run" [amu "run" lack] [126 "" (stop "it asked for :env/read, which is not allowed")])])))
+
+(defn -main [& args]
+  (let [amu (.resolve (pathlib/Path (or (u/opt args "--amu") "bin/amu")))
+        only (u/opt args "--only")
+        work (.resolve (pathlib/Path (tempfile/mkdtemp ** :prefix "amu-small-tools-")))
+        bin (.joinpath work "bin")
+        _ (.mkdir bin)
+        chosen (filterv #(or (nil? only) (= only (first (second %)))) (map-indexed vector steps))
+        programs ["wc" "tool" "plain" "own-names" "network"]
+        built (pmap* (fn [p] (run [amu "compile" (.joinpath sources (str p ".kotoba")) "-o" (.joinpath bin p)] :cwd work)) programs)
+        ;; a compiled program that asks for the network cannot be made on macOS
+        no-network? (= 0 (first (last built)))
+        made (map (fn [p r] (result (str "compile " p) (if (and mac? (= p "network"))
+                                                       (= r [1 "" "amu: this program asks for :net/dial, which a compiled program cannot have on macOS\n"])
+                                                       (= 0 (first r))) r)) programs built)
+        table (apply concat (pmap* (fn [s] (run-step amu bin work s)) chosen))
+        table (if no-network? table (remove #(= (:name %) "another capability (compiled)") table))
+        results (vec (concat made table (when (nil? only) (concat (count-steps amu bin work) (command-steps amu bin work)))))
+        bad (remove :ok results)
+        wc-source (.read_text (.joinpath sources "wc.kotoba"))]
+    (shutil/rmtree work ** :ignore_errors true)
+    (u/chk (seq chosen) "no step has this name")
+    (u/chk (and (< (count (.splitlines wc-source)) 30) (not (str/includes? wc-source "cap-call"))) "wc.kotoba is no longer a short program with ordinary names")
+    (doseq [{:keys [name got]} bad] (println "FAIL" name) (println " " got))
+    (println (count (filter :ok results)) "of" (count results) "steps")
+    (when (seq bad) (sys/exit 1))
+    (println "PASS_SMALL_TOOLS")))
+
+(when (some #(or (= % "check-small-tools.cljc") (str/ends-with? % "/check-small-tools.cljc")) sys/argv)
+  (apply -main *command-line-args*))

@@ -1,0 +1,17 @@
+(ns wc (:command main))
+
+(defn space? [c :i64] :bool (or (= c 32) (and (>= c 9) (<= c 13))))
+(defn width [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))
+
+(defn main [] :i64
+  (let [args *command-line-args*
+        text (if (empty? args) (slurp *in*) (slurp (first args)))
+        size (string-length text)]
+    (loop [i 0 lines 0 words 0 inside false]
+      (if (>= i size)
+        (do (println lines (if inside (+ words 1) words) size) 0)
+        (let [c (string-code-point-at text i)]
+          (recur (+ i (width c))
+                 (if (= c 10) (+ lines 1) lines)
+                 (if (and inside (space? c)) (+ words 1) words)
+                 (not (space? c))))))))

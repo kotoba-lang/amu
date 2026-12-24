@@ -46,7 +46,7 @@
    ["arguments" (concat ["run" "args.kotoba"] P ["--" "ab" "cde"]) 0 :any nil]
    ["declared" (concat ["run" "declared.kotoba"] P ["--" "ab" "cde"]) 0 :any nil]
    ;; a program gets no files, declared or not
-   ["no-files" (concat ["run" "fs.kotoba"] P) {"macos" 133 "linux" 120} "" {"macos" nil "linux" "KEXE_CAP {:wire 35 :refused :not-granted}"}]
+   ["no-files" (concat ["run" "fs.kotoba"] P) 126 "" "program stopped: it asked for :fs/app-data, which is not allowed"]
    ["type-error" (concat ["check" "bad.kotoba"] P) 1 "" named-error]
    ["run-type-error" (concat ["run" "bad.kotoba"] P) 1 "" named-error]
    ["missing-module" (concat ["run" "missing.kotoba"] P) 1 "" "E6002 required module my.gone is missing"]

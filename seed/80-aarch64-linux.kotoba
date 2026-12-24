@@ -456,9 +456,9 @@
             (let [w (io-err "seed-aarch64-linux: E7105 the packed payload's main must take no arguments\n")] 1)
           :else (xa-compile src out 2 V (vector-at H MM-R1) (vector-at H MM-R2) (vector-at H MM-R0) profile))))
 ;; ---- tool-runtime --output NEW (KOTOBA-1073): the runtime of small tools for macOS, raw code without a header ----
-;; The macOS packager puts it into the image of a program that needs it. It has three doors, 8 bytes each, that take the
+;; The macOS packager puts it into the image of a program that needs it. It has four doors, 8 bytes each, that take the
 ;; program's context: +0 start (x0 = context), +8 a capability call (as context slot 128), +16 the end of a command
-;; (x0 = the result of main, x19 = context). It uses x0..x17 only.
+;; (x0 = the result of main, x19 = context), +24 a character of a text (as context slot 144). It uses x0..x17 only.
 (defn- xa-tool-door [M :vector-i64 from :i64 f :i64] :vector-i64
   (-> M (xa-w (bit-or 0xAA0003E7 (i64-shift-left from 16))) (xa-fixrec 11 f) (xa-w 0x14000000)))
 (defn- xa-tool-build [] :vector-i64
@@ -466,9 +466,9 @@
         a (-> M (ac-clear) (xs-clear 197) (mem-set 197 (string-length guest)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 XA-TOOL) (xg-set 4 1)
               (xg-check-fns s 1) (xg-check-sir 1) (xa-check-float 1) (xr-check 1) (xs-scan s 1) (xs-check 1 0))]
     (cond (not= (vector-at a MM-ERR) 0) a
-          (or (= (vector-at a 198) 0) (= (vector-at a 199) 0) (= (vector-at a 216) 0) (= (vector-at a 217) 0)) (xg-err a 7102 1)
+          (or (= (vector-at a 198) 0) (= (vector-at a 199) 0) (= (vector-at a 216) 0) (= (vector-at a 217) 0) (= (vector-at a 218) 0)) (xg-err a 7102 1)
           :else (let [g (-> a (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1) (xg-index-labels 1)
-                            (xa-tool-door 0 (vector-at a 199)) (xa-tool-door 0 (vector-at a 216)) (xa-tool-door 19 (vector-at a 217))
+                            (xa-tool-door 0 (vector-at a 199)) (xa-tool-door 0 (vector-at a 216)) (xa-tool-door 19 (vector-at a 217)) (xa-tool-door 0 (vector-at a 218))
                             (xa-code 1) (xr-pool 1))]
                   (-> (xa-fix g 1) (mem-set MM-OUT-N 1) (xg-out-code 1))))))
 (defn- xa-tool-command [] :i64

@@ -2238,9 +2238,10 @@
 (defn- kxrt-h-wait5 [pid :i64 page :i64 limit :i64] :i64
   (let [stp (+ page 52000) ru (+ page 52200)
         w (loop [i 0] (let [w (kxrt-syscall 61 pid stp 0 ru 0 0)] (if (= w -4) (recur (inc i)) w)))
-        st (kxrt-h-status (bit-and (kxrt-load64 stp) 4294967295))
+        raw (bit-and (kxrt-load64 stp) 4294967295) st (kxrt-h-status raw)
         ms (+ (* 1000 (+ (kxrt-load64 ru) (kxrt-load64 (+ ru 16)))) (quot (+ (kxrt-load64 (+ ru 8)) (kxrt-load64 (+ ru 24))) 1000))]
     (cond (< w 0) 70
+          (= (bit-and raw 127) 0) st   ; it ended by itself: a command may use every code up to 255
           (and (= st 137) (>= ms (- (* 1000 limit) 50))) (kxrt-h-etime (+ page 49000) limit)
           :else (kxrt-h-sig st (+ page 49000)))))
 (defn- kxrt-h-close-except [keep :i64] :i64
@@ -3325,7 +3326,7 @@
 ;; ---- small tools: state T, a private mapping ----
 ;; 0 grants 8 message length 16 cwd length 24 previous capability handler (macOS) 32 input start 40 input end
 ;; 48 input ended 56 skip one LF 64 matched grant 72 rest of the path 80 open file
-;; 88 length of the path 96 close the file afterwards 104 temporary names
+;; 88 length of the path 96 close the file afterwards 104 temporary names 112 previous character function (macOS)
 ;; 4096 cwd  8192 message  24576 absolute path  36864 stat  37888 temporary name  38912 openat2 how
 ;; 49152 grants (64 x 64 bytes: want, fd, kind, typed path, length, real path, length, last name)
 ;; 65536 grant paths (64 x 8192)  1048576 input (65536)
@@ -3470,7 +3471,7 @@
 (defn- kxrt-t-in-some [n :i64] :i64
   (let [a (kxrt-t-in) k (if (> n a) a n) p (kxrt-q-top)]
     (cond (or (= n 0) (= a 0)) (kxrt-q-take 0 0)
-          (< n 0) (let [z (+ (kxrt-t-begin) `read-input needs a count of 1 or more`)] (kxrt-t-refuse 0 1))
+          (< n 0) (let [z (+ (kxrt-t-begin) `read-input needs a count of 0 or more`)] (kxrt-t-refuse 0 1))
           (< (kxrt-q-room) (+ k 16)) (kxrt-t-room 0)
           :else
           (let [z (kxrt-t-copy p (kxrt-t-in-buf) k) y (kxrt-t-p 32 (+ (kxrt-t-g 32) k)) t (kxrt-t-tail p k)
@@ -3868,18 +3869,32 @@
   (let [d (+ (kxrt-q-state) 4096) z (kxrt-store8 d 46) y (kxrt-store8 (inc d) 0) fd (kxrt-q-open d (kxrt-q-flag 1))
         n (if (< fd 0) -1 (kxrt-q-real fd d)) x (if (< fd 0) 0 (kxrt-q 2 fd 0 0 0 0 0))]
     (kxrt-t-p 16 (if (= n 1) 0 n))))
-;; the image calls this once before main, slot 128 for every capability and slot 136 with the result of a command
+;; the image calls this once before main, slot 128 for every capability, slot 136 with the result of a command and slot 144
+;; for a character of a text
 (defn- kxrt-start [c :i64] :i64
   (let [m (kxrt-syscall 197 0 1114112 3 4098 -1 0) z (if (< m 0) (kxrt-q-exit 125) (kxrt-store64 (+ (kxrt-ctx) 432) m))
         w (kxrt-t-cwd) argc (kxrt-w8 416) av (kxrt-w8 424)
         n (kxrt-t-options (dec argc) (+ av 8)) y (kxrt-store64 (+ (kxrt-ctx) 416) (- argc n))
-        x (kxrt-store64 (+ (kxrt-ctx) 424) (+ av (* 8 n))) h (kxrt-t-p 24 (kxrt-w8 128))]
+        x (kxrt-store64 (+ (kxrt-ctx) 424) (+ av (* 8 n))) h (kxrt-t-p 24 (kxrt-w8 128)) g (kxrt-t-p 112 (kxrt-w8 144))
+        s (kxrt-store64 (+ (kxrt-ctx) 144) (+ (kxrt-w8 440) 16))]
     (kxrt-store64 (+ (kxrt-ctx) 128) (kxrt-w8 440))))
 (defn- kxrt-slot-128 [c :i64 wire :i64 rk :i64 sk :i64 h :i64] :i64
   (cond (or (not= rk 1) (not= sk 1)) (kxrt-call (kxrt-t-g 24) wire rk sk h)
         (= wire 41) (kxrt-t-stdin h)
         (or (= wire 48) (= wire 49)) (kxrt-t-file wire h)
         :else (kxrt-call (kxrt-t-g 24) wire rk sk h)))
+;; string-code-point-at where the code itself has no answer (seed/41 gn-rt-cpa). The function of the image reads the whole
+;; text again for every character that is not ASCII, which takes minutes for a text of some MiB; a text it has found to be
+;; UTF-8 (its mark is 1) is read here at the place that is asked for. Everything else, every refusal too, stays with it.
+(defn- kxrt-slot-144 [c :i64 h :i64 i :i64] :i64
+  (let [ok (if (or (<= h 0) (> h (kxrt-load64 (kxrt-w8 288)))) false
+             (and (= (kxrt-load8 (+ (kxrt-w8 304) (dec h))) 1) (and (>= i 0) (< i (kxrt-q-size h)))))
+        p (if ok (+ (kxrt-q-text h) i) 0) b (if ok (kxrt-load8 p) 128)]
+    (cond (< b 128) b
+          (< b 192) (kxrt-call (kxrt-t-g 112) h i 0 0)
+          (< b 224) (+ (* 64 (- b 192)) (- (kxrt-load8 (+ p 1)) 128))
+          (< b 240) (+ (* 4096 (- b 224)) (* 64 (- (kxrt-load8 (+ p 1)) 128)) (- (kxrt-load8 (+ p 2)) 128))
+          :else (+ (* 262144 (- b 240)) (* 4096 (- (kxrt-load8 (+ p 1)) 128)) (* 64 (- (kxrt-load8 (+ p 2)) 128)) (- (kxrt-load8 (+ p 3)) 128)))))
 (defn- kxrt-slot-136 [r :i64] :i64 (kxrt-q-exit (if (or (< r 0) (> r 255)) 255 r)))
 ")
 (defn- tl-blob-text [] :string

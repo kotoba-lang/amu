@@ -73,8 +73,8 @@
         want (fn [name got expected] (u/chk (= got expected) (str name "\n  got      " (pr-str got) "\n  expected " (pr-str expected))))
         ungranted (fn [file line] (str "ok\n:net/dial is used in " file ", line " line ". amu run does not grant it.\n"))
         stopped (fn [name [code out err]]
-                  (u/chk (and (not= 0 code) (= "" out)
-                              (.startswith err "program stopped: it asked for :net/dial, which is not allowed\n"))
+                  (u/chk (and (= 126 code) (= "" out)
+                              (= err "program stopped: it asked for :net/dial, which is not allowed\n"))
                          (str name " " code " " (pr-str out) " " (pr-str err))))
         single (fn [clause body] (str "(ns p (:export [main])" clause ")\n" body "\n"))]
 
@@ -96,15 +96,15 @@
                    (for [s shapes [w wrapper] (take (or (nth s 3 nil) 99) (map-indexed vector wrappers))] [s w wrapper]))]
       (println "shapes" (count n)))
 
-    ;; every other capability, alone: listed under its own name; :clock/now has a second spelling (perform)
+    ;; every other capability, alone: listed under its own name (amu run gives :io/read: check-small-tools); :clock/now has a second spelling (perform)
     (let [other [":hash/sha256" ":clock/now" ":process/spawn" ":entropy/draw" ":env/read" ":fs/browse" ":fs/app-data" ":sys/cwd"
-                 ":io/read" ":gpu/compute" ":net/listen" ":net/accept" ":net/read" ":net/write"]
+                 ":gpu/compute" ":net/listen" ":net/accept" ":net/read" ":net/write"]
           n (pmap* (fn [[i cap expr]]
                      (let [d (folder (str "name-" i) {"p.kotoba" (single "" (str "(defn main [] :i64 " expr ")"))})
                            [code out err] (amu-in d "check" "p.kotoba" "--capabilities")
                            run (amu-in d "run" "p.kotoba")]
                        (u/chk (and (= 0 code) (= "" err) (.startswith out (str cap " p.kotoba:2:")) (= 1 (.count out "\n"))) (str cap " " code out err))
-                       (u/chk (.startswith (nth run 2) (str "program stopped: it asked for " cap ", which is not allowed\n")) (str cap run))
+                       (u/chk (= [126 (str "program stopped: it asked for " cap ", which is not allowed\n")] [(first run) (nth run 2)]) (str cap run))
                        1))
                    (concat (map-indexed (fn [i cap] [i cap (str "(string-length (typed-cap-call " cap " :string :string \"x\"))")]) other)
                            [["perform" ":clock/now" "(perform :clock/now 0)"]]))]
