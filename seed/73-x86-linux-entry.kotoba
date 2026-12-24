@@ -8,6 +8,16 @@
             (string-concat " at " (string-concat (mem-u2dec (vector-at M MM-ERR-POS))
               (string-concat " detail " (string-concat (mem-u2dec (vector-at M MM-ERR-N)) " ")))))))]
     (drv-fail0 (vector-at M MM-ERR))))
+;; KOTOBA-1080: this closure has no project loader (seed/60) and prints numbers, not sentences: a program without an exported
+;; main is E7102 here; xg-check-fns refuses a main of another shape with the same number.
+(defn- drv-main-gate [M :vector-i64 S :string program? :bool] :vector-i64
+  (loop [f 1]
+    (cond (not= (vector-at M MM-ERR) 0) M
+          (>= f (vector-at M MM-FN-N)) (xg-err M 7102 0)
+          (and (= (xg-f M f FF-EXPORT) 1)
+               (let [sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))]
+                 (string=? (string-substring S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END))) "main"))) M
+          :else (recur (inc f)))))
 (defn- xg-default [] :i64 (drv-fail0 E-USAGE))
 (defn- seed-main [] :i64
   (cond (and (>= (io-argc) 4) (string=? (io-arg 0) "compile") (string=? (io-arg 2) "--target")
