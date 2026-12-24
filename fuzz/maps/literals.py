@@ -1,9 +1,9 @@
 """literals.py COMPILER [linux|wasm|macos] [NODE|PACKAGER] [COUNT] [SEED]: maps and sets written out in the source, of 0 to 31
 entries and 0 to 32 items, with computed keys in any order. Checks order, values, count, lookup, dissoc/disj, keys/vals and
 equality of the same content written in another order; items of a set may be the same, the same key twice stops a map."""
-import os,random,re,subprocess,sys,tempfile
+import atexit,os,random,re,shutil,subprocess,sys,tempfile
 C=os.path.abspath(sys.argv[1]); T=sys.argv[2] if len(sys.argv)>2 else "linux"; X=sys.argv[3] if len(sys.argv)>3 else "-"; N=int(sys.argv[4]) if len(sys.argv)>4 else 40; S=int(sys.argv[5]) if len(sys.argv)>5 else 1
-H=os.path.dirname(os.path.abspath(__file__)); D=os.path.realpath(tempfile.mkdtemp())
+H=os.path.dirname(os.path.abspath(__file__)); D=os.path.realpath(tempfile.mkdtemp()); atexit.register(shutil.rmtree,D,True)
 if T=="macos": sys.path.insert(0,H); import macbuild; macbuild.fd3(D)
 s64=lambda x:(x+2**63)%2**64-2**63
 # a is 3 when the program runs

@@ -7,6 +7,9 @@ almost all of the memory was free. Now a changed map or set is one vector, and o
 Median of user and system time, peak memory, and how many maps or rows one run can make before it stops (found by trying,
 to about 2 %).
 
+**The macOS numbers are provisional**: the compiler measured there has a fault in another part (KOTOBA-1064, a comparison can
+be removed wrongly on ARM64). They will be measured again with the repaired compiler.
+
 | Program | System | Time before | after | Memory before | after | Most in one run before | after |
 |---|---|--:|--:|--:|--:|--:|--:|
 | 4,000 maps of 30 entries, grown key by key | macOS | 60.2 ms | 8.0 ms | 651 MB | 32 MB | 4,352 | 135,168 |

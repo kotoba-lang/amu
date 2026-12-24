@@ -1,8 +1,8 @@
 """run.py BEFORE AFTER linux|macos|wasm PACKAGER|NODE|- [RUNS]: many small maps and sets, both compilers in turn.
 Median user+system time in ms, peak memory in MB, and how many maps one run can make before "out of memory"."""
-import os,resource,statistics,subprocess,sys,tempfile
+import atexit,os,shutil,statistics,subprocess,sys,tempfile
 H=os.path.dirname(os.path.abspath(__file__)); M=os.path.join(H,"../../../fuzz/maps"); sys.path.insert(0,M)
-C=[os.path.abspath(x) for x in sys.argv[1:3]]; S=sys.argv[3]; P=sys.argv[4]; R=int(sys.argv[5]) if len(sys.argv)>5 else 9; D=os.path.realpath(tempfile.mkdtemp())
+C=[os.path.abspath(x) for x in sys.argv[1:3]]; S=sys.argv[3]; P=sys.argv[4]; R=int(sys.argv[5]) if len(sys.argv)>5 else 9; D=os.path.realpath(tempfile.mkdtemp()); atexit.register(shutil.rmtree,D,True)
 if S=="macos":
     import macbuild; macbuild.fd3(D)
 L5='{"id" i "price" (* 3 i) "count" (rem i 100) "shop" (rem i 7) "day" (rem i 365)}'
