@@ -11,7 +11,7 @@
         copied (vector-i64-from-bytes bytes)
         split (quot n 2)
         joined (bytes-concat (bytes-slice bytes 0 split) (bytes-slice bytes split n))
-        changed (if (> n 0) (vector-assoc! source 0 255) source)]
+        changed (if (> n 0) (vector-assoc! filled 0 255) filled)]
     (let [values-ok
           (and (= (bytes-count bytes) n) (= (vector-count copied) n)
                (= (bytes-count joined) n)
