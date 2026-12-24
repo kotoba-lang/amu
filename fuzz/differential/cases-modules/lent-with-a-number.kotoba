@@ -1,0 +1,8 @@
+;; expect: 212
+;; lib got h for good and lends it to b, which appends to it and changes the new vector; lib appends to h after that
+(ns b (:export [next1]))
+(defn next1 [v :vector-i64] :i64 (let [c (vector-assoc! (vector-conj v 5) 0 2)] (vector-at c 0)))
+(ns lib (:require [b :as b]) (:export [f]))
+(defn f [h :vector-i64] :i64 (let [r (b/next1 h) g (vector-conj h 7)] (+ (* 100 (vector-count g)) (* 10 (vector-at g 0)) r)))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn main [] :i64 (l/f (vector-conj (vector-i64) 1)))

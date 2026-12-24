@@ -1,0 +1,4 @@
+;; expect: 983498349834
+;; every name of the changed vector sees the change, also one the answer was bound to
+(ns u (:export [main]))
+(defn main [] :i64 (let [v [1 2 3] w (conj v 4) u w _ (vector-assoc! w 0 9) x (vector-assoc! u 1 8)] (+ (* 100000000 (reduce (fn [h x] (+ (* h 10) x)) 0 u)) (* 10000 (reduce (fn [h x] (+ (* h 10) x)) 0 w)) (reduce (fn [h x] (+ (* h 10) x)) 0 x))))
