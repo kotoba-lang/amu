@@ -20621,13 +20621,30 @@
           :else (t2-leafy-calls? M (inc i)))))
 ;; every requirement except the size: the expansion is tried (t2-xcall) and kept when it is small after branch-free
 ;; conversion (decision trees become one table lookup, cheap diamonds selects)
+(defn- t2-lbl-before? [M :vector-i64 p :i64 j :i64 L :i64] :bool
+  (cond (>= p j) false
+        (and (= (gn-op M p) OP-LABEL) (= (gn-sir M p IF-A) L)) true
+        :else (t2-lbl-before? M (inc p) j L)))
+(defn- t2-nback-h [M :vector-i64 s :i64 i :i64 hdr :i64] :i64
+  (let [op (gn-op M i)
+        L (cond (= op OP-BR) (gn-sir M i IF-A) (or (= op OP-BRZ) (= op OP-BRNZ)) (gn-sir M i IF-B) :else -1)
+        back (and (>= L 0) (t2-lbl-before? M s i L))]
+    (cond (or (= op OP-END) (= op 0)) (if (= hdr -2) 2 (if (= hdr -1) 0 1))
+          back (let [nh (cond (= hdr -1) L (= hdr L) hdr :else -2)]
+                 (if (= nh -2) 2 (t2-nback-h M s (inc i) nh)))
+          :else (t2-nback-h M s (inc i) hdr))))
+(defn- t2-nback [M :vector-i64 s :i64 i :i64 n :i64] :i64 (t2-nback-h M s i -1))
 (defn- t2-callee-pre? [M :vector-i64 g :i64 n :i64 depth :i64 big :bool] :bool
   (let [k (gn-fnf M g FF-KIND) p (gn-fnf M g FF-SIR)]
     (and (> g 0) (< g (vector-at M MM-FN-N)) (<= depth t2-xdepth-max) (not= g (t2-g M t2-s-f))
          (or (= k FK-DEFN) (= k FK-PRIV)) (not (lw-tmpl? M g)) (not (lw-spec? M g)) (not (gn-clamp-open M g))
          (> p 0) (< p (vector-at M MM-SIR-N)) (= (gn-op M p) OP-FN) (= (gn-sir M p IF-A) g)
          (= (gn-fnf M g FF-NPARAMS) n) (= (gn-sir M p IF-B) n)
-         (t2-xops-ok? M (inc p)) (not (t2-loops? M (inc p)))
+         (t2-xops-ok? M (inc p))
+         (or (not (t2-loops? M (inc p)))
+             (and (= (t2-g M t2-s-xloop) 1) (t2-callfree? M (inc p))
+                  (<= (t2-nback M (inc p) (inc p) 0) 1)
+                  (<= (bit-and (t2-xcost M (inc p) 0 0) 65535) 192)))
          (not= (t2-g M (+ t2-a-st g)) 4)   ; a kernel carrying the keep marker stays a real call
          ;; ordinary inlining skips a link that itself specializes a non-leaf callee with constant arguments (each
          ;; inlined link would expand another copy): it stays a real call that specializes once
@@ -20773,6 +20790,10 @@
           :else (t2-sir-calls M (inc i) g n))))
 (defn- t2-xcall [M :vector-i64 j :i64 g :i64 t :i64 n :i64 so :i64 d :i64 pub :i64] :vector-i64
   (let [big (t2-callee-big? M t n) sp (t2-g M t2-s-xsp) nd (inc d)
+        xloop0 (t2-g M t2-s-xloop)
+        xloop (if (or (= xloop0 1) (and (= d 0) (let [fp (inc (gn-fnf M (t2-g M t2-s-f) FF-SIR))]
+                                                  (and (t2-in-loop? M fp j) (<= (t2-sir-calls M fp g 0) 2))))) 1 0)
+        M (t2-s M t2-s-xloop xloop)
         hit-depth (> nd t2-xdepth-max)
         hit-try (>= (t2-g M t2-s-xtry) t2-xtry-max)
         hit-kept (>= (t2-g M t2-s-xkept) t2-xkept-max)
@@ -20787,7 +20808,7 @@
     ;; (falling back cleanly to a real call or ordinary codegen). Pass nd=(inc d) to t2-xinline so depth <= t2-xdepth-max holds.
     (if (or (not (t2-callee-pre? M g n nd big)) (t2-xactive? M g 0 sp) (>= sp t2-xstk-n)
             hit-try hit-kept hit-words hit-cost)
-      (t2-xcall-out (t2-s M t2-s-xlimit lim) j g t n pub)
+      (t2-xcall-out (-> M (t2-s t2-s-xloop xloop0) (t2-s t2-s-xlimit lim)) j g t n pub)
       (let [o0 (t2-g M t2-s-xo) lab0 (t2-g M t2-s-xlab) ns0 (t2-g M t2-s-xns) dp0 (t2-g M t2-s-xdp) nsmax0 (t2-g M t2-s-xnsmax)
             lit0 (vector-at M MM-LIT-N) litb0 (vector-at M MM-LITB-N) fail0 (t2-g M t2-s-fail) hc0 (t2-g M t2-s-hascall)
             cvb0 (t2-g M t2-s-cvb) cvo0 (t2-g M t2-s-cvo) io0 (t2-g M t2-s-inlops) ir0 (t2-g M t2-s-inlraw) cr0 (t2-g M t2-s-credit)
@@ -20796,10 +20817,7 @@
             ;; a callee the existing backend called plainly from F: real calls inside its inlined copy are credited
             cred0 (t2-g M t2-s-xcred)
             cred (if (or (= cred0 1) (> (t2-old-calls M g (t2-g M t2-s-fix0) 0) (t2-new-calls M g (t2-g M t2-s-xb) 0))) 1 0)
-            xloop0 (t2-g M t2-s-xloop)
-            xloop (if (or (= xloop0 1) (and (= d 0) (let [fp (inc (gn-fnf M (t2-g M t2-s-f) FF-SIR))]
-                                                      (and (t2-in-loop? M fp j) (<= (t2-sir-calls M fp g 0) 2))))) 1 0)
-            M1 (-> (t2-xinline (-> M (t2-s t2-s-cvb 0) (t2-s t2-s-cvo 0) (t2-s t2-s-xcred cred) (t2-s t2-s-xloop xloop)
+            M1 (-> (t2-xinline (-> M (t2-s t2-s-cvb 0) (t2-s t2-s-cvo 0) (t2-s t2-s-xcred cred)
                                    (t2-s (+ t2-a-xstk sp) g) (t2-s t2-s-xsp (inc sp))
                                    (t2-s t2-s-xtry (inc (t2-g M t2-s-xtry)))
                                    (t2-s t2-s-xmaxd (gn-max (t2-g M t2-s-xmaxd) nd)))
@@ -20841,7 +20859,7 @@
               (t2-s t2-s-xkept nkept) (t2-s t2-s-xwords nwords)
               (t2-s t2-s-inlops (+ io0 (gn-min (- (t2-g M3 t2-s-inlops) io0) (* (if big 2 1) nop))))
               (t2-s t2-s-inlraw (+ ir0 (gn-min (- (t2-g M3 t2-s-inlraw) ir0) nop))))
-          (t2-xcall-out (-> M3 (t2-s t2-s-xo o0) (t2-s t2-s-xlab lab0) (t2-s t2-s-xns ns0) (t2-s t2-s-xdp dp0) (t2-s t2-s-xnsmax nsmax0)
+          (t2-xcall-out (-> M3 (t2-s t2-s-xloop xloop0) (t2-s t2-s-xo o0) (t2-s t2-s-xlab lab0) (t2-s t2-s-xns ns0) (t2-s t2-s-xdp dp0) (t2-s t2-s-xnsmax nsmax0)
                             (gn-put MM-LIT-N lit0) (gn-put MM-LITB-N litb0) (t2-s t2-s-fail fail0) (t2-s t2-s-hascall hc0)
                             (t2-s t2-s-cvb cvb0) (t2-s t2-s-cvo cvo0)
                             (t2-s t2-s-xkept kept0) (t2-s t2-s-xwords words0)
@@ -20854,8 +20872,9 @@
           wrapper (> (gn-call-wrapper M j g (gn-sir M j IF-B) n) 0)
           leaf (t2-gleaf? M (inc p))
           ;; region mode: wrapper -> caller's mode; leaf g -> unpublished then PUB at exit (when caller publishes)
-          gpub (cond wrapper pub leaf 0 :else 1)
-          pubexit (and (not wrapper) leaf (= pub 1))
+          gloop (t2-loops? M (inc p))
+          gpub (cond wrapper pub (and leaf (not gloop)) 0 :else 1)
+          pubexit (and (not wrapper) leaf (not gloop) (= pub 1))
           rng (t2-xlrange M (inc p) -1 -1)
           lo (if (< rng 0) 0 (quot rng 1048576))
           hi (if (< rng 0) -1 (- rng (* (quot rng 1048576) 1048576)))
