@@ -674,6 +674,7 @@
 ;; a wrong number of arguments: names that take several numbers of them
 (defn- drv-hint-arity [k :string] :string
   (cond (or (string=? k "min") (string=? k "max")) (string-concat "write (" (string-concat k (string-concat " a b), or more values. For the items of a vector write " (string-concat "(reduce " (string-concat k " (first xs) xs)")))))
+        (or (string=? k "option-value") (string=? k "option-or")) (string-concat "write (" (string-concat k " x default)"))
         (string=? k "print") "print needs at least one value"
         (string=? k "range") "write (range n), (range from to) or (range from to step)"
         (string=? k "sort") "sort takes one vector or list, the smallest first. For the largest first write (reverse (sort xs))"
@@ -683,6 +684,7 @@
   (cond (string=? k "nil?") "a value that may be missing has an option type. Write (if-some [x opt] ... ...)"
         (or (string=? k "println") (or (string=? k "print") (string=? k "str")))
         "it takes text, :i64 and true or false. For the items of a vector write (doseq [x xs] (println x)), for a value of a map (get m key 0)"
+        (or (string=? k "option-value") (string=? k "option-or")) (string-concat "in (" (string-concat k " x default) x is a value that may be missing, and default has the type of what is in it"))
         (string=? k "string-join") "the items must be text or :i64. For others make text first: (string-join \" \" (map (fn [x] (str x)) xs))"
         (string=? k "conj") "an empty [] holds :i64 values. For text start with (typed-list-new [:list :string])"
         (string=? k "concat") "every argument must be a vector or a list of the same type. For one value x write [x]"
@@ -753,6 +755,7 @@
         (= c 2111) (if (string=? k "for") "for takes one name and one value: (for [x xs] (* x x)). To print for every item write (doseq [x xs] ...)" (cond (string=? k "fn") "a fn has no name: (fn [x] ...). For a function that calls itself write defn"
                                  (string=? k "loop") "write (loop [i 0] ...), at least one name with its first value"
                                  (or (string=? k "dotimes") (string=? k "doseq")) (string-concat "write (" (string-concat k (if (string=? k "doseq") " [x xs] ...)" " [i 10] ...)")))
+                                 (drv-hint-after? src pos ":keys [") (string-concat "give the whole value one name, m, and read each field: (:" (string-concat k (string-concat " m) of a record, (get m :" (string-concat k " 0) of a map"))))
                                  :else (drv-hint-let src pos k)))
         (= c 2126) (string-concat "write it between the parameters and the body, :i64, :string or another type: (defn " (string-concat k " [...] :string ...)"))
         (= c 1101) "there is one bracket too many here or in the lines above"

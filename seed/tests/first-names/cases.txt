@@ -449,3 +449,27 @@ For the largest first write (reverse (sort xs))
 (println (string-join " " (map (fn [x] (even? x)) [1 2])))
 --- err
 the items must be text or :i64. For others make text first
+## own-print-inner
+(defn main [] :i64 (print "a" "") (let [print 5] (println print)) (let [g (fn [for] (* for 2))] (println (g 4))) (println (string-join "," (for [i [1 2]] i))) (print "z") (println) 0)
+--- out
+a 5
+8
+1,2
+z
+## range-nothing
+(println (count (range 3 3 0)) (count (range 2)))
+--- out
+0 2
+## hint-own-print-inner
+(let [print 5] (print "a"))
+--- err
+print is the name of a value here
+## hint-option-value-default
+(println (option-value (parse-long "3") "x"))
+--- err
+default has the type of what is in it
+## hint-keys-parameter
+(defn f [{:keys [x]}] :i64 x)
+(defn main [] :i64 0)
+--- err
+give the whole value one name, m, and read each field: (:x m) of a record, (get m :x 0) of a map

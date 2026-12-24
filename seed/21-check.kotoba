@@ -8477,7 +8477,7 @@
     (string-concat "(defn- __nm-drop [n :i64 xs :vector-i64 w :any] :vector-i64 (__nm-slice xs (__nm-clamp n (vector-count xs) 0) (vector-count xs) 0))\n"
     (string-concat "(defn- __nm-reverse [xs :vector-i64 w :any] :vector-i64 (let [n (vector-count xs)] (loop [i 0 r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (vector-assoc! r i (vector-at xs (- (- n 1) i))))))))\n"
     (string-concat "(defn- __nm-concat [a :vector-i64 b :vector-i64 w :any] :vector-i64 (let [m (vector-count a) n (+ m (vector-count b))] (loop [i 0 r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (vector-assoc! r i (if (< i m) (vector-at a i) (vector-at b (- i m)))))))))\n"
-    "(defn- __nm-range [a :i64 b :i64 s :i64 w :any] :vector-i64 (let [d (cond (= s 0) -1 (> s 0) (if (>= a b) 0 (- b a)) (<= a b) 0 :else (- a b)) n (cond (< d 0) (vector-at [0] 1) (= d 0) 0 :else (+ (quot (- d 1) (if (> s 0) s (- 0 s))) 1))] (loop [i 0 x a r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (+ x s) (vector-assoc! r i x))))))\n"))))))))))))))))))))
+    "(defn- __nm-range [a :i64 b :i64 s :i64 w :any] :vector-i64 (let [d (cond (= a b) 0 (= s 0) -1 (> s 0) (if (>= a b) 0 (- b a)) (<= a b) 0 :else (- a b)) n (cond (< d 0) (vector-at [0] 1) (= d 0) 0 :else (+ (quot (- d 1) (if (> s 0) s (- 0 s))) 1))] (loop [i 0 x a r (vector-alloc n)] (if (>= i n) r (recur (+ i 1) (+ x s) (vector-assoc! r i x))))))\n"))))))))))))))))))))
           (string-concat (ck-r6b-pick m 8192 (string-concat (string-concat "(defn- __nm-lti [x :i64 a :i64 b :i64 w :any] :bool (< a b))\n"
     "(defn- __nm-sorti [v :vector-i64 w :any] :vector-i64 (__nm-byi 0 v 0))\n") (ck-nm-sorts "i" ":i64"))))
           (string-concat (ck-r6b-pick m 8192 (string-concat (string-concat "(defn- __nm-lss [a :string b :string w :any] :bool (loop [i 0] (cond (>= i (string-byte-length b)) false (>= i (string-byte-length a)) true :else (let [x (string-code-point-at a i) y (string-code-point-at b i)] (cond (= x y) (recur (+ i (cond (< x 128) 1 (< x 2048) 2 (< x 65536) 3 :else 4))) (= (< x 65536) (< y 65536)) (< x y) (< x 65536) (< x 57344) :else (>= y 57344))))))\n"
@@ -8520,23 +8520,35 @@
     (ck-ds-fn (ck-become M12 cb (ck-r M12)) cb)))
 
 ;; ---- println print for: rewritten before typing ----
-;; println, print and for are read before locals are known: where a top-level form c has one of them as a parameter or a
-;; local (a symbol standing directly in [..] or {..}), it keeps the name in that form. Slot 261 of the cache holds the bits.
+;; println, print and for are read before locals are known: a list that binds one of them (a symbol standing directly in its
+;; own [..], as in (let [print 5] ..), (fn [print] ..) or a defn) keeps the name inside, and the heads there get NF-AUX -1.
 (defn- ck-nm-own [M :vector-i64 c :i64] :vector-i64
   (if (and (zero? (ck-r6b-fn M 478949250322053202)) (and (zero? (ck-r6b-fn M -1009171859682705740)) (zero? (ck-r6b-fn M 2435665918843743612))))
-    M
-    (nm-put M (+ (vector-at M (ck-cache)) 261) (ck-nm-own-bits M (nm-first M c) false))))
-(defn- ck-nm-own-bits [M :vector-i64 c0 :i64 in :bool] :i64
+    (ck-touch M)
+    (ck-nm-own1 M c 0)))
+;; node c and what stands in it; sh = the names (one bit each) that lists around it bind
+(defn- ck-nm-own1 [M :vector-i64 c :i64 sh :i64] :vector-i64
+  (let [k (nm-kind M c)]
+    (if (not (or (= k ND-LIST) (or (= k ND-VEC) (or (= k ND-MAP) (= k ND-SET)))))
+      (ck-touch M)
+      (let [f (nm-first M c)
+            s (if (= k ND-LIST) (bit-or sh (ck-nm-binds M f false)) sh)
+            h (if (and (pos? s) (= k ND-LIST)) (ck-nm-pcode M f) 0)]
+        (loop [M1 (if (pos? (bit-and s h)) (nm-set-nf M f NF-AUX -1) M) x f]
+          (if (zero? x) (ck-touch M1) (recur (ck-nm-own1 M1 x s) (nm-next M1 x))))))))
+;; 1 println, 2 print, 4 for; 0 for any other node
+(defn- ck-nm-pcode [M :vector-i64 n :i64] :i64
+  (let [k (if (= (nm-kind M n) ND-SYM) (ck-nm-code (nm-sf M (nm-sym-of M n) SF-HASH)) 0)] (if (and (pos? k) (< k 4)) (i64-shift-left 1 (- k 1)) 0)))
+(defn- ck-nm-binds [M :vector-i64 c0 :i64 in :bool] :i64
   (loop [c c0 r 0]
     (if (zero? c)
       r
-      (let [k (nm-kind M c)
-            nc (if (and in (= k ND-SYM)) (ck-nm-code (nm-sf M (nm-sym-of M c) SF-HASH)) 0)]
+      (let [k (nm-kind M c)]
         (recur (nm-next M c)
-               (cond (and (pos? nc) (< nc 4)) (bit-or r (i64-shift-left 1 nc))
-                     (or (= k ND-VEC) (= k ND-MAP)) (bit-or r (ck-nm-own-bits M (nm-first M c) true))
-                     (or (= k ND-LIST) (= k ND-SET)) (bit-or r (ck-nm-own-bits M (nm-first M c) false))
-                     :else r))))))
+               (bit-or r (cond (= k ND-VEC) (ck-nm-binds M (nm-first M c) true)
+                               (and in (= k ND-MAP)) (ck-nm-binds M (nm-first M c) true)
+                               in (ck-nm-pcode M c)
+                               :else 0)))))))
 ;; library text T of module S: first, second and rest that S defines itself step aside there
 (defn- ck-nm-aside [S :string T :string] :string
   (if (< (string-index-of T "(defn- first [d ") 0)
@@ -8552,7 +8564,7 @@
         s (nm-sym-of M h)
         k (if (and (= (nm-kind M n) ND-LIST) (= (nm-kind M h) ND-SYM) (ck-r6b-free? M s)) (ck-nm-code (nm-sf M s SF-HASH)) 0)]
     (cond (or (zero? k) (> k 3)) 0
-          (pos? (bit-and (vector-at M (+ (vector-at M (ck-cache)) 261)) (i64-shift-left 1 k))) 0
+          (neg? (nm-nf M h NF-AUX)) 0
           (zero? (ck-r6b-fn M (case k 1 478949250322053202 2 -1009171859682705740 2435665918843743612))) 0
           :else k)))
 (defn- ck-nm-ds [M :vector-i64 n :i64] :vector-i64
