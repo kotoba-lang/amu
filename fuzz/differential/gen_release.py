@@ -1,12 +1,8 @@
-"""Random programs for automatic memory release (amu#1991). They have no evaluator: run.py --against compares two compilers.
+#!/usr/bin/env python3
+"""Random programs in which a value made in a function or a loop leaves it in some way (KOTOBA-1071).
 
-escape  a value made in a function or a loop leaves it in some way: result, carried value, closure, record, option, map ...
-        Every value is read again after more memory was used, so memory that is given back too early changes the result.
-hide    a pair handle is turned into a plain number and back in one of 40 ways, then read
-carry   handles in the carried values of a loop, moved, chosen and stored in older vectors
-depth   long call chains, explicit arena-scope and recursion: how many scopes are open at once
-
-MODES[mode](seed) returns (source, features). A mode and a seed always give the same program.
+Type-directed. Every non-number value is read again after more memory was used, so memory that was given back too early
+changes the result. gen(seed) -> source. The same seed always gives the same program.
 """
 import random
 
@@ -516,7 +512,19 @@ def gen_carry(seed):
     return '\n'.join(out) + '\n', f
 
 
-MODES = {'escape': gen, 'hide': gen_hide, 'depth': gen_depth, 'carry': gen_carry}
+def gen_nopair(seed):
+    """The same programs without pair: then the pass takes every :i64 for a number."""
+    s, f = gen(seed)
+    s = s.replace('(pair-first ', '(pf ').replace('(pair-second ', '(ps ').replace('(pair ', '(mkn ')
+    a, b = s.split('\n', 1)
+    return a + '''
+(defn- mkn [a :i64 b :i64] :i64 (bit-and (+ (* a 31) b) 1048575))
+(defn- pf [x :i64] :i64 (quot x 31))
+(defn- ps [x :i64] :i64 (quot x 37))
+''' + b, f
+
+
+MODES = {'nopair': gen_nopair, 'escape': gen, 'hide': gen_hide, 'depth': gen_depth, 'carry': gen_carry}
 
 if __name__ == '__main__':
     import sys

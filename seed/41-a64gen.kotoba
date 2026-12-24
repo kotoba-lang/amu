@@ -3066,9 +3066,10 @@
 ;; Exact closed vector/row/column reader, with original wrapped i64 indexing.
 ;; No check moves before the original private entry charge or arithmetic.
 (defn- mr-reader [M :vector-i64 i :i64 f :i64 n :i64] :i64
- (let [p (gn-fnf M f FF-SIR) fuel (if (= (gn-op M (inc p)) OP-FUEL) 1 0)
+ (let [g (if (and (> f 0) (< f (vector-at M MM-FN-N))) f 0)   ; not every caller has looked at the operation: f can be any word
+       p (gn-fnf M g FF-SIR) fuel (if (= (gn-op M (inc p)) OP-FUEL) 1 0)
        q (gn-skiplab M (+ p 1 fuel))]
-  (if (and (> f 0) (< f (vector-at M MM-FN-N)) (> p 0)
+  (if (and (> g 0) (> p 0)
        (< (+ q 8) (vector-at M MM-SIR-N)) (= n 3)
        (= (gn-g M gn-f-leaf) 0) (< (gn-g M gn-f-vmode) 2) (not (gn-clamp-open M f))
        (not= (gn-op M (inc i)) OP-RES2)
