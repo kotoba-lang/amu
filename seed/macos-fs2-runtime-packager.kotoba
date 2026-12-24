@@ -2672,6 +2672,7 @@
     (mh-cmpi 8 56) (mh-b 0x54000000 473)
     (mh-cmpi 8 57) (mh-b 0x54000000 474)
     (mh-cmpi 8 58) (mh-b 0x54000000 477)
+    (mh-cmpi 8 59) (mh-b 0x54000000 478)
     (mh-b 0x14000000 90)
     ;; INFO: actual executable vnode path, cwd and 128 bits of kernel entropy.
     (mh-label 10) (mh-cmpi 20 7) (mh-b 0x54000001 90)
@@ -2770,6 +2771,25 @@
     (mh-mov 0 24) (mh-sys 6)
     (mh-str 31 22 0) (mh-i 0x79400ae8) (mh-str 8 22 8) (mh-ldr 8 23 96) (mh-str 8 22 16)
     (mh-imm 25 24) (mh-b 0x14000000 95)
+    ;; FSTAT-ID (op 59): open no-follow/nonblocking, require regular file,
+    ;; return [0, pad(7), dev_mode_nlink(8), ino(8), uid_gid(8),
+    ;;         mtime_sec(8), mtime_nsec(8), ctime_sec(8), ctime_nsec(8), size(8)] (72 bytes).
+    (mh-label 478) (mh-b 0x94000000 20) (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
+    (mh-mov 0 26) (mh-imm 1 16777476) (mh-imm 2 0) (mh-sys 5) (mh-b 0x54000002 92)
+    (mh-mov 24 0) (mh-mov 1 23) (mh-sys 339) (mh-b 0x54000002 93)
+    (mh-mov 0 24) (mh-sys 6)
+    (mh-i 0x79400ae8) (mh-imm 9 61440) (mh-i 0x8a090108)
+    (mh-imm 9 32768) (mh-cmp 8 9) (mh-b 0x54000001 90)
+    (mh-str 31 22 0)
+    (mh-ldr 8 23 0) (mh-str 8 22 8)
+    (mh-ldr 8 23 8) (mh-str 8 22 16)
+    (mh-ldr 8 23 16) (mh-str 8 22 24)
+    (mh-ldr 8 23 48) (mh-str 8 22 32)
+    (mh-ldr 8 23 56) (mh-str 8 22 40)
+    (mh-ldr 8 23 64) (mh-str 8 22 48)
+    (mh-ldr 8 23 72) (mh-str 8 22 56)
+    (mh-ldr 8 23 96) (mh-str 8 22 64)
+    (mh-imm 25 72) (mh-b 0x14000000 95)
     (mh-label 56) (mh-imm 25 1) (mh-b 0x14000000 95)
     ;; Self FD metadata supports native child-isolation audits (no contents).
     (mh-label 57) (mh-cmpi 20 9) (mh-b 0x54000001 90)

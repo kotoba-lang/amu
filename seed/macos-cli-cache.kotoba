@@ -453,6 +453,93 @@
 
 (def KPC-MAX-MOD-ENTRIES 512)
 (def KPC-MOD-INDEX-NAME "mods.kci")
+(def KPC-PIN-NAME "pins.kci")
+(def KPC-PIN-MAGIC "KP1\n")
+(def KPC-MAX-PIN-BYTES 8192)
+
+;; ---- Verified tool-binary stat pin cache (AMUH op 59 fstat-id) ----
+;; Caches prior full SHA-256 verification of compiler/packager binaries keyed by
+;; (domain, expected digest, full 8-qword Darwin fstat64 tuple, absolute path).
+;; Any replacement, overwrite, chmod, chown, hardlink swap, symlink, or backdated
+;; mtime (nanosecond ctime changes!) misses and forces a full SHA-256 re-check.
+(defn- kpc-bytes-hex [v :vector-i64 start :i64 len :i64] :string
+  (loop [i 0 acc ""]
+    (if (= i len) acc
+      (let [x (vector-at v (+ start i))]
+        (recur (+ i 1) (string-concat acc (string-concat (hc-hex-digit (quot x 16))
+                                                         (hc-hex-digit (rem x 16)))))))))
+
+(defn- kpc-fstat-hex [path :string] :string
+  (let [r (hc-path-call 59 path)]
+    (if (and (hc-ok? r) (= (vector-count r) 72))
+      (kpc-bytes-hex r 8 64)
+      "")))
+
+;; Verify and return the inner "pin ..." lines of <dom-dir>/pins.kci, or "" on any error/mismatch.
+(defn- kpc-pin-load [cache-root :string domain :string] :string
+  (let [dom-dir (kpc-domain-dir cache-root domain)]
+    (if (or (= (string-length dom-dir) 0)
+            (not (hc-ok? (hc-path-call 40 cache-root)))
+            (not (hc-ok? (hc-path-call 40 dom-dir))))
+      ""
+      (let [rd (hc-read (mc-join dom-dir KPC-PIN-NAME))]
+        (if (or (not (hc-ok? rd)) (> (vector-count rd) (+ KPC-MAX-PIN-BYTES 1)))
+          ""
+          (let [text (hc-text (mc-read-data rd))
+                hlen (string-length text)
+                marker (string-index-of text "\nsha256 ")
+                dom-line (string-concat KPC-PIN-MAGIC (string-concat "domain " (string-concat domain "\n")))
+                dlen (string-length dom-line)]
+            (if (or (< marker dlen)
+                    (not= (string-code-point-at text (- hlen 1)) 10)
+                    (not (string=? (string-substring text 0 dlen) dom-line)))
+              ""
+              (let [body (string-substring text 0 (+ marker 1))
+                    decl (string-substring text (+ marker 8) (- hlen 1))]
+                (if (and (kpc-digest? decl) (string=? (kpc-sha256-text body) decl))
+                  (string-substring text dlen (+ marker 1))
+                  "")))))))))
+
+;; Check whether pins lines contain an exact verified row for (digest, stat-hex, path).
+(defn- kpc-pin-has? [lines :string digest :string stat-hex :string path :string] :bool
+  (if (or (not (kpc-digest? digest)) (not (kpc-lower-hex? stat-hex 128)) (= (string-length path) 0))
+    false
+    (let [wanted (string-concat "pin " (string-concat digest (string-concat " "
+                   (string-concat stat-hex (string-concat " " path)))))
+          n (string-length lines)]
+      (loop [at 0]
+        (if (>= at n) false
+          (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))]
+            (if (string=? (string-substring lines at nl) wanted) true (recur (+ nl 1)))))))))
+
+;; Replace any existing row for (digest, path) and append the newly verified row.
+(defn- kpc-pin-upsert [lines :string digest :string stat-hex :string path :string] :string
+  (if (or (not (kpc-digest? digest)) (not (kpc-lower-hex? stat-hex 128)) (= (string-length path) 0))
+    lines
+    (let [n (string-length lines)
+          kept (loop [at 0 acc ""]
+                 (if (>= at n) acc
+                   (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))
+                         line (string-substring lines at nl)
+                         same? (and (> (- nl at) 198)
+                                    (string=? (string-substring line 0 4) "pin ")
+                                    (string=? (string-substring line 4 68) digest)
+                                    (string=? (string-substring line 198 (- nl at)) path))]
+                     (recur (+ nl 1) (if same? acc (string-concat acc (string-concat line "\n")))))))
+          row (string-concat "pin " (string-concat digest (string-concat " "
+                (string-concat stat-hex (string-concat " " (string-concat path "\n"))))))
+          next (string-concat kept row)]
+      (if (> (string-length next) (- KPC-MAX-PIN-BYTES 256)) row next))))
+
+;; Atomically persist <dom-dir>/pins.kci under an ALREADY-LOCKED verified 0700 dom-dir.
+(defn- kpc-pin-save-locked [dom-dir :string domain :string lines :string rand-hex :string] :bool
+  (if (or (= (string-length dom-dir) 0) (not (kpc-domain-ok? domain))
+          (= (string-length lines) 0) (> (string-length lines) (- KPC-MAX-PIN-BYTES 256)))
+    false
+    (let [body (string-concat KPC-PIN-MAGIC (string-concat "domain " (string-concat domain (string-concat "\n" lines))))
+          sha (kpc-sha256-text body)
+          full (string-concat body (string-concat "sha256 " (string-concat sha "\n")))]
+      (kpc-atomic-write dom-dir (mc-join dom-dir KPC-PIN-NAME) (hc-bytes full) rand-hex "pin.tmp"))))
 
 (defn- kpc-mod-path [dom-dir :string key :string] :string
   (if (or (= (string-length dom-dir) 0) (not (kpc-digest? key))) ""
