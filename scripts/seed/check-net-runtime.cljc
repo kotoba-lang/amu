@@ -152,7 +152,7 @@
         (doseq [[name source wire reason] refusals]
           (e2e name source :want-exit 126 :stderr-has [(operator/add (operator/add (operator/add trap (b wire)) (b " :reason :net/")) (operator/add (b reason) (b "}\n")))]))
         (e2e "request-over-65536" src-over :want-exit 120 :stderr-has [(b ":signal :SIGILL")])
-        (e2e "wire-not-granted" src-listen-one :want-exit 120 :allow "37,44,45,46,47" :stderr-has [(b ":signal :SIGILL")])
+        (e2e "wire-not-granted" src-listen-one :want-exit 126 :allow "37,44,45,46,47" :stderr-has [(b ":signal :SIGILL")])
         (e2e "no-scope-granted" src-listen-one :want-exit 126 :grant false :stderr-has [(operator/add trap (b "listen :reason :net/address-not-granted}\n"))])
         (let [enforced (not seccomp?)]
           (when enforced

@@ -1,0 +1,6 @@
+;; expect: 160032
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- go [n :i64] :i64
+  (loop [i 0 a 0] (if (= i n) a (let [p (pair (+ i 20) 4) t (string-concat "a" "b") b (if (= i 0) (+ p 0) a)] (recur (+ i (- (string-length t) 1)) b)))))
+(defn main [] :i64 (let [a (go 4) b (go 3)] (+ (use a) (* 7 (use b)))))

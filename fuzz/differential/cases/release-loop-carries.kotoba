@@ -1,0 +1,4 @@
+;; expect: 1225097
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn main [] :i64 (loop [i 0 p (pair 0 0) v [1 2]] (if (= i 50) (+ (use p) (vector-at v 1)) (let [t (pair i i)] (recur (+ i 1) (pair (+ i (pair-first p)) (pair-second t)) (vector-conj [i] (vector-at v 0)))))))

@@ -1,0 +1,10 @@
+;; KOTOBA-1080: println, even?, min, .. bring a library of generic functions into the module. A function that uses one has no
+;; identity (REFUSED), every other function of the file keeps its own, also one that has such a word as a local.
+(ns names (:export [main]))
+(defn plain [x :i64] :i64 (+ x 1))
+(defn local-min [x :i64] :i64 (let [min 3] (+ min x)))
+(defn param-abs [abs :i64] :i64 (+ abs 1))
+(defn two-min [x :i64] :i64 (min x 4))
+(defn parity [x :i64] :i64 (if (even? x) 1 0))
+(defn caller [x :i64] :i64 (parity x))
+(defn main [] :i64 (do (println (plain 1)) (local-min (param-abs (two-min (caller 2))))))

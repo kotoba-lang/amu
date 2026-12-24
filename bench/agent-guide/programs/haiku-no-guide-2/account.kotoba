@@ -1,0 +1,13 @@
+(defn withdraw [acct amount]
+  (if (>= (:balance acct) amount)
+    (assoc acct :balance (- (:balance acct) amount))
+    nil))
+
+(defn main []
+  (let [acct {:owner "Mei" :balance 100}
+        acct2 (withdraw acct 30)]
+    (println (str (:owner acct2) " " (:balance acct2)))
+    (if (nil? (withdraw acct2 500))
+      (println "refused")
+      (println "unexpected")))
+  0)

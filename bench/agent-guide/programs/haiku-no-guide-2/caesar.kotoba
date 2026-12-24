@@ -1,0 +1,24 @@
+(def alphabet "abcdefghijklmnopqrstuvwxyz")
+
+(defn index-of-letter [c]
+  (loop [j 0]
+    (cond
+      (= j 26) nil
+      (= (subs alphabet j (+ j 1)) c) j
+      :else (recur (inc j)))))
+
+(defn shift-char [c k]
+  (let [j (index-of-letter c)]
+    (if (nil? j)
+      c
+      (subs alphabet (mod (+ j k) 26) (+ (mod (+ j k) 26) 1)))))
+
+(defn caesar [text k]
+  (loop [i 0 acc ""]
+    (if (= i (count text))
+      acc
+      (recur (inc i) (str acc (shift-char (subs text i (+ i 1)) k))))))
+
+(defn main []
+  (println (caesar "xyz abc" 3))
+  0)

@@ -126,12 +126,12 @@ def run_unit(amu, text, work, tag, args=(), groups=None):
     (d / "unit.kotoba").write_text(text)
     h = hashlib.sha256(text.encode()).hexdigest()
     if groups is None:
-        p = subprocess.run([str(amu), "run", "unit.kotoba", "--", *args], cwd=d, capture_output=True, text=True,
+        p = subprocess.run([str(amu), "run", "unit.kotoba", "--no-cache", "--", *args], cwd=d, capture_output=True, text=True,
                            timeout=600)
         if p.returncode != 0:
             raise RuntimeError(f"{tag}: bin/amu exit {p.returncode}: {p.stderr.strip()[:400]}")
         return p.stdout, h
-    p = subprocess.run([str(amu), "compile", "unit.kotoba", "-o", "unit.bin"], cwd=d, capture_output=True, text=True,
+    p = subprocess.run([str(amu), "compile", "unit.kotoba", "-o", "unit.bin", "--no-cache"], cwd=d, capture_output=True, text=True,
                        timeout=600)
     if p.returncode != 0:
         raise RuntimeError(f"{tag}: bin/amu compile exit {p.returncode}: {p.stderr.strip()[:400]}")

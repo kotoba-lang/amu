@@ -49,8 +49,8 @@
         c (xw-rt-cut T ";; ---- context slots" ";; ---- hardening")
         d (xw-rt-cut T "(defn- kxrt-report" ";; Context word 408")]
     (if (or (= (string-length a) 0) (= (string-length b) 0) (= (string-length c) 0) (= (string-length d) 0)) ""
-      (string-concat (xw-rt-head wasi) (string-concat a (string-concat b (string-concat (xw-rt-caps)
-        (string-concat c (string-concat (linux-keyword-src) (string-concat d (xw-rt-start)))))))))))
+      (string-concat (xw-rt-head wasi) (string-concat a (string-concat (io-stop-source) (string-concat b (string-concat (xw-rt-caps)
+        (string-concat c (string-concat (linux-keyword-src) (string-concat d (xw-rt-start))))))))))))
 (defn- xw-rt-head [wasi :bool] :string
   (if wasi "
 (defn- kxrt-load64 [a :i64] :i64 0)
@@ -220,10 +220,13 @@
 (defn- xw-rt-caps [] :string
 "
 ;; ---- capabilities: refused by name, or answered by the consent broker ----
-(defn- kxrt-cap-refused [id :i64] :i64
+(defn- kxrt-cap-refused [id :i64] :i64 (let [z (kxrt-cap-line id)] (kxrt-fail)))
+;; KOTOBA-1080: the page did not grant it, or its broker said no: exit 126 and the sentence of every other system
+(defn- kxrt-not-granted [id :i64] :i64 (let [z (kxrt-cap-line id)] (kxrt-stop (+ 65536 id))))
+(defn- kxrt-cap-line [id :i64] :i64
   (let [b (kxrt-gl 200) z (kxrt-flush) i (kxrt-w b (kxrt-w b 0 0x5041435f4558454b 8) 0x20657269773a7b20 8)
         j (+ i (kxrt-dec (+ b i) id)) y (kxrt-err-text b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b j 0x6573756665723a20 8) 0x336d7361773a2064 8) 0x6573776f72622d32 8) 0xa7d72 3))]
-    (kxrt-fail)))
+    y))
 ;; ---- the entry ABI: the run's own data (wires 35 read-only, 37, 38, 39) ----
 ;; input (kind, i, a, n) as a fresh pool string, or -1 when the host has none
 (defn- kxrt-in [kind :i64 i :i64 a :i64 n :i64] :i64
@@ -261,14 +264,14 @@
           (= (kxrt-host-input 3 0 0 0 (+ (kxrt-gl 24) u) n) n) (let [w (kxrt-gs 32 (+ u n))] (kxrt-pair-new (- -1 u) n))
           :else (kxrt-fail))))
 (defn- kxrt-typed-cap-call [id :i64 rk :i64 sk :i64 req :i64] :i64
-  (cond (not (kxrt-admitted? id)) (kxrt-cap-refused id)
+  (cond (not (kxrt-admitted? id)) (kxrt-not-granted id)
         (not= rk sk) (kxrt-fail)
         (and (= rk 1) (= id 37)) (kxrt-valid (kxrt-io-write req))
         (and (= rk 1) (= id 39)) (kxrt-valid (kxrt-io-error req))
         (and (= rk 1) (= id 38)) (kxrt-valid (kxrt-in-args req))
         (and (= rk 1) (= id 35)) (kxrt-valid (kxrt-in-fs req))
         (= rk 1) (let [v (kxrt-valid req) r (kxrt-host-cap id (kxrt-saddr req) (kxrt-ps req))]
-                   (if (< r 0) (kxrt-cap-refused id) (kxrt-valid (kxrt-cap-answer r))))
+                   (if (< r 0) (kxrt-not-granted id) (kxrt-valid (kxrt-cap-answer r))))
         :else (kxrt-cap-refused id)))
 
 ")
@@ -317,3 +320,13 @@
 ;; fd or -errno, pread / read one call's byte count or -errno, size the file's length), write (flushing the runtime's
 ;; own output first, seed/77's kxrt-flush), the monotonic clock and exit.
 ;; (That text is the wasi branch of xw-rt-head, above.)
+;; KOTOBA-1089, --format public: as a public native program (seed/76 xs-rt-public-rt): the result of main on a line of
+;; its own instead of the report, no report after a trap, and only 37, 38 and 39. "" when a place is not found (E7106).
+(defn- xw-rt-swap [T :string a :string b :string] :string
+  (let [i (string-index-of T a)]
+    (if (< i 0) "" (string-concat (string-substring T 0 i) (string-concat b (string-substring T (+ i (string-length a)) (string-length T)))))))
+(defn- xw-rt-public [] :string
+  (xw-rt-swap (xw-rt-swap (xw-rt-swap (xw-rt-src true)
+    "(= kind 2) (if (or (= i 35) (= i 37)" "(= kind 2) (if (or (= i 37)")
+    "rp (kxrt-gs 160 1)" "rp (kxrt-gs 160 0)")
+    "z (kxrt-report r)]" "b (kxrt-gl 200) n (kxrt-sdec b r) nl (kxrt-store8 (+ b n) 10) z (kxrt-write-all 1 b (inc n))]"))

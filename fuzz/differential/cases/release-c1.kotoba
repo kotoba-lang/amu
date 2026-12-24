@@ -1,0 +1,6 @@
+;; expect: 1009
+(ns t (:export [main]))
+(defn main [] :i64
+  (loop [i 0 h (pair 0 0)]
+    (if (= i 10) (+ (* 100 (pair-first h)) (pair-first (pair-second h)))
+      (recur (+ i 1) (pair (+ i 1) h)))))

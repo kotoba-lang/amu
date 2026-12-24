@@ -78,22 +78,26 @@ def main():
             raise SystemExit(name + ": guest result mismatch")
         artifacts.append({"name": name, "source": digest(src), "image": digest(image), "expected": expected})
 
-    # The full fixture used to expect f32 saturation. ADR 0398 instead
-    # requires each invalid operand to trap; keep every old case as its own
+    # The full fixture used to expect saturation. ADR 0398 (f32) and ADR 0429 (f64)
+    # instead require each invalid operand to trap; keep every old case as its own
     # executable so a first trap cannot mask later cases.
-    for name, bits in (("qnan", 2143289345), ("snan", 2139095041),
-                       ("pos-inf", 2139095040), ("neg-inf", -8388608),
-                       ("pos-overflow", 1593835520), ("neg-overflow", -553648127)):
-        src, image = output / ("f32-trap-" + name + ".kotoba"), output / ("f32-trap-" + name + ".elf")
-        src.write_text("(ns f32-trap (:export [main]))\n"
-                       + "(defn main [] :i64 (f32-to-i64-truncating (f32-from-bits " + str(bits) + ")))\n")
-        built = run("f32-trap-" + name + "-compile", [compiler, "compile", src, "--target", "aarch64-linux", "--output", image, "--format", "static"], env)
+    for width, name, bits in (("f32", "qnan", 2143289345), ("f32", "snan", 2139095041),
+                              ("f32", "pos-inf", 2139095040), ("f32", "neg-inf", -8388608),
+                              ("f32", "pos-overflow", 1593835520), ("f32", "neg-overflow", -553648127),
+                              ("f64", "qnan", 9221120237041090561), ("f64", "snan", 9218868437227405313),
+                              ("f64", "pos-inf", 9218868437227405312), ("f64", "neg-inf", -4503599627370496),
+                              ("f64", "pos-overflow", 4890909195324358656), ("f64", "neg-overflow", -4332462841530417151)):
+        case = width + "-trap-" + name
+        src, image = output / (case + ".kotoba"), output / (case + ".elf")
+        src.write_text("(ns " + width + "-trap (:export [main]))\n"
+                       + "(defn main [] :i64 (" + width + "-to-i64-truncating (" + width + "-from-bits " + str(bits) + ")))\n")
+        built = run(case + "-compile", [compiler, "compile", src, "--target", "aarch64-linux", "--output", image, "--format", "static"], env)
         if built.returncode != 0 or not image.is_file():
-            raise SystemExit(name + ": trap fixture compilation failed")
+            raise SystemExit(case + ": trap fixture compilation failed")
         image.chmod(0o700)
-        result = run("f32-trap-" + name + "-run", [image], guest_env)
+        result = run(case + "-run", [image], guest_env)
         if result.returncode != 120 or b"SIGTRAP" not in result.stderr:
-            raise SystemExit(name + ": expected SIGTRAP missing")
+            raise SystemExit(case + ": expected SIGTRAP missing")
 
     src = output / "negative.kotoba"
     src.write_text("(ns negative-float (:export [main]))\n"

@@ -1,0 +1,22 @@
+;; Counts words: 10,000 different ones, 110,000 in all. Word k is three syllables made from k; a first round takes every
+;; word once, then 100,000 follow at random, low numbers more often. words.py works out the same answer.
+(ns words (:export [main]))
+(defn- syllable [i :i64] :string (string-substring "babebibobudadedidodufafefifofugagegigogukakekikokulalelilolumamemimomunaneninonurarerirorusasesisosutatetitotuvavevivovuzazezizozujajejijojuhahehihohupapepipopuwawewiwowu" (* 2 i) (+ 2 (* 2 i))))
+(defn- word [k :i64] :string
+  (let [n (rem (* k 7919) 614125)]
+    (string-concat (syllable (rem n 85)) (string-concat (syllable (rem (quot n 85) 85)) (syllable (quot n 7225))))))
+(defn- next-random [x :i64] :i64 (+ (* x 6364136223846793005) 1442695040888963407))
+(defn- pick [i :i64 x :i64] :i64
+  (if (< i 10000) i (let [r (rem (u64-shift-right x 33) 10000)] (quot (* r r) 10000))))
+(defn- tally [n :i64] [:map :string :i64]
+  (loop [i 0 x 1 m (typed-map-new [:map :string :i64])]
+    (if (= i n) m
+      (let [w (word (pick i x))] (recur (+ i 1) (next-random x) (assoc m w (+ 1 (get m w 0))))))))
+(defn- report [m [:map :string :i64]] :string
+  (let [ks (keys m) vs (vals m) n (count m)]
+    (loop [i 0 h 0 top 0]
+      (if (= i n)
+        (string-concat (string-from-i64 n) (string-concat " words, checksum " (string-concat (string-from-i64 h) (string-concat ", most frequent " (string-concat (nth ks top) (string-concat " " (string-concat (string-from-i64 (nth vs top)) "\n")))))))
+        (recur (+ i 1) (+ (* h 31) (nth vs i) (* 1000 (string-code-point-at (nth ks i) 4)))
+               (if (> (nth vs i) (nth vs top)) i top))))))
+(defn main [] :i64 (let [w (typed-cap-call :io/write :string :string (report (tally 110000)))] 0))

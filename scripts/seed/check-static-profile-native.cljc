@@ -44,12 +44,12 @@
             _ (run "existing-output" [tool normal policy good] :expected 1)
             _ (u/chk (= expected-static (.read_bytes good)))
             text (.read_text policy)
-            cases [["zero-node" (.replace text ";; [:s MM-NODE-CAP 851968]" ";; [:s MM-NODE-CAP 0]")]
+            cases [["zero-node" (.replace text ";; [:s MM-NODE-CAP 868352]" ";; [:s MM-NODE-CAP 0]")]
                    ["zero-sir" (.replace text ";; [:s MM-SIR-CAP 655360]" ";; [:s MM-SIR-CAP 0]")]
                    ["missing-sir" (.replace text ";; [:s MM-SIR-CAP 655360]\n" "")]
                    ["missing-fn" (.replace text ";; [:s MM-FN-CAP 9216]\n" "")]
-                   ["vector-budget" (.replace text ";; [:s MM-NODE-CAP 851968]" ";; [:s MM-NODE-CAP 33554432]")]
-                   ["duplicate-override" (str text "\n;; [:s MM-NODE-CAP 851968]\n")]
+                   ["vector-budget" (.replace text ";; [:s MM-NODE-CAP 868352]" ";; [:s MM-NODE-CAP 33554432]")]
+                   ["duplicate-override" (str text "\n;; [:s MM-NODE-CAP 868352]\n")]
                    ["missing-override" (.replace text ";; [:s MM-OUT-CAP 12582912]\n" "")]]]
         (doseq [[name bad] cases]
           (u/chk (not= bad text))
@@ -60,7 +60,7 @@
         (let [denied (.joinpath work "denied.kotoba")
               env2 (python/dict env)
               _ (operator/setitem env2 "KEXE_ALLOW" "37,38,39")
-              r (run "no-fs-grant" [tool normal policy denied] :expected 120 :custom env2)]
+              r (run "no-fs-grant" [tool normal policy denied] :expected 126 :custom env2)]
           (u/chk (and (u/has-bytes? (.encode ":wire 35 :refused :not-granted") (.-stderr r)) (not (.exists denied)))))
         (.append routes (u/pydict "compiler" (u/pin compiler) "generator" (u/pin tool) "output" (u/pin good) "refusals" 9))))
     (u/chk (u/deq (u/geti (u/geti routes 0) "output") (u/geti (u/geti routes 1) "output")))

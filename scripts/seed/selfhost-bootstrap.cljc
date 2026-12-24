@@ -71,7 +71,7 @@
 (defn static-capacity-layout []
   (let [normal (.read_bytes (rp ns-)) static (.read_bytes (rp ns-static))
         a (constants normal) bb (constants static)
-        overrides {"TOK" 1048576 "NODE" 851968 "FN" 9216 "SIR" 655360 "CODE" 2097152 "FIX" 262144 "LITB" 1048576 "OUT" 12582912}
+        overrides {"TOK" 1064960 "NODE" 868352 "FN" 9216 "SIR" 655360 "CODE" 2097152 "FIX" 262144 "LITB" 1048576 "OUT" 12582912}
         regions (str/split "TOK NODE SYM HASH FN SCOPE SIR LABEL CODE FIX LIT LITB EXP OUT" #" ")]
     (chk (= (set (keys a)) (set (keys bb))) "static constant names")
     (doseq [name regions]
@@ -236,7 +236,7 @@
                               outside (cr/run run "cap-outside-roots" [F "compile" hash-src "--target" "aarch64-linux" "--output" (pathlib/Path (nth roots 1) "x.elf") "--format" "static"]
                                               (pyenv "KEXE_CAP_RESOURCES_35" (str (nth roots 1))) :success false)]
                           (chk (= (.-returncode granted) 7) (str ["sha256 vectors" (.-returncode granted)]))
-                          (chk (and (= (.-returncode refused) 120) (bhas? "SIGILL" (.-stderr refused))) "wire 3 refusal")
+                          (chk (and (= (.-returncode refused) 126) (bhas? "SIGILL" (.-stderr refused))) "wire 3 refusal")
                           (chk (bhas? "KEXE_CAP {:wire 3 :refused :not-granted}\n" (.-stderr refused)) "wire 3 refusal text")
                           (chk (and (not= (.-returncode outside) 0) (not (.exists (pathlib/Path (nth roots 1) "x.elf")))) "outside roots")
                           (let [capabilities (u/pydict "sha256Vectors" (count vectors) "granted" (.-returncode granted) "refused" (.-returncode refused)

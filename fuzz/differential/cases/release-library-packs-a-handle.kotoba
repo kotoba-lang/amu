@@ -1,0 +1,7 @@
+;; expect: 38032
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- __pack [p :i64 k :i64] :i64 (if (= k 0) (+ (* p 2) 1) (__pack p (- k 1))))
+(defn- __item [n :i64 k :i64] :i64 (let [w (__pack (pair n 4) 1) t (string-concat "a" "b")] (if (= (string-length t) k) w (__item n k))))
+(defn- item [n :i64 k :i64] :i64 (let [w (__item n 2) t (string-concat "a" "b")] (if (= (string-length t) k) w (item n k))))
+(defn main [] :i64 (let [a (item 3 2) b (item 5 2)] (+ (use (quot a 2)) (* 7 (use (quot b 2))))))

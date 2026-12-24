@@ -1,0 +1,17 @@
+(ns primes-below (:export [main]))
+
+(defn- has-divisor [n :i64 d :i64] :bool
+  (cond
+    (> (* d d) n) false
+    (zero? (rem n d)) true
+    :else (has-divisor n (+ d 1))))
+
+(defn- prime? [n :i64] :bool
+  (and (> n 1) (not (has-divisor n 2))))
+
+(defn main [] :i64
+  (dotimes [i 30]
+    (if (prime? i)
+      (println i)
+      0))
+  0)

@@ -1,0 +1,7 @@
+;; expect: 1144
+(ns t (:export [main]))
+(defn- fst [a :i64 b :i64] :i64 (let [t (string-length (string-concat "a" "b"))] a))
+(defn main [] :i64
+  (let [p1 (fst (pair 11 22) 99)
+        p2 (fst (pair 33 44) 88)]
+    (+ (* 100 (pair-first p1)) (pair-second p2))))

@@ -1,0 +1,332 @@
+{
+  "schema": "design-decision.v1",
+  "scope": "codex:design-decision-scoring",
+  "version": "2026-12-18.1",
+  "decisionId": "kotoba-1071.automatic-release.v2",
+  "question": "How does Amu release memory automatically (KOTOBA-1071)?",
+  "handanScope": "codex:KOTOBA-1071",
+  "criteriaSet": {
+    "id": "design-default",
+    "version": "2026-12-18.2",
+    "source": "codex:design-decision-scoring; owner directive 2026-12-18 (Bot item 1314 follow-up: measure the unknown costs, add a cost criterion, re-decide)",
+    "criteria": [
+      {
+        "id": "verified-goal-throughput",
+        "weight": 4,
+        "meaning": "more independently verified Goal units per week",
+        "source": "JUN-1841 Handan TOC Throughput"
+      },
+      {
+        "id": "reversibility",
+        "weight": 3,
+        "meaning": "easier and verified rollback",
+        "source": "handan-deploy-policy.mts rollback / owner-gates-policy.mts computeConsentScope (KOTOBA-164)"
+      },
+      {
+        "id": "canonical-source-alignment",
+        "weight": 3,
+        "meaning": "keeps one canonical .mts / Ontology SDK source and generated projections",
+        "source": "JUN-1823 / JUN-1841 canonical .mts governance"
+      },
+      {
+        "id": "impact-containment",
+        "weight": 2,
+        "meaning": "smaller impact scope (owned repo before owned org before public)",
+        "source": "owner-gates-policy.mts computeConsentScope (KOTOBA-164)"
+      },
+      {
+        "id": "operational-simplicity",
+        "weight": 1,
+        "meaning": "fewer moving parts and dependencies to operate",
+        "source": "owner-gates-policy.mts evaluateRuntimeDependency (KOTOBA-262)"
+      },
+      {
+        "id": "cost-performance",
+        "weight": 3,
+        "meaning": "lower monthly cost for the same verified work; scored by cost-performance-policy.mts costPerformanceScores from measured / public-listed intervals, and missing (owner decides) while the cost interval is indeterminate",
+        "source": "owner directive 2026-12-18 (Bot item 1314 follow-up); docs/research/cost-performance-1314-addendum-2026-12-18.md"
+      }
+    ],
+    "rationale": "Weight 3 puts cost in the second tier with reversibility and canonical-source alignment and below verified-goal-throughput (4): cost per unit of verified work matters, but cheaper unverified work is no gain (JUN-1841). The weight was fixed before the re-decision was scored; at 4 or more it can flip the 2026-12-18 CI plane decision (see the addendum), and that is recorded rather than hidden.",
+    "validation": "pending: set under the owner directive by the implementing agent, which earns no reward from the CI plane outcome; an independent verifier must confirm the weight against comparable decisions before it counts as an adopted trial weight (JUN-1841); until then it is the canonical default with this note",
+    "supersedes": "design-default@2026-12-18.1"
+  },
+  "options": [
+    {
+      "id": "frame-marks",
+      "title": "Marks in frame slots, written back in line; one forward walk with sites, limits and summaries",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 143,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 9,
+          "weighted": 36,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: frame-marks: self compile +2.1 % on Linux and +0.5 % on macOS, programs without memory x1.000; table: +11.6 % and up to x4.50; the inline table still uses a level per call and stays limited to 256; counts touch every copy of a handle"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: one call (lw-ar-run) per back end turns the pass off; counts change the layout of every value"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 8,
+          "weighted": 24,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: one pass in seed/30-lower.kotoba and one emitter per back end; counts need every runtime"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 9,
+          "weighted": 18,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no runtime change for the frame marks; the table versions share the levels of the written arena-scope; counts change the runtime ABI"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 8,
+          "weighted": 8,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no level, no runtime state; the table can run out"
+          ]
+        },
+        {
+          "criterionId": "cost-performance",
+          "weight": 3,
+          "score": 10,
+          "weighted": 30,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no option uses a paid resource; the monthly cost is the same"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scope-table",
+      "title": "Calls of the arena-scope routines (slots 224 and 232) with a level in the table of 256 (the first version of #1991)",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 111,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 3,
+          "weighted": 12,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: frame-marks: self compile +2.1 % on Linux and +0.5 % on macOS, programs without memory x1.000; table: +11.6 % and up to x4.50; the inline table still uses a level per call and stays limited to 256; counts touch every copy of a handle"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: one call (lw-ar-run) per back end turns the pass off; counts change the layout of every value"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 8,
+          "weighted": 24,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: one pass in seed/30-lower.kotoba and one emitter per back end; counts need every runtime"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 6,
+          "weighted": 12,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no runtime change for the frame marks; the table versions share the levels of the written arena-scope; counts change the runtime ABI"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 6,
+          "weighted": 6,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no level, no runtime state; the table can run out"
+          ]
+        },
+        {
+          "criterionId": "cost-performance",
+          "weight": 3,
+          "score": 10,
+          "weighted": 30,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no option uses a paid resource; the monthly cost is the same"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scope-table-inline",
+      "title": "The same table and levels, but the entry and the exit in line",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 110,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 5,
+          "weighted": 20,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: frame-marks: self compile +2.1 % on Linux and +0.5 % on macOS, programs without memory x1.000; table: +11.6 % and up to x4.50; the inline table still uses a level per call and stays limited to 256; counts touch every copy of a handle"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 8,
+          "weighted": 24,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: one call (lw-ar-run) per back end turns the pass off; counts change the layout of every value"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 7,
+          "weighted": 21,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: one pass in seed/30-lower.kotoba and one emitter per back end; counts need every runtime"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 5,
+          "weighted": 10,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no runtime change for the frame marks; the table versions share the levels of the written arena-scope; counts change the runtime ABI"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 5,
+          "weighted": 5,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no level, no runtime state; the table can run out"
+          ]
+        },
+        {
+          "criterionId": "cost-performance",
+          "weight": 3,
+          "score": 10,
+          "weighted": 30,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no option uses a paid resource; the monthly cost is the same"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reference-counts",
+      "title": "A count for every pair, vector and string",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 58,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 2,
+          "weighted": 8,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: frame-marks: self compile +2.1 % on Linux and +0.5 % on macOS, programs without memory x1.000; table: +11.6 % and up to x4.50; the inline table still uses a level per call and stays limited to 256; counts touch every copy of a handle"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 2,
+          "weighted": 6,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: one call (lw-ar-run) per back end turns the pass off; counts change the layout of every value"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 3,
+          "weighted": 9,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: one pass in seed/30-lower.kotoba and one emitter per back end; counts need every runtime"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 1,
+          "weighted": 2,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no runtime change for the frame marks; the table versions share the levels of the written arena-scope; counts change the runtime ABI"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 3,
+          "weighted": 3,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no level, no runtime state; the table can run out"
+          ]
+        },
+        {
+          "criterionId": "cost-performance",
+          "weight": 3,
+          "score": 10,
+          "weighted": 30,
+          "evidence": [
+            "docs/benchmarks/automatic-release-20261225/README.md: no option uses a paid resource; the monthly cost is the same"
+          ]
+        }
+      ]
+    }
+  ],
+  "ranking": [
+    "frame-marks",
+    "scope-table",
+    "scope-table-inline",
+    "reference-counts"
+  ],
+  "winner": "frame-marks",
+  "outcome": "agent-executes",
+  "ownerReason": null,
+  "requiresOwner": false,
+  "autoExecute": true,
+  "ownerAsk": null,
+  "reasons": [
+    "winner 'frame-marks' total 143 is unique; its gate route is inside-existing-authority (requiresOwner: false)"
+  ],
+  "inputsDigest": "7d02fec90928a2d2f926bc9051770965a9f04969a173cc06a7b9239f454b60e8",
+  "evaluatedAt": "2026-12-24T22:47:40.471Z",
+  "authority": "assessment-only",
+  "proposalOnly": true,
+  "grantsAuthority": false
+}

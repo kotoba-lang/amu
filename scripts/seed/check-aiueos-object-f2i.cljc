@@ -12,7 +12,7 @@
 ;; * refused, nothing written, on the object route: one or two operands short or over (E2103), a non-f32 operand
 ;;   (E2104), and f64 -> i64 truncation (E7101, still not emitted);
 ;; * refused on every other x86 route: the kernel image artifact answers E7101 detail 37 for the same conversion, so
-;;   only the object artifact (and the scalar Linux route, which carries the same guard) admits it.
+;;   only the object artifact (and the scalar Linux route, which carries the same guard with a numbered stop) admits it.
 ;;
 ;; Not shown here: execution. docs/evidence/f32-to-i64-20261031/ runs the object under QEMU against a C reference.
 ;; Ported from check-aiueos-object-f2i.py (Basilisp, JUN-974).
@@ -37,6 +37,12 @@
                    (u/hex->bytes "4889c148f7d9710e81bd") (.encode "(....)")
                    (u/hex->bytes "000000df74020f0b"))
               re/DOTALL))
+;; ADR 0430: in a program the stop holds number 5, held by a three-byte ud1 (0f b9 c5): jno +15; je +3; ud1
+(def program-guard
+  (re/compile (cat (u/hex->bytes "f3480f2c85") (.encode "(....)")
+                   (u/hex->bytes "4889c148f7d9710f81bd") (.encode "(....)")
+                   (u/hex->bytes "000000df74030fb9c5"))
+              re/DOTALL))
 (def absent [["cvtss2si" "f3480f2d"] ["cvttsd2si" "f2480f2c"]])
 (def object-refusals
   [["two-operands" (str "(ns r (:export [f]))\n(defn f [x :i64] :i64 "
@@ -56,7 +62,7 @@
         [_ obj] (lib/compile-source compiler output "f2i" source)
         text (lib/text-section obj)
         hits (vec (re/findall guard text))
-        _ (when (or (not= 1 (count hits)) (not (u/deq (operator/getitem (first hits) 0) (operator/getitem (first hits) 1))))
+        _ (when (or (.search program-guard text) (not= 1 (count hits)) (not (u/deq (operator/getitem (first hits) 0) (operator/getitem (first hits) 1))))
             (mac/fail (str "guarded cvttss2si sequence found " (count hits) " times: " hits)))
         absent-counts (into {} (for [[name hex] absent] [name (.count text (u/hex->bytes hex))]))
         _ (when (or (some pos? (vals absent-counts)) (not= 1 (.count text (u/hex->bytes "f3480f2c"))))
@@ -72,13 +78,13 @@
         (.__setitem__ report (str name "Unchanged") digest)))
     (doseq [[name src code] object-refusals]
       (lib/check-refusals! compiler output report [[name src]] code))
-    ;; The scalar Linux route now admits f32 conversion. It must carry the same guarded conversion, while the object
+    ;; The scalar Linux route now admits f32 conversion. It must carry the same guard with the numbered stop, while the object
     ;; and kernel contracts remain.
     (.write_text (.joinpath output "x86_64-linux.kotoba")
                  "(ns scalar (:export [main]))\n(defn main [] :i64 (f32-to-i64-truncating (__r6-as :f32 1065353216)))\n")
     (mac/native-run compiler output ["compile" "x86_64-linux.kotoba" "--target" "x86_64-linux" "--output" "x86_64-linux.elf"])
     (let [scalar-bytes (.read_bytes (.joinpath output "x86_64-linux.elf"))
-          scalar-guards (vec (re/findall guard scalar-bytes))]
+          scalar-guards (vec (re/findall program-guard scalar-bytes))]
       (when (or (not (.startswith scalar-bytes (u/hex->bytes "7f454c4602010100")))
                 (not= 1 (count scalar-guards))
                 (not (u/deq (operator/getitem (first scalar-guards) 0) (operator/getitem (first scalar-guards) 1))))

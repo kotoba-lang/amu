@@ -1,0 +1,4 @@
+;; expect: 44035
+(ns t (:export [main]))
+(defn- change [v :vector-i64] :i64 (let [z (vector-assoc! v 0 44)] 0))
+(defn main [] :i64 (let [v [1 2 3 4 5] d (vector-drop v 2) a (change d) x [9 9 9 9 9 9]] (+ (* 1000 (vector-at d 0)) (+ (* 10 (vector-at v 2)) (vector-at d 2)))))

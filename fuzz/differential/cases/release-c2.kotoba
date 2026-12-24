@@ -1,0 +1,7 @@
+;; expect: 4950
+(ns t (:export [main]))
+(defn- sum-list [h :i64 n :i64] :i64
+  (loop [h h n n acc 0] (if (= n 0) acc (recur (pair-second h) (- n 1) (+ acc (pair-first h))))))
+(defn- build [n :i64] :i64
+  (loop [i 0 h 0] (if (= i n) h (recur (+ i 1) (pair i h)))))
+(defn main [] :i64 (sum-list (build 100) 100))

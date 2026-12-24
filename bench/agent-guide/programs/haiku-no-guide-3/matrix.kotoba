@@ -1,0 +1,11 @@
+(defn mat-mul [a b]
+  (vec (for [i (range 2)]
+         (vec (for [j (range 2)]
+                (reduce + (for [k (range 2)]
+                            (* (get-in a [i k]) (get-in b [k j])))))))))
+
+(defn main []
+  (let [result (mat-mul [[1 2] [3 4]] [[5 6] [7 8]])]
+    (doseq [row result]
+      (println (first row) (second row))))
+  0)

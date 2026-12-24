@@ -9,10 +9,12 @@
 (def standard 4194304)
 (def large 67108864)
 
+;; n vectors that are all in use when the program ends: each round hands its vector to the next one, and at the
+;; end the number of a newer pair is read, so that nothing is released automatically (KOTOBA-1071)
 (defn vectors [n]
   (str "(ns profile-bound (:export [main]))\n(defn main [] :i64\n"
-       " (loop [i 0] (if (= i " n ") 0\n"
-       "  (let [v (vector-alloc 0)] (if (= (vector-count v) 0) (recur (inc i)) 1)))))\n"))
+       " (loop [i 1 v (vector-alloc 0)] (if (= i " n ") (if (= (pair 0 0) -1) 1 0)\n"
+       "  (if (= (vector-count v) 0) (recur (inc i) (vector-alloc 0)) 1))))\n"))
 
 (defn- ok-result? [stdout] (u/has-bytes? (.encode ":status :ok :result 0 ") stdout))
 (defn- group-int [pattern data] (python/int (.group (re/search (.encode pattern) data) 1)))
@@ -121,7 +123,7 @@
             region (build "region-at-limit-plus-one" region-source :profile "large-vectors-v1")
             [r fields] (observe "region-at-limit-plus-one" region)]
         (u/chk (and (zero? (.-returncode r)) (ok-result? (.-stdout r))))
-        (u/chk (= {"regions" standard "reserved-words" (* standard 2) "vectors" (* (inc standard) 3) "vector-items" (- (* (inc standard) 6) 2)}
+        (u/chk (= {"regions" standard "reserved-words" (* standard 4) "vectors" (inc (* (inc standard) 3)) "vector-items" (+ (* standard 8) 5)}
                   (into {} (for [k ["regions" "reserved-words" "vectors" "vector-items"]] [k (get fields k)]))))
         (let [region-marker "(def KXRT-REGIONS 4194304)"
               _ (u/chk (= 2 (.count unity region-marker)))
@@ -129,7 +131,7 @@
               region-bad (build "region-mutant" region-source :profile "large-vectors-v1" :producer region-mutant)
               [r fields] (observe "detect-region-mutant" region-bad)]
           (u/chk (and (zero? (.-returncode r)) (ok-result? (.-stdout r))))
-          (u/chk (and (= (inc standard) (get fields "regions")) (= (* (inc standard) 2) (get fields "reserved-words"))))
+          (u/chk (and (= (inc standard) (get fields "regions")) (= (* (inc standard) 4) (get fields "reserved-words"))))
           (.append (u/geti report "mutations") (u/pydict "name" "region-limit-broadening" "builtSuccessfully" true "executed" true
                                                         "compiler" (u/pin region-mutant) "image" (u/pin region-bad)
                                                         "detectedBy" "native arena accounting differs from fixed region oracle"))))
@@ -142,11 +144,11 @@
         (.append (u/geti report "mutations") (u/pydict "name" "off-by-one-vector-bound" "builtSuccessfully" true "executed" true
                                                       "compiler" (u/pin bound-mutant) "image" (u/pin bound-bad)
                                                       "detectedBy" "missing named vector-table refusal")))
-      (let [highwater "r (kxrt-store64 (+ (kxrt-gl 688) (* u 8)) 0) high (if (> (+ off n) (kxrt-gl 760)) (kxrt-gs 760 (+ off n)) 0) w (kxrt-gs 48 (inc u))"
-            without "r (kxrt-store64 (+ (kxrt-gl 688) (* u 8)) 0) w (kxrt-gs 48 (inc u))"]
+      (let [highwater "e (+ off n) high (if (> e (kxrt-load64 (+ g 760))) (kxrt-store64 (+ g 760) e) 0) w (kxrt-store64 (+ g 48) (inc u))"
+            without "w (kxrt-store64 (+ g 48) (inc u))"]
         (u/chk (= 2 (.count unity highwater)))
         (doseq [[name changed] [["missing-watermark" (.replace unity highwater without)]
-                                ["relative-watermark" (.replace unity "(kxrt-gs 760 (+ off n))" "(kxrt-gs 760 n)")]
+                                ["relative-watermark" (.replace unity highwater (.replace highwater "(+ g 760) e)" "(+ g 760) n)"))]
                                 ["last-word" (.replace unity "byte-end (+ base (* 8 count))" "byte-end (+ base (* 8 (if (> count 0) (dec count) 0)))")]]]
           (let [mutated (build (str name "-compiler") changed)
                 bad (build (str name "-oracle") zero-source :profile "large-vectors-v1" :producer mutated)

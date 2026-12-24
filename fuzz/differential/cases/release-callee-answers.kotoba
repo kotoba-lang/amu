@@ -1,0 +1,8 @@
+;; expect: 38032
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+;; some work with memory of its own, and the answer r
+(defn- after [r :i64] :i64 (if (= (string-length (string-concat "a" "b")) 2) r 0))
+(defn- mk [n :i64 k :i64] :i64 (if (= k 0) (pair n 4) (mk n (- k 1))))
+(defn- item [n :i64] :i64 (let [r (mk n 2) s (string-concat "a" "b")] (if (= (string-length s) 2) r 0)))
+(defn main [] :i64 (let [a (item 3) b (item 5)] (+ (use a) (* 7 (use b)))))

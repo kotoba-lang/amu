@@ -1,0 +1,5 @@
+;; expect: 2007
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- go [v :vector-i64] :i64 (let [k (arena-scope (string-length (string-concat "a" "b"))) z (vector-assoc! v 0 (pair k 5)) j (arena-scope (string-length (string-concat "c" "d")))] j))
+(defn main [] :i64 (let [v (vector-alloc 1) a (go v) q (pair 70 71)] (+ a (use (vector-at v 0)))))

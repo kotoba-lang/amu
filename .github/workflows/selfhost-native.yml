@@ -1104,6 +1104,9 @@ jobs:
       - name: Static runtime spawn, wire 20 (x86_64, native)
         if: steps.gate.outputs.skip != 'true'
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-spawn-runtime.cljc -- --compiler "$RUNNER_TEMP/complete/F2.elf" --target x86_64-linux --output "$RUNNER_TEMP/runtime/spawn"
+      - name: Known programs and random programs with shared vectors, compared by their full results (x86_64, KOTOBA-1071)
+        if: steps.gate.outputs.skip != 'true'
+        run: PYTHONDONTWRITEBYTECODE=1 python3 fuzz/differential/run.py --compiler "$RUNNER_TEMP/complete/F2.elf" --target x86_64-linux --mode shared --count 50 --cases fuzz/differential/cases
       - name: KSEEDO1 E-line escaping and randomized cache parity (x86_64 host, KSEEDO1 target aarch64-macos)
         if: steps.gate.outputs.skip != 'true'
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-kseedo1-eline-escape.cljc -- --compiler "$RUNNER_TEMP/complete/F2.elf" --target aarch64-macos --output "$RUNNER_TEMP/runtime/kseedo1-eline-escape"
@@ -1408,6 +1411,12 @@ jobs:
       - name: Locked typed x86 project and refusal controls
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-x86-project-native.cljc -- --compiler "$PWD/bin/amu-linux-x86_64" --output "$RUNNER_TEMP/x86-project"
+      - name: Names people write first, on the public Linux command (KOTOBA-1076)
+        if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
+        run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-first-names.cljc -- --amu bin/x86_64-linux/amu
+      - name: A program's own name wins over the names people write first (KOTOBA-1080)
+        if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
+        run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-name-shadowing.cljc -- --amu bin/x86_64-linux/amu
       - name: Explicit x86 project effect admission and runtime refusals
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
         run: |

@@ -1,0 +1,6 @@
+;; expect: 1278
+(ns t (:export [main]))
+(defn- pick [c :bool a :i64 b :i64] :i64 (if c (pair a b) 0))
+(defn main [] :i64
+  (let [h (pick true 12 34) k (pick true 56 78)]
+    (+ (* 100 (pair-first h)) (pair-second k))))

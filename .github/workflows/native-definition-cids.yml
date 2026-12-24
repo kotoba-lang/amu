@@ -6,18 +6,17 @@ name: native-definition-cids
 on:
   workflow_dispatch:
   pull_request:
-    paths: &paths
-      - "seed/0[0-9]-*.kotoba"
-      - "seed/99-entry.kotoba"
-      - "seed/78-full-entry.kotoba"
-      - "seed/FULL-MANIFEST"
-      - "seed/99-definition-cids-entry.kotoba"
-      - "seed/DEFINITION-CIDS-MANIFEST"
-      - "seed/CORE-STATIC-MANIFEST"
-      - "seed/tests/native-checked-definition-oracle.kotoba"
+    paths:
+      - "seed/*.kotoba"
+      - "seed/*MANIFEST"
+      - "seed/tests/**"
+      - "examples/**"
+      - "docs/benchmarks/real-projects-20261221/projects/**"
       - "seed/bootstrap/**"
       - "bin/amu-linux-x86_64"
       - "scripts/seed/check-definition-cids-native.cljc"
+      - "scripts/seed/check-definition-identities.cljc"
+      - "scripts/seed/check-seed-manifests.cljc"
       - "scripts/seed/macos_image.cljc"
       - ".github/workflows/native-definition-cids.yml"
       - "scripts/seed/check-native-cdci.cljc"
@@ -31,7 +30,14 @@ on:
   # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
-    paths: *paths
+    paths:
+      - "seed/*.kotoba"
+      - "seed/*MANIFEST"
+      - "scripts/seed/check-definition-cids-native.cljc"
+      - "scripts/seed/check-definition-identities.cljc"
+      - "scripts/seed/check-seed-manifests.cljc"
+      - "scripts/seed/macos_image.cljc"
+      - ".github/workflows/native-definition-cids.yml"
 permissions:
   contents: read
 concurrency:
@@ -70,6 +76,16 @@ jobs:
           basilisp run -p scripts/seed scripts/seed/check-definition-cids-native.cljc --
           --compiler "$PWD/${{ matrix.compiler }}"
           --output "$RUNNER_TEMP/definition-cids"
+      - name: Every list of sources in seed/ compiles on its own (KOTOBA-1080)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-seed-manifests.cljc --
+          --compiler "$PWD/${{ matrix.compiler }}" --output "$RUNNER_TEMP/seed-manifests"
+      - name: No definition loses its identity (KOTOBA-1080)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-definition-identities.cljc --
+          --compiler "$PWD/${{ matrix.compiler }}" --output "$RUNNER_TEMP/definition-identities"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && steps.gate.outputs.skip != 'true'
         with:

@@ -39,7 +39,9 @@
       (finally (os/close fd)))))
 
 (defn run-cli [argv cwd timeout]
-  (subprocess/run (python/list (map str argv)) ** :cwd cwd :capture_output true :timeout timeout))
+  (subprocess/run (python/list (map str argv)) ** :cwd cwd
+                  :env (python/dict {"PATH" "/usr/bin:/bin" "LANG" "C"})
+                  :capture_output true :timeout timeout))
 
 (defn lock-text [entry module-name]
   (str "KSL2\nentry " entry "\nmodule " module-name " " entry "\nfile " (u/geti (u/pin entry) "sha256") " " entry "\n"))
@@ -92,7 +94,7 @@
                          "amuProgramUngrantImage" (u/pin (.joinpath build "fs35-program-ungranted-unsigned.macho"))
                          "calls" (python/list))
         save (fn [] (.write_text (.joinpath out "observations.json") (u/json-dump report)))
-        observe (fn [name img args scope-name & {:keys [expect trap expected-stdout]}]
+        observe (fn [name img args scope-name & {:keys [expect trap stop-signal expected-stdout]}]
                   (let [[s outside] (scope out scope-name)
                         _ (when (and (seq args) (= "paths" (first args)))
                             (.write_text (.joinpath s "d" "a") "a"))
@@ -102,7 +104,7 @@
                              (u/pydict "name" name "exit" (.-returncode p) "stderrSHA256" (u/sha256-hex stderr)))
                     (save)
                     (if trap
-                      (u/chk (= (- (python/int signal/SIGTRAP)) (.-returncode p)) (str name " " (.-returncode p)))
+                      (u/chk (= (- (python/int (or stop-signal signal/SIGTRAP))) (.-returncode p)) (str name " " (.-returncode p)))
                       (u/chk (= expect (.-returncode p)) (str name " " (.-returncode p))))
                     (when-not (nil? expected-stdout)
                       (u/chk (u/deq stdout expected-stdout) (str name " unexpected program result")))
@@ -114,7 +116,8 @@
     (doseq [c cases] (observe c image [c] c :expect 0))
     (doseq [c cases]
       (observe (str "amu-program-" c) program-image ["amu-program" c] (str "amu-program-" c) :expect 0 :expected-stdout (.encode "0\n")))
-    (let [ungranted-scope (observe "amu-program-no-wire35-grant" program-ungranted ["amu-program" "roundtrip"] "amu-program-ungranted" :trap true)]
+    (let [ungranted-scope (observe "amu-program-no-wire35-grant" program-ungranted ["amu-program" "roundtrip"] "amu-program-ungranted"
+                                       :trap true :stop-signal signal/SIGILL)]   ; KOTOBA-1079: a permission stop has its own signal
       (u/chk (not (.exists (.joinpath ungranted-scope "d" "a"))) "default amu-program performed an ungranted write"))
     (doseq [c traps] (observe c image [c] c :trap true))
     (doseq [c traps] (observe (str "amu-program-" c) program-image ["amu-program" c] (str "amu-program-" c) :trap true))
@@ -199,7 +202,8 @@
           _ (u/chk (zero? (.-returncode plain-build)) (.-stderr plain-build))
           _ (mac/verify-macho plain-image)
           _ (observe "public-cli-command-no-fs35" plain-image [] "public-cli-command-no-fs35" :expect 7 :expected-stdout (.encode "command-output\n"))
-          default-scope (observe "public-cli-default-no-wire35" public-default ["amu-program" "roundtrip"] "public-cli-default" :trap true)]
+          default-scope (observe "public-cli-default-no-wire35" public-default ["amu-program" "roundtrip"] "public-cli-default"
+                                 :trap true :stop-signal signal/SIGILL)]
       (u/chk (not (.exists (.joinpath default-scope "d" "a"))) "default public CLI profile performed an ungranted write")
       (doseq [[k v] [["publicCli" (u/pin cli)] ["publicCliSourceLock" (u/pin lock)]
                      ["publicCliFs35Artifact" (u/pin public-explicit)] ["publicCliDefaultArtifact" (u/pin public-default)]

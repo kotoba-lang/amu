@@ -1,0 +1,5 @@
+;; expect: 656
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- add [v :vector-i64 n :i64] :i64 (let [w (vector-conj v (pair n 1)) z (vector-assoc! w 0 (pair n 2))] (vector-count w)))
+(defn main [] :i64 (let [v (vector-conj (vector-conj [] 5) 6) a (add v 4) b (add v 3) q (pair 70 71)] (+ (* 100 (+ a b)) (+ (* 10 (vector-at v 0)) (vector-at v 1)))))

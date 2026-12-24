@@ -12,7 +12,7 @@
   (:require [kotoba.compiler.native-cli :as ncli]
             [kotoba.compiler.selfhost-route :as route]
             [seed :as seed])
-  (:capabilities #{:cli/args :io/write-error}))
+  (:capabilities #{:cli/args :fs/app-data :hash/sha256 :io/write :io/write-error}))
 
 (defn- cli-arg [index :i64] :string
   (typed-cap-call :cli/args :string :string (string-from-i64 index)))

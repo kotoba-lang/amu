@@ -241,19 +241,90 @@ its Linux qualification flags do not qualify the Mac entry.
 
 | public entry | host chosen when `--target` is omitted |
 |---|---|
-| `bin/amu`, `bin/kotoba`, `bin/kotoba-compiler` | `aarch64-macos` (an explicit `--target` is a usage error) |
+| `bin/amu`, `bin/kotoba`, `bin/kotoba-compiler` | `aarch64-macos` (also with `--target aarch64-macos`) |
 | `bin/x86_64-linux/amu`, `bin/x86_64-linux/kotoba`, `bin/x86_64-linux/kotoba-compiler` | `x86_64-linux` (`native-product.json` `hostEntry`) |
 
 The Linux x86_64 host entry is the same complete compiler, built with
 `--format host-entry`. A `compile` without any `--target` word is read as
 `compile SRC --target x86_64-linux ...` and gives byte-identical output.
-Every other command line, including any explicit `--target`, behaves exactly
-as on `bin/amu-linux-x86_64`. Its FS2 grant (`KEXE_CAP_RESOURCES_35`) is
+With `KEXE_CAP_RESOURCES_35` set, or with `--format`, every other command line
+behaves exactly as on `bin/amu-linux-x86_64`; without them an explicit
+`--target` is the option of the [next section](#compile-for-another-system---target-kotoba-1089). Its FS2 grant (`KEXE_CAP_RESOURCES_35`) is
 unchanged. The roots stay engine-neutral and refuse an omitted target with E2;
 Linux ARM64 has a root but no public entry. Nothing defaults to Kototama or
 Wasm. `scripts/seed/check-host-default-target.py` gates this on native x86_64,
 ARM64 and Mac. The separate
 Linux ARM root is pinned by `seed/bootstrap/aarch64-linux-static-root.json`.
+
+## Compile for another system: `--target` (KOTOBA-1089)
+
+amu on macOS compiles for `aarch64-macos`, `x86_64-linux` and `wasm32-wasi`;
+amu on Linux compiles for `x86_64-linux` and `wasm32-wasi`.
+
+```console
+$ cat hello.kotoba
+(ns hello (:export [main]))
+(defn main [] :i64 (let [said (println "hello")] 42))
+$ amu compile hello.kotoba --target wasm32-wasi -o hello.wasm
+compiled hello.wasm
+$ wasmtime hello.wasm
+hello
+42
+```
+
+- `--source-path`, `--source-lock` and `-o` (or `--output`) are used as without
+  `--target`, in any order. Without `-o` the file is `hello.wasm`, or `hello`
+  for a native program. An existing file is never replaced (`EOUTPUT`).
+- The program of the system's own target is byte for byte the one without
+  `--target`. The other two targets give the same bytes on macOS and on Linux.
+- `aarch64-macos` is not possible on Linux, because the program that packs and
+  signs a macOS program runs only on macOS. `aarch64-linux` is not a target of
+  this command. Both are refused by name (`ETARGET`), and nothing is written.
+- The compile cache is used only for the system's own target. The cache options
+  are accepted with another target and change nothing.
+
+### Run a Wasm program
+
+| host | command |
+| --- | --- |
+| wasmtime | `wasmtime hello.wasm ARG...` |
+| Node 24 or newer | `node run.mts hello.wasm ARG...` with [`run.mts`](../examples/wasm32-wasi/run.mts) |
+| Node 22 | `node --no-turbo-fast-api-calls run.mts hello.wasm ARG...` |
+
+Node 22 needs the flag because it can crash while a Wasm program prints: its
+fast calls into WASI do not allow the garbage collection that a print can
+start. CI runs text, loops, vectors, arguments and a program of several files
+on wasmtime 42 and on Node 22 (with the flag), 24 and 26.
+
+A Wasm program behaves as the native one: it prints the result of `main` and
+exits with 0, and a stop prints the same sentence and exits with 120. It may
+have `:io/write`, `:cli/args` and `:io/write-error`. Anything else is refused
+when compiling:
+
+```console
+$ amu compile p.kotoba --target wasm32-wasi
+p.kotoba:2:35: E2176 :fs/app-data is used here, but a Wasm program cannot have it. It can have :io/write, :cli/args and :io/write-error.
+```
+
+What is different from a native program:
+
+- **Deep recursion** ends earlier: about 20,000 calls on wasmtime and 10,000 on
+  Node, where a native program makes more than 300,000. The host stops the
+  program itself: you see its message (`wasm trap: call stack exhausted`, exit
+  134, or `RangeError` on Node), and text that the program printed shortly
+  before is lost. `wasmtime -W max-wasm-stack=67108864` and
+  `node --stack-size=60000` allow more.
+- **Memory:** the program asks for 443 MB of address space when it starts and
+  uses only what it needs (about 15 MB with wasmtime for `hello`). A host that
+  limits the memory of a Wasm program to less cannot start it.
+- **Vectors:** a Wasm program can make about 1,048,576 vectors in one run, a
+  native one 4,194,304. A loop that calls `conj` 1,000,000 times stops with
+  `out of memory` on Wasm.
+- `bytes-sha256` and `bytes-blake3` cannot be compiled to Wasm yet (`ETARGET`).
+- `--runtime-profile` other than `amu-program` is for native programs.
+
+`scripts/seed/check-compile-target.cljc` tests all of this with one table on
+both systems.
 
 The complete source manifest has 59 modules, including all18 normal adopted
 core modules and the native definition-identity layer (04-09, `definition-cids`, JUN-584).
@@ -305,18 +376,61 @@ namespace map. Nothing is trusted from the scan: a missed or invented name is
 caught by the root. A module on no declared root is not guessed; the root's own
 `E6002 ... missing from the explicit source paths` is the refusal. A module on
 two roots refuses `EPATH`. Mixing `--source-path` with `--source-lock`, a
-dangling flag, more than 16 roots, and `run` with `--source-path` refuse with
-usage (never silently dropped). `compile -o` refuses to replace the entry and
-existing outputs are preserved (`EOUTPUT`).
+dangling flag and more than 16 roots refuse with usage (never silently
+dropped). `compile -o` refuses to replace the entry and existing outputs are
+preserved (`EOUTPUT`).
 
-`run ENTRY --source-path` stays a usage refusal. `mc-main-abi?` validates one
-self-contained source (it refuses any source that needs another module), so it
-cannot admit a project. Code-first finding: the existing `--source-lock`
-`compile`/`run` path has no wrapper main-ABI check either; a project whose
-`main` takes an argument compiles and runs (measured 2026-11-04: prints a
-register garbage value, exit 0). `--source-path` compile inherits exactly that
-behavior and adds no new one; a project-aware ABI check is the open item before
-`run --source-path` can be admitted, and would also close the gap for locks.
+`amu run ENTRY.kotoba --source-path DIR [...] [-- ARG...]` runs a project with
+the grants of `amu run FILE.kotoba`: output and its own arguments, no files.
+`compile` and `run` refuse a project whose `main` is missing, takes an argument
+or states another result than `:i64` (`EABI`). On macOS a `main` without a
+written result type is not judged. A diagnostic names the file as
+the user knows it, on macOS and on Linux.
+
+### Linux x86_64 (KOTOBA-1081)
+
+The Linux command takes the same forms: `check`, `compile` and `run` with
+`--source-path` or `--source-lock`, and `compile --runtime-profile NAME`.
+
+| profile | what the program does with the result of `main` | files |
+| --- | --- | --- |
+| `amu-program` (default) | prints it, exit code 0 | none |
+| `amu-program-fs35` | prints it, exit code 0 | the folder it is given |
+| `amu-command` | exits with it, prints nothing | none |
+| `amu-command-fs35` | exits with it, prints nothing | the folder it is given |
+
+`amu-program-metal`, `amu-program-llm-v1` and `amu-program-resident-v1` need
+macOS; Linux refuses them by name (`ETARGET`). An fs35 program gets its folder
+in a different way on each system. On macOS it is open descriptor 3, and a
+request names it `/`. On Linux it is `KEXE_CAP_RESOURCES_35=DIR`, and a request
+is a path of the host inside DIR. Without a folder every file request stops
+the program.
+
+What an fs35 program can do in its folder and in the folders below it:
+
+| | macOS | Linux |
+| --- | --- | --- |
+| read a file | yes | yes |
+| create, overwrite and rename a file | yes | yes |
+| append to a file | no | yes |
+| delete a file | no | yes |
+
+It cannot leave the folder: a request outside of it, also through `..` or a
+link, is refused. Give it a folder that holds only files it may change.
+
+A module is searched in every `--source-path` folder. A link to a folder is
+followed; a link in the place of a module file is refused. amu goes on to the
+next folder only when the file does not exist. When it finds something else
+there (a link, a folder, a pipe) or may not look, it stops and names the path
+(`EPATH`). A module in two folders is refused too.
+
+On Linux amu makes its work files in `TMPDIR` (`/tmp` when it is not set). The
+folder must exist, be writable and allow programs to start; if not, amu says so
+(`ETMPDIR`). The work files are gone before the program runs.
+
+`scripts/seed/check-public-projects.cljc` holds one table of commands and
+answers. CI runs it with the macOS command and with the Linux command. Where
+the two still answer differently, the table names both answers.
 
 Status: the committed `amu-cli.macho`, `cli.json` pins were regenerated with
 `scripts/seed/repin-derived-pins.py`. Native Linux x86_64 and CDCI gates are
@@ -356,3 +470,15 @@ consent, persistent restart/crash restoration or reference hardware. Keep these
 acceptance criteria open. Broader public CLI/package/resolver parity and general
 FS fault/race parity likewise remain separate work. Platform-linked/C-runtime
 providers remain refused in mandatory native CDCI.
+
+## Compile cache (macOS)
+
+On macOS, `amu check`, `amu compile`, and `amu run` reuse a compile cache at
+`~/Library/Caches/amu` by default (never inside your project folder). The
+compile cache is used only in a folder that belongs to you alone. Pass
+`--no-cache` (after output flags, and before `--` on `run`) to skip it for a
+single command, or delete `~/Library/Caches/amu` to clear it. Each cache domain
+keeps at most 256 `.kpc` entries (256 MiB) and 512 `.kmod` entries (256 MiB)
+separately (up to 512 MiB per domain, and the same again for `--cache-domain ci-v1`).
+Entries expire after 7 days and are evicted oldest-first; cache hits do not
+renew an entry's lifetime.

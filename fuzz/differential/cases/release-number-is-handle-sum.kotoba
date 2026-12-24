@@ -1,0 +1,5 @@
+;; expect: 7010
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- hide [n :i64] :i64 (+ (pair n 5) 0))
+(defn main [] :i64 (let [a (hide 3) b (hide 4)] (+ (use a) (use b))))

@@ -1,0 +1,19 @@
+(def roman-pairs
+  [[1000 "M"] [900 "CM"] [500 "D"] [400 "CD"] [100 "C"] [90 "XC"]
+   [50 "L"] [40 "XL"] [10 "X"] [9 "IX"] [5 "V"] [4 "IV"] [1 "I"]])
+
+(defn to-roman [n]
+  (loop [n n
+         ps roman-pairs
+         acc ""]
+    (if (= n 0)
+      acc
+      (let [v (first (first ps))
+            s (second (first ps))]
+        (if (>= n v)
+          (recur (- n v) ps (str acc s))
+          (recur n (rest ps) acc))))))
+
+(defn main []
+  (println (to-roman 1994))
+  0)

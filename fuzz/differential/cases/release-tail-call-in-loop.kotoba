@@ -1,0 +1,6 @@
+;; expect: 36051
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- same [p :i64] :i64 p)
+(defn- go [n :i64] :i64 (if (<= n 0) (if (= (pair-first (pair 1 2)) 7) 0 (same (pair 36 1))) (go (- n 1))))
+(defn main [] :i64 (let [a (go 4) b (pair 50 60)] (+ (use a) (pair-first b))))
