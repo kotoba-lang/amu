@@ -6,6 +6,8 @@ on:
     types: [checks_requested]
   workflow_dispatch:
   pull_request:
+    # a draft that is marked as ready starts everything
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "seed/**"
       - "bin/x86_64-linux/amu"
@@ -25,6 +27,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   list:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
     timeout-minutes: 15
     steps:

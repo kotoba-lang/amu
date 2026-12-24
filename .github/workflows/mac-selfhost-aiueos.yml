@@ -2,6 +2,8 @@ name: mac-selfhost-aiueos
 
 on:
   pull_request:
+    # a draft that is marked as ready starts everything
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: &mac-paths
       - '.github/workflows/mac-selfhost-aiueos.yml'
       - '.github/workflows/selfhost-native.yml'
@@ -130,6 +132,7 @@ concurrency:
 
 jobs:
   mac-resident:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-macos-arm64' || 'macos-15' }}  # amu-runner: macos-15
     timeout-minutes: 20
     steps:
@@ -158,6 +161,7 @@ jobs:
         with:
           key: ${{ steps.gate.outputs.key }}
   repin-inventory:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-macos-arm64' || 'macos-15' }}  # amu-runner: macos-15
     timeout-minutes: 10
     steps:
@@ -174,6 +178,7 @@ jobs:
         with:
           key: ${{ steps.gate.outputs.key }}
   mac-root:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-macos-arm64' || 'macos-15' }}  # amu-runner: macos-15
     timeout-minutes: 45
     steps:

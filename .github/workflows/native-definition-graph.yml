@@ -4,6 +4,8 @@ name: native-definition-graph
 on:
   workflow_dispatch:
   pull_request:
+    # a draft that is marked as ready starts everything
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: &paths
       - "seed/**"
       - "bin/amu-linux-x86_64"
@@ -30,6 +32,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   graph:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     strategy:
       fail-fast: false
       matrix:
@@ -84,6 +87,7 @@ jobs:
         with:
           key: ${{ steps.gate.outputs.key }}
   headroom-shard:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     # JUN-818: sharded by table (TOK/NODE/FN are independent measurements + padding controls), then the
     # `headroom` gate job below keeps the original check name. JUN-737: exact token / read-node / function-table headroom of the largest static builds (about 100
     # compiles that stop after reading, ~10 s each on a runner), in parallel with the graph gate.
@@ -154,7 +158,7 @@ jobs:
     # Final gate: keeps the original check names `headroom (<runner>, <isa>, <compiler>)`. It fails unless
     # every table shard passed (if: always() so a failed or cancelled shard is reported, never skipped).
     needs: headroom-shard
-    if: always()
+    if: always() && !cancelled() && !github.event.pull_request.draft
     strategy:
       matrix:
         include:

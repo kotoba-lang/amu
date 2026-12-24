@@ -26,6 +26,12 @@ name: selfhost-native
 # input-hash marker/cache skips, or restores the derivation of, exactly the same inputs. Push to main, the
 # schedule and a manual dispatch always run everything and only write the markers/caches, after a job passed.
 #
+# Drafts: a draft pull request runs native-preflight only. The heavy jobs do not start, and the summary jobs fail
+# because their parts did not run, so a draft never looks finished. Marking it as ready starts everything; to run
+# everything on a draft, start this workflow by hand on its branch.
+# The summary jobs use `!cancelled()`: with `always()` alone they waited for a runner after a cancel, and the run of the
+# next commit waited for them (up to 41 minutes on 2026-12-24). A cancelled check is not a pass.
+#
 # The wasm32-browser target (KOTOBA-174, owner decision 2026-10-31) is not part
 # of the native qualification: native selfhost is the foundation and Wasm is one
 # build target. It has its own jobs in every tier, both mandatory, which no
@@ -68,6 +74,8 @@ on:
       - "scripts/ci/**"
   # Required checks must be emitted on every pull request, including docs-only changes.
   pull_request:
+    # a draft that is marked as ready starts everything
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
 
 concurrency:
@@ -221,6 +229,7 @@ jobs:
         with:
           key: ${{ steps.gate.outputs.key }}
   foundation-starter-arm64:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-arm64' || 'ubuntu-24.04-arm' }}  # amu-runner: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -254,6 +263,7 @@ jobs:
         with:
           key: ${{ steps.gate.outputs.key }}
   bootstrap-arm64-root:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     runs-on: ${{ contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-arm64' || 'ubuntu-24.04-arm' }}  # amu-runner: ubuntu-24.04-arm
     timeout-minutes: 240
     steps:
@@ -408,7 +418,7 @@ jobs:
   bootstrap-arm64:
     # Required context. The loaderless bootstrap and the one-compiler derivation are sibling jobs (JUN-759).
     needs: [foundation-starter-arm64, bootstrap-arm64-root, one-compiler-arm64]
-    if: always()
+    if: always() && !cancelled()
     runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -516,7 +526,7 @@ jobs:
   derive-x86_64:
     # Required context. The x86_64 qualification and the complete compiler fixed point are sibling jobs (JUN-759).
     needs: [x86-native-qualification, x86-complete]
-    if: always()
+    if: always() && !cancelled()
     runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -758,7 +768,7 @@ jobs:
   qualify-arm64:
     # Required context. The runtime/fault checks and the gate phase are sibling jobs (JUN-759).
     needs: [qualify-arm64-runtime, qualify-arm64-gates]
-    if: always()
+    if: always() && !cancelled()
     runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -901,7 +911,7 @@ jobs:
   qualify-benchmark-arm:
     # Required context. The host/oracle run and the 13 mutants (in 3 shards) are sibling jobs (JUN-759).
     needs: [qualify-benchmark-arm-host, qualify-benchmark-arm-mutants]
-    if: always()
+    if: always() && !cancelled()
     runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1175,6 +1185,7 @@ jobs:
         with:
           key: ${{ steps.gate.outputs.key }}
   wasm32-project-admission-x86:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     name: wasm32-browser project admission (x86_64)
     runs-on: ${{ vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || 'ubuntu-24.04' }}  # amu-runner: ubuntu-24.04
     timeout-minutes: 30
@@ -1346,6 +1357,7 @@ jobs:
         with:
           key: ${{ steps.gate.outputs.key }}
   shared-browser-components:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     name: Shared text / DOM / text-edit (${{ matrix.target }})
     runs-on: ${{ matrix.runner == 'ubuntu-24.04-arm' && (contains(fromJSON('["selfhosted","selfhosted-arm"]'), vars.AMU_RUNNER_PROFILE) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-arm64' || matrix.runner) || (vars.AMU_RUNNER_PROFILE == 'selfhosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'amu-linux-x86_64' || matrix.runner) }}  # amu-runner: ${{ matrix.runner }}
     timeout-minutes: 30
