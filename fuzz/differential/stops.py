@@ -135,7 +135,7 @@ def main():
                 if c[0]:
                     if not (t=="js-browser" and "E7101" in c[1]): out[t]="refused "+c[1][-200:]
                     continue
-                if "linux" in t: os.chmod(p,0o755); r=call([*(shlex.split(o.arm_run) if t[0]=="a" else []),p],D,{"KEXE_STRUCTURED_REPORT":"1","KEXE_FUEL":"1000" if k=="fuel" else o.fuel})
+                if "linux" in t: os.chmod(p,0o755); r=call([*(shlex.split(o.arm_run) if t[0]=="a" else []),p],D,{"KEXE_STRUCTURED_REPORT":"1","KEXE_FUEL":"1000" if k=="fuel" else o.fuel},300 if t[0]=="a" else 60)   # an emulator is slow
                 else: r=call([o.node,"--no-warnings",H+"/web.mts","1000" if k=="fuel" else o.fuel,p],D); w=[json.loads(l) for l in r[1].splitlines() if l.startswith('{"file')]; r=(w[0]["exit"],w[0]["text"]) if w else r
                 out[t]=said(r[1],r[0])
             return k,(want if want is not None else (num or [None])[0]),out
