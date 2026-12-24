@@ -3,8 +3,6 @@ name: differential
 # was once compiled wrongly. selfhost-native proves that the pinned images come from this source.
 # A change runs fixed seeds. Every night runs new seeds on main, and only a failure there opens or updates an issue.
 on:
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
   schedule:
     - cron: "41 4 * * *"
@@ -14,6 +12,7 @@ on:
       - "bin/amu-linux-x86_64"
       - "fuzz/differential/**"
       - ".github/workflows/differential.yml"
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
     paths: *paths
