@@ -3872,6 +3872,17 @@
         :else (kxrt-call (kxrt-t-g 24) wire rk sk h)))
 (defn- kxrt-slot-136 [r :i64] :i64 (kxrt-q-exit (if (or (< r 0) (> r 255)) 255 r)))
 ")
+(defn- tl-blob-text [] :string
+  (string-concat "(defn- kxrt-load64 [a :i64] :i64 0)
+(defn- kxrt-store64 [a :i64 v :i64] :i64 0)
+(defn- kxrt-load8 [a :i64] :i64 0)
+(defn- kxrt-store8 [a :i64 v :i64] :i64 0)
+(defn- kxrt-syscall [n :i64 a :i64 b :i64 c :i64 d :i64 e :i64 f :i64] :i64 0)
+(defn- kxrt-ctx [] :i64 0)
+(defn- kxrt-call-main [ctx :i64] :i64 0)
+(defn- kxrt-trap [code :i64] :i64 0)
+(defn- kxrt-call-at [addr :i64 ctx :i64 argv :i64] :i64 0)
+" (string-concat (tl-text) (tl-macos))))
 ;; ---- the static runtime with the parts above: every change is one replaced piece of text; "" when one is missing ----
 (defn- tl-swap [s :string a :string b :string] :string
   (let [i (string-index-of s a) k (+ i (string-length a))]
@@ -3887,14 +3898,9 @@
     (string-concat c (string-concat (tl-text) (string-concat (tl-linux) t)))))
 ;; what a source needs: 4 the runtime of small tools, 6 also that it is a command, 0 neither. The words are looked for
 ;; first, so every other program is read once, as before.
-(defn- tl-word? [s :string] :bool
-  (or (>= (string-index-of s ":command") 0) (>= (string-index-of s ":io/read") 0) (>= (string-index-of s ":fs/") 0)
-      (>= (string-index-of s "*in*") 0) (>= (string-index-of s "read-line") 0) (>= (string-index-of s "read-input") 0)
-      (>= (string-index-of s "slurp") 0) (>= (string-index-of s "read-part") 0) (>= (string-index-of s "spit") 0)))
-(defn- tl-caps? [mask :i64] :bool
-  (not= (bit-and mask (bit-or (ck-wire-bit 41) (bit-or (ck-wire-bit 48) (ck-wire-bit 49)))) 0))
+(defn- tl-caps? [mask :i64] :bool (ck-io-caps? mask))
 (defn- tl-kind [original :string guest :string] :i64
-  (if (not (tl-word? original)) 0
+  (if (not (ck-io-word? original)) 0
     (let [m (xg-front guest)]
       (cond (not= (vector-at m MM-ERR) 0) 0
             (> (nm-command-clause m) 0) 6

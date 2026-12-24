@@ -534,7 +534,7 @@
                    compiler :string packager :string prepared :vector-i64] :i64
   (let [lock (mc-stage-single dir source)]
     (if (= (vector-count lock) 0) (mc-error "ERESIDENT cannot stage source" 70)
-      (let [built (mc-compile dir compiler packager (sh-bytes lock) mr-profile true)]
+      (let [built (mc-compile dir compiler packager (sh-bytes lock) mr-profile true 0)]
         (cond (not= built 0) built
               (not (mr-stage-verified? staging state)) (mc-error "ERESIDENT staging directory identity or scope changed" 69)
               :else

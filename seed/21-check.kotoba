@@ -8490,6 +8490,13 @@
                        O (ck-io-lcall (ck-link N k a) tok -9152962867218717425 k) P (ck-io-cap O tok KW-FS-WRITE (ck-r O))]
                    (ck-io-wrap P tok (if (= c 7) -7058877989799703589 -568956436946765006))))]
         (if (nm-failed M1) (ck-touch M1) (ck-become M1 n (ck-r M1)))))))
+;; what a build looks for before it reads a program a second time: s spells a word of a small tool; mask has one of its wires
+(defn- ck-io-word? [s :string] :bool
+  (or (>= (string-index-of s ":command") 0) (>= (string-index-of s ":io/read") 0) (>= (string-index-of s ":fs/") 0)
+      (>= (string-index-of s "*in*") 0) (>= (string-index-of s "read-line") 0) (>= (string-index-of s "read-input") 0)
+      (>= (string-index-of s "slurp") 0) (>= (string-index-of s "read-part") 0) (>= (string-index-of s "spit") 0)))
+(defn- ck-io-caps? [mask :i64] :bool
+  (not= (bit-and mask (bit-or (ck-wire-bit 41) (bit-or (ck-wire-bit 48) (ck-wire-bit 49)))) 0))
 ;; ==== END KOTOBA-1073 ====
 ;; ==== BEGIN KOTOBA-1076: the names people write first ====
 ;; Clojure's everyday names, by the spelling's hash, only where the module neither defines nor imports the name and no local
