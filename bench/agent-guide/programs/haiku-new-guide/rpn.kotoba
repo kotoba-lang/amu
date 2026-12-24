@@ -1,0 +1,25 @@
+(ns rpn-eval (:export [main]))
+
+(defn- apply-op [a :i64 b :i64 op :string] :i64
+  (cond
+    (= op "+") (+ a b)
+    (= op "-") (- a b)
+    :else (* a b)))
+
+(defn- eval-rpn [tokens [:list :string]] :i64
+  (loop [i 0
+         stack []]
+    (if (= i (count tokens))
+      (nth stack 0)
+      (let [tok (nth tokens i)]
+        (if-some [v (parse-long tok)]
+          (recur (+ i 1) (conj stack v))
+          (let [n (count stack)
+                b (nth stack (- n 1))
+                a (nth stack (- n 2))]
+            (recur (+ i 1)
+                   (conj (take (- n 2) stack) (apply-op a b tok)))))))))
+
+(defn main [] :i64
+  (println (eval-rpn (string-split "3 4 + 2 *" " ")))
+  0)

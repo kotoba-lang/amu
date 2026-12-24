@@ -1,0 +1,25 @@
+(ns sum-items (:export [main]))
+
+(defn- sum-valid [items [:list :string]] :i64
+  (loop [i 0
+         total 0]
+    (if (= i (count items))
+      total
+      (recur (+ i 1)
+             (+ total (option-or (parse-long (nth items i)) 0))))))
+
+(defn- count-invalid [items [:list :string]] :i64
+  (loop [i 0
+         n 0]
+    (if (= i (count items))
+      n
+      (recur (+ i 1)
+             (if-some [v (parse-long (nth items i))]
+               n
+               (+ n 1))))))
+
+(defn main [] :i64
+  (let [items (string-split "10,20,x,30" ",")]
+    (println (sum-valid items))
+    (println (count-invalid items)))
+  0)

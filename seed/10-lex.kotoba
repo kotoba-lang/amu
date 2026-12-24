@@ -314,6 +314,9 @@
           (= c 59) (lx-scan M S (lx-eol S i) end)
           (> pk 0) (lx-scan (lx-push M pk i (+ i 1) 0) S (+ i 1) end)
           (lx-hash-brace? S i c) (lx-scan (lx-push M TK-HASH-BRACE i (+ i 2) 0) S (+ i 2) end)
+          ;; KOTOBA-1076: '#(' opens a function literal; % and %1..%9 are symbols (21-check binds them inside #(..))
+          (and (= c 35) (< (+ i 1) end) (= (lx-ch S (+ i 1)) 40)) (lx-scan (lx-push M TK-HASH-PAREN i (+ i 2) 0) S (+ i 2) end)
+          (> (lx-arg-w S i c end) 0) (let [j (+ i (lx-arg-w S i c end))] (lx-scan (lx-push M TK-SYM i j 0) S j end))
           ;; R5A (agent R5A, minimal delimited change): #?( and #?@( select at read time (lx-rc below)
           (> (lx-rc-w S i c) 0) (lx-rc M S i end (lx-rc-w S i c))
           ;; R5B (agent R5B, delimited): '@' is a token of its own; 11-read reads @x as (deref x)
@@ -326,6 +329,15 @@
             (lx-scan (lx-token M S i j) S (lx-after S i j) end))
           :else (lx-fail M E-LEX-SYNTAX i i (+ i 1))))
       (lx-id M))))
+
+;; KOTOBA-1076: the width of % or %1..%9 at i (another symbol character may not follow), else 0
+(defn- lx-arg-w [S :string i :i64 c :i64 end :i64] :i64
+  (if (not= c 37)
+    0
+    (let [d (if (< (+ i 1) end) (lx-ch S (+ i 1)) 32)
+          w (if (lx-range? d 49 57) 2 1)
+          e (if (< (+ i w) end) (lx-ch S (+ i w)) 32)]
+      (if (or (lx-symch? e) (= e 37)) 0 w))))
 
 ;; ---- R5A (agent R5A, 2026-10-03; docs/selfhost-seed-r5-design-20261002.md 2.4): reader conditionals ----------------
 ;; #?(f1 x1 f2 x2 ..) reads as the FIRST xk whose feature fk is :kotoba or :default, and as nothing when none matches;

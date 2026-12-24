@@ -1,0 +1,15 @@
+(ns word-count (:export [main]))
+
+(defn- tally [m [:map :string :i64] word :string] [:map :string :i64]
+  (assoc m word (+ (get m word 0) 1)))
+
+(defn main [] :i64
+  (let [words (string-split "a b a c b a" " ")
+        counts (loop [i 0
+                      m (typed-map-new [:map :string :i64])]
+                 (if (= i (count words))
+                   m
+                   (recur (+ i 1) (tally m (nth words i)))))]
+    (doseq [w (keys counts)]
+      (println w (get counts w 0)))
+    0))
