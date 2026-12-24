@@ -67,8 +67,19 @@
       (when (not= (stderr-of result) message) (mac/fail "leave without enter did not report the scope failure")))
     (println "underflow: exit 70")
     (.flush sys/stdout)
-    ;; Negative control: the same allocations without scopes must still be refused.
-    (let [img (sb/build compiler packager runs "unscoped" scope-oracle "unscoped-main")
+    ;; Negative control: allocations kept live across a loop (non-scalar state,
+    ;; so automatic scalar arena reclamation cannot release them) must still be
+    ;; refused at the original budget.
+    (let [live-source (str "(ns live-budget (:export [main]))\n"
+                           "(defn- grow [v :vector-i64 i :i64] :vector-i64\n"
+                           "  (let [a (vector-assoc! (vector-alloc 64) 0 41)\n"
+                           "        b (vector-conj v (vector-at a 0))]\n"
+                           "    (if (= i 0) b (vector-conj b i))))\n"
+                           "(defn main [] :i64\n"
+                           "  (loop [index 0 acc (vector-alloc 1)]\n"
+                           "    (if (= index 600000) (vector-count acc)\n"
+                           "      (recur (+ index 1) (grow acc index)))))\n")
+          img (sb/build compiler packager runs "unscoped" live-source "main")
           result (mac/process [img] :cwd runs :timeout 600)]
       (println "unscoped-main exit" (.-returncode result))
       (.flush sys/stdout)

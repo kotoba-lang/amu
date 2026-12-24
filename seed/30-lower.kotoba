@@ -234,11 +234,13 @@
         n (lw-count M a)
         b0 (if (zero? loopn) 0 (lw-first M (lw-next M (lw-first M loopn))))
         target (if (zero? loopn) (vector-at M 93) (lw-kl k))
-        rf (lw-sx-recur? M)]   ; SEEDFIX: no charge in a fuel-free KIR library defn
+        rf (lw-sx-recur? M)   ; SEEDFIX: no charge in a fuel-free KIR library defn
+        lsc (and (pos? loopn) (lw-ar-loop-cand? M loopn))]
     (-> M
         (lw-args a t)
         (cond-> (zero? loopn) (lw-param-sets 0 n t)
                 (pos? loopn) (lw-loop-sets b0 t))
+        (cond-> lsc (lw-emit OP-RT (+ 232000000 target) t 0))
         (cond-> rf (lw-emit OP-FUEL 0))
         (lw-emit OP-BR target))))
 
@@ -296,13 +298,16 @@
   (let [bv (lw-next M (lw-first M n))
         body (lw-next M bv)
         b (lw-first M bv)
-        lh (vector-at M MM-LABEL-N)]
+        lh (vector-at M MM-LABEL-N)
+        lsc (lw-ar-loop-cand? M n)]
     (-> M
         (lw-labels 1)
         (lw-binds b t)
         (cond-> (lw-sx-loop? M n) (lw-emit OP-FUEL 0))   ; SEEDFIX: a KIR loop helper's entry charge
         (lw-emit OP-LABEL lh)
-        (lw-expr body t (lw-kmk (lw-kt k) n lh)))))
+        (cond-> lsc (lw-emit OP-RT (+ 224000000 lh) t 0))
+        (lw-expr body t (lw-kmk (lw-kt k) n lh))
+        (cond-> lsc (lw-emit OP-RT (+ 232000000 lh) (inc t) 0)))))
 
 ;; FN index of the callee named by head symbol node h
 (defn- lw-callee [M :vector-i64 h :i64] :i64
@@ -811,8 +816,11 @@
   (let [M1 (lw-run-raw M)
         M2 (if (= (vector-at M1 MM-ERR) 0)
              (lw-sfa-run M1)
-             M1)]
-    (lw-put M2 MM-R0 (dec (vector-at M2 MM-SIR-N)))))
+             M1)
+        M3 (if (= (vector-at M2 MM-ERR) 0)
+             (lw-ar-run M2)
+             M2)]
+    (lw-put M3 MM-R0 (dec (vector-at M3 MM-SIR-N)))))
 
 ;; ============================================================================================================
 ;; R3 (agent R3, 2026-10-03): values (seed/HEADS 76-130, seed/SIR :r3-lowering). No new SIR opcode: everything
@@ -1482,6 +1490,7 @@
       RT-PAIR-NEW (lw-ix-pair H x y)
       RT-PAIR-FIRST (lw-put H 1 (vector-at H (inc x)))
       RT-VECTOR-COUNT (lw-put H 1 (vector-at H (inc x)))
+      (224 232) (lw-put H 1 0)
       (lw-ix-trap H 7))))
 
 ;; string literal lit -> handle in H[1] (built once, cached)
@@ -2106,3 +2115,384 @@
       M1
       (lw-fail M1 E-LOWER-NODE -1 0))))
 ;; ==== END KOTOBA-964 ================================================================================================
+
+;; ==== BEGIN KOTOBA-1071: automatic scalar arena reclamation (OP-RT 224/232) ==========================================
+;; Reuses existing ABI v6 scalar arena-scope slots (224 enter / 232 leave) across AArch64, x86_64, and wasm32.
+;; Only proven-safe, allocating, non-escaping scalar functions (acyclic) and scalar-carried loops are wrapped.
+;; Anything unproven fails closed (no enter/leave emitted). Pure non-allocating code (e.g. Embench 19) emits 0 ops.
+(def lw-ar-lenter 224000000)
+(def lw-ar-lleave 232000000)
+(def lw-ar-lspan 1000000)
+(def lw-ar-max-depth 64)
+
+(defn- lw-ar-scalar-ty? [ty :i64] :bool
+  (or (= ty TY-I64) (= ty TY-BOOL) (= ty TY-F64)))
+
+(defn- lw-ar-alloc-rt? [slot :i64] :bool
+  (or (= slot 56) (= slot 120) (= slot 136) (= slot 152) (= slot 160)
+      (= slot 184) (= slot 192) (= slot 200) (= slot 352) (= slot 360)
+      (= slot 368) (= slot 376) (= slot 448) (= slot 456) (= slot 464) (= slot 472)))
+
+;; Strict allowlist of RT slots safe inside an auto-scoped scalar region.
+;; Excludes 80 (__r6-kgput), 96 (__r6-kiput), 48/128 (capabilities), and any unknown slot.
+(defn- lw-ar-safe-rt? [slot :i64] :bool
+  (or (lw-ar-alloc-rt? slot)
+      (= slot 64) (= slot 72) (= slot 88) (= slot 104) (= slot 112)
+      (= slot 144) (= slot 168) (= slot 176) (= slot 208) (= slot 216) (= slot 240)
+      (= slot 224) (= slot 232)))
+
+(defn- lw-ar-binders-scalar? [M :vector-i64 b :i64] :bool
+  (if (zero? b)
+    true
+    (and (lw-ar-scalar-ty? (lw-nf M b NF-TYPE))
+         (lw-ar-binders-scalar? M (lw-next M (lw-next M b))))))
+
+(defn- lw-ar-unsafe-hd? [hd :i64] :bool
+  (or (<= hd 0)
+      (= hd HD-TYPED-CAP-CALL) (= hd HD-THROW) (= hd HD-TRY) (= hd HD-CATCH)
+      (= hd HD-FN) (= hd HD-FN-REF) (= hd HD-INVOKE) (= hd HD-APPLY)
+      (= hd HD-CALLK) (= hd HD-CALLV) (= hd HD-HOF-MAP) (= hd HD-FILTER) (= hd HD-REDUCE)
+      (= hd HD-ATOM) (= hd HD-SWAP) (= hd HD-RESET)
+      (= hd HD-PERFORM) (= hd HD-HANDLE) (= hd HD-WITH) (= hd HD-RESUME)
+      (= hd HD-DEFHANDLER) (= hd HD-SCALL)
+      (= hd ck-r6m-hd-arena)))
+
+(defn- lw-ar-kids-ok? [M :vector-i64 c :i64 f :i64 d :i64] :bool
+  (if (zero? c)
+    true
+    (and (lw-ar-body-ok? M c f d)
+         (lw-ar-kids-ok? M (lw-next M c) f d))))
+
+(defn- lw-ar-body-ok? [M :vector-i64 n :i64 f :i64 d :i64] :bool
+  (cond (zero? n) true
+        (<= d 0) false
+        :else
+        (let [k (lw-nf M n NF-KIND)]
+          (cond (or (= k ND-INT) (= k ND-STR) (= k ND-SYM) (= k ND-KW)) true
+                (or (= k ND-VEC) (= k ND-SET) (= k ND-MAP)) (lw-ar-kids-ok? M (lw-first M n) f (dec d))
+                (= k ND-LIST)
+                  (let [hd (lw-nf M n NF-RES)
+                        h (lw-first M n)]
+                    (cond (lw-ar-unsafe-hd? hd) false
+                          (= hd HD-CALL)
+                            (let [g (lw-callee M h)]
+                              (if (or (= g f) (= (lw-sx-slot M g) 80) (= (lw-sx-slot M g) 96))
+                                false
+                                (lw-ar-kids-ok? M (lw-next M h) f (dec d))))
+                          (= hd HD-LET)
+                            (let [bv (lw-next M h)]
+                              (and (lw-ar-kids-ok? M (lw-first M bv) f (dec d))
+                                   (lw-ar-body-ok? M (lw-next M bv) f (dec d))))
+                          (= hd HD-LOOP)
+                            (let [bv (lw-next M h)]
+                              (and (lw-ar-kids-ok? M (lw-first M bv) f (dec d))
+                                   (lw-ar-body-ok? M (lw-next M bv) f (dec d))))
+                          :else (lw-ar-kids-ok? M (lw-next M h) f (dec d))))
+                :else false))))
+
+;; Cheap AST filter for candidate scalar-carried loops. Whole-program safety, alloc witness,
+;; recursion-cycle exclusion, and depth bound are verified on the final SIR in lw-ar-run.
+(defn- lw-ar-loop-cand? [M :vector-i64 n :i64] :bool
+  (let [f (vector-at M 92)]
+    (if (or (<= f 0) (lw-aborts? M f) (lw-spec? M f)
+            (not (or (= (lw-ff M f FF-KIND) FK-DEFN) (= (lw-ff M f FF-KIND) FK-PRIV)))
+            (not (lw-ar-scalar-ty? (lw-nf M n NF-TYPE))))
+      false
+      (let [bv (lw-next M (lw-first M n))
+            b (lw-first M bv)
+            body (lw-next M bv)]
+        (and (lw-ar-binders-scalar? M b)
+             (lw-ar-body-ok? M body f 64))))))
+
+(defn- lw-ar-lenter? [op :i64 a :i64] :bool
+  (and (= op OP-RT) (>= a lw-ar-lenter) (< a (+ lw-ar-lenter lw-ar-lspan))))
+
+(defn- lw-ar-lleave? [op :i64 a :i64] :bool
+  (and (= op OP-RT) (>= a lw-ar-lleave) (< a (+ lw-ar-lleave lw-ar-lspan))))
+
+(defn- lw-ar-copy [M :vector-i64 i :i64 j :i64] :vector-i64
+  (let [sp (+ MM-SIR-BASE (* i MM-SIR-W))
+        dp (+ MM-SIR-BASE (* j MM-SIR-W))]
+    (-> M
+        (lw-put (+ dp IF-OP) (vector-at M (+ sp IF-OP)))
+        (lw-put (+ dp IF-A) (vector-at M (+ sp IF-A)))
+        (lw-put (+ dp IF-B) (vector-at M (+ sp IF-B)))
+        (lw-put (+ dp IF-C) (vector-at M (+ sp IF-C))))))
+
+(defn- lw-ar-write [M :vector-i64 j :i64 op :i64 a :i64 b :i64 c :i64] :vector-i64
+  (let [dp (+ MM-SIR-BASE (* j MM-SIR-W))]
+    (-> M
+        (lw-put (+ dp IF-OP) op)
+        (lw-put (+ dp IF-A) a)
+        (lw-put (+ dp IF-B) b)
+        (lw-put (+ dp IF-C) c))))
+
+(defn- lw-ar-recur-leave? [M :vector-i64 i :i64 e :i64] :bool
+  (let [nx (+ i 1)]
+    (or (and (< nx e) (= (lw-sir M nx IF-OP) OP-BR))
+        (and (< (+ nx 1) e) (= (lw-sir M nx IF-OP) OP-FUEL) (= (lw-sir M (+ nx 1) IF-OP) OP-BR)))))
+
+(defn- lw-ar-run [M :vector-i64] :vector-i64
+  (let [n0 (vector-at M MM-SIR-N)
+        nf (vector-at M MM-FN-N)
+        nl (vector-at M MM-LABEL-N)]
+    (if (or (<= n0 1) (<= nf 1) (> nl MM-LABEL-CAP))
+      M
+      (let [fstart (vector-alloc nf)
+            fend (vector-alloc nf)
+            safe (vector-alloc nf)
+            alloc (vector-alloc nf)
+            acyc (vector-alloc nf)
+            fdepth (vector-alloc nf)
+            kfn (vector-alloc nf)
+            lkeep (vector-alloc (inc nl))
+            ;; Pass 0: map [fstart[f], fend[f]) for every OP-FN .. OP-END
+            _ (loop [i 1 cur 0]
+                (if (>= i n0)
+                  0
+                  (let [op (lw-sir M i IF-OP)
+                        a (lw-sir M i IF-A)]
+                    (cond (and (= op OP-FN) (> a 0) (< a nf))
+                            (let [z (vector-assoc! fstart a i)] (recur (inc i) a))
+                          (and (= op OP-END) (= a cur) (> a 0) (< a nf))
+                            (let [z (vector-assoc! fend a i)] (recur (inc i) 0))
+                          :else (recur (inc i) cur)))))
+            ;; Direct safety and allocation scan per function
+            _ (loop [f 1]
+                (if (>= f nf)
+                  0
+                  (let [s (vector-at fstart f)
+                        e (vector-at fend f)
+                        fk (lw-ff M f FF-KIND)
+                        ok0 (and (> s 0) (> e s)
+                                 (or (= fk FK-DEFN) (= fk FK-PRIV))
+                                 (not (lw-aborts? M f))
+                                 (not (lw-spec? M f)))]
+                    (if (not ok0)
+                      (recur (inc f))
+                      (let [res (loop [i (inc s) ok 1 al 0]
+                                  (if (>= i e)
+                                    (+ ok (* 2 al))
+                                    (let [op (lw-sir M i IF-OP)
+                                          a (lw-sir M i IF-A)]
+                                      (cond (or (lw-ar-lenter? op a) (lw-ar-lleave? op a))
+                                              (recur (inc i) ok al)
+                                            (or (= op OP-CAP) (= op OP-CALLI) (= op OP-FADDR)
+                                                (= op OP-RET2) (= op OP-RES2))
+                                              (recur (inc i) 0 al)
+                                            (= op OP-RT)
+                                              (recur (inc i)
+                                                     (if (lw-ar-safe-rt? a) ok 0)
+                                                     (if (lw-ar-alloc-rt? a) 1 al))
+                                            (or (= op OP-STR) (= op OP-VEC) (= op OP-VECP))
+                                              (recur (inc i) ok 1)
+                                            (= op OP-CALL)
+                                              (let [ok2 (if (and (> a 0) (< a nf)) ok 0)]
+                                                (recur (inc i) ok2 al))
+                                            :else (recur (inc i) ok al)))))
+                            z1 (vector-assoc! safe f (bit-and res 1))
+                            z2 (vector-assoc! alloc f (u64-shift-right res 1))]
+                        (recur (inc f)))))))
+            ;; Transitive safety fixpoint (monotone decreasing)
+            _ (loop [r 0]
+                (if (>= r 64)
+                  0
+                  (let [ch (loop [f 1 c 0]
+                             (if (>= f nf)
+                               c
+                               (if (zero? (vector-at safe f))
+                                 (recur (inc f) c)
+                                 (let [s (vector-at fstart f)
+                                       e (vector-at fend f)
+                                       bad (loop [i (inc s)]
+                                             (cond (>= i e) 0
+                                                   (and (= (lw-sir M i IF-OP) OP-CALL)
+                                                        (zero? (vector-at safe (lw-sir M i IF-A)))) 1
+                                                   :else (recur (inc i))))]
+                                   (if (= bad 1)
+                                     (let [z (vector-assoc! safe f 0)] (recur (inc f) 1))
+                                     (recur (inc f) c))))))]
+                    (if (= ch 1) (recur (inc r)) 0))))
+            ;; Transitive allocation fixpoint (monotone increasing)
+            _ (loop [r 0]
+                (if (>= r 64)
+                  0
+                  (let [ch (loop [f 1 c 0]
+                             (if (>= f nf)
+                               c
+                               (if (= (vector-at alloc f) 1)
+                                 (recur (inc f) c)
+                                 (let [s (vector-at fstart f)
+                                       e (vector-at fend f)]
+                                   (if (<= s 0)
+                                     (recur (inc f) c)
+                                     (let [hit (loop [i (inc s)]
+                                                 (cond (>= i e) 0
+                                                       (and (= (lw-sir M i IF-OP) OP-CALL)
+                                                            (let [g (lw-sir M i IF-A)]
+                                                              (and (> g 0) (< g nf) (= (vector-at alloc g) 1)))) 1
+                                                       :else (recur (inc i))))]
+                                       (if (= hit 1)
+                                         (let [z (vector-assoc! alloc f 1)] (recur (inc f) 1))
+                                         (recur (inc f) c))))))))]
+                    (if (= ch 1) (recur (inc r)) 0))))
+            ;; Kahn topological order: mark functions that cannot reach any recursion cycle (acyc = 1)
+            _ (loop [r 0]
+                (if (>= r lw-ar-max-depth)
+                  0
+                  (let [ch (loop [f 1 c 0]
+                             (if (>= f nf)
+                               c
+                               (let [s (vector-at fstart f)
+                                     e (vector-at fend f)]
+                                 (if (or (<= s 0) (= (vector-at acyc f) 1))
+                                   (recur (inc f) c)
+                                   (let [ok (loop [i (inc s)]
+                                              (cond (>= i e) 1
+                                                    (= (lw-sir M i IF-OP) OP-CALL)
+                                                      (let [g (lw-sir M i IF-A)]
+                                                        (if (and (> g 0) (< g nf) (= (vector-at acyc g) 1))
+                                                          (recur (inc i))
+                                                          0))
+                                                    :else (recur (inc i))))]
+                                     (if (= ok 1)
+                                       (let [z (vector-assoc! acyc f 1)] (recur (inc f) 1))
+                                       (recur (inc f) c)))))))]
+                    (if (= ch 1) (recur (inc r)) 0))))
+            ;; Bottom-up decisions for acyclic functions (keep loops + keep functions, bound depth <= 64)
+            _ (loop [r 0]
+                (if (>= r lw-ar-max-depth)
+                  0
+                  (let [ch (loop [f 1 c 0]
+                             (if (>= f nf)
+                               c
+                               (if (or (zero? (vector-at acyc f)) (= (vector-at safe f) 0) (> (vector-at fdepth f) 0))
+                                 (recur (inc f) c)
+                                 (let [s (vector-at fstart f)
+                                       e (vector-at fend f)
+                                       ;; Keep candidate loops whose body allocates, is safe, and fits depth
+                                       info (loop [i (inc s) d 0 maxd 0]
+                                              (if (>= i e)
+                                                maxd
+                                                (let [op (lw-sir M i IF-OP)
+                                                      a (lw-sir M i IF-A)]
+                                                  (cond (lw-ar-lenter? op a)
+                                                          (let [lh (- a lw-ar-lenter)
+                                                                lres (loop [q (inc i) lal 0 lsub 0 ldep 0]
+                                                                       (if (>= q e)
+                                                                         (+ lal (* 2 lsub))
+                                                                         (let [qop (lw-sir M q IF-OP)
+                                                                               qa (lw-sir M q IF-A)]
+                                                                           (cond (and (lw-ar-lleave? qop qa) (= (- qa lw-ar-lleave) lh) (= ldep 0))
+                                                                                   (if (lw-ar-recur-leave? M q e)
+                                                                                     (recur (inc q) lal lsub ldep)
+                                                                                     (+ lal (* 2 lsub)))
+                                                                                 (lw-ar-lenter? qop qa)
+                                                                                   (recur (inc q) lal lsub (inc ldep))
+                                                                                 (lw-ar-lleave? qop qa)
+                                                                                   (if (lw-ar-recur-leave? M q e)
+                                                                                     (recur (inc q) lal lsub ldep)
+                                                                                     (recur (inc q) lal lsub (if (> ldep 0) (dec ldep) 0)))
+                                                                                 (and (= qop OP-RT) (= qa 224))
+                                                                                   (recur (inc q) lal (lw-max lsub 1) ldep)
+                                                                                 (and (= qop OP-RT) (lw-ar-alloc-rt? qa))
+                                                                                   (recur (inc q) 1 lsub ldep)
+                                                                                 (or (= qop OP-STR) (= qop OP-VEC) (= qop OP-VECP))
+                                                                                   (recur (inc q) 1 lsub ldep)
+                                                                                 (= qop OP-CALL)
+                                                                                   (let [g qa
+                                                                                         gal (vector-at alloc g)
+                                                                                         gd (vector-at fdepth g)]
+                                                                                     (recur (inc q) (if (= gal 1) 1 lal) (lw-max lsub gd) ldep))
+                                                                                 :else (recur (inc q) lal lsub ldep)))))
+                                                                lal (bit-and lres 1)
+                                                                lsub (u64-shift-right lres 1)
+                                                                keep (and (= lal 1) (<= (+ d 1 lsub) lw-ar-max-depth))
+                                                                z (if keep (vector-assoc! lkeep lh 1) lkeep)
+                                                                nd (if keep (inc d) d)]
+                                                            (recur (inc i) nd (lw-max maxd (+ nd lsub))))
+                                                        (lw-ar-lleave? op a)
+                                                          (if (lw-ar-recur-leave? M i e)
+                                                            (recur (inc i) d maxd)
+                                                            (let [lh (- a lw-ar-lleave)
+                                                                  nd (if (and (> d 0) (= (vector-at lkeep lh) 1)) (dec d) d)]
+                                                              (recur (inc i) nd maxd)))
+                                                        (and (= op OP-RT) (= a 224))
+                                                          (recur (inc i) (inc d) (lw-max maxd (inc d)))
+                                                        (and (= op OP-RT) (= a 232))
+                                                          (recur (inc i) (if (> d 0) (dec d) 0) maxd)
+                                                        (= op OP-CALL)
+                                                          (recur (inc i) d (lw-max maxd (+ d (vector-at fdepth a))))
+                                                        :else (recur (inc i) d maxd)))))
+                                       ;; Entry pattern: OP-FN, optional OP-FUEL, OP-LABEL; exit pattern: OP-RET right before OP-END
+                                       has-lbl (or (and (< (+ s 1) e) (= (lw-sir M (+ s 1) IF-OP) OP-LABEL))
+                                                   (and (< (+ s 2) e) (= (lw-sir M (+ s 1) IF-OP) OP-FUEL)
+                                                        (= (lw-sir M (+ s 2) IF-OP) OP-LABEL)))
+                                       has-ret (and (> e (+ s 1)) (= (lw-sir M (dec e) IF-OP) OP-RET)
+                                                    (= (lw-sir M (dec e) IF-A) 0))
+                                       fn-ok (and (= (vector-at alloc f) 1)
+                                                  (lw-ar-scalar-ty? (lw-ff M f FF-RTYPE))
+                                                  has-lbl has-ret
+                                                  (<= (inc info) lw-ar-max-depth))
+                                       z1 (if fn-ok (vector-assoc! kfn f 1) kfn)
+                                       fd (if fn-ok (inc info) info)
+                                       z2 (vector-assoc! fdepth f (if (> fd 0) fd 0))]
+                                   (if (or fn-ok (> info 0))
+                                     (recur (inc f) 1)
+                                     (recur (inc f) c))))))]
+                    (if (= ch 1) (recur (inc r)) 0))))
+            ;; Pass 1 (forward in-place): rewrite kept loop markers to OP-RT 224/232, drop unkept markers
+            M1 (loop [i 1 j 1 m M]
+                 (if (>= i n0)
+                   (lw-put m MM-SIR-N j)
+                   (let [op (lw-sir m i IF-OP)
+                         a (lw-sir m i IF-A)
+                         b (lw-sir m i IF-B)]
+                     (cond (lw-ar-lenter? op a)
+                             (if (= (vector-at lkeep (- a lw-ar-lenter)) 1)
+                               (recur (inc i) (inc j) (lw-ar-write m j OP-RT 224 b 0))
+                               (recur (inc i) j m))
+                           (lw-ar-lleave? op a)
+                             (if (= (vector-at lkeep (- a lw-ar-lleave)) 1)
+                               (recur (inc i) (inc j) (lw-ar-write m j OP-RT 232 b 0))
+                               (recur (inc i) j m))
+                           (and (= op OP-FN) (> a 0) (< a nf))
+                             (let [z1 (vector-assoc! fstart a j)]
+                               (recur (inc i) (inc j) (lw-set-ff (lw-ar-copy m i j) a FF-SIR j)))
+                           (and (= op OP-END) (> a 0) (< a nf))
+                             (let [z1 (vector-assoc! fend a j)]
+                               (recur (inc i) (inc j) (lw-ar-copy m i j)))
+                           :else (recur (inc i) (inc j) (lw-ar-copy m i j))))))
+            n1 (vector-at M1 MM-SIR-N)
+            add (loop [f 1 acc 0]
+                  (if (>= f nf) acc (recur (inc f) (+ acc (if (= (vector-at kfn f) 1) 2 0)))))]
+        (if (or (= add 0) (>= (+ n1 add) MM-SIR-CAP))
+          M1
+          ;; Pass 2 (backward in-place): insert OP-RT 224 0 0 before entry OP-LABEL and OP-RT 232 1 0 before OP-RET 0
+          (let [new-n (+ n1 add)
+                M2 (loop [i (dec n1) j (dec new-n) cur 0 m M1]
+                     (if (< i 1)
+                       m
+                       (let [op (lw-sir m i IF-OP)
+                             a (lw-sir m i IF-A)]
+                         (cond (and (= op OP-END) (> a 0) (< a nf) (= (vector-at kfn a) 1))
+                                 (recur (dec i) (dec j) a (lw-ar-copy m i j))
+                               (and (> cur 0) (= i (dec (vector-at fend cur))) (= op OP-RET))
+                                 (recur (dec i) (- j 2) cur
+                                        (-> m (lw-ar-copy i j) (lw-ar-write (dec j) OP-RT 232 1 0)))
+                               (and (> cur 0) (= op OP-LABEL)
+                                    (let [fs (vector-at fstart cur)]
+                                      (or (= i (inc fs))
+                                          (and (= i (+ fs 2)) (= (lw-sir m (inc fs) IF-OP) OP-FUEL)))))
+                                 (recur (dec i) (- j 2) cur
+                                        (-> m (lw-ar-copy i j) (lw-ar-write (dec j) OP-RT 224 0 0)))
+                               (and (= op OP-FN) (> a 0) (< a nf))
+                                 (let [dp (lw-ff m a FF-DEPTH)
+                                       m2 (lw-set-ff (lw-ar-copy m i j) a FF-SIR j)
+                                       m3 (if (and (= (vector-at kfn a) 1) (< dp 2))
+                                            (lw-set-ff m2 a FF-DEPTH 2)
+                                            m2)]
+                                   (recur (dec i) (dec j) 0 m3))
+                               :else (recur (dec i) (dec j) cur (lw-ar-copy m i j))))))]
+            (lw-put M2 MM-SIR-N new-n)))))))
+;; ==== END KOTOBA-1071 ===============================================================================================

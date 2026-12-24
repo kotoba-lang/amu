@@ -1,0 +1,343 @@
+{
+  "schema": "design-decision.v1",
+  "scope": "codex:design-decision-scoring",
+  "version": "2026-12-18.1",
+  "decisionId": "kotoba-1071-arena-reclaim-20261224",
+  "question": "Which memory reclamation strategy should Amu adopt first for KOTOBA-1071 to reclaim dead allocations safely across AArch64, x86_64, and wasm32?",
+  "handanScope": "codex:KOTOBA-1071",
+  "criteriaSet": {
+    "id": "design-default",
+    "version": "2026-12-18.1",
+    "source": "codex:design-decision-scoring (owner directive 2026-12-18)",
+    "criteria": [
+      {
+        "id": "verified-goal-throughput",
+        "weight": 4,
+        "meaning": "more independently verified Goal units per week",
+        "source": "JUN-1841 Handan TOC Throughput"
+      },
+      {
+        "id": "reversibility",
+        "weight": 3,
+        "meaning": "easier and verified rollback",
+        "source": "handan-deploy-policy.mts rollback / owner-gates-policy.mts computeConsentScope (KOTOBA-164)"
+      },
+      {
+        "id": "canonical-source-alignment",
+        "weight": 3,
+        "meaning": "keeps one canonical .mts / Ontology SDK source and generated projections",
+        "source": "JUN-1823 / JUN-1841 canonical .mts governance"
+      },
+      {
+        "id": "impact-containment",
+        "weight": 2,
+        "meaning": "smaller impact scope (owned repo before owned org before public)",
+        "source": "owner-gates-policy.mts computeConsentScope (KOTOBA-164)"
+      },
+      {
+        "id": "operational-simplicity",
+        "weight": 1,
+        "meaning": "fewer moving parts and dependencies to operate",
+        "source": "owner-gates-policy.mts evaluateRuntimeDependency (KOTOBA-262)"
+      }
+    ]
+  },
+  "options": [
+    {
+      "id": "scalar-fn-reset",
+      "title": "Reset arena at return of proven non-recursive allocating scalar functions (OP-RT 224/232)",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 109,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 7,
+          "weighted": 28,
+          "evidence": [
+            "issachar-lan M4: arena-scope on run-once cut refactor-suite RSS 996.49MB->8.09MB (-99.2%) and ksl-manifest 53.28MB->1.51MB (-97.2%)"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "Single lowering pass in seed/30-lower.kotoba reusing existing OP-RT 224/232; clean revert"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "Reuses existing ABI v6 arena-scope (seed/30-lower.kotoba:607, seed/76, seed/77, seed/82, macos packager)"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 9,
+          "weighted": 18,
+          "evidence": [
+            "Zero runtime ABI changes; Embench pure scalar fns untouched (no alloc ops)"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 9,
+          "weighted": 9,
+          "evidence": [
+            "Small static proof per function; no loop-exit edge handling"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scalar-loop-reset",
+      "title": "Reset arena per iteration of proven scalar-carried allocating loops (OP-RT 224/232)",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 103,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 7,
+          "weighted": 28,
+          "evidence": [
+            "issachar-lan M4: scoping main loop iteration cuts refactor-suite RSS 996.49MB->8.09MB and ksl-manifest 53.28MB->1.51MB; misses non-loop scalar callers"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 8,
+          "weighted": 24,
+          "evidence": [
+            "Single lowering pass in seed/30-lower.kotoba; clean revert"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "Reuses existing ABI v6 OP-RT 224/232 across AArch64, x86_64, wasm32"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 8,
+          "weighted": 16,
+          "evidence": [
+            "Zero runtime ABI changes; must prove no enclosing slot write/self-tail-call"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 8,
+          "weighted": 8,
+          "evidence": [
+            "Needs loop-exit and recur back-edge pairing"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scalar-fn-and-loop-reset",
+      "title": "Combined scalar function + scalar loop arena reset in seed/30-lower.kotoba (OP-RT 224/232)",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 114,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 9,
+          "weighted": 36,
+          "evidence": [
+            "issachar-lan M4: covers both rs-inner-scoped (4.24MB, -99.57%) and ks-run-once (1.51MB, -97.2%) plus compiler/play scalar loops and helpers"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "Single lowering pass in seed/30-lower.kotoba reusing OP-RT 224/232; independently toggleable for poison-mode testing"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 9,
+          "weighted": 27,
+          "evidence": [
+            "Single shared pass covers AArch64 macOS, AArch64 Linux, x86_64 Linux, and wasm32 via existing OP-RT 224/232"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 8,
+          "weighted": 16,
+          "evidence": [
+            "Zero ABI changes; fails closed on recursion, abort, cap, calli, faddr, enclosing-slot writes, non-scalar returns/binders"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 8,
+          "weighted": 8,
+          "evidence": [
+            "Small deterministic pass in 30-lower.kotoba; no new allocator or runtime data structures"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "small-value-copy-loop",
+      "title": "Copy small loop-carried values before arena reset (new runtime copy-out)",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 68,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 6,
+          "weighted": 24,
+          "evidence": [
+            "Adds zero RSS benefit over scalar-fn-and-loop-reset on refactor-suite/ksl-manifest because hot loops carry only :i64/:bool; useful later for vector/string-carrying loops"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 5,
+          "weighted": 15,
+          "evidence": [
+            "Requires new copy-out runtime routines in Mac asm blob, x86_64, aarch64, and wasm32"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 5,
+          "weighted": 15,
+          "evidence": [
+            "Introduces new ABI slots beyond existing OP-RT 224/232"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 5,
+          "weighted": 10,
+          "evidence": [
+            "Touches all 4 runtime implementations and handle aliasing semantics"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 4,
+          "weighted": 4,
+          "evidence": [
+            "Requires deep copy and handle rewriting across pairs/strings/vectors"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rc-or-copying-gc",
+      "title": "Reference counting or copying garbage collector across all 4 runtimes",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 36,
+      "breakdown": [
+        {
+          "criterionId": "verified-goal-throughput",
+          "weight": 4,
+          "score": 4,
+          "weighted": 16,
+          "evidence": [
+            "Much longer delivery and higher risk of Embench 19 and self-build regressions; not needed to cut refactor-suite RSS by >99%"
+          ]
+        },
+        {
+          "criterionId": "reversibility",
+          "weight": 3,
+          "score": 2,
+          "weighted": 6,
+          "evidence": [
+            "Invasive object-layout, codegen, and root-map changes across all 4 targets"
+          ]
+        },
+        {
+          "criterionId": "canonical-source-alignment",
+          "weight": 3,
+          "score": 3,
+          "weighted": 9,
+          "evidence": [
+            "Replaces the bump-arena/ABI v6 model instead of extending it"
+          ]
+        },
+        {
+          "criterionId": "impact-containment",
+          "weight": 2,
+          "score": 2,
+          "weighted": 4,
+          "evidence": [
+            "Affects every allocation, every register frame, and every runtime helper"
+          ]
+        },
+        {
+          "criterionId": "operational-simplicity",
+          "weight": 1,
+          "score": 1,
+          "weighted": 1,
+          "evidence": [
+            "Full GC/RC verification surface across hand-assembled Mac runtime and 3 other backends"
+          ]
+        }
+      ]
+    }
+  ],
+  "ranking": [
+    "scalar-fn-and-loop-reset",
+    "scalar-fn-reset",
+    "scalar-loop-reset",
+    "small-value-copy-loop",
+    "rc-or-copying-gc"
+  ],
+  "winner": "scalar-fn-and-loop-reset",
+  "outcome": "agent-executes",
+  "ownerReason": null,
+  "requiresOwner": false,
+  "autoExecute": true,
+  "ownerAsk": null,
+  "reasons": [
+    "winner 'scalar-fn-and-loop-reset' total 114 is unique; its gate route is inside-existing-authority (requiresOwner: false)"
+  ],
+  "inputsDigest": "ee5eb17ef5ed2f9e945e5e7fbbe10a386e2c2a2507897af29f80e53032a2521a",
+  "evaluatedAt": "2026-12-24T13:41:46.128Z",
+  "authority": "assessment-only",
+  "proposalOnly": true,
+  "grantsAuthority": false
+}

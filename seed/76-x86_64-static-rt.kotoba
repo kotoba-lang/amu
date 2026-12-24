@@ -332,6 +332,39 @@
             a (kxrt-store64 p (kxrt-gl 8)) b (kxrt-store64 (+ p 8) (kxrt-gl 32))
             e (kxrt-store64 (+ p 16) (kxrt-gl 48)) f (kxrt-store64 (+ p 24) (kxrt-gl 64))
             g (kxrt-store64 (+ p 32) (kxrt-gl 704)) h (kxrt-gs 680 (inc d))] 0))))
+(defn- kxrt-arena-poison [a :i64 b :i64 e :i64 f :i64 g :i64] :i64
+  (let [pa (kxrt-gl 8) pb (kxrt-gl 32) pe (kxrt-gl 48) pf (kxrt-gl 64) pg (kxrt-gl 704)
+        pbase (kxrt-gl 0) vbase (kxrt-gl 16) pool (kxrt-gl 24)
+        vecs (kxrt-gl 40) rmap (kxrt-gl 688) items (kxrt-gl 56) regs (kxrt-gl 696)
+        z1 (loop [i a]
+             (if (>= i pa) 0
+               (let [p (+ pbase (* i 16))
+                     w1 (kxrt-store64 p -2401053088876216593)
+                     w2 (kxrt-store64 (+ p 8) -2401053088876216593)
+                     w3 (kxrt-store8 (+ vbase i) 0)]
+                 (recur (inc i)))))
+        z2 (loop [i b]
+             (if (>= i pb) 0
+               (let [w (kxrt-store8 (+ pool i) 222)]
+                 (recur (inc i)))))
+        z3 (loop [i e]
+             (if (>= i pe) 0
+               (let [p (+ vecs (* i 16))
+                     w1 (kxrt-store64 p 2147483647)
+                     w2 (kxrt-store64 (+ p 8) -1)
+                     w3 (kxrt-store64 (+ rmap (* i 8)) -1)]
+                 (recur (inc i)))))
+        z4 (loop [i f]
+             (if (>= i pf) 0
+               (let [w (kxrt-store64 (+ items (* i 8)) -2401053089206453570)]
+                 (recur (inc i)))))
+        z5 (loop [i g]
+             (if (>= i pg) 0
+               (let [p (+ regs (* i 16))
+                     w1 (kxrt-store64 p -1)
+                     w2 (kxrt-store64 (+ p 8) -1)]
+                 (recur (inc i)))))]
+    0))
 (defn- kxrt-slot-232 [c :i64] :i64
   (let [d (kxrt-gl 680)]
     (if (or (not= (kxrt-load64 c) 11) (<= d 0) (> d 256)) (kxrt-fail)
@@ -342,7 +375,8 @@
         (if (or (< a 0) (> a (kxrt-gl 8)) (< b 0) (> b (kxrt-gl 32))
                 (< e 0) (> e (kxrt-gl 48)) (< f 0) (> f (kxrt-gl 64))
                 (< g 0) (> g (kxrt-gl 704))) (kxrt-fail)
-          (let [a1 (kxrt-gs 8 a) b1 (kxrt-gs 32 b) e1 (kxrt-gs 48 e)
+          (let [zp (if (= (kxrt-gl 800) 1) (kxrt-arena-poison a b e f g) 0)
+                a1 (kxrt-gs 8 a) b1 (kxrt-gs 32 b) e1 (kxrt-gs 48 e)
                 f1 (kxrt-gs 64 f) g1 (kxrt-gs 704 g) d1 (kxrt-gs 680 (dec d))
                 r (kxrt-gs 728 (inc (kxrt-gl 728)))] 0))))))
 
@@ -1995,6 +2029,7 @@
         ;; diagnostic: a syscall outside the filter must trap (SIGSYS, exit 120)
         pr (if (= (kxrt-env 0x4e41535f4558454b 0x4f52505f584f4244 0x3d4542 19) 0) 0 (kxrt-syscall 41 2 1 0 0 0 0))
         au (kxrt-gs 296 (if (= (kxrt-env 0x4552415f4558454b 0x3d4553555f414e 0 15) 0) 0 1))
+        ap (kxrt-gs 800 (if (= (kxrt-env 0x4552415f4558454b 0x4f53494f505f414e 0x3d4e 18) 0) 0 1))
         r (cond (= mode 1) (kxrt-call-at (+ pl off) ctx (+ (kxrt-g) 320))
                 (= mode 2) (kxrt-call-at (+ pl (kxrt-load64 (+ ctx 432))) ctx (+ (kxrt-g) 320))
                 :else (kxrt-call-main ctx))
@@ -2700,6 +2735,7 @@
         rp (kxrt-gs 160 (if (= (kxrt-env 0x5254535f4558454b 0x5f44455255544355 0x3d54524f504552 23) 0) 0 1))
         sc (kxrt-scope (kxrt-env 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22))
         au (kxrt-gs 296 (if (= (kxrt-env 0x4552415f4558454b 0x3d4553555f414e 0 15) 0) 0 1))
+        ap (kxrt-gs 800 (if (= (kxrt-env 0x4552415f4558454b 0x4f53494f505f414e 0x3d4e 18) 0) 0 1))
         r (kxrt-call-main ctx)
         e1 (if (= (kxrt-sink-close) 1) 0 (kxrt-fail))
         e2 (if (= (kxrt-flush) 1) 0 (kxrt-fail))
