@@ -219,29 +219,14 @@
         (cond-> (<= code 2) (xg-bytes 0xc19b0f 3) (<= code 2) (xg-bytes 0xc820 2))
         (xg-bytes 0xc0b60f 3) (xg-fl-end) (xg-save t))))
 
-;; CVTT*2SI returns MIN on every invalid conversion. Guard NaN and the
-;; positive overflow boundary; negative invalid values already yield the
-;; required saturating MIN. This preserves NaN->0 and both infinities.
-(defn- xg-fl-truncate [M :vector-i64 wide :bool] :vector-i64
-  (let [m1 (xg-fl-ucomi M wide 0xc0)
-        nan-at (+ (xg-pos m1) 2)
-        m2 (-> m1 (xg-bytes 0x8a0f 2) (xg-bytes 0 4) (xg-bytes 0xb948 2)
-               (xg-bytes (if wide 0x43e0000000000000 0x5f000000) 8)
-               (xg-fl-to wide true) (xg-fl-ucomi wide 0xc1))
-        positive-at (+ (xg-pos m2) 2)
-        m3 (-> m2 (xg-bytes 0x830f 2) (xg-bytes 0 4)
-               (xg-byte (if wide 0xf2 0xf3)) (xg-bytes 0xc02c0f48 4))
-        done1 (+ (xg-pos m3) 1)
-        m4 (-> m3 (xg-byte 0xe9) (xg-bytes 0 4))
-        nan-pos (xg-pos m4)
-        m5 (xg-bytes m4 0xc031 2)
-        done2 (+ (xg-pos m5) 1)
-        m6 (-> m5 (xg-byte 0xe9) (xg-bytes 0 4))
-        positive-pos (xg-pos m6)
-        m7 (-> m6 (xg-bytes 0xb848 2) (xg-bytes 0x7fffffffffffffff 8))
-        end (xg-pos m7)]
-    (-> m7 (xg-fl-fix nan-at nan-pos) (xg-fl-fix positive-at positive-pos)
-        (xg-fl-fix done1 end) (xg-fl-fix done2 end))))
+;; KOTOBA-1080 (ADR 0005, ADR 0398): f64 -> i64 truncates toward zero and stops on a NaN and on every value outside
+;; [-2^63, 2^63), as aarch64, Wasm and the f32 conversion do. CVTTSD2SI answers MIN for each of those; -2^63 itself
+;; (0xc3e0000000000000) is the one valid operand with that answer. rcx = the answer, rax = the operand's bits:
+;; cmp rcx,1 sets OF for MIN alone, so a valid conversion pays one compare and one never-taken branch.
+(defn- xg-fl-truncate [M :vector-i64] :vector-i64
+  (-> M (xg-bytes 0xc82c0f48f2 5) (xg-bytes 0x01f98348 4) (xg-bytes 0x0e71 2)      ; cvttsd2si rcx,xmm0; cmp rcx,1; jno +14
+      (xg-bytes 0x10c0c148 4) (xg-bytes 0xc3e03d48 6) (xg-bytes 0x0274 2) (xg-bytes 0x0b0f 2) ; rol rax,16; cmp rax,0xc3e0; je +2; ud2
+      (xg-bytes 0xc88948 3)))                                                    ; mov rax,rcx
 (defn- xg-fl-un [M :vector-i64 op :i64 t :i64] :vector-i64
   (let [wide (or (<= op UOP-F64-SQRT) (= op UOP-F64-TO-I64) (= op UOP-F64-TO-F32))
         m1 (-> M (xg-fl-begin) (xg-load t 0x858b48))
@@ -255,8 +240,8 @@
              (or (= op UOP-F64-SQRT) (= op UOP-F32-SQRT))
              (-> m1 (xg-fl-to wide false) (xg-byte (if wide 0xf2 0xf3))
                  (xg-bytes 0xc0510f 3) (xg-fl-from wide))
-             (or (= op UOP-F64-TO-I64) (= op UOP-F32-TO-I64))
-             (-> m1 (xg-fl-to wide false) (xg-fl-truncate wide))
+             (= op UOP-F64-TO-I64)
+             (-> m1 (xg-fl-to true false) (xg-fl-truncate))
              (or (= op UOP-I64-TO-F64) (= op UOP-I64-TO-F32))
              (-> m1 (xg-byte (if (= op UOP-I64-TO-F64) 0xf2 0xf3))
                  (xg-bytes 0xc02a0f48 4) (xg-fl-from (= op UOP-I64-TO-F64)))

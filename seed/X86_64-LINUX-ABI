@@ -64,7 +64,7 @@ exceptions, DAZ/FTZ off), then restores the complete caller state. A function
 with floating SIR reserves 16 extra frame bytes; the existing 4096 bound
 includes them. Integer-only function frames keep their previous shape.
 MIN/MAX propagate NaN and choose -0 for min / +0 for max in either operand
-order. Truncating conversions saturate to signed i64 and map NaN to 0.
+order. Truncating conversions to i64 trap on NaN and outside [-2^63, 2^63).
 Unknown tags and gaps remain refused, including unreachable SIR. Profiles
 0, 1 and 2 keep their integer-only signatures and refuse every floating
 type and SIR operation, so kernel objects, runtime guests and closed projects
