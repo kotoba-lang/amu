@@ -40,9 +40,15 @@
       (let [code (string-code-point-at text (+ start index))]
         (and (or (and (>= code 48) (<= code 57)) (and (>= code 97) (<= code 102)))
              (recur (+ index 1)))))))
+;; the letters of path from p on are word; p can be inside a letter, so it is found by a walk
+(defn- ksl-behind? [path :string p :i64 word :string] :bool
+  (loop [i 0]
+    (cond (> i p) false
+          (= i p) (ksl-prefix? path p (string-length path) word)
+          :else (recur (+ i (ksl-width (string-code-point-at path i)))))))
 (defn- ksl-source-path? [path :string] :bool
   (and (ksl-path? path) (>= (string-length path) 8)
-       (string=? (string-substring path (- (string-length path) 7) (string-length path)) ".kotoba")))
+       (ksl-behind? path (- (string-length path) 7) ".kotoba")))
 (defn- ksl-file? [text :string start :i64 end :i64] :bool
   (and (> (- end start) 70) (ksl-prefix? text start end "file ")
        (ksl-hex? text (+ start 5)) (= (string-code-point-at text (+ start 69)) 32)

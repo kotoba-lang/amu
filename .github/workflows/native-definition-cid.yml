@@ -2,11 +2,9 @@ name: native-definition-cid
 # The bounded native identity codec is qualified independently before it can
 # join the adopted compiler closure. It never replaces selfhost-native gates.
 on:
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
   pull_request:
-    paths:
+    paths: &paths
       - "seed/03-source-sha256.kotoba"
       - "seed/04-definition-cid.kotoba"
       - "seed/tests/native-definition-cid.kotoba"
@@ -16,18 +14,18 @@ on:
       - "scripts/seed/check-definition-cid-native.cljc"
       - "scripts/seed/macos_image.cljc"
       - ".github/workflows/native-definition-cid.yml"
+      - "scripts/seed/check-native-cdci.cljc"
+      - "scripts/seed/check-native-identities.cljc"
+      - "scripts/seed/gate_util.cljc"
+      - "scripts/seed/macos_cli_build.cljc"
+      - "scripts/seed/macos_native_lib.cljc"
+      - "scripts/seed/native_build_queue.cljc"
+      - "scripts/seed/native_profile.cljc"
+      - "native-product.json"
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
-    paths:
-      - "seed/03-source-sha256.kotoba"
-      - "seed/04-definition-cid.kotoba"
-      - "seed/tests/native-definition-cid.kotoba"
-      - "seed/tests/definition-cid-vectors.json"
-      - "seed/bootstrap/**"
-      - "bin/amu-linux-x86_64"
-      - "scripts/seed/check-definition-cid-native.cljc"
-      - "scripts/seed/macos_image.cljc"
-      - ".github/workflows/native-definition-cid.yml"
+    paths: *paths
 permissions:
   contents: read
 concurrency:

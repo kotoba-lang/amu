@@ -54,7 +54,7 @@ The earlier Mac F5 compiler produced a 385,536-byte static x86-64 Linux ELF
 from `seed/macos-utf8-main.kotoba`, SHA-256
 `1e61a5c1f7593e174bd5b40b64dadf88e553aea3f5eda7b844e8a76af4196a8b`,
 byte-identical to the pinned ARM Linux compiler's output. This checked target
-codegen only. The AIUEOS [module list](modules.stdout) contained 15 modules
+codegen only. The AIUEOS [module list](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/mac-aiueos-kernel-admission-20261026/modules.stdout) contained 15 modules
 (SHA-256 `3dd1c58fd87f2cffd4e36478b9790f89d276bdab6e51b802d879e14af884c6ab`).
 The first [lock](kernel.ksl) used relative paths, 1,991 bytes, SHA-256
 `cbcb077f4d9a8e54715073daa304f151003c155697985c5d42a5f5d72ce53d6b`.

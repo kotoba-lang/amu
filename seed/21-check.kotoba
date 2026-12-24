@@ -6366,6 +6366,12 @@
 ;; innermost brackets are both [ or { is the rest marker of a destructuring pattern ([[a & r] ..], {[a & r] :k}), which
 ;; 21-check expands to (vector-drop g i): it needs the vec group. The `&` of a parameter vector [p & r] sits in a (.
 (defn- ck-r6b-push [st :i64 b :i64] :i64 (bit-and (bit-or (* st 2) b) 4611686018427387903))
+;; one space and the word :keyword stand at b. KOTOBA-1094: asked from the :set in front of it; five bytes back from :keyword can be
+;; inside a letter
+(defn- ck-r6b-kw? [S :string b :i64] :bool
+  (let [n (string-length S)]
+    (and (< (+ b 1) n) (= (string-code-point-at S b) 32) (= (string-code-point-at S (+ b 1)) 58)
+         (ck-r6b-is? S (+ b 1) (ck-r6b-symend S (+ b 2)) ":keyword"))))
 (defn- ck-r6b-scan [S :string] :i64
   (let [n (string-length S)
         r (loop [i 0 used 0 defd 0 pd false st 0]
@@ -6381,7 +6387,7 @@
                                    (recur b (bit-or used (ck-r6b-head-bit S (+ i 1) b)) defd (ck-r6b-defhead? S (+ i 1) b) (ck-r6b-push st 0))))
                       (= c 58) (let [b (ck-r6b-symend S (+ i 1))]
                                  (recur b (bit-or (if (ck-r6b-is? S i b ":document") (bit-or used ck-r6b-g-doc) (if (or (ck-r6b-is? S i b ":map") (ck-r6b-is? S i b ":set") (ck-r6b-is? S i b ":require")) (bit-or used ck-mt-g) used))
-                                                  (if (and (>= i 5) (ck-r6b-is? S i b ":keyword") (ck-r6b-is? S (- i 5) i ":set ")) 549755813888 0))   ; KOTOBA-1045
+                                                  (if (and (ck-r6b-is? S i b ":set") (ck-r6b-kw? S b)) 549755813888 0))   ; KOTOBA-1045
                                         defd false st))
                       (lx-symch? c) (let [b (ck-r6b-symend S i)]
                                       (recur b (if (and (= c 38) (= b (+ i 1)) (= (bit-and st 3) 3)) (bit-or used ck-r6b-g-vec) used)

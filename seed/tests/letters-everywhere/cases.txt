@@ -931,3 +931,89 @@ other
 === a.kotoba
 (ns t (:export [main]))
 (defn main [] :i64 (println (slurp (first *command-line-args*))) 0)
+
+## letters-in-front
+$0 check a.kotoba
+$0 run a.kotoba
+$0 definition-cids a.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn- k0 [WORD :keyword] :i64 1)
+(defn- k1 [ ; WORD
+k :keyword] :i64 1)
+(defn- k2 [ ; WORD
+ k :keyword] :i64 1)
+(defn- k3 [ ; WORD
+  k :keyword] :i64 1)
+(defn- k4 [ ; WORD
+   k :keyword] :i64 1)
+(defn- k5 [ ; WORD
+    k :keyword] :i64 1)
+(defn- k6 [ ; WORD
+     k :keyword] :i64 1)
+(defn- k7 [ ; WORD
+      k :keyword] :i64 1)
+(defn- k8 [ ; WORD
+       k :keyword] :i64 1)
+(defn- k9 [ ; WORD
+        k :keyword] :i64 1)
+(defn- k10 [ ; WORD
+         k :keyword] :i64 1)
+(defn- m1 [] :i64 (count {:a "WORD" :keyword "b"}))
+(defn- m2 [] :i64 (count {:a "WORD"  :keyword "b"}))
+(defn- m3 [] :i64 (count {:a "WORD"   :keyword "b"}))
+(defn- m4 [] :i64 (count {:a "WORD"    :keyword "b"}))
+(defn- m5 [] :i64 (count {:a "WORD"     :keyword "b"}))
+(defn- m6 [] :i64 (count {:a "WORD"      :keyword "b"}))
+(defn- m7 [] :i64 (count {:a "WORD"       :keyword "b"}))
+(defn- m8 [] :i64 (count {:a "WORD"        :keyword "b"}))
+(defn- m9 [] :i64 (count {:a "WORD"         :keyword "b"}))
+(defn- m10 [] :i64 (count {:a "WORD"          :keyword "b"}))
+(defn- p1 [] :i64 (let [s ; WORD
+#{:keyword :WORD}] (count s)))
+(defn- p2 [] :i64 (let [s ; WORD
+ #{:keyword :WORD}] (count s)))
+(defn- p3 [] :i64 (let [s ; WORD
+  #{:keyword :WORD}] (count s)))
+(defn- p4 [] :i64 (let [s ; WORD
+   #{:keyword :WORD}] (count s)))
+(defn- p5 [] :i64 (let [s ; WORD
+    #{:keyword :WORD}] (count s)))
+(defn- p6 [] :i64 (let [s ; WORD
+     #{:keyword :WORD}] (count s)))
+(defn- p7 [] :i64 (let [s ; WORD
+      #{:keyword :WORD}] (count s)))
+(defn- p8 [] :i64 (let [s ; WORD
+       #{:keyword :WORD}] (count s)))
+(defn- ^{:doc "WORD" :private true} q1 [] :i64 1)
+(defn- ^{:doc "WORD"  :private true} q2 [] :i64 1)
+(defn- ^{:doc "WORD"   :private true} q3 [] :i64 1)
+(defn- ^{:doc "WORD"    :private true} q4 [] :i64 1)
+(defn- ^{:doc "WORD"     :private true} q5 [] :i64 1)
+(defn- ^{:doc "WORD"      :private true} q6 [] :i64 1)
+(defn- ^{:doc "WORD"       :private true} q7 [] :i64 1)
+(defn- ^{:doc "WORD"        :private true} q8 [] :i64 1)
+(defn- ^{:WORD:private true} q9 [] :i64 1)
+(defn main [] :i64 (do (println (+ (k0 :x) (k1 :x) (m1) (p1) (q1) (q9))) 0))
+
+## not-utf-8-arguments
+$ check BADBYTEWORD.kotoba
+$ check a.kotoba --source-path WORDBADBYTE
+$ compile a.kotoba -o WORDBADBYTE
+$ run WORDBADBYTE.kotoba
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 1)
+
+## file-without-kotoba
+$ check a.kotoba --source-lock a.ksl
+$ check WORDWORD.ko --source-path .
+$ check WORDkotoba --source-path .
+=== a.kotoba
+(ns t (:export [main]))
+(defn main [] :i64 1)
+=== a.ksl
+KSL2
+entry /x/WORD.ktb
+module t /x/WORD.ktb
+file 0000000000000000000000000000000000000000000000000000000000000000 /x/WORD.ktb

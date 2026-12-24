@@ -641,7 +641,8 @@
               f (ck-r6b-symend src s)]
           (recur f (string-concat acc (string-concat (string-substring src s f) " "))))))))
 (defn- drv-hint-near [src :string pos :i64 k :string] :string
-  (let [n (vector-count (drv-hint-letters k))
+  ;; four bytes at most for a letter: a word of more than 160 has more than 40 letters, and is not taken apart
+  (let [n (if (> (string-length k) 160) 41 (vector-count (drv-hint-letters k)))
         most (cond (< n 4) 0 (< n 7) 1 :else 2)]
     ;; a source over 1 MiB is no file of a person (the compiler itself): the list of its names would use up the memory for text
     (if (or (= most 0) (> n 40) (> (string-length src) 1048576))
@@ -795,6 +796,7 @@
     (string-concat "write (let [" (string-concat w (string-concat " value] ...). What uses " (string-concat w " stands inside this let, before its )"))))))
 (defn- drv-hint-text [c :i64 src :string pos :i64 k :string n :i64] :string
   (cond (or (= c 2101) (= c 6010)) (drv-hint-name src pos k)
+        (= c 2005) (if (string=? k "main") "the program has no main; add for example (defn main [] :i64 42)" "")
         (= c 2102) (cond (mem-at? k 0 (string-length k) "%") "% stands for the value only inside #( )"
                          (or (string=? k "nil") (or (string=? k "null") (string=? k "None")))
                          "for a value that may be missing use an option: (option-some-of [:option :i64] x) or (option-none-of [:option :i64])"

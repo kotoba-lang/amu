@@ -765,17 +765,18 @@
           :else (recur (+ q (nm-cp-cpw (string-code-point-at S q)))))))
 ;; true when the skipped bytes S[a, b) carry ^:private or a ^{..} map with :private true
 (defn- nm-cp-private? [S :string a :i64 b :i64] :bool
-  (loop [p a]
+  ;; last: the letter in front of p, 0 at the start (KOTOBA-1094: the byte in front of p can be a part of a letter)
+  (loop [p a last 0]
     (if (>= p b)
       false
       (let [c (string-code-point-at S p)]
-        (cond (= c 59) (recur (nm-cp-eol S p b))
-              (= c 34) (recur (nm-cp-str S (+ p 1) b))
-              (and (= c 58) (> p a) (nm-cp-word? S p b ":private") (nm-cp-delim? (string-code-point-at S (- p 1))))
-              (cond (= (string-code-point-at S (- p 1)) 94) true
+        (cond (= c 59) (recur (nm-cp-eol S p b) 10)
+              (= c 34) (recur (nm-cp-str S (+ p 1) b) 34)
+              (and (= c 58) (> p a) (nm-cp-word? S p b ":private") (nm-cp-delim? last))
+              (cond (= last 94) true
                     (nm-cp-word? S (nm-cp-ws S (+ p 8) b) b "true") true
-                    :else (recur (+ p 8)))
-              :else (recur (+ p (nm-cp-cpw c))))))))
+                    :else (recur (+ p 8) 101))
+              :else (recur (+ p (nm-cp-cpw c)) c))))))
 ;; the top-level form n names a definition whose name may carry metadata: defn, defn-, a def of a pure lam, or a
 ;; defrecord (a private record stays out of the module's interface: 21-check ck-priv-sig?)
 (defn- nm-cp-form? [M :vector-i64 n :i64] :bool

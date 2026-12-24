@@ -32,7 +32,7 @@
         r (u/run-process [compiler "check" module "--source-path" root "--source-lock" lock
                           "--source-lock-sha256" (u/sha256-hex (.read_bytes lock))]
                          (python/dict {"PATH" "/nonexistent" "KEXE_STACK_BYTES" "8388608" "KEXE_CAP_RESOURCES_35" (str out)}) 600)]
-    (u/pydict "case" name "exit" (.-returncode r) "stdout" (tail (.-stdout r) 300) "stderr" (tail (.-stderr r) 300))))
+    (u/pydict "case" name "exit" (.-returncode r) "stdout" (tail (.-stdout r) 300) "stderr" (tail (.-stderr r) 4000))))
 
 (defn main [compiler compiler-sha256 output]
   (when-not (and (= "Linux" (platform/system)) (contains? #{"aarch64" "arm64"} (platform/machine)))

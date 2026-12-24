@@ -23251,13 +23251,18 @@
 (defn- t2-quot [M :vector-i64 d :i64 x :i64 y :i64] :vector-i64
   (let [M0 (t2-trapl M 1) l (t2-last M0) defer (= (t2-g M t2-s-defer) 1)
         c (+ (t2-g M t2-s-curu) (t2-g M t2-s-pend)) n (t2-g M0 t2-s-ndst)
-        li (t2-l-dstub M0 n) ld (inc li) a (+ t2-a-dstub (* 3 n))
-        enc (- -1 (+ x (* 32 (if defer (inc c) 0))))]
+        c1 (if (and defer (> c 0)) 1 0) skip (+ 2 c1 (if defer 1 0))]
     (cond (and defer (>= c 4096)) (t2-fail M0 27)
-          (>= n 60) (t2-fail M0 26)
-          :else (-> M0 (t2-s a li) (t2-s (+ a 1) ld) (t2-s (+ a 2) enc) (t2-s t2-s-ndst (inc n))
-                    (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1))
-                    (t2-bcond (enc-cond-eq) li) (t2-deflab ld) (gn-emit (enc-sdiv d x y))))))
+          ;; Keep slots 30..59 free for vector descriptors: fall back to the inline MIN / -1 check instead of losing T2.
+          (>= n 30) (-> M0 (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1)) (gn-emit (enc-bcond (enc-cond-ne) (+ 2 skip)))
+                        (gn-emit (enc-cmp-i x 1)) (gn-emit (enc-bcond (enc-cond-vc) skip))
+                        (cond-> (= c1 1) (gn-emit (enc-add-i 8 8 c)) defer (gn-emit (enc-str 8 7 CTX-FUEL)))
+                        (gn-emit (gn-brkn 5)) (gn-emit (enc-sdiv d x y)))
+          :else (let [li (t2-l-dstub M0 n) ld (inc li) a (+ t2-a-dstub (* 3 n))
+                      enc (- -1 (+ x (* 32 (if defer (inc c) 0))))]
+                  (-> M0 (t2-s a li) (t2-s (+ a 1) ld) (t2-s (+ a 2) enc) (t2-s t2-s-ndst (inc n))
+                      (t2-jmp FX-CB19 l (enc-cbz y 0)) (gn-emit (enc-cmn-i y 1))
+                      (t2-bcond (enc-cond-eq) li) (t2-deflab ld) (gn-emit (enc-sdiv d x y)))))))
 ;; ---- loop versioning ------------------------------------------------------------------------------------------------------
 ;; An innermost natural loop (header h, call-free body) whose header ends in a test of an induction phi p (stepped by +1 or
 ;; -1 on every back edge) against a loop-invariant limit L gets a fast copy. Entering edges go to a precheck that computes

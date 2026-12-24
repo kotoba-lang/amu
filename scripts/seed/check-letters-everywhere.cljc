@@ -19,8 +19,8 @@
   (str (apply str (repeat k "q")) letter (if (even? k) "q" "")))
 
 (defn cases
-  "Blocks `## NAME`, lines `$ ARGS` (one call of amu each; `$0 ARGS` when it must end well), and `=== PATH` before the text of each file. WORD is the
-  word, BADBYTE a byte that is no UTF-8."
+  "Blocks `## NAME`, lines `$ ARGS` (one call of amu each; `$0 ARGS` when it must end well; no call may end with a signal or 120), and `=== PATH` before the text of each file. WORD is the
+  word, BADBYTE a byte that is no UTF-8 (in a file or an argument)."
   []
   (vec (for [block (rest (re/split (re/compile "^## " re/M) (.read_text cases-file ** :encoding "utf-8")))]
          (let [[head & files] (re/split (re/compile "^=== " re/M) block)
@@ -48,9 +48,9 @@
     (let [env (doto (python/dict os/environ) (.update (python/dict {"HOME" (str (.joinpath dir "home")) "XDG_CACHE_HOME" (str (.joinpath dir "cache"))})))]
       (.mkdir (.joinpath dir "home") ** :exist_ok true)
       (str/join (for [{:keys [well args]} calls]
-                  (let [r (subprocess/run (python/list (cons (str amu) (map put args))) ** :cwd (str dir) :env env :capture_output true :timeout 120)
+                  (let [r (subprocess/run (python/list (cons (str amu) (map #(.replace (put %) "BADBYTE" (.decode (python/bytes #py [255]) "utf-8" "surrogateescape")) args))) ** :cwd (str dir) :env env :capture_output true :timeout 120)
                         text #(.replace (.decode % "utf-8" "replace") (str dir) "DIR")]
-                    (plain (str (when (and well (not (zero? (.-returncode r)))) "MUST END WELL ") "exit " (.-returncode r) "\n" (text (.-stdout r)) (text (.-stderr r))) w letter)))))))
+                    (plain (str (when (or (and well (not (zero? (.-returncode r)))) (neg? (.-returncode r)) (= 120 (.-returncode r)) (> (.-returncode r) 128)) "MUST END WELL ") "exit " (.-returncode r) "\n" (text (.-stdout r)) (text (.-stderr r))) w letter)))))))
 
 (defn run-place
   "The differences of one case with the letter behind k letters."
