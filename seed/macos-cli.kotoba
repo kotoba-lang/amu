@@ -970,7 +970,7 @@
                   src-sha (if use-cache? (kpc-sha256-bytes source) "")
                   lock-sha (if use-cache? (kpc-sha256-text (string-concat "single-v1:" src-sha)) "")
                   unit (if use-cache? (mc-cache-entry-unit (hc-text source)) "")
-                  flags (if use-cache? (string-concat "single|profile=" profile) "")
+                  flags (if use-cache? (string-concat (if compile? "single|profile=" "single-run|profile=") profile) "")
                   key (if use-cache?
                         (kpc-key-rt cache-domain MC-COMPILER-SHA256 MC-PACKAGER-SHA256
                           "aarch64-macos-macho-v1" profile KPC-DIALECT-KOTOBA flags
