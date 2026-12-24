@@ -48,7 +48,8 @@
         entry (xg-get admitted 1)]
     (cond (not (pj-ok admitted)) admitted
           (not= (bit-and (vector-at admitted MM-CAPS) (bit-not allowed)) 0) (xg-err admitted 7101 OP-CAP)
-          (and (not= (vector-at admitted MM-CAPS) 0) (= (pj-mf L module pj-mf-caps) 0))
+          ;; allowed -1 is --format public: the runtime decides, as for one file
+          (and (not= allowed -1) (not= (vector-at admitted MM-CAPS) 0) (= (pj-mf L module pj-mf-caps) 0))
             (xg-err admitted E-CAP-UNDECLARED OP-CAP)
           (and (= module 0) (= entry 0)) (xg-err admitted 7102 0)
           :else
@@ -130,6 +131,22 @@
                (string=? flag "--source-lock-sha256")
                (string=? flag "--project-capabilities"))
            (xpj-options? (+ index 2))))))
+;; --format public: the linked project inside the runtime of a public single-file
+;; program (seed/75 mode 2, seed/76 xs-rt-public-rt). The linked bytes start with
+;; the jump to main, so the embedded entry offset is 0. Any capability is
+;; admitted here, declared or not, as in a single file; the runtime still grants
+;; only what a public program gets.
+(defn- xpj-public [L :vector-i64 out :string] :i64
+  (let [size (pj-l L pj-k-img) entry (pj-l L KP-ENTRY)]
+    (if (or (< entry 128) (>= entry size) (> size pj-img-cap)) (drv-fail0 E-PROJ-IMAGE)
+      (let [jump (pj-ibset L 0 233) target (pj-put32 L 1 (- entry 5))
+            code (loop [i 0 v (vector-alloc size)]
+                   (if (= i size) v (recur (inc i) (vector-assoc! v i (pj-ib L i)))))
+            guest "(ns amu-project (:export [main]))\n(defn main [] :i64 0)\n"
+            source (string-concat guest (xs-rt-public-rt 0))
+            image (xs-build-payload (xg-front source) source (string-length guest) 2 code 0 size 0)]
+        (if (not= (vector-at image MM-ERR) 0) (xg-report image out out)
+          (xs-write-named image out 0 ":public"))))))
 ;; Compile-time admission only: the native runner still enforces its own grants.
 ;; Require one canonical sorted wire list. Wire 47 uses the checker extension bit.
 (defn- xpj-caps-index [index :i64 count :i64 found :i64] :i64
@@ -151,19 +168,130 @@
         format-index (drv-pj-flag 1 count "--format")
         caps-index (xpj-caps-index 4 count -1)
         caps (if (< caps-index 0) "" (io-arg caps-index))
+        public (and (>= format-index 0) (string=? (io-arg format-index) "public"))
         output (if (< output-index 0) "" (io-arg output-index))]
     (cond (or (< (drv-pj-lock-arg 1 count -1) 0) (= (drv-pj-has 1 count "--unpinned") 1))
               (drv-fail0 E-PROJ-UNPINNED)
           (or (= caps-index -2)
               (and (>= caps-index 0) (not (and (xpl-caps-ok? caps 0 -1) (xpj-caps-bounded? caps 0))))
               (not (xpj-options? 4)) (< format-index 0)
-              (not (string=? (io-arg format-index) "kx64-v1")) (= (string-length output) 0)) (drv-usage)
+              (not (or public (string=? (io-arg format-index) "kx64-v1"))) (= (string-length output) 0)) (drv-usage)
           (= (io-exists output) 1) (drv-fail0 E-WRITE)
           :else
           (let [M (mem-new) L (pj-new-l)
                 roots (drv-pj-roots L (pj-new-p L) 1 count)
                 locked (drv-pj-lock M L roots path)
                 pool (if (pj-ok M) (xpj-project M L (pj-padd L locked path) (dec (pj-n L))
-                                      (if (< caps-index 0) 0 (xpj-caps-mask caps 0 0))) locked)]
+                                      (if (< caps-index 0) (if public -1 0) (xpj-caps-mask caps 0 0))) locked)]
             (cond (not (pj-ok M)) (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M path "") (drv-pj-fail M L pool))
-                  :else (xpj-write M L output))))))
+                  :else (if public (xpj-public L output) (xpj-write M L output)))))))
+
+;; ---- source-lock ENTRY --source-path DIR [--source-path DIR ...] --output NEW.ksl ----
+;; Writes the KSL2 lock of a project from its declared roots, the lock the macOS
+;; CLI derives for --source-path (seed/macos-cli.kotoba, mc-sp-). It is a hint
+;; and admits nothing: check and compile read every file again under the lock and
+;; refuse a wrong digest, namespace or path. A module that is on no root is left
+;; for them to refuse; a module on two roots is refused here; nothing outside the
+;; roots is searched. Rows are "NAME HASH PATH".
+(defn- xpd-fail [message :string] :string
+  (let [w (io-err (string-concat "amu: " (string-concat message "\n")))] ""))
+(defn- xpd-key [list :string a :i64 e :i64 path? :bool] :string
+  (let [s1 (ksl-space list a e)]
+    (if path? (string-substring list (+ (ksl-space list (+ s1 1) e) 1) e) (string-substring list a s1))))
+(defn- xpd-has? [list :string name :string] :bool
+  (loop [a 0]
+    (if (>= a (string-length list)) false
+      (let [e (ksl-end list a)] (if (string=? (xpd-key list a e false) name) true (recur (+ e 1)))))))
+(defn- xpd-insert [list :string row :string key :string path? :bool] :string
+  (loop [a 0]
+    (if (>= a (string-length list)) (string-concat list (string-concat row "\n"))
+      (let [e (ksl-end list a)]
+        (if (> (string-compare (xpd-key list a e path?) key) 0)
+          (string-concat (string-substring list 0 a)
+            (string-concat row (string-concat "\n" (string-substring list a (string-length list)))))
+          (recur (+ e 1)))))))
+(defn- xpd-rows [list :string files? :bool] :string
+  (loop [a 0 out ""]
+    (if (>= a (string-length list)) out
+      (let [e (ksl-end list a) s1 (ksl-space list a e) s2 (ksl-space list (+ s1 1) e)
+            word (if files? (string-substring list (+ s1 1) s2) (string-substring list a s1))
+            path (string-substring list (+ s2 1) e)]
+        (recur (+ e 1)
+          (string-concat out (string-concat (if files? "file " "module ")
+            (string-concat word (string-concat " " (string-concat path "\n"))))))))))
+(defn- xpd-blank [text :string i :i64] :i64
+  (loop [j i] (if (and (< j (string-length text)) (<= (string-code-point-at text j) 32)) (recur (+ j 1)) j)))
+(defn- xpd-word-end [text :string i :i64] :i64
+  (loop [j i]
+    (if (>= j (string-length text)) j
+      (let [c (string-code-point-at text j)]
+        (if (or (<= c 32) (= c 91) (= c 93) (= c 40) (= c 41) (= c 59)) j (recur (+ j (ksl-width c))))))))
+(defn- xpd-ns-name [text :string] :string
+  (let [at (string-index-of text "(ns ")]
+    (if (< at 0) ""
+      (let [start (xpd-blank text (+ at 4)) end (xpd-word-end text start)]
+        (if (or (= end start) (= (string-code-point-at text start) 94)) "" (string-substring text start end))))))
+;; module names of the first (:require [NAME ...] ...) clause, one per line
+(defn- xpd-requires [text :string] :string
+  (let [at (string-index-of text "(ns ") sub (if (< at 0) "" (string-substring text at (string-length text)))
+        rp (if (< at 0) -1 (string-index-of sub "(:require"))]
+    (if (< rp 0) ""
+      (loop [i (+ rp 9) depth 1 out ""]
+        (if (or (>= i (string-length sub)) (<= depth 0)) out
+          (let [c (string-code-point-at sub i)]
+            (cond (= c 59) (recur (ksl-end sub i) depth out)
+                  (and (= c 91) (= depth 1))
+                    (let [start (xpd-blank sub (+ i 1)) end (xpd-word-end sub start)]
+                      (recur (+ i 1) 2
+                        (if (and (> end start) (not= (string-code-point-at sub start) 58))
+                          (string-concat out (string-concat (string-substring sub start end) "\n")) out)))
+                  (or (= c 40) (= c 91)) (recur (+ i 1) (+ depth 1) out)
+                  (or (= c 41) (= c 93)) (recur (+ i 1) (- depth 1) out)
+                  :else (recur (+ i (ksl-width c)) depth out))))))))
+;; the file of a module over the --source-path values: "" none, "\n" more than one
+(defn- xpd-locate [name :string] :string
+  (let [rel (string-concat "/" (string-concat (pj-rel name) ".kotoba"))]
+    (loop [i 2 found ""]
+      (cond (>= (+ i 1) (io-argc)) found
+            (string=? (io-arg i) "--source-path")
+              (let [path (string-concat (io-arg (+ i 1)) rel)]
+                (if (= (io-exists path) 1) (if (string=? found "") (recur (+ i 2) path) "\n") (recur (+ i 2) found)))
+            :else (recur (+ i 2) found)))))
+(defn- xpd-text [bytes :vector-i64] :string
+  (let [n (vector-count bytes)]
+    (if (and (> n 0) (<= n 1048576) (ksl-utf8? bytes)) (string-from-utf8 (bytes-from-vector-i64 bytes)) "")))
+(defn- xpd-row [name :string text :string path :string] :string
+  (string-concat name (string-concat " " (string-concat (sh-text text) (string-concat " " path)))))
+(defn- xpd-walk [entry :string mods :string files :string todo :string count :i64] :string
+  (if (= (string-length todo) 0)
+    (let [lock (string-concat "KSL2\nentry " (string-concat entry (string-concat "\n"
+                 (string-concat (xpd-rows mods false) (xpd-rows files true)))))]
+      (if (ksl-valid? lock) lock (xpd-fail "ELOCK cannot construct a bounded project lock")))
+    (let [e (ksl-end todo 0) name (string-substring todo 0 e)
+          others (string-substring todo (+ e 1) (string-length todo))
+          found (if (xpd-has? mods name) "" (xpd-locate name))]
+      (cond (= (string-length found) 0) (xpd-walk entry mods files others count)
+            (string=? found "\n")
+              (xpd-fail (string-concat "EPATH module " (string-concat name " is found under more than one --source-path")))
+            (>= count 255) (xpd-fail "ELOCK a project may name at most 256 modules")
+            :else
+              (let [text (xpd-text (io-read-bytes found)) row (xpd-row name text found)]
+                (if (= (string-length text) 0) (xpd-fail "EINPUT a source-path module is missing, oversized, or not UTF-8")
+                  (xpd-walk entry (xpd-insert mods row name false) (xpd-insert files row found true)
+                    (string-concat others (xpd-requires text)) (+ count 1))))))))
+(defn- xpd-args? [n :i64] :bool
+  (and (>= n 6) (<= n 36) (= (bit-and n 1) 0) (dsr-suffix? (io-arg 1) ".kotoba") (string=? (io-arg (- n 2)) "--output")
+    (loop [i 2] (if (= i (- n 2)) true (and (string=? (io-arg i) "--source-path") (recur (+ i 2)))))))
+(defn- xpd-command [] :i64
+  (let [n (io-argc) entry (io-arg 1) out (io-arg (- n 1))]
+    (cond (not (xpd-args? n)) (drv-usage)
+          (= (io-exists entry) 0) (drv-fail0 E-READ)
+          (= (io-exists out) 1) (drv-fail0 E-WRITE)
+          :else
+            (let [text (xpd-text (io-read-bytes entry)) name (xpd-ns-name text) row (xpd-row name text entry)
+                  first (string-concat row "\n")
+                  lock (cond (= (string-length text) 0) (xpd-fail "EINPUT expected bounded UTF-8 Kotoba source")
+                             (= (string-length name) 0) (xpd-fail "ELOCK cannot read the entry namespace (expected a plain (ns NAME form)")
+                             :else (xpd-walk entry first first (xpd-requires text) 0))]
+              (if (= (string-length lock) 0) 1
+                (let [w (io-write-text out lock)] (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))))

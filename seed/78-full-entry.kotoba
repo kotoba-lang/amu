@@ -156,6 +156,7 @@
                 (= (io-argc) 2) (full-definition-cids 1)
                 (and (= (io-argc) 3) (string=? (io-arg 2) "--groups")) (full-definition-cids 2)
                 :else (drv-usage))
+        (string=? (io-arg 0) "source-lock") (xpd-command)
         (= (drv-pj-has 1 (io-argc) "--module-lock") 1) (drv-fail0 E-PROJ-UNPINNED)
         (not (full-argv-ok? 1)) (drv-usage)
         (not (full-lock-ok?)) (drv-fail0 E-PROJ-UNPINNED)
