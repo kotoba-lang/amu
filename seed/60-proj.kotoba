@@ -271,7 +271,7 @@
   (let [m (pj-l L pj-k-nmod)]
     (-> L (pj-mset m pj-mf-name name) (pj-mset m pj-mf-path path) (pj-mset m pj-mf-state 0) (pj-mset m pj-mf-depth 0)
         (pj-mset m pj-mf-nreq 0) (pj-mset m pj-mf-nif 0) (pj-mset m pj-mf-expk 0) (pj-mset m pj-mf-nexp 0) (pj-mset m pj-mf-entry 0) (pj-mset m pj-mf-sch -1)
-        (pj-mset m 15 0) (pj-mset m 18 0) (pj-mset m 19 0) (pj-mset m 20 0)   ; R6D: pj-mf-kwt kwu kwf tpl
+        (pj-mset m 14 0) (pj-mset m 15 0) (pj-mset m 18 0) (pj-mset m 19 0) (pj-mset m 20 0) (pj-mset m 21 0)   ; R6D + KOTOBA-1064: caps, kwt, kwu, kwf, tpl, isha
         (pj-ls pj-k-nmod (+ m 1)))))
 
 ;; ---- the ns header ------------------------------------------------------------------------------------------------------
@@ -1415,7 +1415,9 @@
 ;; lay out object module m: blob at the next 8-aligned base, interface entries, literal relocations, stub patches
 (defn- pj-lplace [M :vector-i64 L :vector-i64 P :string m :i64] :string
   (let [T (io-read-file M (pj-p L P (pj-mf L m pj-mf-obj)))   ; LINK: read again (not kept in P)
-        base (bit-and (+ (pj-l L pj-k-img) 7) -8)]
+        prev (pj-l L pj-k-img)
+        base (bit-and (+ prev 7) -8)
+        zp (loop [i prev] (if (>= i base) 0 (let [x (pj-ibset L i 0)] (recur (+ i 1)))))]
     (if (> (+ base (pj-tblob T)) pj-img-cap)
       (let [x (pj-err M E-PROJ-IMAGE 0)] P)   ; LINK: refused before anything is written
       (pj-lplace2 M L P m T base))))
@@ -1574,3 +1576,148 @@
     (cond (> bad 0) (pj-r5b-err-sym M E-STATE-EXPORT bad)
           (not= extra 0) (-> (pj-err-span M E-CAP-UNDECLARED -1 0 0) (vector-assoc! MM-ERR-N extra))
           :else M)))
+
+;; ==== KOTOBA-1064: in-process incremental KSEEDO1 module reuse (under --source-lock --object-dir) =========================
+;; Each emitted KSEEDO1 carries an optional metadata line immediately after "N <ns>\n":
+;;   M <entry> <src-sha256> <deps-iface-sha256> <iface-sha256> <used-caps>
+;; Existing readers (pj-load-iface, pj-kw-load, pj-lvisit, pj-lplace2, pj-lcontainer) skip unknown record letters.
+;; iface-sha256 hashes the semantic interface (E lines WITHOUT blob offsets + K line) so body-only edits never
+;; invalidate callers; signature/schema/keyword changes change iface-sha256 and cascade transitively.
+(def pj-mf-isha 21)       ; P index of module's semantic interface SHA-256
+(def pj-k-incr-tc 43)     ; modules typechecked & emitted this run
+(def pj-k-incr-reuse 44)  ; modules reused from verified KSEEDO1 objects
+(def pj-k-incr-caps 45)   ; union of MM-CAPS across reused and emitted modules
+
+(defn- pj-incr-reset-l [LW :vector-i64] :vector-i64
+  (loop [i 0] (if (>= i 46) LW (let [w (vector-assoc! LW i 0)] (recur (+ i 1))))))
+
+(defn- pj-incr-write [path :string text :string] :i64
+  (let [b (vector-i64-from-bytes (string-to-utf8 text))
+        n (vector-count b)
+        w (io-write-bytes b path 0 n)]
+    n))
+
+(defn- pj-incr-line [T :string ch :i64] :string
+  (loop [i 0]
+    (if (>= i (string-length T)) ""
+      (let [e (pj-eol T i)]
+        (if (and (= (string-code-point-at T i) ch) (< (+ i 1) e) (= (string-code-point-at T (+ i 1)) 32))
+          (string-substring T i e)
+          (recur (+ e 1)))))))
+
+(defn- pj-incr-field [s :string idx :i64] :string
+  (let [n (string-length s)]
+    (loop [a 0 k 0]
+      (if (>= a n) ""
+        (let [sp (pj-sp s a)]
+          (if (= k idx) (string-substring s a sp) (recur (+ sp 1) (+ k 1))))))))
+
+;; Semantic interface hash: each E line with <off>.. stripped + K line.
+(defn- pj-incr-iface-hash [LW :vector-i64 PW :string kwline :string] :string
+  (let [e0 (pj-mf LW 0 pj-mf-if0)
+        ne (pj-mf LW 0 pj-mf-nif)
+        body (loop [k 0 acc ""]
+               (if (>= k ne) acc
+                 (let [e (+ e0 k)
+                       row (string-concat (mem-u2dec (pj-if LW e pj-if-ncl))
+                           (string-concat " " (string-concat (pj-p LW PW (pj-if LW e pj-if-name))
+                           (string-concat " " (string-concat (pj-p LW PW (pj-if LW e pj-if-text))
+                           (string-concat (pj-p LW PW (pj-if LW e pj-if-sch)) "\n"))))))]
+                   (recur (+ k 1) (string-concat acc row)))))]
+    (sh-text (string-concat body kwline))))
+
+(defn- pj-incr-deps-hash [L :vector-i64 P :string m :i64] :string
+  (let [r0 (pj-mf L m pj-mf-req0)
+        nr (pj-mf L m pj-mf-nreq)]
+    (sh-text
+      (loop [k 0 acc ""]
+        (if (>= k nr) acc
+          (let [d (pj-rf L (+ r0 k) pj-rf-mod)
+                row (string-concat (pj-p L P (pj-mf L d pj-mf-name))
+                    (string-concat ":" (string-concat (pj-p L P (pj-mf L d pj-mf-isha)) "\n")))]
+            (recur (+ k 1) (string-concat acc row))))))))
+
+(defn- pj-incr-hex64? [s :string] :bool
+  (and (= (string-length s) 64) (ksl-hex? s 0)))
+
+(defn- pj-incr-parse-u64 [s :string] :i64
+  (let [n (string-length s)]
+    (if (= n 0) -1
+      (loop [i 0 v 0]
+        (if (= i n) v
+          (let [c (string-code-point-at s i)]
+            (if (or (< c 48) (> c 57)) -1
+              (recur (+ i 1) (+ (* v 10) (- c 48))))))))))
+
+(defn- pj-incr-obj-ok? [T :string nm :string entry :i64 src-sha :string deps-sha :string] :bool
+  (if (not (pj-obj-ok T nm)) false
+    (let [ml (pj-incr-line T 77)
+          kl (pj-incr-line T 75)]
+      (and (> (string-length ml) 0)
+           (> (string-length kl) 0)
+           (string=? (pj-incr-field ml 1) (mem-u2dec entry))
+           (string=? (pj-incr-field ml 2) src-sha)
+           (string=? (pj-incr-field ml 3) deps-sha)
+           (pj-incr-hex64? (pj-incr-field ml 4))
+           (>= (pj-incr-parse-u64 (pj-incr-field ml 5)) 0)))))
+
+(defn- pj-incr-inject-meta [T :string nm :string mline :string] :string
+  (let [pfx (string-concat "KSEEDO1\nN " (string-concat nm "\n"))
+        plen (string-length pfx)]
+    (if (and (>= (string-length T) plen) (string=? (string-substring T 0 plen) pfx))
+      (string-concat pfx (string-concat mline (string-substring T plen (string-length T))))
+      T)))
+
+;; Discover under the verified KSL2 lock, then reuse or emit each module in post-order.
+;; Reuses M (via pj-reset) and LW (via pj-incr-reset-l) — zero extra 266 MiB arena allocations.
+;; Writes objdir/emitted.list with one newly emitted namespace name per line.
+(defn- pj-incr-compile [M :vector-i64 L :vector-i64 LW :vector-i64 P :string root :i64 objdir :string] :string
+  (let [P1 (pj-discover M L P root)]
+    (if (not (pj-ok M)) P1
+      (let [locktxt (pj-p L P1 (pj-l L pj-k-lock-text))
+            nord (pj-l L pj-k-nord)]
+        (loop [k 0 P P1 emitted ""]
+          (if (or (>= k nord) (not (pj-ok M)))
+            (let [wl (if (and (pj-ok M) (> (string-length emitted) 0))
+                       (pj-incr-write (string-concat objdir "/emitted.list") emitted) 0)] P)
+            (let [m (pj-l L (+ pj-o-base k))
+                  nm (pj-p L P (pj-mf L m pj-mf-name))
+                  path (pj-p L P (pj-mf L m pj-mf-path))
+                  entry (pj-mf L m pj-mf-entry)
+                  src-sha (ksl-hash locktxt path)
+                  deps-sha (pj-incr-deps-hash L P m)
+                  op (string-concat objdir (string-concat "/" (string-concat nm ".kso")))
+                  T (if (= (io-exists op) 1) (io-read-file M op) "")]
+              (if (pj-incr-obj-ok? T nm entry src-sha deps-sha)
+                (let [ml (pj-incr-line T 77)
+                      isha (pj-incr-field ml 4)
+                      ucaps (pj-incr-parse-u64 (pj-incr-field ml 5))
+                      w (-> L (pj-mset m pj-mf-isha (pj-n L))
+                              (pj-ls pj-k-incr-reuse (+ (pj-l L pj-k-incr-reuse) 1))
+                              (pj-ls pj-k-incr-caps (bit-or (pj-l L pj-k-incr-caps) ucaps)))]
+                  (recur (+ k 1) (pj-padd L P isha) emitted))
+                (let [LW0 (pj-incr-reset-l LW)
+                      w0 (-> LW0 (pj-ls pj-k-root0 0) (pj-ls pj-k-nroot 1))
+                      PW0 (pj-padd LW0 (pj-new-p LW0) objdir)
+                      PW1 (pj-padd LW0 PW0 path)
+                      MW (pj-reset M)
+                      PW2 (pj-emit MW LW0 PW1 1 entry)]
+                  (if (not (pj-ok MW))
+                    (let [xe (pj-ls L pj-k-errmod m)] P)
+                    (let [raw (pj-p LW0 PW2 (- (pj-n LW0) 1))
+                          kl (pj-incr-line raw 75)
+                          isha (pj-incr-iface-hash LW0 PW2 (string-concat kl "\n"))
+                          ucaps (pj-l LW0 pj-k-caps)
+                          mline (string-concat "M " (string-concat (mem-u2dec entry)
+                                (string-concat " " (string-concat src-sha
+                                (string-concat " " (string-concat deps-sha
+                                (string-concat " " (string-concat isha
+                                (string-concat " " (string-concat (mem-u2dec ucaps) "\n"))))))))))
+                          full (pj-incr-inject-meta raw nm mline)
+                          nw (pj-incr-write op full)]
+                      (if (= (io-exists op) 0)
+                        (let [xe (pj-err MW E-WRITE 0)] P)
+                        (let [w (-> L (pj-mset m pj-mf-isha (pj-n L))
+                                      (pj-ls pj-k-incr-tc (+ (pj-l L pj-k-incr-tc) 1))
+                                      (pj-ls pj-k-incr-caps (bit-or (pj-l L pj-k-incr-caps) ucaps)))]
+                          (recur (+ k 1) (pj-padd L P isha) (string-concat emitted (string-concat nm "\n"))))))))))))))))
