@@ -1821,6 +1821,7 @@
           (pos? (ck-rowop-code M n)) (ck-ds-walk (ck-rowop-ds M n) S n)   ; JUN-733: variadic merge, update
           (ck-pr-wrap? M n) (ck-ds-walk (ck-pr-wrap M n) S n)   ; JUN-730: a protocol call's receiver is a fresh local
           (ck-r6f-dinl? M n) (ck-ds-walk (ck-r6f-dinl M S n) S n)   ; R6F (before R6B's document folds)
+          (pos? (ck-io-ds? M n)) (ck-ds-walk (ck-io-ds M S n (ck-io-ds? M n)) S n)   ; KOTOBA-1073: slurp spit read-line ..
           (pos? (ck-r6b-ds-code M n)) (ck-ds-walk (ck-r6b-ds M S n) S n)   ; R6B
           (pos? (ck-r6m-ods-code M n)) (ck-ds-walk (ck-r6m-ods M n) S n)   ; R6M: if-some when-some if-let when-let
           (ck-kwmkeys? M n) (ck-ds-walk (ck-kwmkeys M S n) S n)
@@ -6398,7 +6399,8 @@
 
 ;; the text appended to module source S ("" when it needs no library group)
 ;; R6D: the same with keyword table T ("" = S's own table; else T, and the keyword group is included)
-(defn- ck-r6b-lib-t [S :string T :string] :string
+(defn- ck-r6b-lib-t [S :string T :string] :string (string-concat (ck-r6b-lib-t0 S T) (ck-io-lib S)))   ; KOTOBA-1073
+(defn- ck-r6b-lib-t0 [S :string T :string] :string
   (let [m (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw))]
     (if (zero? m)
       ""
@@ -8374,3 +8376,100 @@
         l (ck-r M2)]
     (ck-become M2 n l)))
 ;; ==== END R6F =======================================================================================================
+
+;; ==== BEGIN KOTOBA-1073: the names of small tools ====
+;; Reading standard input, files and the arguments, and writing files, without a (:require ..). Each name becomes an
+;; ordinary typed-cap-call that stands where the name was written, before typing, so what a program asks for is seen at the
+;; line that asks. Only where the module neither defines nor imports the name and no local has it. The requests of
+;; :fs/read and :fs/write are those of the runtime of small tools (seed/76 kxrt-t-file).
+;;   (slurp *in*) all of standard input   (slurp path) a whole file         (read-part path offset n) at most n bytes of it
+;;   (read-line) [:option :string]        (read-input n) at most n bytes    *command-line-args* [:list :string]
+;;   (spit path text) a new text, (spit path text :append true) at the end: 0
+;;   (try-slurp path) [:result :string :string]   (try-spit path text) [:result :i64 :string]: the sentence as the error
+(defn- ck-io-code [h :i64] :i64
+  (case h -4138404072116230809 1 7967884631183450643 2 -1759628670643954462 3 -4372651653268851412 4 3244997101583865389 5 -8387472612353820005 6 -5391965577351784457 7 -8626214597736728009 8 -94816633509995276 9 0))
+;; the names module text S needs, one bit (the code) each: spelled, and neither defined at the top level, nor named by a
+;; (:require [.. :refer [..]]), nor standing directly in [..] as a local
+(defn- ck-io-scan [S :string] :i64
+  (let [n (string-length S)]
+    (loop [i 0 used 0 own 0 pd false st 0]
+      (if (>= i n)
+        (bit-and used (bit-not own))
+        (let [c (string-code-point-at S i)]
+          (cond (= c 59) (recur (lx-eol S i) used own false st)
+                (= c 34) (recur (ck-r6b-strend S i) used own false st)
+                (= c 92) (recur (ck-r6b-charend S i) used own false st)
+                (= c 40) (let [b (ck-r6b-symend S (+ i 1)) k (if (= b (+ i 1)) 0 (ck-io-code (nm-hash S (+ i 1) b)))]
+                           (recur b (if (zero? k) used (bit-or used (i64-shift-left 1 k))) own (ck-r6b-defhead? S (+ i 1) b) (ck-r6b-push st 0)))
+                (= c 58) (recur (ck-r6b-symend S (+ i 1)) used own false st)
+                (lx-symch? c) (let [b (ck-r6b-symend S i) k (ck-io-code (nm-hash S i b)) bit (if (zero? k) 0 (i64-shift-left 1 k))]
+                                (recur b (if (> k 7) (bit-or used bit) used) (if (or pd (and (= (bit-and st 1) 1) (< k 8))) (bit-or own bit) own) false st))
+                (or (= c 91) (= c 123)) (recur (+ i 1) used own false (ck-r6b-push st 1))
+                (or (= c 41) (= c 93) (= c 125)) (recur (+ i 1) used own false (quot st 2))
+                :else (recur (+ i (lx-cpw c)) used own (if (lx-ws? c) pd false) st)))))))
+(defn- ck-io-lib [S :string] :string
+  (let [m (ck-io-scan S)]
+    (if (zero? m) ""
+      (-> "\n"
+          (string-concat (ck-r6b-pick m 230 "(defn- __io-ask [k :string p :string] :string (string-concat k (string-concat (string-from-i64 (string-byte-length p)) (string-concat \":\" p))))\n"))
+          (string-concat (ck-r6b-pick m 768 "(defn- __io-all [] :string \"\")\n"))
+          (string-concat (ck-r6b-pick m 2 "(defn- __io-slurp [p :string] :string (__io-ask \"s\" p))\n"))
+          (string-concat (ck-r6b-pick m 4 (string-concat "(defn- __io-try [p :string] :string (__io-ask \"t\" p))\n"
+            "(defn- __io-text [a :string] [:result :string :string] (let [t (string-substring a 1 (string-byte-length a))] (if (= (string-code-point-at a 0) 48) (result-ok-of [:result :string :string] t) (result-err-of [:result :string :string] t))))\n")))
+          (string-concat (ck-r6b-pick m 8 (string-concat "(defn- __io-nl [] :string \"l\")\n"
+            "(defn- __io-line [a :string] [:option :string] (if (= (string-byte-length a) 0) (option-none-of [:option :string]) (option-some-of [:option :string] (string-substring a 1 (string-byte-length a)))))\n")))
+          (string-concat (ck-r6b-pick m 32 "(defn- __io-part [p :string a :i64 n :i64] :string (string-concat (__io-ask \"p\" p) (string-concat (string-from-i64 a) (string-concat \" \" (string-from-i64 n)))))\n"))
+          (string-concat (ck-r6b-pick m 192 "(defn- __io-put [k :i64 p :string t :string] :string (string-concat (__io-ask (case k 0 \"w\" 1 \"a\" 2 \"x\" \"b\") p) t))\n"))
+          (string-concat (ck-r6b-pick m 64 "(defn- __io-done [a :string] :i64 0)\n"))
+          (string-concat (ck-r6b-pick m 128 "(defn- __io-wrote [a :string] [:result :i64 :string] (if (= (string-code-point-at a 0) 48) (result-ok-of [:result :i64 :string] 0) (result-err-of [:result :i64 :string] (string-substring a 1 (string-byte-length a)))))\n"))
+          (string-concat (ck-r6b-pick m 256 (string-concat "(defn- __io-args [c :string] [:list :string] (let [n (loop [i 0 v 0] (if (>= i (string-byte-length c)) v (recur (+ i 1) (+ (* v 10) (- (string-code-point-at c i) 48)))))]"
+            " (loop [i 0 r (typed-list-new [:list :string])] (if (>= i n) r (recur (+ i 1) (typed-list-conj [:list :string] r (typed-cap-call :cli/args :string :string (string-from-i64 i))))))))\n")))))))
+;; the code of node n when it is one of the names and its library text is there, else 0
+(defn- ck-io-ds? [M :vector-i64 n :i64] :i64
+  (let [k (nm-kind M n) h (if (= k ND-LIST) (nm-first M n) n)
+        s (if (= (nm-kind M h) ND-SYM) (nm-sym-of M h) 0)
+        c (if (zero? s) 0 (ck-io-code (nm-sf M s SF-HASH)))]
+    (cond (or (zero? c) (not (ck-r6b-free? M s)) (nm-ne (if (= c 8) ND-SYM ND-LIST) k) (= c 9)) 0
+          (= c 4) 4
+          (zero? (ck-r6b-fn M (case c 1 -887426972987389006 2 -3556290457166013311 3 -7124234046641966936 5 -2950978673843682133 6 -568956436946765006 7 -7058877989799703589 -804860058108496309)))
+            ;; (slurp *in*) alone needs no file text
+            0
+          :else c)))
+;; the call (g a ..) of the library function whose name hashes to fh, over the argument chain from a; R0 = the list
+(defn- ck-io-lcall [M :vector-i64 tok :i64 fh :i64 a :i64] :vector-i64
+  (let [M1 (ck-n-ref M tok (nm-ff M (ck-r6b-fn M fh) FF-SYM)) g (ck-r M1)] (ck-n-list (ck-link M1 g a) tok g)))
+;; (typed-cap-call KW :string :string x)
+(defn- ck-io-cap [M :vector-i64 tok :i64 kw :i64 x :i64] :vector-i64
+  (let [M1 (ck-n-kw M tok kw) w (ck-r M1)
+        M2 (ck-n-kw M1 tok KW-STRING) q (ck-r M2)
+        M3 (ck-n-kw M2 tok KW-STRING) r (ck-r M3)]
+    (ck-mkh (ck-link (ck-link (ck-chain3 M3 w q r) r x) x 0) tok HD-TYPED-CAP-CALL w)))
+(defn- ck-io-wrap [M :vector-i64 tok :i64 fh :i64] :vector-i64 (ck-io-lcall M tok fh (ck-r M)))
+(defn- ck-io-in? [M :vector-i64 a :i64] :bool
+  (and (= (nm-kind M a) ND-SYM) (= (ck-io-code (nm-sf M (nm-sym-of M a) SF-HASH)) 9) (ck-r6b-free? M (nm-sym-of M a))
+       (pos? (ck-r6b-fn M -69601542768171151))))
+;; (spit path text :append true|false): the letter of the request, -1 when the end is anything else
+(defn- ck-io-append [M :vector-i64 S :string p :i64] :i64
+  (let [k (nm-nth M p 3) v (nm-next M k) kt (nm-nf M k NF-TOK) vt (nm-nf M v NF-TOK)]
+    (cond (nm-ne (nm-count M p) 5) (if (= (nm-count M p) 3) 0 -1)
+          (or (nm-ne (nm-kind M k) ND-KW) (not (ck-r6b-is? S (nm-tf M kt TF-START) (nm-tf M kt TF-END) ":append"))) -1
+          (ck-r6b-is? S (nm-tf M vt TF-START) (nm-tf M vt TF-END) "true") 1
+          (ck-r6b-is? S (nm-tf M vt TF-START) (nm-tf M vt TF-END) "false") 0
+          :else -1)))
+(defn- ck-io-ds [M :vector-i64 S :string n :i64 c :i64] :vector-i64
+  (let [h (if (= c 8) n (nm-first M n)) tok (nm-nf M h NF-TOK) a (if (= c 8) 0 (nm-next M h)) na (if (= c 8) 0 (dec (nm-count M n)))
+        want (case c 3 0 8 0 5 3 (6 7) 2 1) ap (if (= c 6) (ck-io-append M S n) (if (= na want) 0 -1))]
+    (if (< ap 0) (ck-err M E-CHECK-ARITY h want)
+      (let [M1 (case c
+                 1 (let [N (if (ck-io-in? M a) (ck-io-lcall M tok -69601542768171151 0) (ck-io-lcall M tok -887426972987389006 a))]
+                     (ck-io-cap N tok (if (ck-io-in? M a) KW-IO-READ KW-FS-READ) (ck-r N)))
+                 2 (let [N (ck-io-lcall M tok -6563490937667938829 a) O (ck-io-cap N tok KW-FS-READ (ck-r N))] (ck-io-wrap O tok -3556290457166013311))
+                 3 (let [N (ck-io-lcall M tok 3520230016342174848 0) O (ck-io-cap N tok KW-IO-READ (ck-r N))] (ck-io-wrap O tok -7124234046641966936))
+                 4 (let [N (ck-mkh M tok HD-STRING-FROM-I64 a)] (ck-io-cap N tok KW-IO-READ (ck-r N)))
+                 5 (let [N (ck-io-lcall M tok -2950978673843682133 a)] (ck-io-cap N tok KW-FS-READ (ck-r N)))
+                 8 (let [N (ck-io-lcall M tok -69601542768171151 0) O (ck-io-cap N tok KW-CLI-ARGS (ck-r N))] (ck-io-wrap O tok -804860058108496309))
+                 (let [N (ck-n-int (ck-link M (nm-next M a) 0) tok (if (= c 7) 2 ap)) k (ck-r N)
+                       O (ck-io-lcall (ck-link N k a) tok -9152962867218717425 k) P (ck-io-cap O tok KW-FS-WRITE (ck-r O))]
+                   (ck-io-wrap P tok (if (= c 7) -7058877989799703589 -568956436946765006))))]
+        (if (nm-failed M1) (ck-touch M1) (ck-become M1 n (ck-r M1)))))))
+;; ==== END KOTOBA-1073 ====

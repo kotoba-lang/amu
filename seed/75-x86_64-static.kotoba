@@ -395,6 +395,9 @@
       (xg-pad 4096) (xg-out-code 1) (xg-pad (xg-get M 3)) (xs-out-ctx 0) (xs-elf-debug S)))
 (defn- xs-clear [M :vector-i64 k :i64] :vector-i64
   (if (= k 256) M (xs-clear (mem-set M k 0) (inc k))))
+;; an image that reads --allow-read and --allow-write itself says so in the flags word of its header, which x86-64 leaves
+;; unused (amu run looks there; seed/76 kxrt-h-exec-guest-at)
+(defn- tl-mark [M :vector-i64 kind :i64] :vector-i64 (if (>= kind 4) (xs-out-patch M 48 1 4) M))
 ;; mode (context word 408): 0 = --format static, 1 = --format kx64-runner,
 ;; 4 = --format launcher (the runtime ends with xs-rt-launch instead of the
 ;; standard start; seed/76); 2 = --format packed (an embedded KSEED main).
@@ -638,7 +641,8 @@
           (= (io-exists src) 0) (drv-fail0 E-READ)
           packed (xs-packed src out (io-arg 9) profile)
           :else (let [original (drv-read src) guest (string-concat original (ck-r6b-lib original))
-                      rt (if (= mode 7) (xs-rt-public-rt profile (bit-or (xs-public-kind (io-arg 7)) (tl-kind original guest)))
+                      kind (if (= mode 7) (bit-or (xs-public-kind (io-arg 7)) (tl-kind original guest)) 0)
+                      rt (if (= mode 7) (xs-rt-public-rt profile kind)
                            (string-concat (xs-rt-core-profile profile)
                                           (cond (= mode 4) (xs-rt-launch) (= mode 5) (xs-rt-b2)
                                                 (= mode 6) (string-concat (xs-rt-host-ver-fn AMU-VERSION (xs-sha12 original)) (xs-rt-host-start))
@@ -648,5 +652,5 @@
                   (cond (not= (vector-at m MM-ERR) 0) (xg-report m src out)
                         (not= (xs-write-receipt m receipt) 0) 1
                         (= mode 6) (xs-write-named m out profile ":host-entry")
-                        (= mode 7) (xs-write-named m out profile ":public")
+                        (= mode 7) (xs-write-named (tl-mark m kind) out profile ":public")
                         :else (xs-write-profile m out profile))))))

@@ -156,12 +156,16 @@
 ;; kir-execution static build of FULL-MANIFEST left 65,346 NODE records, under the 65,536 floor of
 ;; scripts/seed/check-token-headroom-native.cljc. The static profile raises NODE by 65536 records (+524288 words); every later
 ;; base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS 33308672 < 2^25). Capacity only.
+;; FN growth (2026-12-25, KOTOBA-1073): the host command line for Linux is the full compiler and its runtime in one build; with
+;; the runtime of small tools and the options of amu run it reached the end of the FN table. The static profile raises FN by
+;; 1024 records (+16384 words); every later base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS
+;; 33325056 < 2^25). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1048576]
 ;; [:s MM-NODE-CAP 851968]
-;; [:s MM-FN-CAP 9216]
+;; [:s MM-FN-CAP 10240]
 ;; [:s MM-SIR-CAP 655360]
 ;; [:s MM-CODE-CAP 2097152]
 ;; [:s MM-FIX-CAP 262144]
