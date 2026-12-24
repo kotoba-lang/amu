@@ -40,7 +40,7 @@ and copies of shared vectors) needs one more repair and moves to
   - A project's `main` signature is checked by one rule on every route (`amu#1894`).
   - Programs get 64 MiB of stack (`amu#2014`), and deeply nested EDN/documents read in one pass.
   - A program may use the name of a library function; `def true`, `false`, and `nil` are refused with file and line.
-  - A parameter, `let` or loop variable wins over a language form of the same name. Before, a call of a parameter named `inc` added 1 without a message.
+  - A parameter, `let` or loop variable named like a function or a form of the language (`inc`, `min`, `-`, `->`, `when`, `case`) is the one that is called. Before, a call of a parameter named `inc` added 1 without a message. A core form such as `if` or `let` cannot be replaced; such a program is refused with file and line.
   - The checker reuses its table on refinement retry and reports a full item arena as `out of memory` (`amu#1988` / `amu#2019`).
   - A definition with `assert` now has a CID.
 - **Common names work first try, with one-line hints (`KOTOBA-1076`).** Functions such as `println`, `print`, `str`, `map`, `filter`, `reduce`, `for`, `sort`, `reverse`, `concat`, `take`, `drop`, `rest`, `range`, `first`, `second`, `last`, `option-some?`, and `option-value` work as expected, with single-line hints for common mistakes. `sort`, `reverse`, `concat`, `take`, `drop`, `rest`, and `range` allocate their result once.
