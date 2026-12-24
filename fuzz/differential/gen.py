@@ -339,6 +339,87 @@ def shared(seed):
         out.append(f"(defn- g{k} [{' '.join(n+(' :i64' if t=='I' else ' :vector-i64') for n,t in env)}] {':i64' if ty=='I' else ':vector-i64'} {b[0]})")
         s.fns.append((f"g{k}",ty,ps,(lambda b,ns:lambda *a:b[1](dict(zip(ns,a))))(b,ns)))
     b=s.block([],r.randint(5,12),2,"I"); out.append(f"(defn main [] :i64 {b[0]})"); return "\n".join(out)+"\n",str(b[1]({}))
+class O:
+    """Mode owner: expression trees over a few vectors, most of them with one user at a time, and random helper functions. A vector
+    is an object with a name; vector-assoc! changes the object, conj makes a new one. Every vector has at least 3 items."""
+    def __init__(s,r): s.r=r; s.n=0; s.fns=[]; s.loops=0
+    def name(s,p): s.n+=1; return f"{p}{s.n}"
+    def v(s,vs,xs,d):                                       # a tree whose value is a vector
+        r=s.r; c=r.random()
+        if d<=0 or c<.12: return ("var",r.choice(vs)) if vs else ("new",[r.randint(0,9) for _ in range(3)])
+        if not vs and c<.5: return ("conj",("new",[r.randint(0,9) for _ in range(3)]),s.i(vs,xs,d-2))
+        if c<.40: return ("conj",s.v(vs,xs,d-1),s.i(vs,xs,d-2))
+        if c<.62: return ("set",s.v(vs,xs,d-1),r.randint(0,2),s.i(vs,xs,d-2))
+        if c<.72: return ("if",s.b(vs,xs,d-2),s.v(vs,xs,d-1),s.v(vs,xs,d-1))
+        if c<.82: w=s.name("v"); return ("let",w,s.v(vs,xs,d-1),s.v(vs+[w,w],xs,d-1))
+        if c<.86: return ("do",s.i(vs,xs,d-1),s.v(vs,xs,d-1))
+        if c<.90 and s.loops<2:
+            s.loops+=1; w,i=s.name("v"),s.name("i"); t=("loop",w,i,r.randint(1,3),s.v(vs,xs,d-1),s.v(vs+[w,w,w],xs+[i],d-1)); s.loops-=1; return t
+        return s.call("v",vs,xs,d) or ("var",r.choice(vs)) if vs else ("new",[1,2,3])
+    def b(s,vs,xs,d): return ("lt",s.i(vs,xs,d),s.i(vs,xs,d))
+    def i(s,vs,xs,d):                                       # a tree whose value is a number
+        r=s.r; c=r.random()
+        if (d<=0 or c<.05) and not (vs and r.random()<.6): return ("num",r.randint(0,9)) if not xs or r.random()<.5 else ("var",r.choice(xs))
+        if d<=0: return ("at",("var",r.choice(vs)),r.randint(0,2))
+        if c<.35: return ("at",s.v(vs,xs,d-1),r.randint(0,2))
+        if c<.39: return ("count",s.v(vs,xs,d-1))
+        if c<.58: return ("add",s.i(vs,xs,d-1),s.i(vs,xs,d-1))
+        if c<.64: return ("if",s.b(vs,xs,d-2),s.i(vs,xs,d-1),s.i(vs,xs,d-1))
+        if c<.80: w=s.name("v"); return ("let",w,s.v(vs,xs,d-1),("add",s.i(vs+[w,w],xs,d-1),s.i(vs+[w,w],xs,d-2)))
+        if c<.83: w=s.name("x"); return ("let",w,s.i(vs,xs,d-1),s.i(vs,xs+[w],d-1))
+        return s.call("i",vs,xs,d) or ("num",3)
+    def call(s,k,vs,xs,d):
+        f=[f for f in s.fns if f[1]==k]
+        if not f: return None
+        f=s.r.choice(f); return ("call",f)+tuple(s.v(vs,xs,d-1) if p[0]=="v" else s.i(vs,xs,d-2) for p in f[2])
+    def text(s,t):
+        k=t[0]; T=s.text
+        if k=="var": return t[1]
+        if k=="num": return str(t[1])
+        if k=="new": return "(vector-i64 %d %d %d)"%tuple(t[1])
+        if k=="conj": return f"(vector-conj {T(t[1])} {T(t[2])})"
+        if k=="set": return f"(vector-assoc! {T(t[1])} {t[2]} {T(t[3])})"
+        if k=="if": return f"(if {T(t[1])} {T(t[2])} {T(t[3])})"
+        if k=="let": return f"(let [{t[1]} {T(t[2])}] {T(t[3])})"
+        if k=="do": return f"(do {T(t[1])} {T(t[2])})"
+        if k=="loop": return f"(loop [{t[1]} {T(t[4])} {t[2]} 0] (if (= {t[2]} {t[3]}) {t[1]} (recur {T(t[5])} (+ {t[2]} 1))))"
+        if k=="lt": return f"(< {T(t[1])} {T(t[2])})"
+        if k=="at": return f"(vector-at {T(t[1])} {t[2]})"
+        if k=="count": return f"(vector-count {T(t[1])})"
+        if k=="add": return f"(bit-and (+ (* 3 {T(t[1])}) {T(t[2])}) 1048575)"
+        return "("+" ".join([t[1][0]]+[T(a) for a in t[2:]])+")"
+    def run(s,t,e):
+        k=t[0]; R=lambda u: s.run(u,e); s.steps+=1
+        if s.steps>20000: raise OverflowError
+        if k=="var": return e[t[1]]
+        if k=="num": return t[1]
+        if k=="new": return Vec(t[1])
+        if k=="conj": a=R(t[1]); x=R(t[2]); return _conj(a,x)
+        if k=="set": a=R(t[1]); a[t[2]]=R(t[3]); return a
+        if k=="if": return R(t[2]) if R(t[1]) else R(t[3])
+        if k=="let": return s.run(t[3],{**e,t[1]:R(t[2])})
+        if k=="do": R(t[1]); return R(t[2])
+        if k=="loop":
+            v=R(t[4])
+            for i in range(t[3]): v=s.run(t[5],{**e,t[1]:v,t[2]:i})
+            return v
+        if k=="lt": a=R(t[1]); return a<R(t[2])
+        if k=="at": return R(t[1])[t[2]]
+        if k=="count": return len(R(t[1]))
+        if k=="add": a=R(t[1]); return (3*a+R(t[2]))&1048575
+        a=[R(u) for u in t[2:]]; return s.run(t[1][3],dict(zip(t[1][2],a)))
+def owner(seed):
+    r=random.Random(f"owner:{seed}"); s=O(r); out=["(ns t (:export [main]))"]
+    for j in range(r.randint(1,5)):
+        k=r.choice("vvi"); ps=[f"v{chr(97+n)}" for n in range(r.choice([1,1,1,2]))]+(["xa"] if r.random()<.5 else [])
+        f=(f"g{j}",k,ps,(s.v if k=="v" else s.i)([p for p in ps if p[0]=="v"],[p for p in ps if p[0]=="x"],r.randint(2,4)))
+        out.append(f"(defn- {f[0]} ["+" ".join(f"{p} {':vector-i64' if p[0]=='v' else ':i64'}" for p in ps)+f"] {':vector-i64' if k=='v' else ':i64'} {s.text(f[3])})"); s.fns.append(f)
+    ms=[(f"m{j}",s.i([],[],r.randint(5,8))) for j in range(r.randint(2,5))]; w=0
+    for n,t in ms: out.append(f"(defn- {n} [] :i64 {s.text(t)})")
+    for n,t in ms: s.steps=0; w=(w*31+s.run(t,{}))%1000000007
+    e="0"
+    for n,_ in ms: e=f"(rem (+ (* 31 {e}) ({n})) 1000000007)"
+    return "\n".join(out+[f"(defn main [] :i64 {e})"])+"\n",str(w)
 def split(src):
     """The same program as two modules: the functions of mode shared (g0, g1, ..) move to lib, main calls them there."""
     head,*rest=src.split("\n"); own=[l for l in rest if re.match(r"\(defn- g\d+ ",l)]; both=[l for l in rest if l and l not in own and not l.startswith("(defn main ")]
@@ -347,6 +428,10 @@ def split(src):
     return "\n".join(["(ns main (:require [lib :as l]) (:export [main]))"]+both+[re.sub(r"\((g\d+) ",r"(l/\1 ",l) for l in main])+"\n",lib
 def prog(seed,mode="general"):
     if mode=="shared": return shared(seed)
+    if mode=="owner":
+        while True:
+            try: return owner(seed)
+            except OverflowError: seed=f"{seed}x"   # too long: the next program of this seed
     r=random.Random(f"{mode}:{seed}"); g=G(r,mode); trap=g.trap; out=["(ns t (:export [main]))"]; calls=[]
     for k in range(4 if trap else 12):
         np=r.randint(1,5); ps=[r.choice("IIIIV") for _ in range(np)]; ns=[g.nm("p") for _ in ps]; g.loops=0

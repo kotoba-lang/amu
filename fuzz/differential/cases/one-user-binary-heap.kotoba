@@ -1,0 +1,42 @@
+;; expect: 479874
+;; the heap changes in a function that only borrows it (the program binary_heap_10k)
+(ns bheap (:export [main]))
+(defn- sift-up [h :vector-i64 i :i64] :i64
+  (loop [k i]
+    (if (= k 0) 0
+      (let [p (quot (- k 1) 2)
+            vk (vector-at h k)
+            vp (vector-at h p)]
+        (if (< vk vp)
+          (let [_ (vector-assoc! h k vp)
+                _ (vector-assoc! h p vk)]
+            (recur p))
+          0)))))
+(defn- sift-down [h :vector-i64 n :i64] :i64
+  (loop [k 0]
+    (let [l (+ (* 2 k) 1) r (+ l 1)]
+      (if (>= l n) 0
+        (let [vl (vector-at h l)
+              best (if (and (< r n) (< (vector-at h r) vl)) r l)
+              vb (vector-at h best)
+              vk (vector-at h k)]
+          (if (< vb vk)
+            (let [_ (vector-assoc! h k vb)
+                  _ (vector-assoc! h best vk)]
+              (recur best))
+            0))))))
+(defn main [] :i64
+  (let [n 10000
+        h (loop [i 0 a []]
+            (if (= i n) a
+              (let [x (rem (+ (* i 48271) 12345) 100003)
+                    a2 (conj a x)
+                    _ (sift-up a2 i)]
+                (recur (+ i 1) a2))))]
+    (loop [m n s 0]
+      (if (= m 0) s
+        (let [top (vector-at h 0)
+              last (vector-at h (- m 1))
+              _ (vector-assoc! h 0 last)
+              _ (sift-down h (- m 1))]
+          (recur (- m 1) (+ s (rem top 97))))))))
