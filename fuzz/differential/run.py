@@ -55,7 +55,7 @@ def main():
     o=A.parse_args(); end=time.time()+o.seconds; T=time.time(); C=collections.Counter()
     with tempfile.TemporaryDirectory(prefix="amu-diff-") as D, cf.ThreadPoolExecutor(o.jobs) as ex:
         D=os.path.realpath(D); work=[(m,s) for m in o.mode.split(",") for s in range(o.seed,o.seed+o.count)]
-        cases=sorted(f[:-7] for f in os.listdir(o.cases) if f.endswith(".kotoba")) if o.cases else []
+        cases=sorted(f[:-7] for f in os.listdir(o.cases) if f.endswith(".kotoba") and f[0]!=".") if o.cases else []
         if o.cases and not cases: sys.exit("no cases")
         work=[("case",c) for c in cases]+work
         for k,m,s,d in ex.map(lambda q:one(o,D,q[0],q[1],end),work):
