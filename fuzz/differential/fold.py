@@ -12,13 +12,13 @@ SHIFTS=["i64-shift-left","u64-shift-right","i64-shift-right"]; ALU=[o for o in B
 HEAD=";; expect: 7\n;; {0}\n(ns t (:export [main]))\n"
 def checks(name,tests):  # each test is (expression, value); the function counts the wrong ones
     body=" ".join(f"(if (= {e} {v}) 0 1)" for e,v in tests); return f"(defn- {name} [] :i64 (+ {body}))\n"
-def program(note,groups,extra="",calls=()):
+def program(note,groups,extra="",calls=(),here=()):  # here: tests that stand in main itself, which the older ARM64 writer (gn-*) compiles
     out=[];names=[]
     for k in range(0,len(groups),12): names.append(f"c{k//12}"); out.append(checks(names[-1],groups[k:k+12]))
     terms=[f"({n})" for n in names]+list(calls); tree="0"
     parts=[]
     for k in range(0,len(terms),12): parts.append(f"(defn- s{k//12} [] :i64 (+ 0 0 {' '.join(terms[k:k+12])}))\n")
-    return HEAD.format(note)+extra+"".join(out)+"".join(parts)+f"(defn main [] :i64 (+ 7 {' '.join(f'(s{k})' for k in range(len(parts)))}))\n"
+    return HEAD.format(note)+extra+"".join(out)+"".join(parts)+f"(defn main [] :i64 (+ 7 {' '.join([f'(s{k})' for k in range(len(parts))]+[f'(if (= {e} {v}) 0 1)' for e,v in here])}))\n"
 def over(name,expr,f,xs):  # expr of an unknown x, for every x of a vector; the loop hides the values from the compiler
     es=[f(x) for x in xs]
     return (f"(defn- {name} [xs :vector-i64 es :vector-i64] :i64\n  (loop [i 0 bad 0] (if (>= i {len(xs)}) bad (let [x (vector-at xs i)] (recur (+ i 1) (if (= {expr} (vector-at es i)) bad (+ bad 1)))))))\n",
@@ -35,6 +35,10 @@ def cases():
         [(f"(if ({o} {a} {b}) 1 0)",int(CMP[o](a,b))) for o in CMP for a,b in P[30:50]+[(MIN,MAX),(MAX,MIN),(-1,0),(0,-1),(5,5)]]
         +[(f"(if (not ({o} {a} {b})) 1 0)",int(not CMP[o](a,b))) for o in CMP for a,b in P[60:66]]+[(f"(bit-not {a})",~a) for a in EDGE]
         +[(f"(let [p {a} q {b}] (if (not= p q) 1 0))",int(a!=b)) for a,b in P[70:76]+[(MIN,MIN),(5,5),(3,5),(5,3)]])
+    yield "fold-main",program("constants directly in main: not, bit-not, the comparisons, and one of each operation",[],
+        here=[(f"(bit-not {a})",~a) for a in (7,0,MIN)]+[(f"(if ({o} {a} {b}) 1 0)",int(CMP[o](a,b))) for o in CMP for a,b in [(5,5),(-1,0),(0,-1),(MIN,MAX)]]
+        +[(f"(if (not ({o} {a} {b})) 1 0)",int(not CMP[o](a,b))) for o in CMP for a,b in [(5,5),(3,5),(5,3)]]
+        +[(f"({o} {a} {b})",BIN[o](a,b)) for o in BIN for a,b in [(MIN+5,67),(-9,-3)]]+[("(quot -7 2)",-3)])
     fs=[];cs=[]
     def add(expr,f,xs=EDGE): t,c=over(f"g{len(fs)}",expr,f,xs); fs.append(t); cs.append(c)
     for e in ["(+ x 0)","(+ 0 x)","(- x 0)","(bit-or x 0)","(bit-or 0 x)","(bit-xor x 0)","(bit-xor 0 x)","(* x 1)","(* 1 x)","(quot x 1)","(bit-and x -1)","(bit-and -1 x)",
@@ -76,6 +80,7 @@ def prog(seed):
     for k in range(14):
         e1,f1=tree(r.randint(1,3),["x"]); e2,f2=tree(r.randint(1,4),["x","y"]); again=r.choice(["x","y"])
         t,c=over(f"g{k}",f"(let [y {e1}] (bit-xor {e2} {again}))",lambda x:(lambda E:f2(E)^E[again])({"x":x,"y":f1({"x":x})}),[lit() for _ in range(9)]); fs.append(t); cs.append(c)
-    return program(f"seed {seed}",[],"".join(fs),cs),"7"
+    here=[(e,f({})) for e,f in (tree(r.randint(1,2),[]) for _ in range(8))]
+    return program(f"seed {seed}",[],"".join(fs),cs,here),"7"
 if __name__=="__main__":
     for name,text in cases(): open(os.path.join(sys.argv[1],name+".kotoba"),"w").write(text)

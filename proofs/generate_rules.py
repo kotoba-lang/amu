@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the compiler code and the Lean definitions of the proved rules from one file.
+"""Write the compiler code of the proved rules from one file, and the Lean definitions from that compiler code.
 
 Source:  proofs/constant-folding/rules.json
 Targets: the blocks between ";; BEGIN GENERATED <name>" and ";; END GENERATED <name>" in seed/30, 41 and 70,
@@ -10,14 +10,19 @@ Targets: the blocks between ";; BEGIN GENERATED <name>" and ";; END GENERATED <n
   python3 proofs/generate_rules.py --check    write nothing; exit 1 when a target differs
   python3 proofs/generate_rules.py --print-tag   the tag of the sir-i64-add rule
 
-An expression in rules.json has exactly one rendering for each operator in each language (KOTOBA and LEAN below). That
-the two renderings of an operator mean the same is an assumption of the proofs, not a theorem.
+  rules.json --(k_* functions)--> Kotoba text in the compiler --(class Lean)--> Lean definitions --> theorems
+
+The shape of a rule is written once, in the k_* functions. The Lean definitions are a translation of the finished Kotoba
+text, operator by operator, so a wrong operand, order or missing test reaches the theorems. What the proofs assume is the
+table OPERATORS (that `bit-and` in Kotoba is `&&&` in Lean, and so on) and the frames in l_rules (what stands around a
+block that is only a part of a function; --check compares the lines next to it).
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import re
 import sys
@@ -66,10 +71,10 @@ def parse(text: str):
 
 
 def is_int(tok) -> bool:
-    return isinstance(tok, str) and re.fullmatch(r"-?\d+", tok) is not None
+    return isinstance(tok, str) and re.fullmatch(r"-?\d+|0x[0-9a-f]+", tok) is not None
 
 
-KOTOBA = {  # operator: (number of operands, text)
+KOTOBA = {  # operator in rules.json: (number of operands, text)
     "add": (2, "(+ {0} {1})"), "sub": (2, "(- {0} {1})"), "mul": (2, "(* {0} {1})"), "quot": (2, "(quot {0} {1})"),
     "and": (2, "(bit-and {0} {1})"), "or": (2, "(bit-or {0} {1})"), "xor": (2, "(bit-xor {0} {1})"),
     "shl": (2, "(i64-shift-left {0} {1})"), "ushr": (2, "(u64-shift-right {0} {1})"),
@@ -78,18 +83,6 @@ KOTOBA = {  # operator: (number of operands, text)
     "eq": (2, "(= {0} {1})"), "ne": (2, "(not= {0} {1})"), "lt": (2, "(< {0} {1})"), "gt": (2, "(> {0} {1})"),
     "le": (2, "(<= {0} {1})"), "ge": (2, "(>= {0} {1})"), "no": (1, "(not {0})"),
     "tz": (2, "(gn-tz {0} {1})"), "pow2": (1, "(gn-pow2 {0})"),
-}
-LEAN_OPS = {
-    "add": (2, "({0} + {1})"), "sub": (2, "({0} - {1})"), "mul": (2, "({0} * {1})"), "quot": (2, "(BitVec.sdiv {0} {1})"),
-    "and": (2, "({0} &&& {1})"), "or": (2, "({0} ||| {1})"), "xor": (2, "({0} ^^^ {1})"),
-    "shl": (2, "({0} <<< {1})"), "ushr": (2, "({0} >>> {1})"),
-    "sshr": (2, "(BitVec.sshiftRight' {0} {1})"), "bitnot": (1, "(~~~{0})"),
-    "inc": (1, "({0} + 1#64)"), "dec": (1, "({0} - 1#64)"),
-    "eq": (2, "({0} == {1})"), "ne": (2, "({0} != {1})"), "lt": (2, "(BitVec.slt {0} {1})"), "gt": (2, "(BitVec.slt {1} {0})"),
-    "le": (2, "(BitVec.sle {0} {1})"), "ge": (2, "(BitVec.sle {1} {0})"), "no": (1, "(!{0})"),
-    "tz": (2, "(tz {0} {1})"), "pow2": (1, "(pow2 {0})"),
-    "add-imm": (1, "(Instr.addImm {0})"), "sub-imm": (1, "(Instr.subImm {0})"), "lsl": (1, "(Instr.lsl {0})"),
-    "lsr": (1, "(Instr.lsr {0})"), "asr": (1, "(Instr.asr {0})"), "add-lsl": (1, "(Instr.addLsl {0})"),
 }
 # ARM64 instruction words; {d} result register, {r} operand register
 INSTRUCTIONS = {
@@ -151,51 +144,6 @@ class Kotoba:
         return tests[0] if len(tests) == 1 else f"(or {' '.join(tests)})"
 
 
-def lean_name(constant: str) -> str:
-    return constant.replace("-", "_")
-
-
-def lean(e) -> str:
-    if is_int(e):
-        return f"{e}#64" if not e.startswith("-") else f"(BitVec.ofInt 64 ({e}))"
-    if isinstance(e, str):
-        return e
-    head, args = e[0], e[1:]
-    if head in ("all", "any"):
-        return "(" + (" && " if head == "all" else " || ").join(map(lean, args)) + ")"
-    if head == "op":
-        return f"(op == {lean_name(args[0])})"
-    if head == "if":
-        arity(head, args, 3)
-        return f"(if {lean(args[0])} then {lean(args[1])} else {lean(args[2])})"
-    if head == "cond":
-        pairs, last = branches(args)
-        return "(" + " ".join(f"if {lean(c)} then {lean(v)} else" for c, v in pairs) + f" {lean(last)})"
-    if head == "copy":
-        return "Instr.copy"
-    if head == "emit":
-        return lean(args[0])
-    if head not in LEAN_OPS:
-        raise SpecError(f"unknown operator {head}")
-    n, text = LEAN_OPS[head]
-    arity(head, args, n)
-    return text.format(*map(lean, args))
-
-
-def lean_any_op(ops: list) -> str:
-    return "(" + " || ".join(f"op == {lean_name(o)}" for o in ops) + ")"
-
-
-def lean_type(e) -> str:
-    if isinstance(e, str):
-        return "Word"
-    if e[0] in ("if", "cond"):
-        return lean_type(e[-1])
-    if e[0] in ("eq", "ne", "lt", "gt", "le", "ge", "no", "all", "any", "op"):
-        return "Bool"
-    return "Word"
-
-
 # ---- compiler code ----------------------------------------------------------------------------------------------------
 def numbered(spec: dict):
     return lambda name: str(spec["constants"][name])
@@ -231,6 +179,18 @@ def k_compare(spec):
     rules = spec["compare"]
     out = [f"                            (= a {r['cc']}) {k(parse(r['when']))}" for r in rules[:-1]]
     return out + [f"                            :else {k(parse(rules[-1]['when']))}) 1 0)"]
+
+
+def k_compare_old(spec):
+    k = Kotoba({"x": "x", "y": "y"})
+    rows = [f"    {r['cc']} (if {k(parse(r['when']))} 1 0)" for r in spec["compare"] if r["cc"].startswith("CC-")]
+    return ["(defn- gn-cmp-fold [cc :i64 x :i64 y :i64] :i64", "  (case cc", *rows, "    0))"]
+
+
+def k_unary_old(spec):
+    k = Kotoba({"x": "v"}, op="uop")
+    first, last = spec["unary"]
+    return [f"            (if {k.any_op([first['op']])} {k(parse(first['value']))} {k(parse(last['value']))}))"]
 
 
 def k_unary(spec):
@@ -392,131 +352,300 @@ def k_window(spec):
        (lw-sfa-after-ok-at? M aj rhs-live (lw-sir M bi IF-A) (lw-sir M bi IF-B) (lw-sir M (+ bi 1) IF-B) alen)))""".split("\n")
 
 
-def l_window(spec):
-    w, tag, fold = window(spec)
-    op, ssa = w["opcodes"], w["ssaIds"]
-    return f"""def rawRuleVersion : Nat := {w['ruleVersion']}
-def rawSpecTag : Word := 0x{tag:016x}
-def rawMaxTemp : Nat := {w['maxTemp']}
-def rawOpConst : Word := {op['OP_CONST']}
-def rawOpBin : Word := {op['OP_BIN']}
-def rawBopAdd : Word := {op['BOP_ADD']}
-def rawOpFuel : Word := {op['OP_FUEL']}
-def rawOpTrap : Word := {op['OP_TRAP']}
-def rawSsaLhs : ValueId := {ssa['lhs']}
-def rawSsaRhs : ValueId := {ssa['rhs']}
-def rawSsaDst : ValueId := {ssa['dst']}
-
-structure RawInstr where
-  op : Word
-  a : Word
-  b : Word
-  c : Word
-  deriving DecidableEq
-
-def liveOfFlag (rhsLive : Bool) : List ValueId :=
-  if rhsLive then [rawSsaRhs, rawSsaDst] else [rawSsaDst]
-
-def rawBeforeOk (b0 b1 b2 : RawInstr) : Bool :=
-  let t := b0.a
-  b0.op == rawOpConst &&
-  b0.c == 0 &&
-  decide (t.toNat < rawMaxTemp) &&
-  b1.op == rawOpConst &&
-  b1.a == t + 1 &&
-  b1.c == 0 &&
-  b2.op == rawOpBin &&
-  b2.a == rawBopAdd &&
-  b2.b == t &&
-  b2.c == 0
-
-def rawAfterOk (rhsLive : Bool) (t x y : Word) (after : List RawInstr) : Bool :=
-  let sum := {lean(parse(fold['value']))}
-  if rhsLive then
-    match after with
-    | [a0, a1] =>
-        a0.op == rawOpConst && a0.a == t + 1 && a0.b == y && a0.c == 0 &&
-        a1.op == rawOpConst && a1.a == t && a1.b == sum && a1.c == 0
-    | _ => false
-  else
-    match after with
-    | [a0] =>
-        a0.op == rawOpConst && a0.a == t && a0.b == sum && a0.c == 0
-    | _ => false
-
-def rawAccepts (rhsLive : Bool) (b0 b1 b2 : RawInstr) (after : List RawInstr) : Bool :=
-  rawBeforeOk b0 b1 b2 && rawAfterOk rhsLive b0.a b0.b b1.b after""".split("\n")
+# ---- Lean definitions, translated from the compiler code --------------------------------------------------------------
+OPERATORS = {  # Kotoba: (type of the operands, type of the result, Lean)
+    "+": ("Word", "Word", "({0} + {1})"), "-": ("Word", "Word", "({0} - {1})"), "*": ("Word", "Word", "({0} * {1})"),
+    "quot": ("Word", "Word", "(BitVec.sdiv {0} {1})"),   # without the stop; foldable_never_hides_a_stop is about that
+    "bit-and": ("Word", "Word", "({0} &&& {1})"), "bit-or": ("Word", "Word", "({0} ||| {1})"),
+    "bit-xor": ("Word", "Word", "({0} ^^^ {1})"), "bit-not": ("Word", "Word", "(~~~{0})"),
+    "i64-shift-left": ("Word", "Word", "({0} <<< {1})"), "u64-shift-right": ("Word", "Word", "({0} >>> {1})"),
+    "i64-shift-right": ("Word", "Word", "(BitVec.sshiftRight' {0} {1})"),
+    "inc": ("Word", "Word", "({0} + 1#64)"), "dec": ("Word", "Word", "({0} - 1#64)"),
+    "=": ("Word", "Bool", "({0} == {1})"), "not=": ("Word", "Bool", "({0} != {1})"),
+    "<": ("Word", "Bool", "(BitVec.slt {0} {1})"), ">": ("Word", "Bool", "(BitVec.slt {1} {0})"),
+    "<=": ("Word", "Bool", "(BitVec.sle {0} {1})"), ">=": ("Word", "Bool", "(BitVec.sle {1} {0})"),
+    "not": ("Bool", "Bool", "(!{0})"),
+}
+# The operands an instruction must have, and its name in Lean. d: result register, r: operand register
+MACHINE = {"enc-add-i": ("d r", "addImm"), "enc-sub-i": ("d r", "subImm"), "gn-e-lsl": ("d r", "lsl"), "gn-e-lsr": ("d r", "lsr"),
+           "gn-e-asr": ("d r", "asr"), "gn-e-addsl": ("d r r", "addLsl")}
+FIELDS = {"IF-OP": "op", "IF-A": "a", "IF-B": "b", "IF-C": "c"}
 
 
-# ---- Lean definitions -------------------------------------------------------------------------------------------------
-def l_cases(cases: list, last: str) -> list:
+def read(code: str) -> list:
+    """Compiler text to nested lists. Vectors become lists that begin with "["."""
+    code = re.sub(r";[^\n]*", "", code).replace("[", " ( [ ").replace("]", " ) ")
+    return parse(f"(top {code})")[1:]
+
+
+def pairs_of(items: list) -> list:
+    if len(items) % 2:
+        raise SpecError(f"a pair is not complete: {items}")
+    return list(zip(items[::2], items[1::2]))
+
+
+class Lean:
+    """One piece of compiler code in Lean. names: Kotoba name or call -> (Lean, type); d, r, state: the registers and the
+    compiler state that instructions must use; leaf: what a result outside those names becomes."""
+
+    def __init__(self, names: dict, known: dict | None = None, d: str = "d", r: str = "x", state: str = "M"):
+        self.names, self.known = dict(names), known or {}
+        self.d, self.r, self.state = d, r, state
+
+    def typed(self, e, want: str) -> str:
+        text, kind = self(e)
+        if kind != want:
+            raise SpecError(f"{e} is a {kind}, not a {want}")
+        return text
+
+    def __call__(self, e) -> tuple[str, str]:
+        key = e if isinstance(e, str) else show(e)
+        if key in self.names:
+            return self.names[key]
+        if key in ("true", "false"):
+            return key, "Bool"
+        if is_int(e):
+            return (f"(BitVec.ofInt 64 ({e}))" if e.startswith("-") else f"{e}#64"), "Word"
+        if isinstance(e, str):
+            if re.fullmatch(r"(BOP|CC|UOP)-[A-Z]+|t2-cc-ne", e):
+                return e.replace("-", "_"), "Word"
+            raise SpecError(f"no meaning in Lean for the name {e}")
+        head, args = e[0], e[1:]
+        if head in ("and", "or"):
+            return "(" + (" && " if head == "and" else " || ").join(self.typed(a, "Bool") for a in args) + ")", "Bool"
+        if head == "if":
+            arity(head, args, 3)
+            return self.choose([(self.typed(args[0], "Bool"), args[1])], args[2])
+        if head == "cond":
+            pairs, last = branches([a if a != ":else" else "else" for a in args])
+            return self.choose([(self.typed(c, "Bool"), v) for c, v in pairs], last)
+        if head == "case":
+            on = self.typed(args[0], "Word")
+            return self.choose([(f"{on} == {self.typed(c, 'Word')}", v) for c, v in pairs_of(args[1:-1])], args[-1])
+        if head == "let":
+            return self.let(args)
+        if head == "gn-emit" and len(args) == 2 and args[0] == self.state:
+            return self.typed(args[1], "Instr"), "Instr"
+        if head == "gn-mov" and args == [self.state, self.d, self.r]:
+            return "Instr.copy", "Instr"
+        if head in MACHINE:
+            registers, name = MACHINE[head]
+            if args[:-1] != [{"d": self.d, "r": self.r}[x] for x in registers.split()]:
+                raise SpecError(f"wrong registers: {key}")
+            return f"(Instr.{name} {self.typed(args[-1], 'Word')})", "Instr"
+        if head == "lw-sir" and args[0] == self.state and args[-1] in FIELDS and len(args) == 3:
+            return f"(sir {self.typed(args[1], 'Word')}).{FIELDS[args[2]]}", "Word"
+        if head in self.known:
+            name, params, kind = self.known[head]
+            arity(head, args, len(params))
+            given = [("sir" if a == self.state else None) if p == "sir" else self.typed(a, p) for a, p in zip(args, params)]
+            if None in given:
+                raise SpecError(f"wrong state: {key}")
+            return f"({' '.join([name, *given])})", kind
+        if head in OPERATORS:
+            want, kind, text = OPERATORS[head]
+            arity(head, args, len(set(re.findall(r"\{\d\}", text))))
+            return text.format(*(self.typed(a, want) for a in args)), kind
+        raise SpecError(f"no meaning in Lean for {key}")
+
+    def choose(self, rows: list, last) -> tuple[str, str]:
+        done = [(c, *self(v)) for c, v in rows]
+        end, kind = self(last)
+        if {k for _, _, k in done} != {kind}:
+            raise SpecError(f"the results are not of one type: {last}")
+        return "(" + "\n    ".join(f"if {c} then {v} else" for c, v, _ in done) + f" {end})", kind
+
+    def let(self, args: list) -> tuple[str, str]:
+        arity("let", args, 2)
+        if args[0][0] != "[":
+            raise SpecError("let without a vector")
+        inner, text = Lean(self.names, self.known, self.d, self.r, self.state), []
+        for name, value in pairs_of(args[0][1:]):
+            if show([name, value]) == "(M1 (t2-src M x 16))":      # load the operand x, into register 16 if it is not in one
+                inner.state = "M1"
+            elif show([name, value]) == "(rx (t2-last M1))" and inner.state == "M1":
+                inner.r = "rx"
+            else:
+                v, kind = inner(value)
+                text.append(f"let {name} : {kind} := {v}; ")
+                inner.names[name] = (name, kind)
+        body, kind = inner(args[1])
+        return (f"({''.join(text)}{body})" if text else body), kind
+
+
+def show(e) -> str:
+    return e if isinstance(e, str) else "(" + " ".join(map(show, e)) + ")"
+
+
+def words(names: str) -> dict:
+    return {n: (n, "Word") for n in names.split()}
+
+
+def lean_name(name: str) -> str:
+    return name.replace("?", "").replace("-", "_")
+
+
+def l_defn(form: list, lean: Lean, name: str, extra: str = "", rename: dict | None = None) -> str:
+    """(defn- f [a :i64 ..] :type body) as a Lean definition; it may use the ones that `lean` knows."""
+    word, kotoba, params, result, *body = form
+    if word not in ("defn-", "defn") or params[0] != "[" or len(body) != 1:
+        raise SpecError(f"not a plain function: {show(form)[:60]}")
+    kinds, inner, text = {":i64": "Word", ":bool": "Bool", ":vector-i64": "sir"}, Lean(lean.names, lean.known), []
+    for p, t in pairs_of(params[1:]):
+        if kinds[t] == "sir":
+            if p != "M":
+                raise SpecError(f"unknown vector {p}")
+            text.append(("sir", "Word → RawInstr"))
+        else:
+            q = (rename or {}).get(p, lean_name(p))
+            inner.names[p] = (q, kinds[t])
+            text.append((q, kinds[t]))
+    value = inner.typed(body[0], kinds[result])
+    lean.known[kotoba] = (name, [kinds[t] for _, t in pairs_of(params[1:])], kinds[result])
+    groups = "".join(f"({' '.join(n for n, _ in g)} : {kind}) " for kind, g in itertools.groupby(text, key=lambda p: p[1]))
+    return f"def {name} {extra}{groups}: {kinds[result]} :=\n  {value}"
+
+
+def block(texts: dict, name: str) -> str:
+    path = next(f for f, n, _ in BLOCKS if n == name and not f.endswith(".lean"))
+    begin, end = f";; BEGIN GENERATED {name}\n", f";; END GENERATED {name}\n"
+    return texts[path][texts[path].index(begin) + len(begin):texts[path].index(end)]
+
+
+def piece(texts: dict, before: str, names: str, after: str):
+    """Blocks that are a part of a function, completed so that they can be read. FRAMES has the real neighbours."""
+    forms = read(before + "\n".join(block(texts, n) for n in names.split()) + after)
+    if len(forms) != 1:
+        raise SpecError(f"{names} is not one expression")
+    return forms[0]
+
+
+# The compiler lines directly before and after each block that is a part of a function. l_rules completes the block in
+# the same way, so a change here must be looked at.
+FRAMES = {
+    "immediate-kinds-1-2": ("(cond", "(and (>= (gn-logic-base bop) 0) (> (gn-run-len k) 0)) 3"),
+    "immediate-kinds-4-6": (";; kind 6: k = 2^p + 1, 1 <= p <= 62.", "(and (= bop BOP-QUOT) (not= k 0) (not= k -1)) 5"),
+    "immediate-arms-1-2": ("(case (gn-imm-kind bop k)", "3 (let [tz (gn-tz k 0)"),
+    "immediate-arms-4-6": ("(gn-emit M (gn-e-bf (gn-logic-base bop) d x (bit-and (- 64 tz) 63) (dec n))))", ";; Positive power-of-two division truncates toward zero. Bias negative"),
+    "compare-arm64": ("(= op t2-cmp) (if (cond", ";; BEGIN GENERATED unary-arm64"),
+    "unary-arm64": (";; END GENERATED compare-arm64", ";; x + 0, x - 0, x | 0, x ^ 0, x << 0 (count mod 64), x * 1, x & -1, x / 1: the operand x (0 when no identity applies)"),
+    "unary-old-arm64": ("(gn-isk M t gn-k-const) (gn-def M t gn-k-const", ":else (let [s (gn-co M i t)"),
+    "identity-arm64": ("(cond", ":else 0))))"),
+    "scaled-multiply": ("(cond (and (= bop BOP-MUL) (not (t2-isconst? M a)) (not (t2-isconst? M b))) 1", ";; A SUB of a product by a non-power-of-two constant can use MSub."),
+    "scaled-shift-left": ("(> (t2-kval M a) 1) (= (gn-pow2 (t2-kval M a)) 0)) 3", ":else 0))))"),
+    "scaled-shift": ("k (if (t2-isconst? M a) (t2-kval M a) (t2-kval M b))", "sr (t2-spilled? M r)"),
+    "late-add-sub": (";; (the register operand x through t2-src into x16 when spilled; gn-bin-imm's own scratch is x17)", "(and yc (or (= bop BOP-AND) (= bop BOP-OR) (= bop BOP-XOR)) (not (t2-isconst? M x))"),
+    "late-shift": ("(let [M1 (t2-src M x 16) rx (t2-last M1)] (gn-emit M1 (t2-limm bop d rx ky)))", ";; positive constant division consumes the reciprocal hoisted before the loop"),
+    "late-multiply": ("(and yc (not (t2-isconst? M x))", "(and (= bop BOP-QUOT) (not= ky 0) (not= ky -1))))"),
+    "fold-x86-64": ("(let [lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))]", "z0 (xg-clear-t S (inc t)) z1 (xg-set-t S t 1 v)] M)"),
+}
+
+
+def check_frames(texts: dict) -> None:
+    for path, name, _ in BLOCKS:
+        if path.endswith(".lean"):
+            continue
+        whole = all(isinstance(f, list) and f[0] in ("def", "defn-") for f in try_read(block(texts, name)))
+        if whole == (name in FRAMES):
+            raise SpecError(f"{name}: a block that is a part of a function needs a frame, other blocks have none")
+        if name in FRAMES:
+            before, after = texts[path].split(f";; BEGIN GENERATED {name}\n")[0], texts[path].split(f";; END GENERATED {name}\n")[1]
+            found = (before.rstrip("\n").split("\n")[-1].strip(), after.split("\n")[0].strip())
+            for got, want in zip(found, FRAMES[name]):
+                if got != want:
+                    raise SpecError(f"{path}: the code next to the block {name} is now: {got}")
+
+
+def try_read(code: str) -> list:
+    try:
+        return read(code)
+    except SpecError:
+        return [""]
+
+
+def l_window(spec, texts):
+    lean = Lean({})
     out = []
-    for i, (test, value) in enumerate(cases):
-        out.append(f"  {'else ' if i else ''}if {test} then {value}")
-    return out + [f"  else {last}"]
+    for form in read(block(texts, "sir-i64-add-rule")):
+        name = lean_name(form[1])
+        if form[0] == "def":
+            lean.names[form[1]] = (name, "Word")
+            out.append(f"def {name} : Word := {lean.typed(form[2], 'Word') if is_int(form[2]) else form[2]}")
+        else:
+            out += ["", f"/-- `{form[1]}` -/", l_defn(form, lean, name)]
+    return "\n".join(out).split("\n")
 
 
-def l_let(rule: dict) -> str:
-    return "".join(f"let {n} : {lean_type(parse(v))} := {lean(parse(v))}; " for n, v in rule["let"])
+def l_rules(spec, texts):
+    out = [f"abbrev {lean_name(n)} : Word := {v}#64" for n, v in spec["constants"].items() if not n.startswith("OP-")]
 
+    def add(note: str, text: str) -> None:
+        out.extend(["", f"/-- {note} -/", *text.split("\n")])
 
-def l_code_cases(rules: list) -> list:
-    return [(" && ".join([lean_any_op(r["ops"])] + [lean(parse(w)) for w in r["when"]]),
-             f"({l_let(r)}some {lean(parse(r['code']))})") for r in rules]
+    lean, op = Lean({"(gn-fl-bop? bop)": ("isFloat", "Bool")}), {"bop": "op"}
+    foldable, fold = read(block(texts, "fold-arm64"))
+    add("`gn-foldable`, seed/41. `isFloat` is the answer of `gn-fl-bop?`.", l_defn(foldable, lean, "foldable", "(isFloat : Bool) ", op))
+    add("`gn-fold`, seed/41.", l_defn(fold, lean, "fold", "", op))
 
+    e = piece(texts, "", "fold-x86-64", "] v) none)")
+    names = words("lk rk op lv rv")
+    add("`xg-bin-opt`, seed/70: the value when both operands are constants (kind 1).",
+        f"def x64Fold (lk rk op lv rv : Word) : Option Word :=\n  if {Lean(names).typed(e[1], 'Bool')} then some {Lean(names).typed(e[2], 'Word')} else {e[3]}")
+    e = piece(texts, "((if (cond", "compare-arm64", ")")[0]
+    add("The compare part of `t2-foldk`, seed/41.", f"def compareFold (cc x y : Word) : Word :=\n  {Lean({**words('x y'), 'a': ('cc', 'Word')}).typed(e, 'Word')}")
+    add("`gn-cmp-fold`, seed/41.", l_defn(read(block(texts, "compare-old-arm64"))[0], lean, "compareFoldOld"))
+    e = piece(texts, "(((cond", "unary-arm64", "")[0][0]
+    add("The one-operand part of `t2-foldk`, seed/41.", f"def unaryFold (op x : Word) : Word :=\n  {Lean({**words('x'), 'a': ('op', 'Word')}).typed(e, 'Word')}")
+    e = piece(texts, "(", "unary-old-arm64", "")[0]
+    add("The constant part of `gn-op-un`, seed/41.", f"def unaryFoldOld (op x : Word) : Word :=\n  {Lean({'uop': ('op', 'Word'), 'v': ('x', 'Word')}).typed(e, 'Word')}")
+    add("`t2-comm?`, seed/41.", l_defn(read(block(texts, "commutative"))[0], lean, "commutes", "", op))
+    e = piece(texts, "(cond", "identity-arm64", ":else 0)")
+    side = Lean({**words("kx ky"), "bop": ("op", "Word"), "xc": ("xc", "Bool"), "yc": ("yc", "Bool"), "x": ("some .x", "Side"), "y": ("some .y", "Side"), "none": ("none", "Side")})
+    add("`t2-bin-identity`, seed/41: the operand that is the result. xc and yc say which operand is a known\n    constant, kx and ky are the constants.",
+        f"def identity (op : Word) (xc yc : Bool) (kx ky : Word) : Option Side :=\n  {side.typed([*e[:-1], 'none'], 'Side')}")
 
-def l_rules(spec):
-    fold, out = spec["fold"], []
-    out += [f"abbrev {lean_name(n)} : Word := {v}#64" for n, v in spec["constants"].items() if not n.startswith("OP-")]
-    out += ["", "/-- `gn-foldable`, seed/41. `isFloat` is the answer of `gn-fl-bop?`. -/",
-            "def foldable (isFloat : Bool) (op x y : Word) : Bool :="]
-    out += l_cases([("isFloat", "false")] + [(f"op == {lean_name(r['op'])}", lean(parse(r["when"]))) for r in fold if "when" in r], "true")
-    out += ["", "/-- `gn-fold`, seed/41. -/", "def fold (op x y : Word) : Word :="]
-    out += l_cases([(f"op == {lean_name(r['op'])}", lean(parse(r["value"]))) for r in fold], "0#64")
-    x64 = x64_rules(spec)
-    out += ["", "/-- The condition on the operation in `xg-bin-opt`, seed/70. -/", "def x64Folds (op : Word) : Bool :="]
-    out += ["  " + " && ".join(f"(op != {lean_name(r['op'])})" for r in fold if "when" in r)]
-    out += ["", "/-- The value folded in `xg-bin-opt`, seed/70. -/", "def x64Fold (op x y : Word) : Word :="]
-    out += l_cases([(f"op == {lean_name(r['op'])}", lean(parse(r["value"]))) for r in x64[:-1]], lean(parse(x64[-1]["value"])))
-    cmp = spec["compare"]
-    out += ["", "/-- The compare part of `t2-foldk`, seed/41. -/", "def compareFold (cc x y : Word) : Word :=", "  if ("]
-    out += ["    " + line.strip() for line in l_cases([(f"cc == {lean_name(r['cc'])}", lean(parse(r["when"]))) for r in cmp[:-1]], lean(parse(cmp[-1]["when"])))]
-    out += ["  ) then 1#64 else 0#64"]
-    first, last = spec["unary"]
-    out += ["", "/-- The one-operand part of `t2-foldk`, seed/41. -/", "def unaryFold (op x : Word) : Word :="]
-    out += l_cases([(f"op == {lean_name(first['op'])}", lean(parse(first["value"])))], lean(parse(last["value"])))
-    out += ["", "/-- `t2-comm?`, seed/41. -/", f"def commutes (op : Word) : Bool := {lean_any_op(spec['commutative'])}"]
-    out += ["", "/-- `t2-bin-identity`, seed/41: the operand that is the result. xc and yc say which operand is a known", "    constant, kx and ky are the constants. -/",
-            "def identity (op : Word) (xc yc : Bool) (kx ky : Word) : Option Side :="]
-    cases = []
-    for r in spec["identity"]:
-        known, value, result = ("yc", "ky", ".x") if r["constant"] == "right" else ("xc", "kx", ".y")
-        test = re.sub(r"\bk\b", value, lean(parse(r["when"])))
-        cases.append((f"{known} && {test} && {lean_any_op(r['ops'])}", f"some {result}"))
-    out += l_cases(cases, "none")
-    p = spec["power-of-two"]
-    out += ["", "/-- `gn-tz`, seed/41, with a bound on the number of steps. -/", "def tzSteps : Nat → Word → Word → Word", "  | 0, _, n => n",
-            f"  | steps + 1, k, n => if {lean(parse(p['tz']['stop']))} then n else tzSteps steps {lean(parse(p['tz']['k']))} {lean(parse(p['tz']['n']))}",
-            "def tz (k n : Word) : Word := tzSteps 64 k n",
-            "/-- `gn-pow2`, seed/41. -/", f"def pow2 (k : Word) : Word := {lean(parse(p['pow2']))}"]
-    out += ["", "/-- The rows of `gn-imm-kind` for kinds 1, 2, 4 and 6 with their arms in `gn-bin-imm`, seed/41. -/", "def immediate (op k : Word) : Option Instr :="]
-    out += l_cases(l_code_cases(spec["immediate"]), "none")
-    out += ["", "/-- The first arms of `t2-e-bin`, seed/41. -/", "def lateImmediate (op k : Word) : Option Instr :="]
-    out += l_cases(l_code_cases(spec["late-immediate"]), "none")
-    muls = " || ".join("(" + " && ".join(lean(parse(w)) for w in r["when"]) + ")" for r in multiplications(spec))
-    out += ["", "/-- When `t2-e-bin` hands a multiplication to `gn-bin-imm`. -/", f"def lateMultiply (k : Word) : Bool := {muls}"]
-    s = spec["scaled-operand"]
-    out += ["", "/-- When `t2-prod-kind` answers 2: the product can be a shifted operand of an add or subtract. -/", "def scaled (op k : Word) : Bool :="]
-    out += ["  " + " || ".join(f"(op == {lean_name(o)} && {lean(parse(w))})" for o, w in s["when"].items())]
-    out += ["/-- The shift that `t2-e-fused` then uses. -/", f"def scaledShift (op k : Word) : Word := {lean(parse(s['shift']))}"]
+    tz = read(block(texts, "tz"))[0]
+    steps = Lean({}, {"gn-tz": ("tzSteps steps", ["Word", "Word"], "Word")})
+    text = l_defn(tz, steps, "tzSteps")
+    head, body = text.split(" :=\n  ", 1)
+    if head != "def tzSteps (k n : Word) : Word":
+        raise SpecError("gn-tz has other operands")
+    add("`gn-tz`, seed/41, with a bound on the number of steps.", f"def tzSteps : Nat → Word → Word → Word\n  | 0, _, n => n\n  | steps + 1, k, n => {body}\ndef tz (k n : Word) : Word := tzSteps 64 k n")
+    lean.known["gn-tz"] = ("tz", ["Word", "Word"], "Word")
+    add("`gn-pow2`, seed/41.", l_defn(read(block(texts, "pow2"))[0], lean, "pow2"))
+
+    names = {"bop": ("op", "Word"), **words("k ky")}
+    e = piece(texts, "(cond", "immediate-kinds-1-2 immediate-kinds-4-6", ":else 0)")
+    add("The rows of `gn-imm-kind` for kinds 1, 2, 4 and 6, seed/41.", f"def immediateKind (op k : Word) : Word :=\n  {Lean(names, lean.known).typed(e, 'Word')}")
+    e = piece(texts, "(case kind", "immediate-arms-1-2 immediate-arms-4-6", " none)")
+    add("The arms for these kinds in `gn-bin-imm`, seed/41.", "def immediateArm (kind op k : Word) : Option Instr :=\n  " + some_rows([(f"kind == {c}#64", v) for c, v in pairs_of(e[2:-1])], Lean(names, lean.known)))
+    known = {**names, "yc": ("yc", "Bool"), "(t2-isconst? M x)": ("xc", "Bool")}
+    e, late = piece(texts, "(cond", "late-add-sub late-shift", ")"), Lean(known, lean.known)
+    add("The first arms of `t2-e-bin`, seed/41. xc and yc say which operand is a known constant, ky is the constant y.",
+        "def lateImmediate (op : Word) (xc yc : Bool) (ky : Word) : Option Instr :=\n  " + some_rows([(late.typed(c, "Bool"), v) for c, v in pairs_of(e[1:])], late))
+    e = piece(texts, "", "late-multiply", ")")
+    add("When `t2-e-bin` hands a multiplication to `gn-bin-imm`.", f"def lateMultiply (op ky : Word) : Bool :=\n  {Lean(names, lean.known).typed(e, 'Bool')}")
+    known = {**names, "(t2-isconst? M a)": ("ac", "Bool"), "(t2-isconst? M b)": ("bc", "Bool"), "(t2-kval M a)": ("ka", "Word"), "(t2-kval M b)": ("kb", "Word")}
+    e = piece(texts, "(cond", "scaled-multiply scaled-shift-left", ":else 0)")
+    add("The rows of `t2-prod-kind` that answer 2: the product a * b or a << b can be a shifted operand of an add or\n    subtract. ac and bc say which operand is a known constant, ka and kb are the constants.",
+        f"def scaledKind (op : Word) (ac bc : Bool) (ka kb : Word) : Word :=\n  {Lean(known, lean.known).typed(e, 'Word')}")
+    e = piece(texts, "(", "scaled-shift", ")")
+    if len(e) != 2 or e[0] != "sh":
+        raise SpecError("scaled-shift is not the binding of sh")
+    add("The shift that `t2-e-fused` then uses.", f"def scaledShift (op k : Word) : Word :=\n  {Lean(names, lean.known).typed(e[1], 'Word')}")
     return out
 
 
-BLOCKS = [  # file, name, renderer
+def some_rows(rows: list, lean: Lean) -> str:
+    return "".join(f"if {c} then some {lean.typed(v, 'Instr')}\n  else " for c, v in rows) + "none"
+
+
+BLOCKS = [  # file, name, renderer; the Lean blocks come last, because they are made from the finished compiler code
     (LOWER, "sir-i64-add-rule", k_window),
     (A64, "tz", k_tz), (A64, "pow2", k_pow2), (A64, "fold-arm64", k_fold_arm64),
     (A64, "immediate-kinds-1-2", k_kinds((1, 2))), (A64, "immediate-kinds-4-6", k_kinds((4, 6))),
     (A64, "immediate-arms-1-2", k_arms((1, 2))), (A64, "immediate-arms-4-6", k_arms((4, 6))),
+    (A64, "compare-old-arm64", k_compare_old), (A64, "unary-old-arm64", k_unary_old),
     (A64, "compare-arm64", k_compare), (A64, "unary-arm64", k_unary), (A64, "identity-arm64", k_identity),
     (A64, "scaled-multiply", k_scaled("BOP-MUL")), (A64, "scaled-shift-left", k_scaled("BOP-SHL")),
     (A64, "commutative", k_commutative), (A64, "scaled-shift", k_scaled_shift),
@@ -564,6 +693,8 @@ def coverage(spec: dict, texts: dict) -> str:
                 raise SpecError(f"{c['proof']['file']} has no theorem {t}")
             if f"#print axioms {t}\n" not in lean_text:
                 raise SpecError(f"{c['proof']['file']} does not print the axioms of {t}")
+            if not re.search(rf"-/\n#guard_msgs in\n#check {re.escape(t)}\n", lean_text):
+                raise SpecError(f"{c['proof']['file']} does not fix the statement of {t}")
         for t in c["tests"]:
             if not (ROOT / t).is_file():
                 raise SpecError(f"no test {t}")
@@ -620,7 +751,8 @@ def render_all() -> tuple[dict, dict, dict]:
         i, j = new[path].index(begin) + len(begin), new[path].index(end)
         if j < i:
             raise SpecError(f"{path}: {name} ends before it begins")
-        new[path] = new[path][:i] + "\n".join(render(spec)) + "\n" + new[path][j:]
+        new[path] = new[path][:i] + "\n".join(render(spec, new) if path.endswith(".lean") else render(spec)) + "\n" + new[path][j:]
+    check_frames(old)
     new[COVERAGE] = coverage(spec, new)
     old[COVERAGE] = (ROOT / COVERAGE).read_text(encoding="utf-8") if (ROOT / COVERAGE).exists() else ""
     return spec, old, new

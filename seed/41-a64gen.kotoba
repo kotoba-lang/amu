@@ -2613,7 +2613,10 @@
   (let [v (gn-dv M t)]
     (cond (>= uop UOP-F64-NEG) (gn-fl-op-un M i uop t)   ; FLOAT
           (not (or (= uop UOP-NOT) (= uop UOP-BITNOT))) (gn-err M E-GEN-OP OP-UN)
-          (gn-isk M t gn-k-const) (gn-def M t gn-k-const (if (= uop UOP-NOT) (bit-xor v 1) (bit-not v)))
+          (gn-isk M t gn-k-const) (gn-def M t gn-k-const
+;; BEGIN GENERATED unary-old-arm64
+            (if (= uop UOP-NOT) (bit-xor v 1) (bit-not v)))
+;; END GENERATED unary-old-arm64
           :else (let [s (gn-co M i t)
                       d (gn-dreg M t s)
                       x (gn-src M t 16 1)]
@@ -2624,6 +2627,7 @@
                       (gn-fin t s d))))))
 
 ;; ---- compares and branches ------------------------------------------------------------------------------------------
+;; BEGIN GENERATED compare-old-arm64
 (defn- gn-cmp-fold [cc :i64 x :i64 y :i64] :i64
   (case cc
     CC-EQ (if (= x y) 1 0)
@@ -2632,6 +2636,7 @@
     CC-LE (if (<= x y) 1 0)
     CC-GE (if (>= x y) 1 0)
     0))
+;; END GENERATED compare-old-arm64
 ;; flags := temp t - temp t+1 (cmp / cmp #imm / cmn #imm)
 (defn- gn-cmp-emit [M :vector-i64 cc :i64 t :i64] :vector-i64
   (if (>= cc CC-F64-EQ) (gn-fl-cmp-emit M cc t) (gn-cmp-emit-i M t)))   ; FLOAT

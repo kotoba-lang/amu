@@ -2,7 +2,8 @@
 """Prove that the check of the generated rules works: break one thing at a time and expect a refusal.
 
   python3 proofs/test_generate_rules.py                 compiler code and specification changed without the other (seconds)
-  python3 proofs/test_generate_rules.py --lean lean     also: a wrong rule written into both, which only Lean can refuse
+  python3 proofs/test_generate_rules.py --lean lean     also: a wrong rule or a wrong generator, whose output only Lean can
+                                                        refuse, and a weaker theorem
   ... --record FILE                                     write what was changed and what refused it
 
 Each change is made in a copy; the repository is not touched. Exit 0 only when every change was refused.
@@ -39,6 +40,8 @@ CODE = [
     (A64, "immediate-arms-1-2", "(bit-and k 63)", "(bit-and k 31)"),
     (A64, "immediate-arms-4-6", "gn-e-lsl", "gn-e-lsr"),
     (A64, "compare-arm64", "(<= x y)", "(< x y)"),
+    (A64, "compare-old-arm64", "(<= x y)", "(< x y)"),
+    (A64, "unary-old-arm64", "(bit-not v)", "v"),
     (A64, "unary-arm64", "(bit-xor x 1)", "(bit-or x 1)"),
     (A64, "identity-arm64", "(= bop BOP-SUB) ", ""),
     (A64, "scaled-multiply", "(gn-pow2 (t2-kval M a))", "(gn-pow2 (t2-kval M b))"),
@@ -74,6 +77,33 @@ RULES = [
     ("constant: late subtraction of a negative constant", "(if (op BOP-ADD) (sub-imm (sub 0 k)) (add-imm (sub 0 k)))", "(if (op BOP-ADD) (sub-imm k) (add-imm k))"),
     ("side condition: a late constant may be negative", '"when": ["(ge k 0)", "(lt k 4096)"], "let": []', '"when": ["(lt k 4096)"], "let": []'),
     ("constant: a scaled operand is shifted by all of k", '"shift": "(if (op BOP-SHL) (and k 63) (pow2 k))"', '"shift": "(if (op BOP-SHL) k (pow2 k))"'),
+]
+
+# A wrong generator: name, old text, new text in proofs/generate_rules.py (the text must occur once). Only the writing of
+# compiler code is changed; the Lean definitions are made from that code, so Lean must refuse the result. Among them
+# are the four edits that the review of amu#2033 found unnoticed, when the shape of a rule was written once per language.
+GENERATOR = [
+    ("identity gives the other operand", '("yc", "ky", "x") if r["constant"] == "right" else ("xc", "kx", "y")', '("yc", "ky", "y") if r["constant"] == "right" else ("xc", "kx", "x")'),
+    ("<= is written as <", '"le": (2, "(<= {0} {1})")', '"le": (2, "(< {0} {1})")'),
+    ("the window may reach past the end", "(if (> (+ i {w['sliceLength']}) lim) false", "(if (> i lim) false"),
+    ("the proposed records are not compared with the right operand", "(= a (+ t 1)) (= b y) (= c 0)", "(= a (+ t 1)) (= c 0)"),
+    ("x86-64 folds when one operand is a constant", "(and (= lk 1) (= rk 1) {never})", "(and (= lk 1) {never})"),
+    ("the older writer compares the other way round", 'k = Kotoba({"x": "x", "y": "y"})\n    rows =', 'k = Kotoba({"x": "y", "y": "x"})\n    rows ='),
+    ("the older writer swaps not and bit-not", "{k(parse(first['value']))} {k(parse(last['value']))}))\"]\n\n\ndef k_unary(", "{k(parse(last['value']))} {k(parse(first['value']))}))\"]\n\n\ndef k_unary("),
+    ("a scaled product takes the constant of the wrong operand", 'k = Kotoba({"k": f"(t2-kval M {constant})"})', 'k = Kotoba({"k": f"(t2-kval M {other})"})'),
+    ("a late constant is used without knowing that it is one", '" ".join(["yc", k.any_op(r["ops"])]', '" ".join([k.any_op(r["ops"])]'),
+]
+# Every test that the sir-i64-add window makes before it replaces the three records
+WINDOW = ["(= (lw-sir M i IF-OP) lw-sfa-op-const)", "(= (lw-sir M i IF-C) 0)", "(>= t 0)", "(< t lw-sfa-max-temp)",
+          "(= (lw-sir M (+ i 1) IF-OP) lw-sfa-op-const)", "(= (lw-sir M (+ i 1) IF-A) (+ t 1))", "(= (lw-sir M (+ i 1) IF-C) 0)",
+          "(= (lw-sir M (+ i 2) IF-OP) lw-sfa-op-bin)", "(= (lw-sir M (+ i 2) IF-A) lw-sfa-bop-add)",
+          "(= (lw-sir M (+ i 2) IF-B) t)", "(= (lw-sir M (+ i 2) IF-C) 0)"]
+GENERATOR += [(f"the window does not test {t}", t, "true") for t in WINDOW]
+
+# A weaker theorem: name, file, old text, new text. The proof still holds; the fixed statement (#guard_msgs) must not.
+WEAKER = [
+    ("identity_sound only for x < 10", g.LEAN, "(rule : identity op xc yc kx ky = some s) :\n    binary", "(rule : identity op xc yc kx ky = some s)\n    (_ : BitVec.slt x 10#64 = true) : binary"),
+    ("the window only without fuel left", g.LEAN_ADD, "(h : lw_sfa_accepts_at sir bi lim aj rhs_live alen = true) (s : State Context)\n    (observeExit", "(h : lw_sfa_accepts_at sir bi lim aj rhs_live alen = true) (s : State Context) (_ : s.fuel = 0)\n    (observeExit"),
 ]
 
 FILES = [SPEC, g.LEAN, g.LEAN_ADD, g.COVERAGE, LOWER, A64, X64, *g.CONSTANT_FILES, "proofs/generate_rules.py"]
@@ -127,9 +157,11 @@ def only_check(case) -> tuple[str, bool, str]:
         return title, code == 1 and expected in out, out
 
 
-def lean_errors(lean: str, at: Path) -> list[str]:
+def lean_errors(lean: str, at: Path, everything: bool) -> list[str]:
     out = []
     for f in (g.LEAN, g.LEAN_ADD):
+        if not everything and (at / f).read_bytes() == (ROOT / f).read_bytes():
+            continue  # the case "nothing changed" has checked this file
         r = subprocess.run([lean, Path(f).name], cwd=(at / f).parent, capture_output=True, text=True)
         if r.returncode:
             out += re.findall(r"^\S+: error: .*", r.stdout + r.stderr, re.M)[:1] or [f"lean stopped with {r.returncode}"]
@@ -137,29 +169,30 @@ def lean_errors(lean: str, at: Path) -> list[str]:
 
 
 def with_lean(case) -> tuple[str, bool, str]:
-    """Write a wrong rule into the specification, let the generator write code and Lean, and ask Lean."""
-    title, old, new, lean = case
+    """Change the specification, the generator or a theorem, let the generator write code and Lean, and ask Lean."""
+    title, path, old, new, lean = case
     with tempfile.TemporaryDirectory(prefix="amu-rules-") as d:
         at = Path(d)
         copy(at)
         if old:
-            edit(at / SPEC, once(old, new))
+            edit(at / path, once(old, new))
             code, out = generate(at, "--check")
-            if code != 1:
-                return title, False, "the check did not see the changed specification"
+            if code != (0 if path.endswith(".lean") else 1):
+                return title, False, f"the check ended with {code}: {out}"
             code, out = generate(at)
             if code:
                 return title, False, f"the generator refused: {out}"
         code, out = generate(at, "--check")
         if code:
             return title, False, f"not in step after writing: {out}"
-        errors = lean_errors(lean, at)
+        errors = lean_errors(lean, at, not old)
         return title, not errors if not old else any("Folding.lean" in e or "Fold.lean" in e for e in errors), "\n".join(errors) or "no error"
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lean", help="the Lean program; without it wrong rules are not tried")
+    ap.add_argument("--part", default="1/1", help="2/3: only the second third of the cases for Lean")
     ap.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     ap.add_argument("--record")
     args = ap.parse_args()
@@ -175,18 +208,23 @@ def main() -> int:
         ("compiler: BOP-SHL is 9 in seed/00-ns", g.CONSTANT_FILES[0], once("(def BOP-SHL 8)", "(def BOP-SHL 9)"), "BOP-SHL is not 8"),
         ("compiler: a mark is removed", A64, once(";; END GENERATED pow2\n", ""), "marks are not exactly"),
         ("compiler: a block is there twice", X64, lambda t: t + ";; BEGIN GENERATED fold-x86-64\n;; END GENERATED fold-x86-64\n", "marks are not exactly"),
-        ("Lean: a definition is changed by hand", g.LEAN, once("then (x - y)\n  else if op == BOP_MUL then (x * y)\n  else if op == BOP_QUOT", "then (y - x)\n  else if op == BOP_MUL then (x * y)\n  else if op == BOP_QUOT"), f"RULES_DIFFER {g.LEAN}"),
+        ("Lean: a definition is changed by hand", g.LEAN, once("op == BOP_SUB then (x - y)", "op == BOP_SUB then (y - x)"), f"RULES_DIFFER {g.LEAN}"),
         ("Lean: a theorem is renamed", g.LEAN, once("theorem identity_sound", "theorem identity_ok"), "no theorem identity_sound"),
         ("coverage.edn: changed by hand", g.COVERAGE, lambda t: t.replace("fold_sound", "fold_proved", 1), f"RULES_DIFFER {g.COVERAGE}"),
     ]
+    cases.append(("compiler: the code next to a block is changed", X64, once("(let [lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))]\n;; BEGIN", "(let [lk (xg-tkind S t) lv (xg-tval S t) rk 1 rv (xg-tval S (inc t))]\n;; BEGIN"), "the code next to the block fold-x86-64"))
     results = []
     with cf.ThreadPoolExecutor(args.jobs) as pool:
         for title, ok, out in pool.map(only_check, cases):
             results.append((title, ok, out.split("\n")[0]))
         if args.lean:
             lean = os.path.abspath(args.lean) if os.sep in args.lean else args.lean
-            wrong = [("nothing changed: Lean accepts both files", "", "", lean)] + [(f"written into both, for Lean: {t}", old, new, lean) for t, old, new in RULES]
-            for title, ok, out in pool.map(with_lean, wrong):
+            wrong = [("nothing changed: Lean accepts both files", "", "", "", lean)]
+            wrong += [(f"written into both, for Lean: {t}", SPEC, old, new, lean) for t, old, new in RULES]
+            wrong += [(f"generator, for Lean: {t}", "proofs/generate_rules.py", old, new, lean) for t, old, new in GENERATOR]
+            wrong += [(f"theorem, for Lean: {t}", path, old, new, lean) for t, path, old, new in WEAKER]
+            part, parts = map(int, args.part.split("/"))
+            for title, ok, out in pool.map(with_lean, wrong[part - 1::parts]):
                 results.append((title, ok, out.split("\n")[0]))
     lines = [f"{'as expected' if ok else 'NOT REFUSED'} | {title} | {out}" for title, ok, out in results]
     bad = sum(not ok for _, ok, _ in results)

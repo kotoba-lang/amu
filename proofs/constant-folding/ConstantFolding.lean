@@ -2,8 +2,9 @@ import Init.Data.BitVec.Lemmas
 
 /-! The constant-folding rules of the compiler (KOTOBA-1078).
 
-The definitions between the GENERATED marks come from `rules.json`, as does the compiler code they are named after.
-Everything else in this file is written by hand: first what the program must compute, then the theorems. -/
+The definitions between the GENERATED marks are a translation of the compiler code they are named after, made by
+`generate_rules.py`. Everything else in this file is written by hand: first what the program must compute, then the
+theorems. -/
 
 namespace ConstantFolding
 
@@ -52,103 +53,125 @@ abbrev UOP_BITNOT : Word := 2#64
 
 /-- `gn-foldable`, seed/41. `isFloat` is the answer of `gn-fl-bop?`. -/
 def foldable (isFloat : Bool) (op x y : Word) : Bool :=
-  if isFloat then false
-  else if op == BOP_QUOT then ((y != 0#64) && (!((y == (BitVec.ofInt 64 (-1))) && (x == (BitVec.ofInt 64 (-9223372036854775808))))))
-  else true
+  (if isFloat then false else
+    if (op == BOP_QUOT) then ((y != 0#64) && (!((y == (BitVec.ofInt 64 (-1))) && (x == (BitVec.ofInt 64 (-9223372036854775808)))))) else true)
 
 /-- `gn-fold`, seed/41. -/
 def fold (op x y : Word) : Word :=
-  if op == BOP_ADD then (x + y)
-  else if op == BOP_SUB then (x - y)
-  else if op == BOP_MUL then (x * y)
-  else if op == BOP_QUOT then (BitVec.sdiv x y)
-  else if op == BOP_AND then (x &&& y)
-  else if op == BOP_OR then (x ||| y)
-  else if op == BOP_XOR then (x ^^^ y)
-  else if op == BOP_SHL then (x <<< (y &&& 63#64))
-  else if op == BOP_USHR then (x >>> (y &&& 63#64))
-  else if op == BOP_SSHR then (BitVec.sshiftRight' x (y &&& 63#64))
-  else 0#64
+  (if op == BOP_ADD then (x + y) else
+    if op == BOP_SUB then (x - y) else
+    if op == BOP_MUL then (x * y) else
+    if op == BOP_QUOT then (BitVec.sdiv x y) else
+    if op == BOP_AND then (x &&& y) else
+    if op == BOP_OR then (x ||| y) else
+    if op == BOP_XOR then (x ^^^ y) else
+    if op == BOP_SHL then (x <<< (y &&& 63#64)) else
+    if op == BOP_USHR then (x >>> (y &&& 63#64)) else
+    if op == BOP_SSHR then (BitVec.sshiftRight' x (y &&& 63#64)) else 0#64)
 
-/-- The condition on the operation in `xg-bin-opt`, seed/70. -/
-def x64Folds (op : Word) : Bool :=
-  (op != BOP_QUOT)
-
-/-- The value folded in `xg-bin-opt`, seed/70. -/
-def x64Fold (op x y : Word) : Word :=
-  if op == BOP_ADD then (x + y)
-  else if op == BOP_SUB then (x - y)
-  else if op == BOP_MUL then (x * y)
-  else if op == BOP_AND then (x &&& y)
-  else if op == BOP_OR then (x ||| y)
-  else if op == BOP_XOR then (x ^^^ y)
-  else if op == BOP_SHL then (x <<< (y &&& 63#64))
-  else if op == BOP_USHR then (x >>> (y &&& 63#64))
-  else (BitVec.sshiftRight' x (y &&& 63#64))
+/-- `xg-bin-opt`, seed/70: the value when both operands are constants (kind 1). -/
+def x64Fold (lk rk op lv rv : Word) : Option Word :=
+  if ((lk == 1#64) && (rk == 1#64) && (op != 4#64)) then some (let v : Word := (if op == 1#64 then (lv + rv) else
+    if op == 2#64 then (lv - rv) else
+    if op == 3#64 then (lv * rv) else
+    if op == 5#64 then (lv &&& rv) else
+    if op == 6#64 then (lv ||| rv) else
+    if op == 7#64 then (lv ^^^ rv) else
+    if op == 8#64 then (lv <<< (rv &&& 63#64)) else
+    if op == 9#64 then (lv >>> (rv &&& 63#64)) else (BitVec.sshiftRight' lv (rv &&& 63#64))); v) else none
 
 /-- The compare part of `t2-foldk`, seed/41. -/
 def compareFold (cc x y : Word) : Word :=
-  if (
-    if cc == CC_EQ then (x == y)
-    else if cc == CC_LT then (BitVec.slt x y)
-    else if cc == CC_GT then (BitVec.slt y x)
-    else if cc == CC_LE then (BitVec.sle x y)
-    else if cc == t2_cc_ne then (x != y)
-    else (BitVec.sle y x)
-  ) then 1#64 else 0#64
+  (if (if (cc == CC_EQ) then (x == y) else
+    if (cc == CC_LT) then (BitVec.slt x y) else
+    if (cc == CC_GT) then (BitVec.slt y x) else
+    if (cc == CC_LE) then (BitVec.sle x y) else
+    if (cc == t2_cc_ne) then (x != y) else (BitVec.sle y x)) then 1#64 else 0#64)
+
+/-- `gn-cmp-fold`, seed/41. -/
+def compareFoldOld (cc x y : Word) : Word :=
+  (if cc == CC_EQ then (if (x == y) then 1#64 else 0#64) else
+    if cc == CC_LT then (if (BitVec.slt x y) then 1#64 else 0#64) else
+    if cc == CC_GT then (if (BitVec.slt y x) then 1#64 else 0#64) else
+    if cc == CC_LE then (if (BitVec.sle x y) then 1#64 else 0#64) else
+    if cc == CC_GE then (if (BitVec.sle y x) then 1#64 else 0#64) else 0#64)
 
 /-- The one-operand part of `t2-foldk`, seed/41. -/
 def unaryFold (op x : Word) : Word :=
-  if op == UOP_NOT then (x ^^^ 1#64)
-  else (~~~x)
+  (if (op == UOP_NOT) then (x ^^^ 1#64) else (~~~x))
+
+/-- The constant part of `gn-op-un`, seed/41. -/
+def unaryFoldOld (op x : Word) : Word :=
+  (if (op == UOP_NOT) then (x ^^^ 1#64) else (~~~x))
 
 /-- `t2-comm?`, seed/41. -/
-def commutes (op : Word) : Bool := (op == BOP_ADD || op == BOP_MUL || op == BOP_AND || op == BOP_OR || op == BOP_XOR)
+def commutes (op : Word) : Bool :=
+  ((op == BOP_ADD) || (op == BOP_MUL) || (op == BOP_AND) || (op == BOP_OR) || (op == BOP_XOR))
 
 /-- `t2-bin-identity`, seed/41: the operand that is the result. xc and yc say which operand is a known
     constant, kx and ky are the constants. -/
 def identity (op : Word) (xc yc : Bool) (kx ky : Word) : Option Side :=
-  if yc && (ky == 0#64) && (op == BOP_ADD || op == BOP_SUB || op == BOP_OR || op == BOP_XOR) then some .x
-  else if xc && (kx == 0#64) && (op == BOP_ADD || op == BOP_OR || op == BOP_XOR) then some .y
-  else if yc && ((ky &&& 63#64) == 0#64) && (op == BOP_SHL || op == BOP_USHR || op == BOP_SSHR) then some .x
-  else if yc && (ky == 1#64) && (op == BOP_MUL || op == BOP_QUOT) then some .x
-  else if xc && (kx == 1#64) && (op == BOP_MUL) then some .y
-  else if yc && (ky == (BitVec.ofInt 64 (-1))) && (op == BOP_AND) then some .x
-  else if xc && (kx == (BitVec.ofInt 64 (-1))) && (op == BOP_AND) then some .y
-  else none
+  (if (yc && (ky == 0#64) && ((op == BOP_ADD) || (op == BOP_SUB) || (op == BOP_OR) || (op == BOP_XOR))) then some .x else
+    if (xc && (kx == 0#64) && ((op == BOP_ADD) || (op == BOP_OR) || (op == BOP_XOR))) then some .y else
+    if (yc && ((ky &&& 63#64) == 0#64) && ((op == BOP_SHL) || (op == BOP_USHR) || (op == BOP_SSHR))) then some .x else
+    if (yc && (ky == 1#64) && ((op == BOP_MUL) || (op == BOP_QUOT))) then some .x else
+    if (xc && (kx == 1#64) && (op == BOP_MUL)) then some .y else
+    if (yc && (ky == (BitVec.ofInt 64 (-1))) && (op == BOP_AND)) then some .x else
+    if (xc && (kx == (BitVec.ofInt 64 (-1))) && (op == BOP_AND)) then some .y else none)
 
 /-- `gn-tz`, seed/41, with a bound on the number of steps. -/
 def tzSteps : Nat → Word → Word → Word
   | 0, _, n => n
-  | steps + 1, k, n => if ((BitVec.sle 63#64 n) || ((k &&& 1#64) == 1#64)) then n else tzSteps steps (k >>> 1#64) (n + 1#64)
+  | steps + 1, k, n => (if ((BitVec.sle 63#64 n) || ((k &&& 1#64) == 1#64)) then n else (tzSteps steps (k >>> 1#64) (n + 1#64)))
 def tz (k n : Word) : Word := tzSteps 64 k n
-/-- `gn-pow2`, seed/41. -/
-def pow2 (k : Word) : Word := (if ((BitVec.slt 1#64 k) && ((k &&& (k - 1#64)) == 0#64)) then (tz k 0#64) else 0#64)
 
-/-- The rows of `gn-imm-kind` for kinds 1, 2, 4 and 6 with their arms in `gn-bin-imm`, seed/41. -/
-def immediate (op k : Word) : Option Instr :=
-  if (op == BOP_ADD || op == BOP_SUB) && (BitVec.slt (BitVec.ofInt 64 (-4096)) k) && (BitVec.slt k 4096#64) then (let add : Bool := (if (op == BOP_ADD) then (BitVec.sle 0#64 k) else (BitVec.slt k 0#64)); let m : Word := (if (BitVec.slt k 0#64) then (0#64 - k) else k); some (if (m == 0#64) then Instr.copy else (if add then (Instr.addImm m) else (Instr.subImm m))))
-  else if (op == BOP_SHL || op == BOP_USHR || op == BOP_SSHR) then (let s : Word := (k &&& 63#64); some (if (s == 0#64) then Instr.copy else if (op == BOP_SHL) then (Instr.lsl s) else if (op == BOP_USHR) then (Instr.lsr s) else (Instr.asr s)))
-  else if (op == BOP_MUL) && (BitVec.slt 0#64 (pow2 k)) then (some (Instr.lsl (pow2 k)))
-  else if (op == BOP_MUL) && (BitVec.slt 2#64 k) && (BitVec.slt 0#64 (pow2 (k - 1#64))) then (some (Instr.addLsl (pow2 (k - 1#64))))
+/-- `gn-pow2`, seed/41. -/
+def pow2 (k : Word) : Word :=
+  (if ((BitVec.slt 1#64 k) && ((k &&& (k - 1#64)) == 0#64)) then (tz k 0#64) else 0#64)
+
+/-- The rows of `gn-imm-kind` for kinds 1, 2, 4 and 6, seed/41. -/
+def immediateKind (op k : Word) : Word :=
+  (if (((op == BOP_ADD) || (op == BOP_SUB)) && (BitVec.slt (BitVec.ofInt 64 (-4096)) k) && (BitVec.slt k 4096#64)) then 1#64 else
+    if ((op == BOP_SHL) || (op == BOP_USHR) || (op == BOP_SSHR)) then 2#64 else
+    if ((op == BOP_MUL) && (BitVec.slt 0#64 (pow2 k))) then 4#64 else
+    if ((op == BOP_MUL) && (BitVec.slt 2#64 k) && (BitVec.slt 0#64 (pow2 (k - 1#64)))) then 6#64 else 0#64)
+
+/-- The arms for these kinds in `gn-bin-imm`, seed/41. -/
+def immediateArm (kind op k : Word) : Option Instr :=
+  if kind == 1#64 then some (let add : Bool := (if (op == BOP_ADD) then (BitVec.sle 0#64 k) else (BitVec.slt k 0#64)); let m : Word := (if (BitVec.slt k 0#64) then (0#64 - k) else k); (if (m == 0#64) then Instr.copy else (if add then (Instr.addImm m) else (Instr.subImm m))))
+  else if kind == 2#64 then some (let s : Word := (k &&& 63#64); (if (s == 0#64) then Instr.copy else
+    if (op == BOP_SHL) then (Instr.lsl s) else
+    if (op == BOP_USHR) then (Instr.lsr s) else (Instr.asr s)))
+  else if kind == 4#64 then some (Instr.lsl (pow2 k))
+  else if kind == 6#64 then some (Instr.addLsl (pow2 (k - 1#64)))
   else none
 
-/-- The first arms of `t2-e-bin`, seed/41. -/
-def lateImmediate (op k : Word) : Option Instr :=
-  if (op == BOP_ADD || op == BOP_SUB) && (BitVec.sle 0#64 k) && (BitVec.slt k 4096#64) then (some (if (op == BOP_ADD) then (Instr.addImm k) else (Instr.subImm k)))
-  else if (op == BOP_ADD || op == BOP_SUB) && (BitVec.slt k 0#64) && (BitVec.slt (BitVec.ofInt 64 (-4096)) k) then (some (if (op == BOP_ADD) then (Instr.subImm (0#64 - k)) else (Instr.addImm (0#64 - k))))
-  else if (op == BOP_SHL || op == BOP_USHR || op == BOP_SSHR) then (let s : Word := (k &&& 63#64); some (if (op == BOP_SHL) then (Instr.lsl s) else if (op == BOP_USHR) then (Instr.lsr s) else (Instr.asr s)))
+/-- The first arms of `t2-e-bin`, seed/41. xc and yc say which operand is a known constant, ky is the constant y. -/
+def lateImmediate (op : Word) (xc yc : Bool) (ky : Word) : Option Instr :=
+  if (yc && ((op == BOP_ADD) || (op == BOP_SUB)) && (BitVec.sle 0#64 ky) && (BitVec.slt ky 4096#64) && (!xc)) then some (if (op == BOP_ADD) then (Instr.addImm ky) else (Instr.subImm ky))
+  else if (yc && ((op == BOP_ADD) || (op == BOP_SUB)) && (BitVec.slt ky 0#64) && (BitVec.slt (BitVec.ofInt 64 (-4096)) ky) && (!xc)) then some (if (op == BOP_ADD) then (Instr.subImm (0#64 - ky)) else (Instr.addImm (0#64 - ky)))
+  else if (yc && ((op == BOP_SHL) || (op == BOP_USHR) || (op == BOP_SSHR)) && (!xc)) then some (let s : Word := (ky &&& 63#64); (if (op == BOP_SHL) then (Instr.lsl s) else
+    if (op == BOP_USHR) then (Instr.lsr s) else (Instr.asr s)))
   else none
 
 /-- When `t2-e-bin` hands a multiplication to `gn-bin-imm`. -/
-def lateMultiply (k : Word) : Bool := ((BitVec.slt 0#64 (pow2 k))) || ((BitVec.slt 2#64 k) && (BitVec.slt 0#64 (pow2 (k - 1#64))))
+def lateMultiply (op ky : Word) : Bool :=
+  (((op == BOP_MUL) && ((BitVec.slt 0#64 (pow2 ky)) || ((BitVec.slt 2#64 ky) && (BitVec.slt 0#64 (pow2 (ky - 1#64)))))))
 
-/-- When `t2-prod-kind` answers 2: the product can be a shifted operand of an add or subtract. -/
-def scaled (op k : Word) : Bool :=
-  (op == BOP_MUL && (BitVec.slt 0#64 (pow2 k))) || (op == BOP_SHL && (BitVec.slt 0#64 (k &&& 63#64)))
+/-- The rows of `t2-prod-kind` that answer 2: the product a * b or a << b can be a shifted operand of an add or
+    subtract. ac and bc say which operand is a known constant, ka and kb are the constants. -/
+def scaledKind (op : Word) (ac bc : Bool) (ka kb : Word) : Word :=
+  (if ((op == BOP_MUL) && (!ac) && bc && (BitVec.slt 0#64 (pow2 kb))) then 2#64 else
+    if ((op == BOP_MUL) && ac && (!bc) && (BitVec.slt 0#64 (pow2 ka))) then 2#64 else
+    if ((op == BOP_SHL) && (!ac) && bc && (BitVec.slt 0#64 (kb &&& 63#64))) then 2#64 else 0#64)
+
 /-- The shift that `t2-e-fused` then uses. -/
-def scaledShift (op k : Word) : Word := (if (op == BOP_SHL) then (k &&& 63#64) else (pow2 k))
+def scaledShift (op k : Word) : Word :=
+  (if (op == BOP_SHL) then (k &&& 63#64) else (pow2 k))
 -- END GENERATED rules
+
+/-- `gn-bin-imm`, seed/41, chooses the arm for the kind that `gn-imm-kind` gives. -/
+def immediate (op k : Word) : Option Instr := immediateArm (immediateKind op k) op k
 
 /-! ## What the program must compute
 
@@ -316,22 +339,39 @@ theorem foldable_never_hides_a_stop (isFloat : Bool) (op x y : Word) (stops : bi
   · rfl
   · exact absurd (fold_sound isFloat op x y .stop stops h) (by simp)
 
-/-- x86-64: every operation that the rule accepts has a value, and it is the folded one. -/
-theorem x64Fold_sound (op x y : Word) (r : Result) (meaning : binary op x y = some r)
-    (folds : x64Folds op = true) : r = .value (x64Fold op x y) := by
-  apply Option.some.inj
-  rw [← meaning]
-  rcases ten_codes op x y r meaning with h | h | h | h | h | h | h | h | h | h <;> subst h
-  · exact add_is x y
-  · exact sub_is x y
-  · exact mul_is x y
-  · exact absurd folds (by decide)
-  · exact and_is x y
-  · exact or_is x y
-  · exact xor_is x y
-  · exact shl_is x y
-  · exact ushr_is x y
-  · exact sshr_is x y
+/-- x86-64: the rule is used only when both operands are constants (kind 1), and then the operation has a value, which
+    is the folded one. -/
+theorem x64Fold_sound (lk rk op x y v : Word) (r : Result) (meaning : binary op x y = some r)
+    (rule : x64Fold lk rk op x y = some v) : lk = 1#64 ∧ rk = 1#64 ∧ r = .value v := by
+  unfold x64Fold at rule
+  split at rule
+  · rename_i c
+    simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at c
+    obtain ⟨⟨left, right⟩, noQuot⟩ := c
+    refine ⟨left, right, ?_⟩
+    rw [← Option.some.inj rule]
+    apply Option.some.inj
+    rw [← meaning]
+    rcases ten_codes op x y r meaning with h | h | h | h | h | h | h | h | h | h <;> subst h
+    · exact add_is x y
+    · exact sub_is x y
+    · exact mul_is x y
+    · exact absurd rfl noQuot
+    · exact and_is x y
+    · exact or_is x y
+    · exact xor_is x y
+    · exact shl_is x y
+    · exact ushr_is x y
+    · exact sshr_is x y
+  · cases rule
+
+/-- A comparison with a meaning has one of the six codes. -/
+private theorem six_codes (cc x y : Word) (holds : Bool) (h : compare cc x y = some holds) :
+    cc = 1#64 ∨ cc = 2#64 ∨ cc = 3#64 ∨ cc = 4#64 ∨ cc = 5#64 ∨ cc = 6#64 := by
+  unfold compare at h
+  split at h <;> first
+    | (rename_i e; have e' := op_eq cc _ e (by decide); simp [e'])
+    | simp at h
 
 /-- ARM64: a comparison of two constants is 1 when it holds for the signed numbers, else 0. -/
 theorem compareFold_sound (cc x y : Word) (holds : Bool) (meaning : compare cc x y = some holds) :
@@ -340,18 +380,25 @@ theorem compareFold_sound (cc x y : Word) (holds : Bool) (meaning : compare cc x
     rw [Bool.eq_iff_iff]; simp [BitVec.toInt_inj]
   have ne : (x != y) = decide (x.toInt ≠ y.toInt) := by
     rw [Bool.eq_iff_iff]; simp [BitVec.toInt_inj]
-  have codes : cc = 1#64 ∨ cc = 2#64 ∨ cc = 3#64 ∨ cc = 4#64 ∨ cc = 5#64 ∨ cc = 6#64 := by
-    unfold compare at meaning
-    split at meaning <;> first
-      | (rename_i e; have e' := op_eq cc _ e (by decide); simp [e'])
-      | simp at meaning
-  rcases codes with h | h | h | h | h | h <;> subst h <;> rw [← Option.some.inj meaning]
+  rcases six_codes cc x y holds meaning with h | h | h | h | h | h <;> subst h <;> rw [← Option.some.inj meaning]
   · exact congrArg (fun c : Bool => if c then 1#64 else 0#64) eq
   · rfl
   · rfl
   · rfl
   · rfl
   · exact congrArg (fun c : Bool => if c then 1#64 else 0#64) ne
+
+/-- The older ARM64 writer: the same for the five comparisons of the language. "Not equal" exists only in the late stage. -/
+theorem compareFoldOld_sound (cc x y : Word) (holds : Bool) (meaning : compare cc x y = some holds) (known : cc ≠ t2_cc_ne) :
+    compareFoldOld cc x y = if holds then 1#64 else 0#64 := by
+  rw [← compareFold_sound cc x y holds meaning]
+  rcases six_codes cc x y holds meaning with h | h | h | h | h | h <;> subst h
+  · rfl
+  · rfl
+  · rfl
+  · rfl
+  · rfl
+  · exact absurd rfl known
 
 private theorem minus_toInt (x : Word) : BitVec.ofInt 64 (-x.toInt) = -x := by rw [BitVec.ofInt_neg, BitVec.ofInt_toInt]
 
@@ -373,6 +420,10 @@ theorem unaryFold_sound (op x v : Word) (meaning : unary op x = some v) : unaryF
   · show ~~~x = _
     rw [Int.sub_eq_add_neg, BitVec.ofInt_add, minus_toInt, BitVec.not_eq_neg_add, BitVec.sub_eq_add_neg, BitVec.add_comm]
     rfl
+
+/-- The older ARM64 writer: the same. -/
+theorem unaryFoldOld_sound (op x v : Word) (meaning : unary op x = some v) : unaryFoldOld op x = v :=
+  unaryFold_sound op x v meaning
 
 /-- ARM64: the operations whose operands may change places. -/
 theorem commutes_sound (op x y : Word) (c : commutes op = true) : binary op x y = binary op y x := by
@@ -578,7 +629,7 @@ private theorem sub_negative_right (k : Word) (fits : (0#64 - k).toNat < 4096) :
   ⟨fun x => by rw [sub_is, ← plus_negative]; rfl, fits⟩
 
 private theorem immediate_right (op k : Word) (i : Instr) (rule : immediate op k = some i) : Right op k i := by
-  unfold immediate at rule
+  unfold immediate immediateKind at rule
   split at rule
   · rename_i c
     simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at c
@@ -623,47 +674,58 @@ theorem immediate_sound (op x k : Word) (i : Instr) (rule : immediate op k = som
 theorem immediate_encodable (op k : Word) (i : Instr) (rule : immediate op k = some i) : i.encodable :=
   (immediate_right op k i rule).2
 
-private theorem late_right (op k : Word) (i : Instr) (rule : lateImmediate op k = some i) : Right op k i := by
+private theorem late_right (op k : Word) (xc yc : Bool) (i : Instr) (rule : lateImmediate op xc yc k = some i) :
+    yc = true ∧ Right op k i := by
   unfold lateImmediate at rule
   split at rule
   · rename_i c
     simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at c
-    obtain ⟨⟨code, low⟩, high⟩ := c
+    obtain ⟨⟨⟨⟨known, code⟩, low⟩, high⟩, _⟩ := c
     have fits := small_positive k low high
+    refine ⟨known, ?_⟩
     rcases code with h | h <;> subst h <;> cases rule
     · exact add_right k fits
     · exact sub_right k fits
   · split at rule
     · rename_i c
       simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at c
-      obtain ⟨⟨code, high⟩, low⟩ := c
+      obtain ⟨⟨⟨⟨known, code⟩, high⟩, low⟩, _⟩ := c
       have fits := small_negative k low high
+      refine ⟨known, ?_⟩
       rcases code with h | h <;> subst h <;> cases rule
       · exact add_negative_right k fits
       · exact sub_negative_right k fits
     · split at rule
       · rename_i c
-        simp only [Bool.or_eq_true, beq_iff_eq] at c
-        rcases c with (h | h) | h <;> subst h <;> cases rule
+        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at c
+        obtain ⟨⟨known, code⟩, _⟩ := c
+        refine ⟨known, ?_⟩
+        rcases code with (h | h) | h <;> subst h <;> cases rule
         · exact shl_right k
         · exact ushr_right k
         · exact sshr_right k
       · cases rule
 
-/-- ARM64, late stage: the instruction chosen by the first arms of `t2-e-bin` leaves the value of the operation. -/
-theorem lateImmediate_sound (op x k : Word) (i : Instr) (rule : lateImmediate op k = some i) :
-    binary op x k = some (.value (i.run x)) := (late_right op k i rule).1 x
+/-- ARM64, late stage: the instruction chosen by the first arms of `t2-e-bin` leaves the value of the operation. The
+    rule is used only when y is a known constant. -/
+theorem lateImmediate_sound (op x y ky : Word) (xc yc : Bool) (i : Instr) (hy : yc = true → ky = y)
+    (rule : lateImmediate op xc yc ky = some i) : binary op x y = some (.value (i.run x)) := by
+  obtain ⟨known, right⟩ := late_right op ky xc yc i rule
+  rw [← hy known]
+  exact right.1 x
 
 /-- Its constant or shift fits the instruction. -/
-theorem lateImmediate_encodable (op k : Word) (i : Instr) (rule : lateImmediate op k = some i) : i.encodable :=
-  (late_right op k i rule).2
+theorem lateImmediate_encodable (op ky : Word) (xc yc : Bool) (i : Instr) (rule : lateImmediate op xc yc ky = some i) :
+    i.encodable := (late_right op ky xc yc i rule).2.2
 
 /-- ARM64, late stage: a multiplication handed to `gn-bin-imm` has a row there, and that row is right. -/
-theorem lateMultiply_sound (x k : Word) (rule : lateMultiply k = true) :
-    ∃ i, immediate BOP_MUL k = some i ∧ binary BOP_MUL x k = some (.value (i.run x)) := by
+theorem lateMultiply_sound (op x k : Word) (rule : lateMultiply op k = true) :
+    ∃ i, immediate op k = some i ∧ binary op x k = some (.value (i.run x)) := by
+  simp only [lateMultiply, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at rule
+  obtain ⟨code, form⟩ := rule
+  subst code
   have row : ∃ i, immediate BOP_MUL k = some i := by
-    simp only [lateMultiply, Bool.or_eq_true] at rule
-    simp only [immediate, BOP_ADD, BOP_SUB, BOP_MUL, BOP_SHL, BOP_USHR, BOP_SSHR, BitVec.reduceBEq, Bool.or_self,
+    simp only [immediate, immediateKind, BOP_ADD, BOP_SUB, BOP_MUL, BOP_SHL, BOP_USHR, BOP_SSHR, BitVec.reduceBEq, Bool.or_self,
       Bool.false_and, Bool.true_and, Bool.false_eq_true, if_false]
     split
     · exact ⟨_, rfl⟩
@@ -671,31 +733,88 @@ theorem lateMultiply_sound (x k : Word) (rule : lateMultiply k = true) :
       split
       · exact ⟨_, rfl⟩
       · rename_i no2
-        rcases rule with h | h
+        rcases form with h | h
         · exact absurd h no
-        · exact absurd h no2
+        · exact absurd (by simpa using h) no2
   obtain ⟨i, h⟩ := row
   exact ⟨i, h, immediate_sound _ x k i h⟩
 
-/-- ARM64, late stage: when `t2-prod-kind` answers 2, the product is the operand shifted by the shift that
-    `t2-e-fused` uses, and that shift is 1 to 63. -/
-theorem scaled_sound (op x k : Word) (rule : scaled op k = true) :
-    binary op x k = some (.value (x <<< (scaledShift op k).toNat)) ∧
-      1 ≤ (scaledShift op k).toNat ∧ (scaledShift op k).toNat ≤ 63 := by
-  simp only [scaled, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at rule
-  rcases rule with ⟨h, positive⟩ | ⟨h, positive⟩ <;> subst h
-  · show binary 3#64 x k = some (.value (x <<< (pow2 k).toNat)) ∧ 1 ≤ (pow2 k).toNat ∧ (pow2 k).toNat ≤ 63
-    obtain ⟨p, h1, h2, e, _⟩ := pow2_sound k positive
-    refine ⟨by rw [mul_is, times_power x k positive], ?_, ?_⟩ <;> rw [e, small_power p h2] <;> omega
-  · show binary 8#64 x k = some (.value (x <<< (k &&& 63#64).toNat)) ∧ 1 ≤ (k &&& 63#64).toNat ∧ (k &&& 63#64).toNat ≤ 63
-    have fits := mask_fits k
-    refine ⟨shl_is x k, ?_, by omega⟩
-    rcases Nat.eq_zero_or_pos (k &&& 63#64).toNat with zero | pos
-    · have : k &&& 63#64 = 0#64 := BitVec.eq_of_toNat_eq zero
-      rw [this] at positive; exact absurd positive (by decide)
-    · exact pos
+/-- A positive shift by at most 63 that gives the product. -/
+private def Scales (op x k : Word) : Prop :=
+  binary op x k = some (.value (x <<< (scaledShift op k).toNat)) ∧
+    1 ≤ (scaledShift op k).toNat ∧ (scaledShift op k).toNat ≤ 63
+
+private theorem scales_mul (x k : Word) (positive : BitVec.slt 0#64 (pow2 k) = true) : Scales 3#64 x k := by
+  show binary 3#64 x k = some (.value (x <<< (pow2 k).toNat)) ∧ 1 ≤ (pow2 k).toNat ∧ (pow2 k).toNat ≤ 63
+  obtain ⟨p, h1, h2, e, _⟩ := pow2_sound k positive
+  refine ⟨by rw [mul_is, times_power x k positive], ?_, ?_⟩ <;> rw [e, small_power p h2] <;> omega
+
+private theorem scales_shl (x k : Word) (positive : BitVec.slt 0#64 (k &&& 63#64) = true) : Scales 8#64 x k := by
+  show binary 8#64 x k = some (.value (x <<< (k &&& 63#64).toNat)) ∧ 1 ≤ (k &&& 63#64).toNat ∧ (k &&& 63#64).toNat ≤ 63
+  have fits := mask_fits k
+  refine ⟨shl_is x k, ?_, by omega⟩
+  rcases Nat.eq_zero_or_pos (k &&& 63#64).toNat with zero | pos
+  · have : k &&& 63#64 = 0#64 := BitVec.eq_of_toNat_eq zero
+    rw [this] at positive; exact absurd positive (by decide)
+  · exact pos
+
+/-- ARM64, late stage: when `t2-prod-kind` answers 2 for a and b, exactly one of them is a known constant. The product is
+    the other one shifted by the shift that `t2-e-fused` uses, and that shift is 1 to 63. -/
+theorem scaled_sound (op a b ka kb : Word) (ac bc : Bool) (ha : ac = true → ka = a) (hb : bc = true → kb = b)
+    (rule : scaledKind op ac bc ka kb = 2#64) :
+    ac = !bc ∧
+    binary op a b = some (.value ((if ac then b else a) <<< (scaledShift op (if ac then ka else kb)).toNat)) ∧
+      1 ≤ (scaledShift op (if ac then ka else kb)).toNat ∧ (scaledShift op (if ac then ka else kb)).toNat ≤ 63 := by
+  unfold scaledKind at rule
+  cases ac <;> cases bc <;> simp only [Bool.not_true, Bool.not_false, Bool.and_true, Bool.and_false, Bool.false_and,
+    Bool.false_eq_true, if_false, if_true] at rule ⊢
+  · exact absurd rule (by decide)
+  · refine ⟨trivial, ?_⟩
+    rw [← hb rfl]
+    split at rule
+    · rename_i c
+      simp only [Bool.and_eq_true, beq_iff_eq] at c
+      obtain ⟨h, positive⟩ := c; subst h
+      exact scales_mul a kb positive
+    · split at rule
+      · rename_i c
+        simp only [Bool.and_eq_true, beq_iff_eq] at c
+        obtain ⟨h, positive⟩ := c; subst h
+        exact scales_shl a kb positive
+      · exact absurd rule (by decide)
+  · refine ⟨trivial, ?_⟩
+    rw [← ha rfl]
+    split at rule
+    · rename_i c
+      simp only [Bool.and_eq_true, beq_iff_eq] at c
+      obtain ⟨h, positive⟩ := c; subst h
+      have swap : binary 3#64 ka b = binary 3#64 b ka := commutes_sound 3#64 ka b (by decide)
+      rw [swap]
+      exact scales_mul b ka positive
+    · exact absurd rule (by decide)
+  · exact absurd rule (by decide)
 
 end
+
+/-! ## Moving constants together
+
+`t2-ra-val` in seed/41 uses these equations. Its code is written by hand, so they show that the idea is right, not that
+the code follows it. -/
+
+/-- `x - k` becomes `x + (-k)`. -/
+theorem sub_as_add (x k : Word) : x - k = x + (0#64 - k) := by
+  rw [BitVec.zero_sub, BitVec.sub_eq_add_neg]
+
+/-- `(y + j) + k` becomes `y + (k + j)`. -/
+theorem add_together (y j k : Word) : y + j + k = y + (k + j) := by
+  rw [BitVec.add_assoc, BitVec.add_comm j k]
+
+/-- `(y + k) * m` becomes `y * m + k * m`, and `(y + k) << s` becomes `(y << s) + (k << s)`. -/
+theorem scale_sum (y k m : Word) (s : Nat) : (y + k) * m = y * m + k * m ∧ (y + k) <<< s = y <<< s + k <<< s := by
+  constructor
+  · rw [BitVec.mul_comm, BitVec.mul_add, BitVec.mul_comm m y, BitVec.mul_comm m k]
+  · rw [BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow, BitVec.shiftLeft_eq_mul_twoPow, BitVec.mul_comm,
+      BitVec.mul_add, BitVec.mul_comm _ y, BitVec.mul_comm _ k]
 
 /-! ## The theorems are about something: examples at the edges -/
 
@@ -712,7 +831,11 @@ example : foldable false BOP_QUOT 7#64 0#64 = false := by decide
 example : foldable false BOP_QUOT minimum minusOne = false := by decide
 example : foldable false BOP_QUOT minimum 1#64 = true := by decide
 example : binary BOP_QUOT minimum minusOne = some .stop := by decide
-example : x64Folds BOP_QUOT = false := by decide
+example : x64Fold 1#64 1#64 BOP_QUOT 7#64 2#64 = none := by decide
+example : x64Fold 1#64 2#64 BOP_ADD 7#64 2#64 = none := by decide
+example : x64Fold 1#64 1#64 BOP_SUB 7#64 2#64 = some 5#64 := by decide
+example : compareFoldOld CC_LE 5#64 5#64 = 1#64 := by decide
+example : unaryFoldOld UOP_BITNOT 7#64 = BitVec.ofInt 64 (-8) := by decide
 example : compareFold CC_LT minusOne 0#64 = 1#64 := by decide
 example : identity BOP_SUB true false 0#64 7#64 = none := by decide
 example : identity BOP_SHL false true 7#64 minusOne = none := by decide
@@ -721,72 +844,175 @@ example : immediate BOP_MUL 9#64 = some (.addLsl 3#64) := by decide
 example : immediate BOP_MUL 1#64 = none := by decide
 example : immediate BOP_MUL minimum = none := by decide
 example : immediate BOP_ADD 4096#64 = none := by decide
-example : lateImmediate BOP_SUB (BitVec.ofInt 64 (-4095)) = some (.addImm 4095#64) := by decide
-example : lateImmediate BOP_USHR 65#64 = some (.lsr 1#64) := by decide
-example : scaled BOP_SHL 64#64 = false := by decide
+example : lateImmediate BOP_SUB false true (BitVec.ofInt 64 (-4095)) = some (.addImm 4095#64) := by decide
+example : lateImmediate BOP_USHR false true 65#64 = some (.lsr 1#64) := by decide
+example : lateImmediate BOP_USHR false false 65#64 = none := by decide
+example : scaledKind BOP_SHL false true 0#64 64#64 = 0#64 := by decide
+example : scaledKind BOP_MUL true false 8#64 0#64 = 2#64 := by decide
+example : scaledKind BOP_SHL true false 8#64 0#64 = 0#64 := by decide
 
-/-! ## What the proofs rest on
+/-! ## The full statements, and what they rest on
 
-Only Lean's own standard axioms: no gap, no new axiom, no compiled checker. -/
+A theorem that was made weaker changes a statement here, and Lean refuses the file. The axioms are Lean's own standard
+ones: no gap, no new axiom, no compiled checker. -/
 
+/-- info: ConstantFolding.fold_sound (isFloat : Bool) (op x y : Word) (r : Result) (meaning : binary op x y = some r)
+  (folds : foldable isFloat op x y = true) : r = Result.value (fold op x y) -/
+#guard_msgs in
+#check fold_sound
 /-- info: 'ConstantFolding.fold_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms fold_sound
 
+/-- info: ConstantFolding.foldable_never_hides_a_stop (isFloat : Bool) (op x y : Word)
+  (stops : binary op x y = some Result.stop) : foldable isFloat op x y = false -/
+#guard_msgs in
+#check foldable_never_hides_a_stop
 /-- info: 'ConstantFolding.foldable_never_hides_a_stop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms foldable_never_hides_a_stop
 
+/-- info: ConstantFolding.x64Fold_sound (lk rk op x y v : Word) (r : Result) (meaning : binary op x y = some r)
+  (rule : x64Fold lk rk op x y = some v) : lk = 1#64 ∧ rk = 1#64 ∧ r = Result.value v -/
+#guard_msgs in
+#check x64Fold_sound
 /-- info: 'ConstantFolding.x64Fold_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms x64Fold_sound
 
+/-- info: ConstantFolding.compareFold_sound (cc x y : Word) (holds : Bool) (meaning : compare cc x y = some holds) :
+  compareFold cc x y = if holds = true then 1#64 else 0#64 -/
+#guard_msgs in
+#check compareFold_sound
 /-- info: 'ConstantFolding.compareFold_sound' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms compareFold_sound
 
+/-- info: ConstantFolding.compareFoldOld_sound (cc x y : Word) (holds : Bool) (meaning : compare cc x y = some holds)
+  (known : cc ≠ t2_cc_ne) : compareFoldOld cc x y = if holds = true then 1#64 else 0#64 -/
+#guard_msgs in
+#check compareFoldOld_sound
+/-- info: 'ConstantFolding.compareFoldOld_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms compareFoldOld_sound
+
+/-- info: ConstantFolding.unaryFold_sound (op x v : Word) (meaning : unary op x = some v) : unaryFold op x = v -/
+#guard_msgs in
+#check unaryFold_sound
 /-- info: 'ConstantFolding.unaryFold_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms unaryFold_sound
 
+/-- info: ConstantFolding.unaryFoldOld_sound (op x v : Word) (meaning : unary op x = some v) : unaryFoldOld op x = v -/
+#guard_msgs in
+#check unaryFoldOld_sound
+/-- info: 'ConstantFolding.unaryFoldOld_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms unaryFoldOld_sound
+
+/-- info: ConstantFolding.commutes_sound (op x y : Word) (c : commutes op = true) : binary op x y = binary op y x -/
+#guard_msgs in
+#check commutes_sound
 /-- info: 'ConstantFolding.commutes_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms commutes_sound
 
+/-- info: ConstantFolding.identity_sound (op x y : Word) (xc yc : Bool) (kx ky : Word) (s : Side) (hx : xc = true → kx = x)
+  (hy : yc = true → ky = y) (rule : identity op xc yc kx ky = some s) : binary op x y = some (Result.value (s.pick x y)) -/
+#guard_msgs in
+#check identity_sound
 /-- info: 'ConstantFolding.identity_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms identity_sound
 
+/-- info: ConstantFolding.tz_steps_enough (more : Nat) (k : Word) : tzSteps (64 + more) k 0#64 = tz k 0#64 -/
+#guard_msgs in
+#check tz_steps_enough
 /-- info: 'ConstantFolding.tz_steps_enough' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms tz_steps_enough
 
+/-- info: ConstantFolding.pow2_sound (k : Word) (positive : (0#64).slt (pow2 k) = true) :
+  ∃ p, 1 ≤ p ∧ p ≤ 62 ∧ pow2 k = BitVec.ofNat 64 p ∧ k = BitVec.twoPow 64 p -/
+#guard_msgs in
+#check pow2_sound
 /-- info: 'ConstantFolding.pow2_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms pow2_sound
 
+/-- info: ConstantFolding.immediate_sound (op x k : Word) (i : Instr) (rule : immediate op k = some i) :
+  binary op x k = some (Result.value (Instr.run x i)) -/
+#guard_msgs in
+#check immediate_sound
 /-- info: 'ConstantFolding.immediate_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms immediate_sound
 
+/-- info: ConstantFolding.immediate_encodable (op k : Word) (i : Instr) (rule : immediate op k = some i) : i.encodable -/
+#guard_msgs in
+#check immediate_encodable
 /-- info: 'ConstantFolding.immediate_encodable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms immediate_encodable
 
+/-- info: ConstantFolding.lateImmediate_sound (op x y ky : Word) (xc yc : Bool) (i : Instr) (hy : yc = true → ky = y)
+  (rule : lateImmediate op xc yc ky = some i) : binary op x y = some (Result.value (Instr.run x i)) -/
+#guard_msgs in
+#check lateImmediate_sound
 /-- info: 'ConstantFolding.lateImmediate_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms lateImmediate_sound
 
+/-- info: ConstantFolding.lateImmediate_encodable (op ky : Word) (xc yc : Bool) (i : Instr)
+  (rule : lateImmediate op xc yc ky = some i) : i.encodable -/
+#guard_msgs in
+#check lateImmediate_encodable
 /-- info: 'ConstantFolding.lateImmediate_encodable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms lateImmediate_encodable
 
+/-- info: ConstantFolding.lateMultiply_sound (op x k : Word) (rule : lateMultiply op k = true) :
+  ∃ i, immediate op k = some i ∧ binary op x k = some (Result.value (Instr.run x i)) -/
+#guard_msgs in
+#check lateMultiply_sound
 /-- info: 'ConstantFolding.lateMultiply_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms lateMultiply_sound
 
+/-- info: ConstantFolding.scaled_sound (op a b ka kb : Word) (ac bc : Bool) (ha : ac = true → ka = a) (hb : bc = true → kb = b)
+  (rule : scaledKind op ac bc ka kb = 2#64) :
+  ac = !bc ∧
+    binary op a b =
+        some
+          (Result.value
+            ((if ac = true then b else a) <<< BitVec.toNat (scaledShift op (if ac = true then ka else kb)))) ∧
+      1 ≤ BitVec.toNat (scaledShift op (if ac = true then ka else kb)) ∧
+        BitVec.toNat (scaledShift op (if ac = true then ka else kb)) ≤ 63 -/
+#guard_msgs in
+#check scaled_sound
 /-- info: 'ConstantFolding.scaled_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms scaled_sound
+
+/-- info: ConstantFolding.sub_as_add (x k : Word) : x - k = x + (0#64 - k) -/
+#guard_msgs in
+#check sub_as_add
+/-- info: 'ConstantFolding.sub_as_add' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms sub_as_add
+
+/-- info: ConstantFolding.add_together (y j k : Word) : y + j + k = y + (k + j) -/
+#guard_msgs in
+#check add_together
+/-- info: 'ConstantFolding.add_together' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms add_together
+
+/-- info: ConstantFolding.scale_sum (y k m : Word) (s : Nat) : (y + k) * m = y * m + k * m ∧ (y + k) <<< s = y <<< s + k <<< s -/
+#guard_msgs in
+#check scale_sum
+/-- info: 'ConstantFolding.scale_sum' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms scale_sum
 
 end ConstantFolding
