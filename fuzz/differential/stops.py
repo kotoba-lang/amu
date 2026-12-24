@@ -5,7 +5,7 @@
 """
 import argparse,concurrent.futures as cf,json,os,re,shlex,subprocess,sys,tempfile
 A=argparse.ArgumentParser(); A.add_argument("--compiler"); A.add_argument("--arm-compiler"); A.add_argument("--arm-run"); A.add_argument("--node"); A.add_argument("--macos"); A.add_argument("--only",default="")
-A.add_argument("--fuel",default="4000000000")
+A.add_argument("--fuel",default="4000000000"); A.add_argument("--traps",type=int,default=0); A.add_argument("--seed",type=int,default=0)
 H=os.path.dirname(os.path.abspath(__file__))
 M=lambda b,d="":f"(ns a (:export [main]))\n{d}\n(defn main [] :i64 {b})\n"
 V="(defn- zero [] :i64 (- (string-length \"abc\") 3))\n"
@@ -39,6 +39,11 @@ C={ # name: program, sentence after "program stopped: " (None = runs and answers
  "alloc":(M("(vector-count (vector-alloc (- (zero) 1)))",V),"a vector cannot have a negative length"),
  "vectors-used-up":(M("(loop [v [0] n 0] (if (= n 6000000) (vector-count v) (recur (vector-conj [n] 1) (+ n 1))))"),"out of memory"),
  "maps-used-up":(M("(loop [m {1 1} n 0] (if (= n 6000000) (count m) (recur (assoc m 1 n) (+ n 1))))"),"out of memory"),
+ "at-in-function":("(ns t (:export [main]))\n(defn- at [v :vector-i64 i :i64] :i64 (vector-at v i))\n(defn main [] :i64 (at [10 20 30] 3))\n","position outside a vector, list or string"),
+ "nth":(M("(nth [10 20 30] (+ 3 (zero)))",V),"position outside a vector, list or string"),
+ "bytes-at":(M('(bytes-at (string-to-utf8 "abc") (+ 3 (zero)))',V),"position outside a vector, list or string"),
+ "assoc!-outside":(M("(vector-count (vector-assoc! [1 2] (+ 2 (zero)) 5))",V),"position outside a vector, list or string"),
+ "loop-one-too-far":("(ns t (:export [main]))\n(defn- sum [v :vector-i64] :i64 (loop [i 0 t 0] (if (> i (vector-count v)) t (recur (+ i 1) (+ t (vector-at v i))))))\n(defn main [] :i64 (sum [1 2 3]))\n","position outside a vector, list or string"),
  "alloc-huge":(M("(vector-count (vector-alloc (+ 999999999999 (zero))))",V),"out of memory"),
  "map-32":(M("(loop [m {0 0} i 1] (if (= i 40) (count m) (recur (assoc m i i) (+ i 1))))"),"a map can hold at most 31 entries"),
  "string-memory":(M('(loop [s "abcdefgh" n 0] (if (= n 60) (string-length s) (recur (string-concat s s) (+ n 1))))'),"out of memory"),
@@ -60,12 +65,15 @@ C={ # name: program, sentence after "program stopped: " (None = runs and answers
  "read-escape":(M(rd('"a\\q"')),"document-edn-read: unknown escape in a string"),
  "read-big":(M(rd("99999999999999999999")),"document-edn-read: number does not fit in an integer"),
 }
+# used-up fuel; a macOS program has no limit
+FUEL={"fuel":(M("(loop [i 0] (if (= i 100000000) i (recur (+ i 1))))"),"it used up its fuel of 1000 steps; set KEXE_FUEL to a larger number for more (in a browser: the option fuel)")}
 # only macOS copies the vector for every conj, so only there this loop needs more memory than a program can have
 MACOS={"conj-memory":(M("(vector-count (loop [v [0] n 0] (if (> n 40000) v (recur (conj v n) (+ n 1)))))"),"out of memory")}
 def call(a,D,env=None,t=60):
     try: r=subprocess.run(a,cwd=D,env={"PATH":"/usr/bin:/bin","KEXE_ALLOW":"-","KEXE_CAP_RESOURCES_35":D,"TMPDIR":D,"HOME":D,**(env or {})},capture_output=True,timeout=t)
     except subprocess.TimeoutExpired: return "timeout",""
     return r.returncode,(r.stdout+r.stderr).decode("utf8","replace")
+ANY="any sentence"
 def said(t):
     m=re.search(r"program stopped: (.*)",t)
     if m: return m[1]
@@ -79,6 +87,12 @@ def main():
     if os.path.exists(H+"/../../seed/02-io.kotoba") and tables("seed/02-io.kotoba",["io-stop-text","io-stop-op","io-stop-why"])!=tables("seed/macos-fs2-runtime-packager.kotoba",["mh-stop-text","mh-stop-op","mh-stop-why"]):
         bad+=1; print("DIFFER the sentences of seed/02-io.kotoba and of the macOS packager")
     if o.macos: C.update(MACOS)
+    if not o.macos: C.update(FUEL)
+    if o.traps:   # programs of gen.py that stop somewhere: any stop needs a sentence, the same one everywhere
+        import gen
+        C.clear()
+        for s in range(o.seed,o.seed+o.traps):
+            src,want=gen.prog(s,"trap"); C[f"trap-{s}"]=(src,ANY if want=="TRAP" else int(want))
     with tempfile.TemporaryDirectory(prefix="amu-stops-") as D, cf.ThreadPoolExecutor(8 if o.compiler else 2) as ex:
         D=os.path.realpath(D)
         def one(k):
@@ -90,11 +104,12 @@ def main():
                 if c[0]:
                     if not (t=="js-browser" and "E7101" in c[1]): out[t]="refused "+c[1][-200:]
                     continue
-                if "linux" in t: os.chmod(p,0o755); r=call([*(shlex.split(o.arm_run) if t[0]=="a" else []),p],D,{"KEXE_STRUCTURED_REPORT":"1","KEXE_FUEL":o.fuel})
-                else: r=call([o.node,"--no-warnings",H+"/web.mts",o.fuel,p],D); r=(r[0],"\n".join(json.loads(l)["text"] for l in r[1].splitlines() if l.startswith('{"file')) or r[1])
+                if "linux" in t: os.chmod(p,0o755); r=call([*(shlex.split(o.arm_run) if t[0]=="a" else []),p],D,{"KEXE_STRUCTURED_REPORT":"1","KEXE_FUEL":"1000" if k=="fuel" else o.fuel})
+                else: r=call([o.node,"--no-warnings",H+"/web.mts","1000" if k=="fuel" else o.fuel,p],D); r=(r[0],"\n".join(json.loads(l)["text"] for l in r[1].splitlines() if l.startswith('{"file')) or r[1])
                 out[t]=said(r[1])
-            return k,(want if want else (num or [None])[0]),out
+            return k,(want if want is not None else (num or [None])[0]),out
         for k,want,out in ex.map(one,[k for k in C if o.only in k]):
+            if want==ANY: want=next((g for g in out.values() if isinstance(g,str) and g[:1]!="?" and not g.startswith("refused")),ANY)
             for t,g in out.items():
                 n+=1
                 if g!=want: bad+=1; print("DIFFER",k,t,"| want",repr(want),"| got",repr(g))

@@ -829,7 +829,7 @@
 (defn- xg-fn-opt [M0 :vector-i64 S :vector-i64 f :i64 n :i64] :vector-i64
   (let [sa (xg-pos M0)
         M (-> M0 (xg-bytes 0x0841c749 4) (xg-bytes 0 4) (xg-bytes 0x0b0f 2)
-              (cond-> (= (vector-at S 184) 11) (xg-bytes 0x0859894d 4)) (xg-bytes 0x0b0f 2))
+              (cond-> (= (vector-at S 184) 11) (xg-bytes 0x0859894d 4)) (xg-stop-bytes 1))   ; every jump to stub 1 is a position outside
         z-st (-> S (vector-assoc! 186 sa) (vector-assoc! 187 (+ sa 10)) (vector-assoc! 189 0))
         at (vector-at M MM-CODE-N)
         leaf (= (vector-at S 1) 1)
@@ -2253,7 +2253,7 @@
         m2 (if (= (vector-at m1 MM-ERR) 0) (rd-run m1 S) m1)
         m3 (if (= (vector-at m2 MM-ERR) 0) (nm-run m2 S) m2)
         m4 (if (= (vector-at m3 MM-ERR) 0) (ck-run-h m3 S H) m3)]
-    (if (ck-hint-again? H m4) (xg-front-m (pj-reset m4) S H)
+    (if (ck-hint-again? H m4) (xg-front-m (mem-reset m4) S H)
       (if (= (vector-at m4 MM-ERR) 0) (lw-run m4) m4))))
 (defn- xg-front-h [S :string H :vector-i64] :vector-i64 (xg-front-m (mem-new) S H))
 (defn- xg-front [S :string] :vector-i64 (xg-front-h S (ck-hint-new)))
@@ -2262,7 +2262,7 @@
         m2 (if (= (vector-at m1 MM-ERR) 0) (rd-run m1 S) m1)
         m3 (if (= (vector-at m2 MM-ERR) 0) (nm-run m2 S) m2)
         m4 (if (= (vector-at m3 MM-ERR) 0) (ck-run-h m3 S H) m3)]
-    (if (ck-hint-again? H m4) (xg-front-raw-m (pj-reset m4) S H)
+    (if (ck-hint-again? H m4) (xg-front-raw-m (mem-reset m4) S H)
       (if (= (vector-at m4 MM-ERR) 0) (lw-run-raw m4) m4))))
 (defn- xg-front-raw-h [S :string H :vector-i64] :vector-i64 (xg-front-raw-m (mem-new) S H))
 (defn- xg-front-raw [S :string] :vector-i64 (xg-front-raw-h S (ck-hint-new)))
