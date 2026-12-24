@@ -1,6 +1,6 @@
 {
   "schema": "awai-repo-ci.v1",
-  "image": "awai-ci-node24:20261216",
+  "image": "awai-ci-native:20261224",
   "jobs": [
     {
       "id": "osdk-tools",
@@ -54,6 +54,278 @@
         {
           "id": "wasm32-matrix",
           "run": "node --no-warnings --test scripts/seed/wasm32-matrix.test.mts"
+        }
+      ]
+    },
+    {
+      "id": "native-preflight",
+      "steps": [
+        {
+          "id": "evidence-files",
+          "run": "python3 scripts/evidence.py check && python3 scripts/test_evidence.py",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          }
+        },
+        {
+          "id": "identities",
+          "run": "basilisp run scripts/seed/check-native-identities.cljc --",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          }
+        },
+        {
+          "id": "observer-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_content_reuse_trust.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_iteration.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_preflight_projects.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_macos_cli_build.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_gate_shard.cljc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "ci-gate-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/ci scripts/ci/test_ci_gate.cljc scripts/ci/test_pr_batch.cljc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/ci",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "benchmark-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_embench_candidate.cljc\nbasilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_native_benchmark_host.cljc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "qmp-tests",
+          "run": "python3 scripts/seed/test_aiueos_qmp_stdio.py -v",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "proof-records",
+          "run": "python3 bench/embench/proof-v1/validate.py && python3 -m unittest discover -s bench/embench/proof-v1 -p 'test_*.py'",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "preflight-plan",
+          "run": "basilisp run scripts/seed/native_build_queue.cljc -- --manifest seed/native-preflight-plan.json --phase preflight --jobs 4 --slot-dir /tmp/slots --output /tmp/preflight-schedule",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          }
+        }
+      ]
+    },
+    {
+      "id": "native-definitions",
+      "steps": [
+        {
+          "id": "identities",
+          "run": "basilisp run scripts/seed/check-native-identities.cljc --",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          }
+        },
+        {
+          "id": "checked-definition",
+          "run": "python3 scripts/seed/check-checked-definition-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/checked-definition --benchmark-scc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "schema-closure",
+          "run": "basilisp run -p scripts/seed scripts/seed/check-schema-closure-native.cljc -- --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/schema-closure",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "definition-build",
+          "run": "basilisp run -p scripts/seed scripts/seed/check-definition-build-native.cljc -- --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/definition-build",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "definition-cid",
+          "run": "basilisp run -p scripts/seed scripts/seed/check-definition-cid-native.cljc -- --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/definition-cid",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "definition-cids",
+          "run": "basilisp run -p scripts/seed scripts/seed/check-definition-cids-native.cljc -- --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/definition-cids",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "attestation-tests",
+          "run": "basilisp test -p no:cacheprovider --rootdir scripts/seed scripts/seed/test_verified_attestation.cljc",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        }
+      ]
+    },
+    {
+      "id": "native-sources",
+      "steps": [
+        {
+          "id": "identities",
+          "run": "basilisp run scripts/seed/check-native-identities.cljc --",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          }
+        },
+        {
+          "id": "checked-source",
+          "run": "python3 scripts/seed/check-checked-source-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/checked-source",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "source-vectors",
+          "run": "python3 scripts/seed/check-source-vectors-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/source-vectors",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "identity-resource",
+          "run": "python3 scripts/seed/check-identity-resource-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/identity-resource",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "definition-effects",
+          "run": "python3 scripts/seed/check-definition-effects-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/definition-effects",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        }
+      ]
+    },
+    {
+      "id": "native-graph",
+      "steps": [
+        {
+          "id": "identities",
+          "run": "basilisp run scripts/seed/check-native-identities.cljc --",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          }
+        },
+        {
+          "id": "definition-graph",
+          "run": "python3 scripts/seed/check-definition-graph-native.py --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/definition-graph",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          }
+        },
+        {
+          "id": "headroom-tok",
+          "run": "basilisp run -p scripts/seed scripts/seed/check-token-headroom-native.cljc -- --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/table-headroom --tables TOK",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "headroom-node",
+          "run": "basilisp run -p scripts/seed scripts/seed/check-token-headroom-native.cljc -- --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/table-headroom --tables NODE",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "headroom-fn",
+          "run": "basilisp run -p scripts/seed scripts/seed/check-token-headroom-native.cljc -- --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/table-headroom --tables FN",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          },
+          "parallel": true
+        },
+        {
+          "id": "full-build-capacity",
+          "run": "basilisp run -p scripts/seed scripts/seed/check-full-build-capacity-native.cljc -- --compiler \"$PWD/bin/amu-linux-x86_64\" --output /tmp/full-build-capacity --floor-only",
+          "env": {
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPATH": "scripts/seed",
+            "RUNNER_TEMP": "/tmp"
+          }
         }
       ]
     }
