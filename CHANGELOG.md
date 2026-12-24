@@ -14,6 +14,9 @@ under "Earlier changes (pre-release)" and "History".
 ### What changed for you
 
 - **`amu compile --target` (`KOTOBA-1089`).** `amu compile hello.kotoba --target wasm32-wasi -o hello.wasm` writes a Wasm program for wasmtime and Node; `--target x86_64-linux` writes a Linux program, also on macOS. amu on macOS compiles for `aarch64-macos`, `x86_64-linux` and `wasm32-wasi`, amu on Linux for `x86_64-linux` and `wasm32-wasi`. Both systems write the same bytes, and programs of several files work. A permission that a Wasm program cannot have is refused when compiling (`E2176`). Node 22 needs `--no-turbo-fast-api-calls`. See `docs/native-public-entry.md`.
+- **Larger projects on macOS (`KOTOBA-1081`).** amu on macOS accepts projects of 256 files and library files of 1 MiB, as amu on Linux does. All files of one program together may have 4 MiB; above that amu says so (`ELIMIT`).
+- **An output that cannot be written, on Linux.** `amu compile p.kotoba -o no/such/folder/x` now answers with one sentence (`EOUTPUT`), as on macOS. Before, a raw internal line was printed.
+- **`--target wasm32` on macOS** is refused and `wasm32-wasi` proposed. It wrote an internal format before; build scripts that need that format write `internal-wasm32`.
 
 ## [v0.1.0-preview.3] — Unreleased
 
