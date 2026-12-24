@@ -860,9 +860,13 @@
 (defn- lw-open? [M :vector-i64] :bool (lw-mt-has? M 2048))
 (defn- lw-mt-fns [M :vector-i64] :vector-i64
   (let [a (lw-mt-fn M lw-mt-put) z (if (zero? a) -1 (lw-mt-fn M lw-mt-last))]
+    ;; first every function that is called (it calls only later ones), then the others are switched off: __mt-put holds the
+    ;; flags that lw-open? and __mt-cmp ask for, also when nothing calls it
     (loop [f a M1 M]
-      (if (or (> f z) (not (zero? (vector-at M1 MM-ERR)))) M1
-        (recur (inc f) (if (zero? (bit-and (lw-f2 M1 f FN2-FLAGS) 1024)) (lw-set-ff M1 f FF-KIND FK-DEF) (lw-fn M1 f)))))))
+      (if (or (> f z) (not (zero? (vector-at M1 MM-ERR))))
+        (loop [g a M2 M1]
+          (if (> g z) M2 (recur (inc g) (if (zero? (bit-and (lw-f2 M2 g FN2-FLAGS) 1024)) (lw-set-ff M2 g FF-KIND FK-DEF) M2))))
+        (recur (inc f) (if (zero? (bit-and (lw-f2 M1 f FN2-FLAGS) 1024)) M1 (lw-fn M1 f)))))))
 ;; temp t := the library function h of the n arguments in t ..
 (defn- lw-mt-call [M :vector-i64 h :i64 t :i64 n :i64] :vector-i64
   (let [f (lw-mt-fn M h)]

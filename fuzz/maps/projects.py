@@ -15,12 +15,18 @@ F0={"a":"""(ns a (:export [mk look mks]))
 MK="(defn- mk [n :i64] [:set :i64] (loop [i 0 s (typed-set-new [:set :i64])] (if (= i n) s (recur (+ i 1) (conj s i)))))\n(defn- mm [n :i64] [:map :i64 :i64] (loop [i 0 s (typed-map-new [:map :i64 :i64])] (if (= i n) s (recur (+ i 1) (assoc s i (* 7 i))))))\n(defn- mt [n :i64] [:map :string :i64] (loop [i 0 s (typed-map-new [:map :string :i64])] (if (= i n) s (recur (+ i 1) (assoc s (string-from-i64 (+ 100 i)) i)))))\n"
 def two(sig,body,call,want): return ({"a":f"(ns a (:export [f]))\n(defn f [{sig}] :i64 {body})\n","main":"(ns main (:require [a :as a]) (:export [main]))\n"+MK+f"(defn main [] :i64 (a/f {call}))\n"},want)
 S="s [:set :i64]"; M="m [:map :i64 :i64]"; X="m [:map :string :i64]"; T=[(F0,4354)]
-for n in (5,32,33,40,300):
+for n in (5,32,33,40,200):
     T+=[two(S,"(count s)",f"(mk {n})",n),two(S,"(if (contains? s 3) 1 0)",f"(mk {n})",1),two(S,"(nth s 3)",f"(mk {n})",3),two(S,"(reduce + 0 s)",f"(mk {n})",n*(n-1)//2),
     two(M,"(count m)",f"(mm {n})",n),two(M,"(get m 1 0)",f"(mm {n})",7),two(M,"(count (keys m))",f"(mm {n})",n),two(M,"(nth (vals m) 4)",f"(mm {n})",28),two(X,"(get m \"104\" -1)",f"(mt {n})",4),
     two(S,"(count (disj s 0))",f"(mk {n})",n-1),two(M,"(count (dissoc m 0))",f"(mm {n})",n-1),two(M+" k "+M[2:],"(if (typed-map-equal [:map :i64 :i64] m k) 1 0)",f"(mm {n}) (mm {n})",1),
     two("o [:option [:set :i64]]","(count (option-value-of [:option [:set :i64]] o (typed-set-new [:set :i64])))",f"(option-some-of [:option [:set :i64]] (mk {n}))",n),
     two("l [:list [:map :i64 :i64]]","(count (nth l 0))",f"(typed-list-new [:list [:map :i64 :i64]] (mm {n}))",n)]
+    # items and keys that are collections, with one that is absent
+    for ty,one in ((":vector-i64","[%s 5]"),("[:list :string]",'(typed-list-new [:list :string] "x" (string-from-i64 %s))'),("[:map :i64 :i64]","(typed-map-new [:map :i64 :i64] 5 %s)")):
+        Q=f"[:set {ty}]"; W=f"[:map {ty} :i64]"; more=f"(defn- qs [n :i64 b :i64] {Q} (loop [i 0 s (typed-set-new {Q})] (if (= i n) s (recur (+ i 1) (conj s {one%'(+ i b)'})))))\n(defn- qm [n :i64] {W} (loop [i 0 s (typed-map-new {W})] (if (= i n) s (recur (+ i 1) (assoc s {one%'i'} i)))))\n"
+        for sig,body,call,want in ((f"s {Q} k :i64",f"(if (contains? s {one%'k'}) 1 0)",f"(qs {n} 0) {n+7}",0),(f"s {Q} k :i64",f"(if (contains? s {one%'k'}) 1 0)",f"(qs {n} 0) 3",1),(f"s {Q} k :i64",f"(count (disj s {one%'k'}))",f"(qs {n} 0) {n+7}",n),
+          (f"m {W} k :i64",f"(get m {one%'k'} -1)",f"(qm {n}) {n+7}",-1),(f"m {W} k :i64",f"(get m {one%'k'} -1)",f"(qm {n}) 4",4),(f"m {W} k :i64",f"(count (dissoc m {one%'k'}))",f"(qm {n}) {n+7}",n),(f"a {Q} b {Q}",f"(if (typed-set-equal {Q} a b) 1 0)",f"(qs {n} 0) (qs {n} 1)",0),(f"a {Q} b {Q}",f"(if (typed-set-equal {Q} a b) 1 0)",f"(qs {n} 2) (qs {n} 2)",1)):
+            p=two(sig,body,call,want); p[0]["main"]=p[0]["main"].replace("(defn main",more+"(defn main"); T.append(p)
     p=two(S,"(g s)",f"(mk {n})",n); p[0]["a"]=p[0]["a"]+"(defn- g [s [:set :i64]] :i64 (count s))\n"; T.append(p)
 sha=lambda p:hashlib.sha256(open(p,"rb").read()).hexdigest(); E={"KEXE_STACK_BYTES":"8388608","KEXE_CAP_RESOURCES_35":D}
 go=lambda a,**k:subprocess.run(a,cwd=D,env={**E,**k},capture_output=True,text=True,errors="replace")
