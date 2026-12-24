@@ -32,7 +32,8 @@ Write the limit as the clause `(:capabilities [...])` in the `ns` form. In a pro
 an attribute map. Nothing else is a limit. The compiler refuses the likely mistakes: a key with "capabilit" in its name in
 metadata (`^{:capabilities [...]}`) or in the attribute map (E2186), and any other unknown `:kotoba/` key there (E6007). It
 cannot recognise every misspelling: `^{:caps []}` is ordinary metadata and limits nothing. `amu check FILE --capabilities` shows what
-the program uses; a refusal is the proof that a limit counts.
+the program uses; a refusal is the proof that a limit counts. A comment ends at LF or CR only: a clause after another
+character that your editor shows as a new line (U+2028, U+0085) is still part of the comment.
 
 ## What counts
 
