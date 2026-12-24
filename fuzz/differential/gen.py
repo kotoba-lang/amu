@@ -342,7 +342,8 @@ def shared(seed):
 class O:
     """Mode owner: expression trees over a few vectors, most of them with one user at a time, and random helper functions. A vector
     is an object with a name; vector-assoc! changes the object, conj makes a new one. Every vector has at least 3 items."""
-    def __init__(s,r): s.r=r; s.n=0; s.fns=[]; s.loops=0
+    def __init__(s,r): s.r=r; s.n=0; s.fns=[]; s.loops=0; s.pure=0; s.seen={}
+    def copy(s,t): return s.pure>0 and s.seen.setdefault(id(t),s.r.random()<s.pure)   # mode copies: is this change a vector-assoc?
     def name(s,p): s.n+=1; return f"{p}{s.n}"
     def v(s,vs,xs,d):                                       # a tree whose value is a vector
         r=s.r; c=r.random()
@@ -378,7 +379,7 @@ class O:
         if k=="num": return str(t[1])
         if k=="new": return "(vector-i64 %d %d %d)"%tuple(t[1])
         if k=="conj": return f"(vector-conj {T(t[1])} {T(t[2])})"
-        if k=="set": return f"(vector-assoc! {T(t[1])} {t[2]} {T(t[3])})"
+        if k=="set": return f"(vector-assoc{'' if s.copy(t) else '!'} {T(t[1])} {t[2]} {T(t[3])})"
         if k=="if": return f"(if {T(t[1])} {T(t[2])} {T(t[3])})"
         if k=="let": return f"(let [{t[1]} {T(t[2])}] {T(t[3])})"
         if k=="do": return f"(do {T(t[1])} {T(t[2])})"
@@ -395,6 +396,7 @@ class O:
         if k=="num": return t[1]
         if k=="new": return Vec(t[1])
         if k=="conj": a=R(t[1]); x=R(t[2]); return _conj(a,x)
+        if k=="set" and s.copy(t): a=R(t[1]); x=R(t[3]); return _put(a,t[2],x)
         if k=="set": a=R(t[1]); a[t[2]]=R(t[3]); return a
         if k=="if": return R(t[2]) if R(t[1]) else R(t[3])
         if k=="let": return s.run(t[3],{**e,t[1]:R(t[2])})
@@ -534,8 +536,8 @@ class H(O):
 class Cell:
     def __init__(s,x): s.x=x
 TYPES={"v":":vector-i64","x":":i64","i":":i64","r":"[:ref :t/R]","w":"[:ref :t/W]"}
-def holder(seed):
-    r=random.Random(f"holder:{seed}"); s=H(r); f1="[f [:fn [[:vector-i64] :vector-i64]] v :vector-i64] :vector-i64"
+def holder(seed,pure=0):
+    r=random.Random(f"holder:{seed}"); s=H(r); s.pure=pure; f1="[f [:fn [[:vector-i64] :vector-i64]] v :vector-i64] :vector-i64"
     out=["(ns t (:export [main]))","(defrecord R [a :vector-i64 b :vector-i64 n :i64])","(defrecord W [r [:ref :t/R] v :vector-i64])",f"(defn- ap1 {f1} (f v))",f"(defn- ap2 {f1} (f (f v)))"]
     for j in range(r.randint(1,5)):
         k=r.choice("vrri"); ps=[f"{h}{n}" for n,h in enumerate(r.choice(["r","r","v","w","rv","rr","vv","rx","vx","wr"]))]
@@ -549,8 +551,8 @@ def finish(s,r,out,d):
     e="0"
     for n,_ in ms: e=f"(rem (+ (* 31 {e}) ({n})) 1000000007)"
     return "\n".join(out+[f"(defn main [] :i64 {e})"])+"\n",str(w)
-def owner(seed):
-    r=random.Random(f"owner:{seed}"); s=O(r); out=["(ns t (:export [main]))"]
+def owner(seed,pure=0):
+    r=random.Random(f"owner:{seed}"); s=O(r); s.pure=pure; out=["(ns t (:export [main]))"]
     for j in range(r.randint(1,5)):
         k=r.choice("vvi"); ps=[f"v{chr(97+n)}" for n in range(r.choice([1,1,1,2]))]+(["xa"] if r.random()<.5 else [])
         f=(f"g{j}",k,ps,(s.v if k=="v" else s.i)([p for p in ps if p[0]=="v"],[p for p in ps if p[0]=="x"],r.randint(2,4)))
@@ -585,14 +587,17 @@ class P(O):
             t=("loop",w,i,r.randint(1,4),s.one(vs),b); s.loops=0
         else: t=("conj",s.one(vs),("num",7))
         return ("let",w,t,s.lines(vs+[w],xs,k,n-1))
-def lines(seed):
-    r=random.Random(f"lines:{seed}"); s=P(r); out=["(ns t (:export [main]))"]
+def lines(seed,pure=0):
+    r=random.Random(f"lines:{seed}"); s=P(r); s.pure=pure; out=["(ns t (:export [main]))"]
     for j in range(r.randint(2,6)):
         k=r.choice("vi"); ps=[f"v{chr(97+n)}" for n in range(r.choice([1,1,1,2]))]+(["xa"] if r.random()<.4 else [])
         f=(f"g{j}",k,ps,s.lines([p for p in ps if p[0]=="v"],[p for p in ps if p[0]=="x"],k,r.randint(1,4)))
         out.append(f"(defn- {f[0]} ["+" ".join(f"{p} {':vector-i64' if p[0]=='v' else ':i64'}" for p in ps)+f"] {':vector-i64' if k=='v' else ':i64'} {s.text(f[3])})"); s.fns.append(f)
     s.i=lambda vs,xs,d: s.lines([],[],"i",r.randint(3,7))
     return finish(s,r,out,0)
+def copies(seed):
+    """A program of mode owner, holder or lines with vector-assoc, which gives a new vector, instead of most or all vector-assoc!."""
+    r=random.Random(f"copies:{seed}"); return r.choice([owner,holder,lines,lines])(seed,r.choice([.5,.9,1,1,1]))
 def split(src):
     """The same program as two modules: the functions of mode shared (g0, g1, ..) move to lib, main calls them there."""
     head,*rest=src.split("\n"); own=[l for l in rest if re.match(r"\(defn- g\d+ ",l)]; both=[l for l in rest if l and l not in own and not l.startswith("(defn main ")]
@@ -631,9 +636,9 @@ def modules(src,mode):
     return [x for x in out if x[0]!="a" or any("[a :as a]" in t for _,t in out)]
 def prog(seed,mode="general"):
     if mode=="shared": return shared(seed)
-    if mode in ("owner","holder","lines"):
+    if mode in ("owner","holder","lines","copies"):
         while True:
-            try: return {"owner":owner,"holder":holder,"lines":lines}[mode](seed)
+            try: return {"owner":owner,"holder":holder,"lines":lines,"copies":copies}[mode](seed)
             except OverflowError: seed=f"{seed}x"   # too long: the next program of this seed
     r=random.Random(f"{mode}:{seed}"); g=G(r,mode); trap=g.trap; out=["(ns t (:export [main]))"]; calls=[]
     for k in range(4 if trap else 12):

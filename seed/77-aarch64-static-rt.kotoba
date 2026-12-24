@@ -509,10 +509,15 @@
                         (and (= (+ off n) fill) (< fill end))
                           (let [z (kxrt-store64 (+ (kxrt-load64 (+ g 56)) (* 8 fill)) x) w (kxrt-store64 p (inc fill)) t (kxrt-store64 (+ g 712) (inc (kxrt-load64 (+ g 712))))] (kxrt-joined r w0 off (inc n) id m))
                         :else (kxrt-conj-regular h off n x (if (= (+ off n) fill) (+ m 8) m)))))))
-;; A drop gets k = 1 .. 7 in the bits from 32 on of its handle, written by the pass lw-ow- (seed/30); a program cannot make such a handle.
-;; k = 1: the vector is given, 2: a call borrows it, 3: that call is over, 4: it is not given, 7: the same if no call borrows it.
+;; A drop gets k = 1 .. 9 in the bits from 32 on of its handle, written by the pass lw-ow- (seed/30); a program cannot make such a handle.
+;; k = 1: the vector is given, 2: a call borrows it, 3: that call is over, 4: it is not given, 7: the same if no call borrows it,
+;; 8: somebody goes on using it as it is, so it gets the mark; 9: it is changed next, so one with the mark is copied and that copy is the answer.
 ;; 5 and 6 are the same as 2 and 3 for a vector whose items a newer one may have as well, without a mark: bit 32 is set for
 ;; the time of the call, and what it was before goes on a stack of bits from 48 on (1, then a bit per call; 32767 = too deep, then it stays set).
+(defn- kxrt-again [h :i64 n :i64] :i64   ; a copy of h; h itself keeps its mark
+  (let [u (kxrt-gl 64)]
+    (if (> n (- KXRT-ITEMS u)) (kxrt-arena 3)
+      (let [z (kxrt-icopy u (kxrt-voff h) n) w (kxrt-gs 64 (+ u n))] (kxrt-vnew u n)))))
 (defn- kxrt-hand [h :i64 k :i64] :i64
   (let [n (kxrt-vlen h) r (kxrt-rmap h) w (kxrt-load64 r)]
     (cond (= k 1) (kxrt-rattach h (bit-or w 8589934592))
@@ -524,6 +529,8 @@
                      (kxrt-rattach h (+ (bit-and (- w 17179869184) (if (= s 1) 281474976710655 281470681743359)) (* q 281474976710656))))
           (= k 7) (if (= (bit-and w 281457796841472) 0) (kxrt-rattach h (bit-and w -8589934593)) h)
           (= k 4) (kxrt-rattach h (bit-and w -8589934593))
+          (= k 8) (kxrt-rattach h (bit-or w 4294967296))
+          (= k 9) (if (= (bit-and w 4294967296) 0) h (kxrt-again h n))
           :else (kxrt-fail))))
 (defn- kxrt-drop [h :i64 k :i64] :i64
   (if (> h 4294967295) (kxrt-hand (bit-and h 4294967295) (u64-shift-right h 32))
