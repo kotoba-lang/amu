@@ -136,14 +136,14 @@
 ;; the jump to main, so the embedded entry offset is 0. Any capability is
 ;; admitted here, declared or not, as in a single file; the runtime still grants
 ;; only what a public program gets.
-(defn- xpj-public [L :vector-i64 out :string] :i64
+(defn- xpj-public [L :vector-i64 out :string kind :i64] :i64
   (let [size (pj-l L pj-k-img) entry (pj-l L KP-ENTRY)]
     (if (or (< entry 128) (>= entry size) (> size pj-img-cap)) (drv-fail0 E-PROJ-IMAGE)
       (let [jump (pj-ibset L 0 233) target (pj-put32 L 1 (- entry 5))
             code (loop [i 0 v (vector-alloc size)]
                    (if (= i size) v (recur (inc i) (vector-assoc! v i (pj-ib L i)))))
             guest "(ns amu-project (:export [main]))\n(defn main [] :i64 0)\n"
-            source (string-concat guest (xs-rt-public-rt 0))
+            source (string-concat guest (xs-rt-public-rt 0 kind))
             image (xs-build-payload (xg-front source) source (string-length guest) 2 code 0 size 0)]
         (if (not= (vector-at image MM-ERR) 0) (xg-report image out out)
           (xs-write-named image out 0 ":public"))))))
@@ -168,7 +168,7 @@
         format-index (drv-pj-flag 1 count "--format")
         caps-index (xpj-caps-index 4 count -1)
         caps (if (< caps-index 0) "" (io-arg caps-index))
-        public (and (>= format-index 0) (string=? (io-arg format-index) "public"))
+        kind (if (< format-index 0) -1 (xs-public-kind (io-arg format-index))) public (>= kind 0)
         output (if (< output-index 0) "" (io-arg output-index))]
     (cond (or (< (drv-pj-lock-arg 1 count -1) 0) (= (drv-pj-has 1 count "--unpinned") 1))
               (drv-fail0 E-PROJ-UNPINNED)
@@ -184,7 +184,7 @@
                 pool (if (pj-ok M) (xpj-project M L (pj-padd L locked path) (dec (pj-n L))
                                       (if (< caps-index 0) (if public -1 0) (xpj-caps-mask caps 0 0))) locked)]
             (cond (not (pj-ok M)) (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M path "") (drv-pj-fail M L pool))
-                  :else (if public (xpj-public L output) (xpj-write M L output)))))))
+                  :else (if public (xpj-public L output kind) (xpj-write M L output)))))))
 
 ;; ---- source-lock ENTRY --source-path DIR [--source-path DIR ...] --output NEW.ksl ----
 ;; Writes the KSL2 lock of a project from its declared roots, the lock the macOS

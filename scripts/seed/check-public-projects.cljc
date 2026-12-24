@@ -20,6 +20,7 @@
    "args.kotoba" (app "args" "" args-body)
    "declared.kotoba" (app "declared" " (:capabilities #{:cli/args})" args-body)
    "fs.kotoba" (app "fs" "" fs-body)
+   "x" "hello"
    "bad.kotoba" (app "bad" "" "(u/nope 1)")
    "missing.kotoba" (str/replace (app "missing" "" "(u/f 1)") "my.util" "my.gone")
    "one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 7)\n"})
@@ -61,12 +62,38 @@
    ["dot-paths" ["check" "./sum.kotoba" "--source-path" "./lib/"] {"macos" 1 "linux" 0} {"macos" "" "linux" "ok\n"} {"macos" "ELOCK" "linux" nil}]
    ["one-file" ["run" "one.kotoba"] 0 "7\n" nil]
    ["one-file-arguments" ["run" "one.kotoba" "--" "x"] 0 "7\n" nil]
+   ;; --runtime-profile: programs says below what each one prints and exits with
+   ["profile-program" (concat ["compile" "sum.kotoba"] P ["--runtime-profile" "amu-program" "-o" "p-program"]) 0 :any nil]
+   ["profile-command" (concat ["compile" "sum.kotoba"] P ["--runtime-profile" "amu-command" "-o" "p-command"]) 0 :any nil]
+   ["profile-command-lock" (concat ["compile" "sum.kotoba"] L ["--runtime-profile" "amu-command" "-o" "p-locked"]) 0 :any nil]
+   ["profile-program-files" (concat ["compile" "fs.kotoba"] P ["--runtime-profile" "amu-program-fs35" "-o" "p-fs"]) 0 :any nil]
+   ["profile-command-files" (concat ["compile" "fs.kotoba"] P ["--runtime-profile" "amu-command-fs35" "-o" "p-command-fs"]) 0 :any nil]
+   ["profile-one-file" ["compile" "one.kotoba" "--runtime-profile" "amu-command" "-o" "p-one"] 0 :any nil]
+   ["profile-metal" ["compile" "one.kotoba" "--runtime-profile" "amu-program-metal" "-o" "p-metal"] {"macos" 0 "linux" 1} :any
+    {"macos" nil "linux" "amu: ETARGET this runtime profile needs macOS"}]
+   ["profile-llm" ["compile" "one.kotoba" "--runtime-profile" "amu-program-llm-v1" "-o" "p-llm"] {"macos" 0 "linux" 1} :any
+    {"macos" nil "linux" "amu: ETARGET this runtime profile needs macOS"}]
+   ["profile-resident" ["compile" "one.kotoba" "--runtime-profile" "amu-program-resident-v1" "-o" "p-resident"] {"macos" 0 "linux" 1} :any
+    {"macos" nil "linux" "amu: ETARGET this runtime profile needs macOS"}]
+   ["profile-unknown" ["compile" "one.kotoba" "--runtime-profile" "amu-other" "-o" "p-other"] 2 "" "usage: amu check"]
+   ["profile-no-value" ["compile" "one.kotoba" "--runtime-profile"] 2 "" "usage: amu check"]
+   ["profile-run" ["run" "one.kotoba" "--runtime-profile" "amu-command"] 2 "" "usage: amu check"]
    ["no-root-value" ["run" "one.kotoba" "--source-path"] 2 "" "usage: amu check"]])
+
+;; [program exit stdout stderr folder?]: a compiled program is a normal file that needs no compiler, lock or setting.
+;; Only an fs35 profile can read files, and only inside the folder it is given: macOS takes it as open
+;; descriptor 3 and a request names it "/", Linux takes it as KEXE_CAP_RESOURCES_35 and a request is a path of
+;; the host. A program without a folder stops.
+(def programs
+  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["sum-locked" 0 "42\n"]
+   ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""]
+   ["p-fs" 0 "6\n" "" true] ["p-command-fs" 6 "" "" true]
+   ["p-fs" {"macos" -5 "linux" 120} "" {"macos" "" "linux" "KEXE_TRAP {:kind :signal :signal :SIGILL}\n"}]])
 
 (defn on [system v] (if (map? v) (get v system) v))
 
-(defn write-fixtures [d]
-  (doseq [[name text] sources]
+(defn write-fixtures [d system]
+  (doseq [[name text] (if (= system "macos") (assoc sources "fs.kotoba" (str/replace (get sources "fs.kotoba") "\"x\"" "\"/x\"")) sources)]
     (let [p (pathlib/Path d name)] (.mkdir (.-parent p) ** :parents true :exist_ok true) (.write_text p text)))
   (.mkdir (pathlib/Path d "src/x86_project") ** :parents true)
   (doseq [p (python/list (.glob (pathlib/Path u/root "seed/tests/x86-project") "*.kotoba"))]
@@ -86,6 +113,20 @@
 (defn run-in [d argv env]
   (subprocess/run (python/list (map str argv)) ** :cwd d :env env :capture_output true :text true :timeout 120))
 
+(defn run-program [d system [p exit out err folder?]]
+  (let [fd (when folder? (os/open d os/O_RDONLY))
+        setup (when folder? (fn [] (os/dup2 fd 3 ** :inheritable true)))
+        r (try (subprocess/run (python/list [(str (pathlib/Path d p))]) ** :cwd d :capture_output true :text true :timeout 120
+                               :env (if folder? (u/pydict "KEXE_CAP_RESOURCES_35" (str d)) (u/pydict))
+                               :pass_fds (python/tuple (if folder? [3] [])) :preexec_fn setup)
+               (catch python/FileNotFoundError _ nil)
+               (finally (when fd (os/close fd))))
+        got (when r [(.-returncode r) (.-stdout r) (.-stderr r)])
+        ok (= got [(on system exit) out (or (on system err) "")])
+        problems (if ok [] [(if got (pr-str got) "not built")])]
+    (println (if ok "ok  " "FAIL") "program" p (str/join problems))
+    {"name" (str "program " p (when folder? " with a folder")) "problems" problems}))
+
 (defn check-case [amu d system env [name args exit out err]]
   (let [r (run-in d (concat [amu] args) env)
         out (on system out) err (on system err)
@@ -102,15 +143,10 @@
         system (get {["Darwin" "arm64"] "macos" ["Linux" "x86_64"] "linux"} [(platform/system) (platform/machine)])
         _ (when-not system (sys/exit "macOS arm64 or Linux x86_64 is required"))
         _ (.mkdir d ** :parents true :mode 0700 :exist_ok false)
-        _ (write-fixtures d)
+        _ (write-fixtures d system)
         env (u/pydict "PATH" "/nonexistent" "HOME" (str d) "TMPDIR" (str (pathlib/Path d "tmp")))
         results (mapv (partial check-case amu d system env) cases)
-        ;; a compiled program is a normal file that needs no compiler, lock or setting
-        programs (vec (for [[p want] [["entry" "42\n"] ["sum-out" "42\n"] ["sum-locked" "42\n"]]]
-                        (let [r (run-in d [(pathlib/Path d p)] (u/pydict))
-                              ok (and (= (.-returncode r) 0) (= (.-stdout r) want))]
-                          (println (if ok "ok  " "FAIL") "program" p)
-                          {"name" (str "program " p) "problems" (if ok [] [(str (.-returncode r) " " (.-stdout r) (.-stderr r))])})))
+        programs (mapv (partial run-program d system) programs)
         left (python/sorted (map str (os/listdir (pathlib/Path d "tmp"))))
         failed (filterv #(seq (get % "problems")) (concat results programs))]
     (.write_text (pathlib/Path d "public-projects.json")

@@ -189,6 +189,11 @@ jobs:
         run: >-
           basilisp run -p scripts/seed scripts/seed/check-public-macos-product.cljc --
           --output "$RUNNER_TEMP/public-macos-product"
+      - name: The macOS command answers programs of several files and runtime profiles as the shared table says (KOTOBA-1081)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc --
+          --amu bin/amu --output "$RUNNER_TEMP/public-projects-mac"
       - name: Each public entry names its own host; the Mac root refuses an omitted target (KOTOBA-174)
         if: steps.gate.outputs.skip != 'true'
         run: >-
@@ -572,6 +577,7 @@ jobs:
           path: |
             ${{ runner.temp }}/mac-root-admission.json
             ${{ runner.temp }}/public-macos-product/
+            ${{ runner.temp }}/public-projects-mac/public-projects.json
             ${{ runner.temp }}/mac-cli-host/
             ${{ runner.temp }}/host-default-mac/host-default-target.json
             ${{ runner.temp }}/mac-root/mac-aiueos-user-target.json
@@ -712,6 +718,7 @@ jobs:
           path: |
             ${{ runner.temp }}/cross-x86/native-fixed-point.json
             ${{ runner.temp }}/host-default-x86/host-default-target.json
+            ${{ runner.temp }}/public-projects-x86/public-projects.json
           if-no-files-found: warn
       - if: success() && steps.gate.outputs.skip != 'true'
         uses: ./.github/actions/ci-save
