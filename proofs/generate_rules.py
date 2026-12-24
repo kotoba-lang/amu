@@ -260,12 +260,18 @@ def k_late(*ids):
     return render
 
 
+OPERAND_REGISTER = "base (vector-at M t2-cell) rreg (vector-at M (+ base t2-a-v (* x t2-vw) t2-f-reg))"   # -1: in memory
+
+
 def late_arm(r):
     k = Kotoba({"k": "ky"}, state="M1", r="rx")
-    when = " ".join(["yc", k.any_op(r["ops"])] + [k(parse(w)) for w in r["when"]] + ["(not (t2-isconst? M x))"])
+    when = " ".join(["yc", k.any_op(r["ops"])] + [k(parse(w)) for w in r["when"]] + ["(not xc)"])
     inner, lets = bindings(k, r)
-    return [f"          (and {when})",
-            f"          (let [M1 (t2-src M x 16) rx (t2-last M1){' ' + lets if lets else ''}] {inner(parse(r['code']))})"]
+    code = f"(let [M1 (t2-src M x 16) rx (t2-last M1){' ' + lets if lets else ''}] {inner(parse(r['code']))})"
+    if r.get("fast"):  # most operands are in a register already; then nothing is loaded (compile time)
+        quick = Kotoba({"k": "ky"}, r="rreg")(parse(r["code"]))
+        return [f"          (and {when})", f"          (let [{OPERAND_REGISTER}]", f"            (if (>= rreg 0) {quick}", f"              {code}))"]
+    return [f"          (and {when})", f"          {code}"]
 
 
 def multiplications(spec) -> list:
@@ -415,6 +421,9 @@ class Lean:
             return "(" + (" && " if head == "and" else " || ").join(self.typed(a, "Bool") for a in args) + ")", "Bool"
         if head == "if":
             arity(head, args, 3)
+            if show(args[0]) == "(>= rreg 0)" and self.r == "rreg":
+                quick, loaded = self.typed(args[1], "Instr"), Lean(self.names, self.known, self.d, None, self.state).typed(args[2], "Instr")
+                return f"(if inRegister then {quick}\n    else {loaded})", "Instr"
             return self.choose([(self.typed(args[0], "Bool"), args[1])], args[2])
         if head == "cond":
             pairs, last = branches([a if a != ":else" else "else" for a in args])
@@ -460,6 +469,9 @@ class Lean:
         if args[0][0] != "[":
             raise SpecError("let without a vector")
         inner, text = Lean(self.names, self.known, self.d, self.r, self.state), []
+        if show(args[0]) == show(read(f"[{OPERAND_REGISTER}]")[0]):  # rreg: the register of the operand x, if it has one
+            inner.r = "rreg"
+            return inner(args[1])
         for name, value in pairs_of(args[0][1:]):
             if show([name, value]) == "(M1 (t2-src M x 16))":      # load the operand x, into register 16 if it is not in one
                 inner.state = "M1"
@@ -534,9 +546,9 @@ FRAMES = {
     "scaled-multiply": ("(cond (and (= bop BOP-MUL) (not (t2-isconst? M a)) (not (t2-isconst? M b))) 1", ";; A SUB of a product by a non-power-of-two constant can use MSub."),
     "scaled-shift-left": ("(> (t2-kval M a) 1) (= (gn-pow2 (t2-kval M a)) 0)) 3", ":else 0))))"),
     "scaled-shift": ("k (if (t2-isconst? M a) (t2-kval M a) (t2-kval M b))", "sr (t2-spilled? M r)"),
-    "late-add-sub": (";; (the register operand x through t2-src into x16 when spilled; gn-bin-imm's own scratch is x17)", "(and yc (or (= bop BOP-AND) (= bop BOP-OR) (= bop BOP-XOR)) (not (t2-isconst? M x))"),
+    "late-add-sub": (";; (the register operand x through t2-src into x16 when spilled; gn-bin-imm's own scratch is x17)", "(and yc (or (= bop BOP-AND) (= bop BOP-OR) (= bop BOP-XOR)) (not xc)"),
     "late-shift": ("(let [M1 (t2-src M x 16) rx (t2-last M1)] (gn-emit M1 (t2-limm bop d rx ky)))", ";; positive constant division consumes the reciprocal hoisted before the loop"),
-    "late-multiply": ("(and yc (not (t2-isconst? M x))", "(and (= bop BOP-QUOT) (not= ky 0) (not= ky -1))))"),
+    "late-multiply": ("(and yc (not xc)", "(and (= bop BOP-QUOT) (not= ky 0) (not= ky -1))))"),
     "fold-x86-64": ("(let [lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))]", "z0 (xg-clear-t S (inc t)) z1 (xg-set-t S t 1 v)] M)"),
 }
 
@@ -619,10 +631,10 @@ def l_rules(spec, texts):
     add("The rows of `gn-imm-kind` for kinds 1, 2, 4 and 6, seed/41.", f"def immediateKind (op k : Word) : Word :=\n  {Lean(names, lean.known).typed(e, 'Word')}")
     e = piece(texts, "(case kind", "immediate-arms-1-2 immediate-arms-4-6", " none)")
     add("The arms for these kinds in `gn-bin-imm`, seed/41.", "def immediateArm (kind op k : Word) : Option Instr :=\n  " + some_rows([(f"kind == {c}#64", v) for c, v in pairs_of(e[2:-1])], Lean(names, lean.known)))
-    known = {**names, "yc": ("yc", "Bool"), "(t2-isconst? M x)": ("xc", "Bool")}
+    known = {**names, "yc": ("yc", "Bool"), "xc": ("xc", "Bool")}
     e, late = piece(texts, "(cond", "late-add-sub late-shift", ")"), Lean(known, lean.known)
-    add("The first arms of `t2-e-bin`, seed/41. xc and yc say which operand is a known constant, ky is the constant y.",
-        "def lateImmediate (op : Word) (xc yc : Bool) (ky : Word) : Option Instr :=\n  " + some_rows([(late.typed(c, "Bool"), v) for c, v in pairs_of(e[1:])], late))
+    add("The first arms of `t2-e-bin`, seed/41. xc and yc say which operand is a known constant, ky is the constant y,\n    inRegister says that the operand x is not in memory.",
+        "def lateImmediate (op : Word) (xc yc inRegister : Bool) (ky : Word) : Option Instr :=\n  " + some_rows([(late.typed(c, "Bool"), v) for c, v in pairs_of(e[1:])], late))
     e = piece(texts, "", "late-multiply", ")")
     add("When `t2-e-bin` hands a multiplication to `gn-bin-imm`.", f"def lateMultiply (op ky : Word) : Bool :=\n  {Lean(names, lean.known).typed(e, 'Bool')}")
     known = {**names, "(t2-isconst? M a)": ("ac", "Bool"), "(t2-isconst? M b)": ("bc", "Bool"), "(t2-kval M a)": ("ka", "Word"), "(t2-kval M b)": ("kb", "Word")}

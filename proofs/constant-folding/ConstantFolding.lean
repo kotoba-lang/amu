@@ -146,9 +146,11 @@ def immediateArm (kind op k : Word) : Option Instr :=
   else if kind == 6#64 then some (Instr.addLsl (pow2 (k - 1#64)))
   else none
 
-/-- The first arms of `t2-e-bin`, seed/41. xc and yc say which operand is a known constant, ky is the constant y. -/
-def lateImmediate (op : Word) (xc yc : Bool) (ky : Word) : Option Instr :=
-  if (yc && ((op == BOP_ADD) || (op == BOP_SUB)) && (BitVec.sle 0#64 ky) && (BitVec.slt ky 4096#64) && (!xc)) then some (if (op == BOP_ADD) then (Instr.addImm ky) else (Instr.subImm ky))
+/-- The first arms of `t2-e-bin`, seed/41. xc and yc say which operand is a known constant, ky is the constant y,
+    inRegister says that the operand x is not in memory. -/
+def lateImmediate (op : Word) (xc yc inRegister : Bool) (ky : Word) : Option Instr :=
+  if (yc && ((op == BOP_ADD) || (op == BOP_SUB)) && (BitVec.sle 0#64 ky) && (BitVec.slt ky 4096#64) && (!xc)) then some (if inRegister then (if (op == BOP_ADD) then (Instr.addImm ky) else (Instr.subImm ky))
+    else (if (op == BOP_ADD) then (Instr.addImm ky) else (Instr.subImm ky)))
   else if (yc && ((op == BOP_ADD) || (op == BOP_SUB)) && (BitVec.slt ky 0#64) && (BitVec.slt (BitVec.ofInt 64 (-4096)) ky) && (!xc)) then some (if (op == BOP_ADD) then (Instr.subImm (0#64 - ky)) else (Instr.addImm (0#64 - ky)))
   else if (yc && ((op == BOP_SHL) || (op == BOP_USHR) || (op == BOP_SSHR)) && (!xc)) then some (let s : Word := (ky &&& 63#64); (if (op == BOP_SHL) then (Instr.lsl s) else
     if (op == BOP_USHR) then (Instr.lsr s) else (Instr.asr s)))
@@ -674,7 +676,7 @@ theorem immediate_sound (op x k : Word) (i : Instr) (rule : immediate op k = som
 theorem immediate_encodable (op k : Word) (i : Instr) (rule : immediate op k = some i) : i.encodable :=
   (immediate_right op k i rule).2
 
-private theorem late_right (op k : Word) (xc yc : Bool) (i : Instr) (rule : lateImmediate op xc yc k = some i) :
+private theorem late_right (op k : Word) (xc yc inRegister : Bool) (i : Instr) (rule : lateImmediate op xc yc inRegister k = some i) :
     yc = true ∧ Right op k i := by
   unfold lateImmediate at rule
   split at rule
@@ -683,8 +685,10 @@ private theorem late_right (op k : Word) (xc yc : Bool) (i : Instr) (rule : late
     obtain ⟨⟨⟨⟨known, code⟩, low⟩, high⟩, _⟩ := c
     have fits := small_positive k low high
     refine ⟨known, ?_⟩
-    rcases code with h | h <;> subst h <;> cases rule
+    rcases code with h | h <;> subst h <;> cases inRegister <;> cases rule
     · exact add_right k fits
+    · exact add_right k fits
+    · exact sub_right k fits
     · exact sub_right k fits
   · split at rule
     · rename_i c
@@ -708,15 +712,15 @@ private theorem late_right (op k : Word) (xc yc : Bool) (i : Instr) (rule : late
 
 /-- ARM64, late stage: the instruction chosen by the first arms of `t2-e-bin` leaves the value of the operation. The
     rule is used only when y is a known constant. -/
-theorem lateImmediate_sound (op x y ky : Word) (xc yc : Bool) (i : Instr) (hy : yc = true → ky = y)
-    (rule : lateImmediate op xc yc ky = some i) : binary op x y = some (.value (i.run x)) := by
-  obtain ⟨known, right⟩ := late_right op ky xc yc i rule
+theorem lateImmediate_sound (op x y ky : Word) (xc yc inRegister : Bool) (i : Instr) (hy : yc = true → ky = y)
+    (rule : lateImmediate op xc yc inRegister ky = some i) : binary op x y = some (.value (i.run x)) := by
+  obtain ⟨known, right⟩ := late_right op ky xc yc inRegister i rule
   rw [← hy known]
   exact right.1 x
 
 /-- Its constant or shift fits the instruction. -/
-theorem lateImmediate_encodable (op ky : Word) (xc yc : Bool) (i : Instr) (rule : lateImmediate op xc yc ky = some i) :
-    i.encodable := (late_right op ky xc yc i rule).2.2
+theorem lateImmediate_encodable (op ky : Word) (xc yc inRegister : Bool) (i : Instr) (rule : lateImmediate op xc yc inRegister ky = some i) :
+    i.encodable := (late_right op ky xc yc inRegister i rule).2.2
 
 /-- ARM64, late stage: a multiplication handed to `gn-bin-imm` has a row there, and that row is right. -/
 theorem lateMultiply_sound (op x k : Word) (rule : lateMultiply op k = true) :
@@ -844,9 +848,9 @@ example : immediate BOP_MUL 9#64 = some (.addLsl 3#64) := by decide
 example : immediate BOP_MUL 1#64 = none := by decide
 example : immediate BOP_MUL minimum = none := by decide
 example : immediate BOP_ADD 4096#64 = none := by decide
-example : lateImmediate BOP_SUB false true (BitVec.ofInt 64 (-4095)) = some (.addImm 4095#64) := by decide
-example : lateImmediate BOP_USHR false true 65#64 = some (.lsr 1#64) := by decide
-example : lateImmediate BOP_USHR false false 65#64 = none := by decide
+example : lateImmediate BOP_SUB false true false (BitVec.ofInt 64 (-4095)) = some (.addImm 4095#64) := by decide
+example : lateImmediate BOP_USHR false true true 65#64 = some (.lsr 1#64) := by decide
+example : lateImmediate BOP_USHR false false true 65#64 = none := by decide
 example : scaledKind BOP_SHL false true 0#64 64#64 = 0#64 := by decide
 example : scaledKind BOP_MUL true false 8#64 0#64 = 2#64 := by decide
 example : scaledKind BOP_SHL true false 8#64 0#64 = 0#64 := by decide

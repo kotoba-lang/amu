@@ -287,7 +287,7 @@
    :tests ["fuzz/differential/cases/fold-immediate.kotoba" "fuzz/differential/cases/fold-shift-unknown.kotoba"]
    :not-covered "kinds 3 (bit masks) and 5 (division) of the same functions; the bits of the instruction words; the choice of registers"}
   {:id "late-add-sub"
-   :says "ops [\"BOP-ADD\", \"BOP-SUB\"]; when [\"(ge k 0)\", \"(lt k 4096)\"]; let []; code (emit (if (op BOP-ADD) (add-imm k) (sub-imm k)))"
+   :says "ops [\"BOP-ADD\", \"BOP-SUB\"]; when [\"(ge k 0)\", \"(lt k 4096)\"]; let []; fast True; code (emit (if (op BOP-ADD) (add-imm k) (sub-imm k)))"
    :target "aarch64-macos"
    :code [{:file "seed/41-a64gen.kotoba" :block "late-add-sub" :functions ["t2-e-bin"]} {:file "seed/41-a64gen.kotoba" :block "late-shift" :functions ["t2-e-bin"]}]
    :proof {:file "proofs/constant-folding/ConstantFolding.lean" :theorems ["lateImmediate_sound" "lateImmediate_encodable"]}

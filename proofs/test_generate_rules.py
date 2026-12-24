@@ -48,7 +48,7 @@ CODE = [
     (A64, "scaled-shift-left", ") 0)) 2", ") -1)) 2"),
     (A64, "commutative", "(= bop BOP-ADD) ", "(= bop BOP-ADD) (= bop BOP-SUB) "),
     (A64, "scaled-shift", "(bit-and k 63)", "k"),
-    (A64, "late-add-sub", "(enc-sub-i d rx ky)", "(enc-add-i d rx ky)"),
+    (A64, "late-add-sub", "(enc-sub-i d rreg ky)", "(enc-add-i d rreg ky)"),
     (A64, "late-shift", "(gn-e-lsr d rx s)", "(gn-e-asr d rx s)"),
     (A64, "late-multiply", "(dec ky)", "(inc ky)"),
     (X64, "fold-x86-64", "3 (* lv rv)", "3 (+ lv rv)"),
@@ -75,7 +75,7 @@ RULES = [
     ("operator: the sign of a small constant", "(if (op BOP-ADD) (ge k 0) (lt k 0))", "(if (op BOP-ADD) (lt k 0) (ge k 0))"),
     ("operator: x * 2^p + x computed as x * 2^p", "(emit (add-lsl (pow2 (dec k))))", "(emit (lsl (pow2 (dec k))))"),
     ("constant: late subtraction of a negative constant", "(if (op BOP-ADD) (sub-imm (sub 0 k)) (add-imm (sub 0 k)))", "(if (op BOP-ADD) (sub-imm k) (add-imm k))"),
-    ("side condition: a late constant may be negative", '"when": ["(ge k 0)", "(lt k 4096)"], "let": []', '"when": ["(lt k 4096)"], "let": []'),
+    ("side condition: a late constant may be negative", '"when": ["(ge k 0)", "(lt k 4096)"], "let": [], "fast"', '"when": ["(lt k 4096)"], "let": [], "fast"'),
     ("constant: a scaled operand is shifted by all of k", '"shift": "(if (op BOP-SHL) (and k 63) (pow2 k))"', '"shift": "(if (op BOP-SHL) k (pow2 k))"'),
 ]
 
