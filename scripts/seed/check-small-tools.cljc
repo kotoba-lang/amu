@@ -319,8 +319,10 @@
        #(want "a word that is almost an option" [amu "run" (src "tool") "--allow-reed" "x" "--"]
               [2 "" "amu: --allow-reed is not an option of amu run, which has --allow-read, --allow-write and --time-limit. Write -- before the arguments of the program\n"])
        #(want "the time with =" [amu "run" (src "tool") "--time-limit=0" "--" "exit" "7"] [2 "" number])
-       #(want "options before the file" [amu "run" "--time-limit=9" "--allow-read" "d" (src "tool") "--" "read" "d/a.txt"] [0 "hello\n" ""])
-       #(want "a cache option among them" [amu "run" "--allow-read" "d" "--no-cache" (src "tool") "--time-limit" "9" "--" "read" "d/a.txt"] [0 "hello\n" ""])
+       #(let [_ (.write_text (.joinpath d "order.txt") "hello\n")]
+          (want "options before the file" [amu "run" "--time-limit=9" "--allow-read" "order.txt" (src "tool") "--" "read" "order.txt"] [0 "hello\n" ""]))
+       #(let [_ (.write_text (.joinpath d "order2.txt") "hello\n")]
+          (want "a cache option among them" [amu "run" "--allow-read" "order2.txt" "--no-cache" (src "tool") "--time-limit" "9" "--" "read" "order2.txt"] [0 "hello\n" ""]))
        #(want "all options with =" [amu "run" (src "tool") "--time-limit=9" "--allow-read=." "--" "exit" "7"] [7 "" ""])
        #(want "a plain program keeps its arguments" [amu "run" (src "plain") "--allow-read" "." "--" "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
        #(want "a plain compiled program keeps its arguments" [(.joinpath bin "plain") "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])

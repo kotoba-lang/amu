@@ -2697,28 +2697,28 @@
           (if (= w 0) (recur sp (+ i (kxrt-o-skip a))) (recur (kxrt-t-drop sp i w) i)))))))
 ;; Options may stand in any place before --. The forms know one order: the file, --source-path or --source-lock,
 ;; --runtime-profile, the output, --capabilities, the options of run (kxrt-o-kind). class * 8 + words; 1 for another word (the file); 0 for an unknown option.
-(defn- kxrt-p-class [a :i64] :i64
+(defn- kxrt-order-class [a :i64] :i64
   (cond (not= (kxrt-load8 a) 45) 1
         (or (kxrt-cstr= a 0x656372756f732d2d 0x687461702d 13) (kxrt-cstr= a 0x656372756f732d2d 0x6b636f6c2d 13)) 10
         (and (= (kxrt-cstrlen a) 17) (kxrt-tok-at a 0x6d69746e75722d2d 0x6c69666f72702d65 16)) 18
         (or (kxrt-cstr= a 0x6f2d 0 2) (kxrt-cstr= a 0x74757074756f2d2d 0 8)) 26
         (kxrt-cstr= a 0x6962617061632d2d 0x73656974696c 14) 33 (> (kxrt-o-kind a) 0) (+ 40 (kxrt-o-step (kxrt-o-kind a))) :else 0))
 ;; the number of words to put in order, or 0 when they are in order or are no such command
-(defn- kxrt-p-end [sp :i64] :i64
+(defn- kxrt-order-end [sp :i64] :i64
   (loop [i 2 last 0 files 0 ordered true]
     (let [a (if (< i (kxrt-load64 sp)) (kxrt-h-arg sp i) 0)]
       (if (or (= a 0) (kxrt-cstr= a 0x2d2d 0 2)) (if (or ordered (not= files 1) (> i 500)) 0 i)
-        (let [o (kxrt-p-class a) k (quot o 8)]
+        (let [o (kxrt-order-class a) k (quot o 8)]
           (if (or (= o 0) (> (+ i (bit-and o 7)) (kxrt-load64 sp))) 0
             (recur (+ i (bit-and o 7)) k (if (= k 0) (inc files) files) (and ordered (>= k last)))))))))
-(defn- kxrt-p-sort [sp :i64] :i64
-  (let [e (kxrt-p-end sp)]
+(defn- kxrt-order-sort [sp :i64] :i64
+  (let [e (kxrt-order-end sp)]
     (if (= e 0) 0
       (let [t (kxrt-syscall 9 0 4096 3 16418 -1 0)
             n (loop [k 0 j 2 p 2]
                 (cond (> k 5) p
                       (>= j e) (recur (inc k) 2 p)
-                      :else (let [o (kxrt-p-class (kxrt-h-arg sp j)) m (bit-and o 7)]
+                      :else (let [o (kxrt-order-class (kxrt-h-arg sp j)) m (bit-and o 7)]
                               (if (not= (quot o 8) k) (recur k (+ j m) p)
                                 (let [x (kxrt-store64 (+ t (* 8 p)) (kxrt-h-arg sp j)) y (if (= m 2) (kxrt-store64 (+ t (* 8 (inc p))) (kxrt-h-arg sp (inc j))) 0)]
                                   (recur k (+ j m) (+ p m)))))))]
@@ -2748,7 +2748,7 @@
         at (if low (kxrt-t-find sp0 n0) 0)
         w (if (= at 0) 0 (kxrt-t-width (kxrt-h-arg sp0 at)))
         t (cond (= at 0) 0 (= w 1) (+ (kxrt-h-arg sp0 at) 9) (>= (inc at) n0) 0 :else (kxrt-h-arg sp0 (inc at)))
-        sp1 (if (= t 0) sp0 (kxrt-t-drop sp0 at w)) sp (if (or look low) (kxrt-t-cache sp1) sp1) sorted (if (or look low) (kxrt-p-sort sp) 0)]
+        sp1 (if (= t 0) sp0 (kxrt-t-drop sp0 at w)) sp (if (or look low) (kxrt-t-cache sp1) sp1) sorted (if (or look low) (kxrt-order-sort sp) 0)]
     (cond no (kxrt-syscall 231 (kxrt-t-only) 0 0 0 0 0)
           (and (= at 0) low (> (kxrt-load64 sp) 3) (= (kxrt-m-form sp (kxrt-load64 sp) false) 0) (not (kxrt-t-one? sp (kxrt-load64 sp))))
             (kxrt-syscall 231 (kxrt-h-usage) 0 0 0 0 0)

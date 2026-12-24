@@ -311,7 +311,7 @@
 (defn check-cut-off [amu d env]
   (let [run (fn [cmd] (subprocess/run (python/list (concat ["/bin/sh" "-c" "trap '' XFSZ; ulimit -f 64; exec \"$@\"" "sh" (str amu)] cmd)) ** :cwd d :env env :capture_output true :timeout 60))
         rows (for [cmd [["compile" "one.kotoba" "-o" "cut"] (concat ["compile" "sum.kotoba"] P ["-o" "cut"]) ["run" "one.kotoba"]]]
-               (let [r (run cmd)] [(.-returncode r) (.decode (.-stdout r)) (.decode (.-stderr r)) (os/path.exists (pathlib/Path d "cut"))]))
+               (let [r (run cmd)] [(.-returncode r) (.decode (.-stdout r)) (.decode (.-stderr r)) (.exists (pathlib/Path d "cut"))]))
         want [1 "" "amu: EOUTPUT cannot write the whole file; the disk may be full\n" false]
         problems (vec (for [r rows :when (not= r want)] (pr-str r)))]
     (println (if (seq problems) "FAIL" "ok  ") "cut-off" (str/join "; " problems))
