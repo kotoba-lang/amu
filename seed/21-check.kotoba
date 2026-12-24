@@ -6330,7 +6330,7 @@
                                    (recur b used defd false (ck-r6b-push st 0))
                                    (recur b (bit-or used (ck-r6b-head-bit S (+ i 1) b)) defd (ck-r6b-defhead? S (+ i 1) b) (ck-r6b-push st 0))))
                       (= c 58) (let [b (ck-r6b-symend S (+ i 1))]
-                                 (recur b (bit-or (if (ck-r6b-is? S i b ":document") (bit-or used ck-r6b-g-doc) (if (or (ck-r6b-is? S i b ":map") (ck-r6b-is? S i b ":set")) (bit-or used ck-mt-g) used))
+                                 (recur b (bit-or (if (ck-r6b-is? S i b ":document") (bit-or used ck-r6b-g-doc) (if (or (ck-r6b-is? S i b ":map") (ck-r6b-is? S i b ":set") (ck-r6b-is? S i b ":require")) (bit-or used ck-mt-g) used))
                                                   (if (and (>= i 5) (ck-r6b-is? S i b ":keyword") (ck-r6b-is? S (- i 5) i ":set ")) 549755813888 0))   ; KOTOBA-1045
                                         defd false st))
                       (lx-symch? c) (let [b (ck-r6b-symend S i)]
@@ -6424,7 +6424,9 @@
           (string-concat (ck-r6f-t-str m))   ; R6F
           (string-concat (ck-r6m-t-lib m))   ; R6M
           (string-concat (if (and (pos? (bit-and m ck-r6b-g-doc)) (>= (string-index-of S "(reduce ") 0)) (ck-r6f-t-ditems) ""))
-          (string-concat (ck-r6b-pick m ck-mt-g (ck-mt-lib)))))))   ; R6F; KOTOBA-1086: last
+          (string-concat (ck-r6b-pick m ck-mt-g (ck-mt-lib)))
+          (string-concat (if (and (pos? (bit-and m ck-mt-g)) (>= (string-index-of S ":require") 0)) "(defn- __mt-open [] :i64 0)\n" ""))
+          (string-concat (ck-r6b-pick m ck-mt-g "(defn- __mt-last [] :i64 0)\n"))))))   ; R6F; KOTOBA-1086: last
 
 (defn- ck-r6b-lib [S :string] :string (ck-r6b-lib-t S ""))
 
