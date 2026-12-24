@@ -1,0 +1,17 @@
+(ns largest-value (:export [main]))
+
+(defn- best-index [xs :vector-i64] :i64
+  (loop [i 1
+         best-i 0]
+    (if (= i (count xs))
+      best-i
+      (recur (+ i 1)
+             (if (> (nth xs i) (nth xs best-i))
+               i
+               best-i)))))
+
+(defn main [] :i64
+  (let [xs [4 17 9 25 3]
+        b (best-index xs)]
+    (println (nth xs b) "at" b))
+  0)

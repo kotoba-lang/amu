@@ -46,7 +46,7 @@
 ;; ---- traps ----
 (defn- xj-trap [M :vector-i64 sig :i64] :string
   (let [h (vector-at M 250)]
-    (if (> h 0) (string-concat "R(" (string-concat (xj-f M h) (string-concat "(" (string-concat (xj-n sig) "));U();")))) "U();")))
+    (if (> h 0) (string-concat "R(" (string-concat (xj-f M h) (string-concat "(" (string-concat (xj-n (bit-and sig 255)) (string-concat "," (string-concat (xj-n (quot sig 256)) ",0n));U();")))))) "U();")))
 
 ;; ---- functions ----
 (defn- xj-params [k :i64 n :i64 acc :string] :string
@@ -71,7 +71,7 @@
 (defn- xj-quot [M :vector-i64 t :i64] :vector-i64
   (let [a (xj-t M t) b (xj-t M (inc t))]
     (-> M (xj-o (string-concat "if(" (string-concat b (string-concat "===0n||(" (string-concat b (string-concat "===-1n&&" (string-concat a
-                 (string-concat "===-9223372036854775808n)){" (string-concat (xj-trap M 5) "}\n")))))))))
+                 (string-concat "===-9223372036854775808n)){" (string-concat "if(" (string-concat b (string-concat "===0n){" (string-concat (xj-trap M 517) (string-concat "}" (string-concat (xj-trap M 1285) "}\n"))))))))))))))
           (xj-set t (string-concat a (string-concat "/" b))))))
 (defn- xj-bin [M :vector-i64 op :i64 t :i64] :vector-i64
   (let [a (xj-t M t) b (xj-t M (inc t)) s (string-concat "(" (string-concat b "&63n)"))]
@@ -150,7 +150,7 @@
 (defn- xj-table-at [M :vector-i64 t :i64 lit :i64 n :i64] :vector-i64
   (let [a (xj-t M t)]
     (-> M (xj-o (string-concat "if(BigInt.asUintN(64," (string-concat a (string-concat ")>=" (string-concat (xj-n n)
-                 (string-concat "){" (string-concat (xj-trap M 5) "}\n")))))))
+                 (string-concat "){" (string-concat (xj-trap M 261) "}\n")))))))
           (xj-set t (string-concat "dv.getBigInt64(" (string-concat (mem-u2dec (+ XW-POOL (xw-lit M lit LF-POOL)))
                      (string-concat "+A(" (string-concat a ")*8,true)"))))))))
 (defn- xj-fuel [M :vector-i64] :vector-i64
@@ -188,7 +188,7 @@
       14 (xj-rt M a b c) 15 (xj-cap M a b c) 16 (xj-str M a b) 17 (xj-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xj-fuel M))
       19 (xj-o M (string-concat "return " (string-concat (xj-t M a) ";\n")))
-      20 (xj-o M (string-concat (xj-trap M 5) "\n"))
+      20 (xj-o M (string-concat (xj-trap M (+ 5 (* 256 a))) "\n"))
       21 (xj-table-at M a b c)
       22 (xj-set M a (xj-n (xw-tab M b)))
       23 (xj-calli M i b c)
@@ -231,7 +231,7 @@
 
 (defn- xj-build [M :vector-i64 S :string rt :i64] :vector-i64
   (let [a (-> M (xs-clear 197) (mem-set 197 rt) (xg-set 0 0) (xg-set 1 0) (xg-set 2 0) (xg-set 3 0) (xg-set 4 1)
-              (xg-check-fns S 1) (xg-check-sir 1) (xw-check-float 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))]
+              (drv-main-gate S true) (xg-check-fns S 1) (xg-check-sir 1) (xw-check-float 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))]
     (cond (not= (vector-at a MM-ERR) 0) a
           (= (xg-get a 1) 0) (xg-err a 7102 0)
           (or (= (vector-at a 199) 0) (= (vector-at a 198) 0) (= (vector-at a 250) 0)) (xg-err a 7102 1)
@@ -261,5 +261,5 @@
           (= (string-length (xw-rt-src false)) 0)
             (let [w (io-err "seed-js-browser: E7106 a section marker of the seed/77 runtime text is missing\n")] 1)
           :else (let [original (drv-read src) guest (string-concat original (ck-r6b-lib original))
-                      s (string-concat guest (xw-rt-src false))]
+                      s (string-concat guest (nm-lib-wrap (xw-rt-src false)))]
                   (xj-report (xj-build (xg-front s) s (string-length guest)) src out)))))

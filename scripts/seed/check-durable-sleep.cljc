@@ -54,6 +54,14 @@
                (str "(say (fs " (lit (str scope "/finalRENAME_SEP" scope "/link/stolen")) "))")
                (str "(say (fs " (p "finalEXISTS_SEP") "))")])))
 
+(defn link-guest [scope]
+  (let [p (fn [rest-] (lit (str scope "/" rest-)))]
+    (guest-of [(str "(say (fs " (p "realEXISTS_SEP") "))")
+               (str "(say (fs " (p "dir/fEXISTS_SEP") "))")
+               (str "(say (fs " (p "file-linkEXISTS_SEP") "))")
+               (str "(say (fs " (p "dir-link/fEXISTS_SEP") "))")
+               (str "(say (fs " (p "file-linkFSYNC_SEP") "))")])))
+
 (defn unlink-guest [scope outside]
   (let [p (fn [rest-] (lit (str scope "/" rest-)))]
     (guest-of [(str "(say (fs " (p "remove-meUNLINK_SEP") "))")
@@ -116,6 +124,15 @@
     (case "replace-and-refusals" (compile- producer "replace" (fs-guest scope outside) target) fs-env :stdout-is (b "1|1|hello|0|1|new|1|a|1|0|0|0|0|1|"))
     (chk (and (u/deq (rd (pathlib/Path scope "final")) (b "hello")) (not (.exists (pathlib/Path scope "tmp"))) (not (.exists (pathlib/Path outside "stolen")))) "replace result")
     (chk (and (u/deq (rd (pathlib/Path scope "old")) (b "new")) (not (.exists (pathlib/Path scope "new"))) (u/deq (rd (pathlib/Path scope "b")) (b "a"))) "rename results")
+    ;; A link that stays inside the granted root is not followed either.
+    (let [link-scope (pathlib/Path output "link-scope")
+          _ (do (.mkdir link-scope) (.mkdir (pathlib/Path link-scope "dir")))
+          _ (.write_text (pathlib/Path link-scope "real") "r")
+          _ (.write_text (pathlib/Path link-scope "dir" "f") "f")
+          _ (os/symlink "real" (pathlib/Path link-scope "file-link"))
+          _ (os/symlink "dir" (pathlib/Path link-scope "dir-link") ** :target_is_directory true)]
+      (case "links-inside-the-scope" (compile- producer "links" (link-guest link-scope) target)
+            (pyenv "KEXE_ALLOW" "35,37,38" "KEXE_CAP_RESOURCES_35" (str link-scope)) :stdout-is (b "1|1|0|0|0|")))
     (let [unlink-scope (pathlib/Path output "unlink-scope") unlink-outside (pathlib/Path output "unlink-outside")
           _ (do (.mkdir unlink-scope) (.mkdir unlink-outside))
           _ (.write_text (pathlib/Path unlink-scope "remove-me") "inside")
@@ -130,7 +147,7 @@
       (chk (and (= (.read_text (pathlib/Path unlink-outside "outside-file")) "outside") (= (.read_text (pathlib/Path unlink-outside "parent-target")) "outside-parent")) "outside untouched")
       (let [ungranted (compile- producer "unlink-ungranted" (unlink-guest unlink-scope unlink-outside) target)]
         (case "unlink-wire-not-granted" ungranted (pyenv "KEXE_ALLOW" "37,38" "KEXE_CAP_RESOURCES_35" (str unlink-scope))
-              :want-exit 120 :stderr-has [sigill (b "KEXE_CAP {:wire 35 :refused :not-granted}\n")]))
+              :want-exit 126 :stderr-has [sigill (b "KEXE_CAP {:wire 35 :refused :not-granted}\n")]))
       (case "unlink-malformed-duplicate-token" (compile- producer "unlink-malformed" src-unlink-malformed target) unlink-env :want-exit 120 :stderr-has [sigill]))
     (let [fsync-one (compile- producer "fsync-one" src-fsync-only target)]
       (case "fsync-trailing-bytes" fsync-one fs-env :args [(str scope "/finalFSYNC_SEPx")] :want-exit 120 :stderr-has [sigill]))
@@ -139,7 +156,7 @@
       (let [req (compile- producer "sleep-request" src-sleep-req target)]
         (doseq [[name arg] [["sleep-over-60000" "sleep 60001"] ["sleep-not-decimal" "sleep 1x"] ["sleep-no-number" "sleep "]]]
           (case name req clock-env :args [arg] :want-exit 120 :stderr-has [sigill]))
-        (case "sleep-wire-not-granted" req (pyenv "KEXE_ALLOW" "37,38") :args ["sleep 1"] :want-exit 120
+        (case "sleep-wire-not-granted" req (pyenv "KEXE_ALLOW" "37,38") :args ["sleep 1"] :want-exit 126
               :stderr-has [sigill (b "KEXE_CAP {:wire 7 :refused :not-granted}\n")]))
       (let [host (get {"aarch64" "aarch64-linux" "arm64" "aarch64-linux" "x86_64" "x86_64-linux" "AMD64" "x86_64-linux"} (platform/machine))
             [text unity-pins] (unity-text)

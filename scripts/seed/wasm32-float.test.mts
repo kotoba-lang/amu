@@ -154,14 +154,11 @@ describe("f -> i64 outside [-2^63, 2^63) traps on both", { skip }, () => {
   const dir = mkdtempSync(join(tmpdir(), "amu-wasm32-f2i-"));
   for (const [w, F] of [["f64", (x: string) => x], ["f32", (x: string) => `(f64-to-f32-rounded ${x})`]] as const) {
     for (const [k, x] of TRAPS.entries()) {
-      it(`${w}-to-i64-truncating ${x}`, async (t) => {
+      it(`${w}-to-i64-truncating ${x}`, async () => {
         const name = `t_${w}_${k}`;
         writeFileSync(join(dir, `${name}.kotoba`), `(ns t (:export [main]))\n(defn main [] :i64 (${w}-to-i64-truncating ${F(x)}))\n`);
         const ref = reference(dir, name);
-        // Known divergence, not this emitter's: the x86_64-linux static route (seed/70) still saturates f64 -> i64
-        // (cvttsd2si), where aarch64 traps (JUN-846). The wasm32 route follows the aarch64 reference.
-        if (host === "linux" && w === "f64") t.diagnostic(`x86_64-linux native f64 -> i64 gave ${ref.value} (status ${ref.status})`);
-        else assert.notEqual(ref.status, 0, "the native build traps");
+        assert.notEqual(ref.status, 0, "the native build traps");
         compileWasm(dir, name, "wasm32", `${name}.wasm`);
         assert.equal((await runWasm(dir, `${name}.wasm`)).trapped, true, "the wasm32 build traps");
       });

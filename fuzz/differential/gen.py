@@ -567,6 +567,7 @@ def modules(src,mode):
     main, in this order, so it calls only its own module and earlier ones; the m functions stay in main. Other modules make the
     records of a with its functions mkr and mkw."""
     if mode=="shared": m,l=split(src); return [("lib",l),("main",m)]
+    if mode=="case": return [(re.match(r"\(ns (\S+)",t)[1],t) for t in re.split(r"(?m)^(?=\(ns )",src)[1:]]   # a fixed program: one module after the other
     head,*L=[l for l in src.split("\n") if l]; r=random.Random(src); fn=lambda l:re.match(r"\(defn-? (\S+)",l); g=[l for l in L if fn(l) and re.match(r"g\d+$",fn(l)[1])]
     cut=sorted(r.choice([0,1,1,2]) for _ in g); cut[0]=0; home={fn(l)[1]:c for l,c in zip(g,cut)}; rec=any(l.startswith("(defrecord") for l in L); out=[]
     for k,name in enumerate(["a","b","main"]):

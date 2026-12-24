@@ -1,18 +1,18 @@
 ;; f32 -> i64 (JUN-633, ADR 0398) and f64 -> i64 (JUN-846) truncation on the aarch64 route (seed/41).
 ;;
 ;; seed/41's gn-fl-un emits `f32-to-i64-truncating` (SIR UOP 37) with ADR 0395's semantics, as the x86 object route
-;; does: truncation toward zero; a NaN, +-Inf or any operand outside [-2^63, 2^63) reaches brk #0 instead of fcvtzs's
+;; does: truncation toward zero; a NaN, +-Inf or any operand outside [-2^63, 2^63) reaches brk #261 (256 + stop number 5, ADR 0430) instead of fcvtzs's
 ;; saturated answer. Compiles with a native Amu compiler for --target aarch64-macos, packages with the pinned Mac
 ;; packager and runs natively (this script stages and observes; it emits nothing):
 ;;
 ;; * guard: the payload exporting the conversion carries, exactly once,
 ;;     fmov s0,wX ; movz xD,#0xdf00,lsl #16 ; fmov s1,wD ; fcmp s0,s1 ; b.lt +4 ; fneg s1,s1 ; fcmp s1,s0 ; b.gt +2 ;
-;;     brk #0 ; fcvtzs xD,s0
+;;     brk #261 ; fcvtzs xD,s0
 ;;   with one D, and no single-precision fcvtzs anywhere else; a function with two conversions carries two guards;
 ;; * f64 -> i64 (UOP 32, JUN-846) is the same guard at double precision, once per use (the reference traps NaN, +-Inf
 ;;   and every |x| >= 2^63; fcvtzs would saturate):
 ;;     fmov d0,xX ; movz xD,#0xc3e0,lsl #48 ; fmov d1,xD ; fcmp d0,d1 ; b.lt +4 ; fneg d1,d1 ; fcmp d1,d0 ; b.gt +2 ;
-;;     brk #0 ; fcvtzs xD,d0
+;;     brk #261 ; fcvtzs xD,d0
 ;; * opt-in: payloads that do not name the conversion keep the SHA-256 they have under the main 26833b16 root;
 ;; * execution, packaged and signed on this Mac: in-range operands return the truncated integer (including -2^63 ->
 ;;   INT64_MIN, 2^63 - 2^39, +-0, denormals, +-0.99999994, +-2.5); NaNs (quiet, signalling, negative), +-Inf, 2^63,
@@ -46,18 +46,18 @@
 ;; bits. Their native results are checked separately in this integration.
 ;; JUN-846: the cases that name f64-to-i64-truncating (basic, literal, div-trunc, neg-abs-sqrt, min-max, f32-conv) now
 ;; carry the double guard and moved; float-f64-cmp, float-f64-unordered and float-f32-cmp name no conversion and are
-;; unchanged.
+;; unchanged. KOTOBA-1080 (ADR 0430): the stop of the guard became brk #261, so the same six cases and d64 moved again.
 (def unchanged
-  [["float-f64-basic" "a2c90acedf196f84213e55d3209be6cdcb62bb65a31a3b0c595e1c024d52eff5"]
-   ["float-f64-literal" "efba8429890323d8aec4a405b6bc8f65f0c0ca773135c6341904e9021bb1a0ee"]
-   ["float-f64-div-trunc" "abb54f6f44af7f68ed3d21f7727b12e9fc1555606ca63ba9c2d5736efa7038fc"]
-   ["float-f64-neg-abs-sqrt" "3230bc36caee3e893faadb51b5f2274de38df1b279dcd428f982f428c806ddde"]
+  [["float-f64-basic" "19ffaad386974a67da0882cef304698d4c9b7fffc7a459d8bbc588549d013b65"]
+   ["float-f64-literal" "0e846d898e3acf81a1f43cb4f18d23edf9d15cf94f706b670df0bd9b096cf8ab"]
+   ["float-f64-div-trunc" "1caae84a5907203b7175f52355bc8806846f3b0c56bd59537045f60dd45a7947"]
+   ["float-f64-neg-abs-sqrt" "d7aa1a3e74aac87d91c4f5754abf6e371664f681cadd8d5da16cabfb64c3c996"]
    ["float-f64-cmp" "9f1bc1bec464d34e3e307f7d425f91138fd539a099c07fe98072a6dd6eb6816c"]
-   ["float-f64-min-max" "73a3bef116536c368de53a4675668befa5907e1a4f7bfb11a3563d1bf71847cf"]
-   ["float-f32-conv" "0509db2448d7b2b695558b85d85ec521de1615c12fb3d70ebb362b774e5fac82"]
+   ["float-f64-min-max" "36ba67ad4322a775fb8fb3b8fa9608a297289306f7adedd3b45292e447aee04e"]
+   ["float-f32-conv" "6e865a9a286f1ea5155b46db8777d9f9e390297e500e9d9ac1fcca4844a7af04"]
    ["float-f64-unordered" "96d77de223bed4e18a5768a5abdb55cc7e2df6c02944ebb082ad2b99b187cc54"]
    ["float-f32-cmp" "2629d0afcd6fb9520f037a8c40678e735bf00a6eb44912e86163d20422eb3264"]])
-(def d64 "7d9f1baa1962dd3c4c3f03d0c090bd4707ed9605d6684991875b26d8327c1619")   ; the F64 payload under the same root
+(def d64 "bb56a0da06e04430001c6c31d803de7a6339ed0e0264949bc5b671caa03e3363")   ; the F64 payload under the same root
 (def in-range [0x00000000 0x80000000 0x00000001 0x807fffff 0x3f7fffff 0xbf7fffff 0x3f800000 0xbfc00000
                0x40200000 0xc0200000 0x4b000001 0xcaffffff 0x4f000000 0xcf800001 0x5e800000 0x5effffff
                0xdeffffff 0xdf000000])
@@ -120,10 +120,10 @@
          i)))
 
 (def shape32 {:w0 0x1E270000 :movz 0xD2BBE000 :fmov1 0x1E270001
-              :tail [(bit-or 0x1E202000 (bit-shift-left 1 16)) 0x5400008B 0x1E214021 0x1E202020 0x5400004C 0xD4200000]
+              :tail [(bit-or 0x1E202000 (bit-shift-left 1 16)) 0x5400008B 0x1E214021 0x1E202020 0x5400004C 0xD42020A0]
               :fcvt 0x9E380000})
 (def shape64 {:w0 0x9E670000 :movz 0xD2F87C00 :fmov1 0x9E670001
-              :tail [(bit-or 0x1E602000 (bit-shift-left 1 16)) 0x5400008B 0x1E614021 0x1E602020 0x5400004C 0xD4200000]
+              :tail [(bit-or 0x1E602000 (bit-shift-left 1 16)) 0x5400008B 0x1E614021 0x1E602020 0x5400004C 0xD42020A0]
               :fcvt 0x9E780000})
 (defn guards [ws] (find-guards ws shape32))
 (defn guards64 [ws] (find-guards ws shape64))

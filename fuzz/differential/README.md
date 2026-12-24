@@ -19,9 +19,9 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
 | `shared` | vectors made from each other with `conj` and `vector-drop` and changed with `vector-assoc!`: through a second name, a function, a function value, a protocol method, a record, a list, a map, an option, nested loops and `arena-scope` (amu#2011) |
 
-Not generated: floats, strings, documents and closures over a vector; records, maps and function values only in `shared`.
+Not generated: floats, strings, documents and closures over a vector; records, maps and function values only in `shared` and `holder`. Maps and sets have their own test: `../maps`.
 
-`--target x86_64-kx64 --mode shared` makes two modules of each program, `--target wasm32-wasi` needs `wasmtime`.
+`--target x86_64-kx64` with the modes `shared`, `owner` and `holder` makes two or three modules of each program; `--target wasm32-wasi` needs `wasmtime`.
 
 A mode and a seed always give the same program, so `WRONG diamond 13` can be repeated with `--mode diamond --seed 13
 --count 1 --keep DIR`. When a wrong result is found, reduce it by hand or with a script, and add the small program to

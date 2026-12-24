@@ -7,8 +7,8 @@ Exit 0 only when every program compiled and agreed. A program that is refused, d
 --seconds is a failure: a short run must not look like a full one. --fuel (Linux) reruns each program with exactly the
 fuel it used, which must succeed, and with one unit less, which must stop on the fuel limit. --cases also runs every
 DIR/*.kotoba, whose first line is `;; expect: N`. x86_64-kx64 (modes shared,
-owner and holder, without --fuel and --cases) makes two or three modules of each program, links them with --format kx64-v1 and runs them with
-the runner of the same compiler. wasm32-wasi runs in the `wasmtime` of the PATH. For ARM64 Linux
+owner and holder, without --fuel) makes two or three modules of each program, links them with --format kx64-v1 and runs them with
+the runner of the same compiler; its --cases are in cases-modules, with all modules of a program in one file. wasm32-wasi runs in the `wasmtime` of the PATH. For ARM64 Linux
 programs under qemu set KEXE_SECCOMP=if-available (it is passed on): qemu has no seccomp.
 """
 import argparse,collections,concurrent.futures as cf,hashlib,os,re,shutil,subprocess,sys,tempfile,time
@@ -70,7 +70,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="amu-diff-") as D, cf.ThreadPoolExecutor(o.jobs) as ex:
         D=os.path.realpath(D); work=[(m,s) for m in o.mode.split(",") for s in range(o.seed,o.seed+o.count)]
         if o.target=="x86_64-kx64":
-            if set(o.mode.split(","))-{"shared","owner","holder"} or o.fuel or o.cases: sys.exit("x86_64-kx64: --mode shared, owner or holder, without --fuel and --cases")
+            if set(o.mode.split(","))-{"shared","owner","holder"} or o.fuel: sys.exit("x86_64-kx64: --mode shared, owner or holder, without --fuel")
             shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)),"../../seed/x86_64-kx64-runner.kotoba"),D+"/runner.kotoba"); q=build(o,D,"runner.kotoba","runner")
             if q[0]!=0: sys.exit("runner: "+q[1][-300:])
         cases=sorted(f[:-7] for f in os.listdir(o.cases) if f.endswith(".kotoba") and f[0]!=".") if o.cases else []

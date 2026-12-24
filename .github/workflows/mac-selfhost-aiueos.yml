@@ -1,10 +1,8 @@
 name: mac-selfhost-aiueos
 
 on:
-  merge_group:
-    types: [checks_requested]
   pull_request:
-    paths:
+    paths: &mac-paths
       - '.github/workflows/mac-selfhost-aiueos.yml'
       - '.github/workflows/selfhost-native.yml'
       - 'scripts/seed/check-aiueos-user-elf-native.cljc'
@@ -88,6 +86,8 @@ on:
       - 'scripts/seed/test-write-bootstrap-descriptors.cljc'
       - 'scripts/seed/check-descriptor-writer-ci.cljc'
       - 'scripts/seed/check-public-macos-product.cljc'
+      - 'scripts/seed/check-capability-list.cljc'
+      - 'scripts/seed/check-compile-target.cljc'
       - 'scripts/seed/check-repin-inventory-native.sh'
       - 'tools/repin/**'
       - 'test/fixtures/repin/**'
@@ -103,6 +103,7 @@ on:
       - 'bin/x86_64-linux/**'
       - 'native-product.json'
       - 'scripts/seed/check-host-default-target.cljc'
+      - 'scripts/seed/check-public-projects.cljc'
       - 'examples/foundation-starter/MACOS-ARM64.md'
       - 'scripts/seed/check-macos-core-adoption.cljc'
       - 'scripts/seed/collect-macos-crash-summary.cljc'
@@ -114,10 +115,19 @@ on:
       - 'seed/bootstrap/aarch64-macos/**'
       - 'seed/compiler-core.json'
       - 'seed/adoption-aiueos-llm-v1-20261026.json'
+  # Not in the merge queue: no job here is a required check, and macOS runners are few. main checks the merged tree.
+  push:
+    branches: [main]
+    paths: *mac-paths
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to the same pull request, or to main, stops the older run, so that no old run holds a macOS runner.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   mac-resident:
@@ -188,6 +198,21 @@ jobs:
         run: >-
           basilisp run -p scripts/seed scripts/seed/check-public-macos-product.cljc --
           --output "$RUNNER_TEMP/public-macos-product"
+      - name: Listed, limited and refused capabilities of the Mac command, libraries included (KOTOBA-1079)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-capability-list.cljc --
+          --amu "$PWD/bin/amu" --output "$RUNNER_TEMP/capability-list" --projects --dev
+      - name: compile --target of the macOS command (KOTOBA-1089); the Linux job compares the programs with its own
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-compile-target.cljc --
+          --amu "$PWD/bin/amu" --output "$RUNNER_TEMP/compile-target-mac"
+      - name: The macOS command answers programs of several files and runtime profiles as the shared table says (KOTOBA-1081)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc --
+          --amu bin/amu --output "$RUNNER_TEMP/public-projects-mac"
       - name: Each public entry names its own host; the Mac root refuses an omitted target (KOTOBA-174)
         if: steps.gate.outputs.skip != 'true'
         run: >-
@@ -571,6 +596,7 @@ jobs:
           path: |
             ${{ runner.temp }}/mac-root-admission.json
             ${{ runner.temp }}/public-macos-product/
+            ${{ runner.temp }}/public-projects-mac/public-projects.json
             ${{ runner.temp }}/mac-cli-host/
             ${{ runner.temp }}/host-default-mac/host-default-target.json
             ${{ runner.temp }}/mac-root/mac-aiueos-user-target.json
@@ -618,6 +644,13 @@ jobs:
           name: mac-aiueos-core-adoption
           path: ${{ runner.temp }}/mac-core/mac-core-adoption.json
           if-no-files-found: warn
+      - name: Upload the programs the macOS command compiled for other systems (KOTOBA-1089)
+        if: steps.gate.outputs.skip != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-compile-target-programs
+          path: ${{ runner.temp }}/compile-target-mac/programs/
+          if-no-files-found: error
       - name: Upload Mac-produced Linux candidates
         if: steps.gate.outputs.skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -687,6 +720,11 @@ jobs:
         with:
           name: mac-cross-linux-candidates
           path: ${{ runner.temp }}/mac-cross
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          name: mac-compile-target-programs
+          path: ${{ runner.temp }}/compile-target-mac
       - name: Execute Mac-produced x86 compiler and verify native fixed point
         if: steps.gate.outputs.skip != 'true'
         run: >-
@@ -699,6 +737,16 @@ jobs:
         run: >-
           basilisp run -p scripts/seed scripts/seed/check-host-default-target.cljc -- --isa x86_64 --reproduce
           --output "$RUNNER_TEMP/host-default-x86"
+      - name: The Linux command checks, compiles and runs programs made of several files (KOTOBA-1081)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-public-projects.cljc --
+          --amu bin/x86_64-linux/amu --output "$RUNNER_TEMP/public-projects-x86"
+      - name: The same program and target give the same bytes on macOS and on Linux (KOTOBA-1089)
+        if: steps.gate.outputs.skip != 'true'
+        run: >-
+          basilisp run -p scripts/seed scripts/seed/check-compile-target.cljc --
+          --amu bin/x86_64-linux/amu --output "$RUNNER_TEMP/compile-target-x86" --same-as "$RUNNER_TEMP/compile-target-mac"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && steps.gate.outputs.skip != 'true'
         with:
@@ -706,8 +754,41 @@ jobs:
           path: |
             ${{ runner.temp }}/cross-x86/native-fixed-point.json
             ${{ runner.temp }}/host-default-x86/host-default-target.json
+            ${{ runner.temp }}/public-projects-x86/public-projects.json
           if-no-files-found: warn
       - if: success() && steps.gate.outputs.skip != 'true'
         uses: ./.github/actions/ci-save
         with:
           key: ${{ steps.gate.outputs.key }}
+  # Nobody waits for the result on main, so a failure there opens an issue, or adds a comment to the open one.
+  # A run that a newer push stopped is not reported. 'cancelled' here is a job that ran out of time or lost its runner.
+  report-main-failure:
+    needs: [mac-resident, repin-inventory, mac-root, native-cross-arm64, native-cross-x86_64]
+    if: ${{ !cancelled() && github.event_name == 'push' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Report the failure in an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The macOS checks fail on main (mac-selfhost-aiueos)
+          BODY: |
+            The macOS checks did not pass on main at ${{ github.sha }}.
+
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            mac-resident: ${{ needs.mac-resident.result }}
+            repin-inventory: ${{ needs.repin-inventory.result }}
+            mac-root: ${{ needs.mac-root.result }}
+            native-cross-arm64: ${{ needs.native-cross-arm64.result }}
+            native-cross-x86_64: ${{ needs.native-cross-x86_64.result }}
+        run: |
+          number=$(gh issue list --state open --limit 200 --json number,title --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --label bug --body "$BODY"
+          fi

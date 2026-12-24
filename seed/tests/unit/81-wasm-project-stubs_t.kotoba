@@ -16,15 +16,20 @@
 (defn- t-uleb-value [M :vector-i64 at :i64 shift :i64] :i64
   (let [b (xg-code-byte M at) part (i64-shift-left (bit-and b 127) shift)]
     (if (< b 128) part (bit-or part (t-uleb-value M (+ at 1) (+ shift 7))))))
+;; the type and body rows of a complete archive, as xw-project-module writes them after its check
+(defn- t-archive-types [M :vector-i64 L :vector-i64 start :i64 count :i64] :vector-i64
+  (if (xw-project-archive-readable? L start count) (xw-project-type-rows (xw-uleb M count) L 0 count) (xg-err M 7103 0)))
+(defn- t-archive-bodies [M :vector-i64 L :vector-i64 start :i64 count :i64] :vector-i64
+  (if (xw-project-archive-readable? L start count) (xw-project-body-rows (xw-uleb M count) L 0 count) (xg-err M 7103 0)))
 (defn- t-archive-payload [M :vector-i64 L :vector-i64 size :i64] :i64
   (let [ready (-> M (mem-set MM-ERR 0) (mem-set MM-CODE-N 1))
-        types (xw-project-archive-types ready L 6 2)]
+        types (t-archive-types ready L 6 2)]
     (cond (not (pj-ok types)) 62
           (not= (xg-pos M) 3) 63
           (or (not= (xg-code-byte M 0) 2) (not= (xg-code-byte M 1) 0)
               (not= (xg-code-byte M 2) 0)) 64
           :else (let [reset (mem-set M MM-CODE-N 1)
-                      bodies (xw-project-archive-bodies reset L 6 2)
+                      bodies (t-archive-bodies reset L 6 2)
                       len1 (t-archive-u32 L 5) len2 (t-archive-u32 L (+ size 5))
                       p1 (t-uleb-end M 1) p2 (+ p1 len1) p3 (t-uleb-end M p2)]
                   (cond (not (pj-ok bodies)) 65
@@ -36,11 +41,11 @@
                         (not= (xg-pos M) (+ p3 len2)) 71
                         :else (let [bad (pj-ibset L size 99)
                                     reset2 (mem-set M MM-CODE-N 1)
-                                    rejected (xw-project-archive-bodies reset2 bad 6 2)]
+                                    rejected (t-archive-bodies reset2 bad 6 2)]
                                 (cond (pj-ok rejected) 72
                                       (not= (xg-pos M) 0) 73
                                       :else (let [clear (mem-set M MM-ERR 0)
-                                                  rejected-types (xw-project-archive-types clear bad 6 2)]
+                                                  rejected-types (t-archive-types clear bad 6 2)]
                                               (cond (pj-ok rejected-types) 74
                                                     (not= (xg-pos M) 0) 75
                                                     :else 0)))))))))
@@ -127,7 +132,7 @@
                                                     (not= (pj-l L pj-k-img) size2) 52
                                                     (not= (t-archive-u32 L 0) 6) 53
                                                     :else (let [clear (mem-set M MM-ERR 0)
-                                                                thunk (xw-rec clear 0 31 0 0)
+                                                                thunk (xw-rec clear 0 32 0 0)
                                                                 denied (xw-project-archive thunk L 6)]
                                                             (cond (pj-ok denied) 60
                                                                   (not= (pj-l L pj-k-img) size2) 61
