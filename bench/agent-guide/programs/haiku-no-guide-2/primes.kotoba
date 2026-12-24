@@ -1,0 +1,15 @@
+(defn prime? [n]
+  (and (> n 1)
+       (loop [d 2]
+         (cond
+           (> (* d d) n) true
+           (= 0 (mod n d)) false
+           :else (recur (inc d))))))
+
+(defn main []
+  (loop [n 2]
+    (when (< n 30)
+      (when (prime? n)
+        (println n))
+      (recur (inc n))))
+  0)

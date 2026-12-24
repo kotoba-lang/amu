@@ -1,0 +1,17 @@
+(defn apply-op [stack tok]
+  (let [b (peek stack)
+        a (peek (pop stack))
+        base (pop (pop stack))]
+    (conj base (cond
+                 (= tok "+") (+ a b)
+                 (= tok "-") (- a b)
+                 :else (* a b)))))
+
+(defn step [stack tok]
+  (if (contains? #{"+" "-" "*"} tok)
+    (apply-op stack tok)
+    (conj stack (parse-long tok))))
+
+(defn main []
+  (println (peek (reduce step [] (split "3 4 + 2 *" " "))))
+  0)

@@ -1,0 +1,29 @@
+(ns sort-numbers (:export [main]))
+
+(defn- pass-once [v :vector-i64 j :i64] :vector-i64
+  (if (> (nth v j) (nth v (+ j 1)))
+    (vector-assoc (vector-assoc v j (nth v (+ j 1))) (+ j 1) (nth v j))
+    v))
+
+(defn- sweep [v :vector-i64 j :i64] :vector-i64
+  (if (>= j (- (count v) 1))
+    v
+    (sweep (pass-once v j) (+ j 1))))
+
+(defn- bubble-sort [v :vector-i64] :vector-i64
+  (loop [i 0
+         w v]
+    (if (= i (count v))
+      w
+      (recur (+ i 1) (sweep w 0)))))
+
+(defn- join-nums [v :vector-i64] :string
+  (loop [i 1
+         out (str (nth v 0))]
+    (if (= i (count v))
+      out
+      (recur (+ i 1) (str out " " (nth v i))))))
+
+(defn main [] :i64
+  (println (join-nums (bubble-sort [5 3 8 1 9 2])))
+  0)

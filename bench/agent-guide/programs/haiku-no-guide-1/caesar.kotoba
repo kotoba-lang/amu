@@ -1,0 +1,11 @@
+(defn shift-char [c]
+  (if (and (>= (int c) (int \a)) (<= (int c) (int \z)))
+    (char (+ (mod (+ (- (int c) (int \a)) 3) 26) (int \a)))
+    c))
+
+(defn caesar [s]
+  (apply str (map shift-char s)))
+
+(defn main []
+  (println (caesar "xyz abc"))
+  0)

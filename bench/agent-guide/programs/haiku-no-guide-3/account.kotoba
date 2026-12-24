@@ -1,0 +1,16 @@
+(defrecord Account [owner balance])
+
+(defn withdraw [acc amount]
+  (if (< (:balance acc) amount)
+    nil
+    (assoc acc :balance (- (:balance acc) amount))))
+
+(defn main []
+  (let [a (->Account "Mei" 100)
+        b (withdraw a 30)]
+    (println (:owner b) (:balance b))
+    (let [c (withdraw b 500)]
+      (if (nil? c)
+        (println "refused")
+        (println (:owner c) (:balance c)))))
+  0)
