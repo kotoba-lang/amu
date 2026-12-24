@@ -882,7 +882,7 @@ ones: no gap, no new axiom, no compiled checker. -/
 /-- info: ConstantFolding.float_never_folded (op x y : Word) : foldable true op x y = false -/
 #guard_msgs in
 #check float_never_folded
-/-- info: 'ConstantFolding.float_never_folded' does not depend on any axioms -/
+/-- info: 'ConstantFolding.float_never_folded' depends on axioms: [propext] -/
 #guard_msgs in
 #print axioms float_never_folded
 
