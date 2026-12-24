@@ -1599,7 +1599,7 @@
         (string=? s ":io/write-error") 39 (string=? s ":io/read") 41 (string=? s ":gpu/compute") 42
         (string=? s ":process/spawn") 20 (string=? s ":entropy/draw") 23 (string=? s ":sys/cwd") 40
         (string=? s ":net/listen") 43 (string=? s ":net/accept") 44 (string=? s ":net/dial") 45
-        (string=? s ":net/read") 46 (string=? s ":net/write") 47 :else -1))
+        (string=? s ":net/read") 46 (string=? s ":net/write") 47 (string=? s ":fs/read") 48 (string=? s ":fs/write") 49 :else -1))
 ;; the declared set node v of the module being read (L[pj-k-errmod])
 (defn- pj-r5b-decl [M :vector-i64 L :vector-i64 S :string v :i64] :vector-i64
   (let [m (pj-l L pj-k-errmod)
@@ -1607,9 +1607,7 @@
                (if (= c 0)
                  acc
                  (let [w (if (= (pj-kind M c) ND-KW) (pj-r5b-wire (pj-text M S c)) -1)]
-                   (recur (pj-next M c) (bit-or acc (cond (= w 47) 281474976710656
-                                                          (and (>= w 0) (< w 47)) (i64-shift-left 1 w)
-                                                          :else 0))))))]
+                   (recur (pj-next M c) (bit-or acc (ck-wire-bit w))))))]
     (if (or (= (pj-kind M v) ND-SET) (= (pj-kind M v) ND-VEC))
       (let [w (pj-mset L m pj-mf-caps (+ mask 1))] M)
       (pj-err M E-PROJ-NSFORM v))))

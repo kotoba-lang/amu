@@ -541,6 +541,7 @@
         (= w 37) ":io/write" (= w 38) ":cli/args" (= w 39) ":io/write-error" (= w 40) ":sys/cwd"
         (= w 41) ":io/read" (= w 42) ":gpu/compute" (= w 43) ":net/listen" (= w 44) ":net/accept"
         (= w 45) ":net/dial" (= w 46) ":net/read" (= w 47) ":net/write"
+        (= w 48) ":fs/read" (= w 49) ":fs/write"
         :else (string-concat "wire-" (hc-dec w))))
 (defn- mc-ungranted-cap-name [original :string profile :string] :string
   (let [S (string-concat original (ck-r6b-lib original))
@@ -553,7 +554,7 @@
             extra (bit-and used (bit-not allowed))]
         (if (= extra 0) ""
           (loop [w 0]
-            (cond (>= w 48) ""
+            (cond (>= w 50) ""
                   (not= (bit-and extra (ck-wire-bit w)) 0) (mc-wire-name w)
                   :else (recur (+ w 1)))))))))
 ;; Return true if the ns header has a (:capabilities ...) clause.

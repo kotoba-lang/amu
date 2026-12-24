@@ -392,9 +392,11 @@
 ;; whose keyword is its key (E2128 otherwise), registered like an inline schema, after the defrecords
 (defn- ck-schemas-map [M :vector-i64 ns :i64] :i64
   (let [c2 (nm-nth M ns 2)
-        c3 (nm-nth M ns 3)]
+        c3 (nm-nth M ns 3)
+        c4 (nm-nth M ns 4)]
     (cond (and (= (nm-kind M c2) ND-LIST) (= (nm-head-of M (nm-first M c2)) KW-SCHEMAS)) (nm-nth M c2 1)
           (and (= (nm-kind M c3) ND-LIST) (= (nm-head-of M (nm-first M c3)) KW-SCHEMAS)) (nm-nth M c3 1)
+          (and (= (nm-kind M c4) ND-LIST) (= (nm-head-of M (nm-first M c4)) KW-SCHEMAS)) (nm-nth M c4 1)
           :else 0)))
 (defn- ck-schemas [M :vector-i64] :vector-i64
   (let [ns (vector-at M MM-NS-NODE)
@@ -2571,6 +2573,7 @@
                 42 KW-GPU-COMPUTE   ; ADR 0371
                 11 KW-LLM-GENERATE
                 43 KW-NET-LISTEN 44 KW-NET-ACCEPT 45 KW-NET-DIAL 46 KW-NET-READ 47 KW-NET-WRITE
+                48 KW-FS-READ 49 KW-FS-WRITE   ; KOTOBA-1073
                 0)))
 (defn- ck-wire-ok [k :i64] :i64
   (cond (= k KW-FS-APP-DATA) 1 (= k KW-CLI-ARGS) 1 (= k KW-IO-WRITE-ERROR) 1 (= k KW-IO-WRITE) 1
@@ -2582,6 +2585,7 @@
         (= k KW-LLM-GENERATE) 1   ; exact llm-v1 nominal request/result only
         (= k KW-NET-LISTEN) 1 (= k KW-NET-ACCEPT) 1 (= k KW-NET-DIAL) 1
         (= k KW-NET-READ) 1 (= k KW-NET-WRITE) 1
+        (= k KW-FS-READ) 1 (= k KW-FS-WRITE) 1   ; KOTOBA-1073: wires 48 49 (:string :string)
         :else 0))
 
 ;; the request/result type of the shape, 0 when the shape is not one of seed/HEADS :cap-shapes
@@ -5710,7 +5714,7 @@
 (def ck-s-loopn 12)  ; loop nesting depth of the expression being checked
 (def ck-s-andor 13)  ; the and/or head node whose operands are being checked (0 = none)
 
-(def ck-fx-state 140737488355328)   ; Preserve legacy :state bit 47; wire 47 uses extension bit 48.
+(def ck-fx-state 140737488355328)   ; Preserve legacy :state bit 47; wires 47 48 49 use extension bits 48 49 50.
 
 ;; ---- FN2 ----
 (defn- ck-f2 [M :vector-i64 f :i64 fld :i64] :i64 (vector-at M (+ (vector-at M MM-FN2) (* f FN2-W) fld)))
@@ -5736,9 +5740,11 @@
     KW-GPU-COMPUTE 42   ; ADR 0371
     KW-LLM-GENERATE 11
     KW-NET-LISTEN 43 KW-NET-ACCEPT 44 KW-NET-DIAL 45 KW-NET-READ 46 KW-NET-WRITE 47
+    KW-FS-READ 48 KW-FS-WRITE 49
     -1))
 (defn- ck-wire-bit [w :i64] :i64
   (cond (= w 47) 281474976710656
+        (= w 48) 562949953421312 (= w 49) 1125899906842624   ; KOTOBA-1073: bits 49 and 50
         (and (>= w 0) (< w 47)) (i64-shift-left 1 w)
         :else 0))
 ;; FN f calls capability wire w: its FN2-CAPS and the module's mask
@@ -6617,6 +6623,7 @@
     35 (if (= hh ck-r6b-h-fs-app-data-bytes) KW-FS-APP-DATA-BYTES KW-FS-APP-DATA)
     37 KW-IO-WRITE 38 KW-CLI-ARGS 39 KW-IO-WRITE-ERROR 40 KW-SYS-CWD 41 KW-IO-READ 42 KW-GPU-COMPUTE
     43 KW-NET-LISTEN 44 KW-NET-ACCEPT 45 KW-NET-DIAL 46 KW-NET-READ 47 KW-NET-WRITE
+    48 KW-FS-READ 49 KW-FS-WRITE
     0))
 (defn- ck-r6b-cap [M :vector-i64 n :i64] :vector-i64
   (let [h (nm-first M n)
@@ -6935,6 +6942,8 @@
         (= h -6487152585558698765) 45   ; net/dial
         (= h 56528935486559349) 46   ; net/read
         (= h 7427296218179622668) 47   ; net/write
+        (= h 2263993049129475799) 48   ; fs/read
+        (= h -3775561237013559722) 49   ; fs/write
         :else 0))
 (def ck-r6b-h-fs-app-data-bytes 173977598554302551)
 (defn- ck-r6b-t-kw0 [] :string

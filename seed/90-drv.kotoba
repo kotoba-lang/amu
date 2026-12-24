@@ -99,6 +99,7 @@
     (= c 2007) "closed dispatch: '"
     (= c 2008) "export of private function '"
     (= c 2009) "export of function '"
+    (= c 2010) "(:command "
     (= c 2101) "unknown or unsupported form '"
     (= c 2102) "unknown symbol '"
     (= c 2103) "wrong number of arguments to '"
@@ -232,6 +233,7 @@
     (= c 2006) "'"
     (= c 2007) "' is not declared in this module (no cross-module or runtime extension)"
     (= c 2008) "' (^:private or {:private true}: not part of the module's interface)"
+    (= c 2010) "): a command always starts with its function main; write (:command main)"
     (= c 2009) "' whose signature reaches a private record (^:private or {:private true} defrecord: not part of the module's interface)"
     (= c 2179) "'"
     (= c 2180) "' for this receiver's type"
@@ -309,6 +311,7 @@
     (= c 2007) 1
     (= c 2008) 1
     (= c 2009) 1
+    (= c 2010) 1
     (= c 2179) 1
     (= c 2180) 1
     (= c 2181) 1
@@ -1268,14 +1271,14 @@
     :else ""))
 
 (def drv-r5b-m24 16777215)
-(def drv-r5b-m47 422212465065983)   ; bits 0..46 plus extension bit 48; bit 47 remains :state
+(def drv-r5b-m47 2111062325329919)   ; bits 0..46 plus extension bits 48..50; bit 47 remains :state
 (def drv-r5b-state 140737488355328)
 
 ;; the catalogue name of capability wire w
 (defn- drv-r5b-wname [w :i64] :string
   (case w 3 ":hash/sha256" 7 ":clock/now" 11 ":llm/generate" 33 ":env/read" 34 ":fs/browse" 35 ":fs/app-data" 37 ":io/write" 38 ":cli/args"
         39 ":io/write-error" 41 ":io/read" 42 ":gpu/compute" 20 ":process/spawn" 23 ":entropy/draw" 40 ":sys/cwd"
-        43 ":net/listen" 44 ":net/accept" 45 ":net/dial" 46 ":net/read" 47 ":net/write" (mem-u2dec w)))
+        43 ":net/listen" 44 ":net/accept" 45 ":net/dial" 46 ":net/read" 47 ":net/write" 48 ":fs/read" 49 ":fs/write" (mem-u2dec w)))
 ;; the wire of a capability name (with ':'), -1 when none
 (defn- drv-r5b-wire [s :string] :i64
   (cond (string=? s ":hash/sha256") 3 (string=? s ":clock/now") 7 (string=? s ":llm/generate") 11 (string=? s ":env/read") 33 (string=? s ":fs/browse") 34
@@ -1283,7 +1286,7 @@
         (string=? s ":io/write-error") 39 (string=? s ":io/read") 41 (string=? s ":gpu/compute") 42
         (string=? s ":process/spawn") 20 (string=? s ":entropy/draw") 23 (string=? s ":sys/cwd") 40
         (string=? s ":net/listen") 43 (string=? s ":net/accept") 44 (string=? s ":net/dial") 45
-        (string=? s ":net/read") 46 (string=? s ":net/write") 47 :else -1))
+        (string=? s ":net/read") 46 (string=? s ":net/write") 47 (string=? s ":fs/read") 48 (string=? s ":fs/write") 49 :else -1))
 ;; the items of mask m (bit 47 = :state first, then the wires in ascending order), each wrapped by pre/post, as #{..}. R5B rung
 ;; proof (a handler written in the language): the text is the state of handler drv-acc, whose put APPENDS (it was a loop
 ;; accumulator); drv-r5b-items is stateful and self-recursive
@@ -1294,8 +1297,8 @@
 (defn- drv-r5b-item [x :string pre :string post :string] :string
   (perform :state/put (string-concat (if (= (string-byte-length (perform :state/get)) 2) "" " ") (string-concat pre (string-concat x post)))))
 (defn- drv-r5b-items [m :i64 w :i64 pre :string post :string] :i64
-  (cond (>= w 48) 0
-        (= (bit-and m (if (= w 47) 281474976710656 (i64-shift-left 1 w))) 0) (drv-r5b-items m (inc w) pre post)
+  (cond (>= w 50) 0
+        (= (bit-and m (ck-wire-bit w)) 0) (drv-r5b-items m (inc w) pre post)
         :else (do (drv-r5b-item (drv-r5b-wname w) pre post) (drv-r5b-items m (inc w) pre post))))
 (defn- drv-r5b-set [m :i64 pre :string post :string] :string
   (handle (do (if (= (bit-and m drv-r5b-state) 0) "" (drv-r5b-item ":state" pre post))
