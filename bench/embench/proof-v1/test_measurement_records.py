@@ -10,11 +10,15 @@ from pathlib import Path
 
 import audit_measurement_records as A
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import evidence
+
 
 class MeasurementRecordTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         archive = A.ANCHOR.parent / "measurement-arm-records-r3.tar.gz"
+        evidence.ensure(archive)  # 30 MB, kept in the Git history only
         if A.C.pin(archive)["sha256"] != "e1970cd8ebd2cbe7598459b724d8d0de2847cf7cca89869f783042257c830897":
             raise ValueError("reviewed record archive differs")
         # Read a bounded, fixed member set; never extract archive paths.

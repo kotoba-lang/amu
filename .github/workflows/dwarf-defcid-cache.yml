@@ -5,22 +5,17 @@ name: dwarf-defcid-cache
 # Hosted tooling (Python, cc, readelf, llvm-dwarfdump) observes only; every artifact under test comes from the
 # Amu compiler. Not a required check.
 on:
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
   pull_request:
-    paths:
+    paths: &paths
       - "seed/**"
       - "bin/amu-linux-x86_64"
       - "scripts/seed/check-dwarf-unwind-defcid-cache-live.py"
       - ".github/workflows/dwarf-defcid-cache.yml"
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
-    paths:
-      - "seed/**"
-      - "bin/amu-linux-x86_64"
-      - "scripts/seed/check-dwarf-unwind-defcid-cache-live.py"
-      - ".github/workflows/dwarf-defcid-cache.yml"
+    paths: *paths
 permissions:
   contents: read
 concurrency:
