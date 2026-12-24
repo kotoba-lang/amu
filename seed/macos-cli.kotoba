@@ -557,7 +557,7 @@
   (let [S (string-concat original (ck-r6b-lib original))
         M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
         M1 (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
-    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-src M1 path S ""))] 1)
+    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-user M1 path S original ""))] 1)
           (mc-needs-project? M1 S) (mc-error "EABI single-file compile/run does not support :require (use --source-path or --source-lock)" 1)
           :else
             (let [cap-err (mc-caps-error M1 S profile)]
@@ -568,7 +568,7 @@
                                                     (if (= (vector-at L0 MM-ERR) 0) (rd-run L0 S2) L0)) M1)
                       M (mc-checked (nm-run M1b S2) S2 (ck-hint-new))]
                   (if (> (vector-at M MM-ERR) 0)
-                    (let [w (hc-err (drv-err-text-src M path S2 ""))] 1)
+                    (let [w (hc-err (drv-err-text-user M path S2 original ""))] 1)
                     (let [shape (mc-main-shape-error M S2)]
                       (if (> (string-length shape) 0) (mc-error shape 1) 0)))))))))
 ;; Fast in-process check for single-file .kotoba (preserves user display path in diagnostics).
@@ -577,12 +577,12 @@
   (let [S (string-concat original (ck-r6b-lib original))
         M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S)
         M1 (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)]
-    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-src M1 path S ""))] 1)
+    (cond (> (vector-at M1 MM-ERR) 0) (let [w (hc-err (drv-err-text-user M1 path S original ""))] 1)
           (= (pj-needed M1 S) 1) -1
           :else
             (let [M (mc-checked (nm-run M1 S) S (ck-hint-new))]
               (if (> (vector-at M MM-ERR) 0)
-                (let [w (hc-err (drv-err-text-src M path S ""))] 1)
+                (let [w (hc-err (drv-err-text-user M path S original ""))] 1)
                 0)))))
 (defn- mc-main-checked? [original :string wire? :bool] :bool
   (> (vector-count (mc-front (mem-new) (string-concat original (ck-r6b-lib original)) wire?)) 0))

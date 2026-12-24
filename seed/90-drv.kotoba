@@ -825,7 +825,9 @@
     1))
 
 ;; format error M against an already-loaded source string (used by CLI host)
-(defn- drv-err-text-src [M :vector-i64 path :string src :string sfx :string] :string
+;; KOTOBA-1076: src = the user's text user and the library text behind it; the hints read only the user's part
+(defn- drv-err-text-src [M :vector-i64 path :string src :string sfx :string] :string (drv-err-text-user M path src src sfx))
+(defn- drv-err-text-user [M :vector-i64 path :string src :string user :string sfx :string] :string
   (let [c (vector-at M MM-ERR)
         pos (vector-at M MM-ERR-POS)
         a (vector-at M MM-ERR-A)
@@ -836,7 +838,7 @@
         msg (if (pos? (string-length (drv-r5b-text c)))
               (drv-r5b-text c)
               (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (drv-et2 c))))))]
-    (string-concat (drv-loc-format path c (string-concat msg (drv-hint c src pos a b n)) pos sfx src) (drv-hint-more c src pos a b))))
+    (string-concat (drv-loc-format path c (string-concat msg (drv-hint c user pos a b n)) pos sfx src) (drv-hint-more c user pos a b))))
 
 ;; report the error recorded in M; the source path is where {name} spans are sliced from. Status 1.
 (defn- drv-fail [M :vector-i64 path :string] :i64 (drv-fail-in M path ""))
