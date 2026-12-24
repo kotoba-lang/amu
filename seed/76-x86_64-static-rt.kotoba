@@ -2010,13 +2010,45 @@
 ;;   - KEXE_ALLOW absent -> 37,38,39 (:io/write, :cli/args, :io/write-error; NO fs/process/net/hash/env)
 ;;   - KEXE_COMMAND absent -> 0 (print signed i64 result + newline, exit 0)
 ;; Explicit env vars (KEXE_ALLOW, KEXE_COMMAND, KEXE_STRUCTURED_REPORT, KEXE_FUEL) still take precedence.
+;; KOTOBA-1079: a public program that is stopped for a capability says so in one sentence, with the name, before the KEXE_CAP line.
+(defn- xs-rt-say-src [] :string
+"(defn- kxrt-cap-name [b :i64 j :i64 id :i64] :i64
+  (cond (= id 3) (kxrt-w b (kxrt-w b j 0x68732f687361683a 8) 0x36353261 4)
+        (= id 7) (kxrt-w b (kxrt-w b j 0x6e2f6b636f6c633a 8) 0x776f 2)
+        (= id 11) (kxrt-w b (kxrt-w b j 0x6e65672f6d6c6c3a 8) 0x6574617265 5)
+        (= id 20) (kxrt-w b (kxrt-w b j 0x737365636f72703a 8) 0x6e776170732f 6)
+        (= id 23) (kxrt-w b (kxrt-w b j 0x79706f72746e653a 8) 0x776172642f 5)
+        (= id 33) (kxrt-w b (kxrt-w b j 0x6165722f766e653a 8) 0x64 1)
+        (= id 34) (kxrt-w b (kxrt-w b j 0x776f72622f73663a 8) 0x6573 2)
+        (= id 35) (kxrt-w b (kxrt-w b j 0x2d7070612f73663a 8) 0x61746164 4)
+        (= id 37) (kxrt-w b (kxrt-w b j 0x746972772f6f693a 8) 0x65 1)
+        (= id 38) (kxrt-w b (kxrt-w b j 0x6772612f696c633a 8) 0x73 1)
+        (= id 39) (kxrt-w b (kxrt-w b j 0x746972772f6f693a 8) 0x726f7272652d65 7)
+        (= id 40) (kxrt-w b j 0x6477632f7379733a 8)
+        (= id 41) (kxrt-w b j 0x646165722f6f693a 8)
+        (= id 42) (kxrt-w b (kxrt-w b j 0x6d6f632f7570673a 8) 0x65747570 4)
+        (= id 43) (kxrt-w b (kxrt-w b j 0x73696c2f74656e3a 8) 0x6e6574 3)
+        (= id 44) (kxrt-w b (kxrt-w b j 0x6363612f74656e3a 8) 0x747065 3)
+        (= id 45) (kxrt-w b (kxrt-w b j 0x6169642f74656e3a 8) 0x6c 1)
+        (= id 46) (kxrt-w b (kxrt-w b j 0x6165722f74656e3a 8) 0x64 1)
+        (= id 47) (kxrt-w b (kxrt-w b j 0x6972772f74656e3a 8) 0x6574 2)
+        :else (+ j (kxrt-dec (+ b j) id))))
+;; `amu: stopped: this program asked for NAME, which is not granted` (the machine line KEXE_CAP follows)
+(defn- kxrt-say-not-granted [b :i64 id :i64] :i64
+  (let [j (kxrt-cap-name b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6f7473203a756d61 8) 0x6874203a64657070 8) 0x72676f7270207369 8) 0x64656b7361206d61 8) 0x20726f6620 5) id)]
+    (kxrt-err-text b (kxrt-w b (kxrt-w b (kxrt-w b j 0x206863696877202c 8) 0x6720746f6e207369 8) 0xa6465746e6172 7))))
+")
 (defn- xs-rt-public-rt [profile :i64] :string
-  (let [C (xs-rt-core-profile profile)
+  (let [C0 (xs-rt-core-profile profile)
         T (xs-rt-start)
         A1 "(= s 0) (let [a (kxrt-allow-bit 35) b (kxrt-allow-bit 37) c (kxrt-allow-bit 38)] (kxrt-allow-bit 39))"
         R1 "(= s 0) (let [a (kxrt-allow-bit 37) b (kxrt-allow-bit 38)] (kxrt-allow-bit 39))"
         A2 "(or (= mode 0) (= mode 2) (not= (kxrt-env 0x4d4f435f4558454b 0x3d444e414d 0 13) 0))"
         R2 "(not= (kxrt-env 0x4d4f435f4558454b 0x3d444e414d 0 13) 0)"
+        A3 "(defn- kxrt-not-granted [id :i64] :i64\n  (let [b (kxrt-gl 200) z (kxrt-flush) "
+        i3 (string-index-of C0 A3)
+        C (if (< i3 0) "" (string-concat (string-substring C0 0 i3) (string-concat (xs-rt-say-src)
+            (string-concat A3 (string-concat "u (kxrt-say-not-granted b id) " (string-substring C0 (+ i3 (string-length A3)) (string-length C0)))))))
         i1 (string-index-of C A1) k1 (string-length A1)
         i2 (string-index-of T A2) k2 (string-length A2)]
     (if (or (< i1 0) (< i2 0)) ""
@@ -2106,11 +2138,11 @@
   (and (= al bl) (kxrt-same a b al)))
 (defn- kxrt-h-usage [] :i64
   (let [b (kxrt-syscall 9 0 4096 3 16418 -1 0)
-        n (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x617375203a756d61 8) 0x20756d61203a6567 8) 0x4946206b63656863 8) 0x626f746f6b2e454c 8) 0x706d6f63207c2061 8) 0x454c494620656c69 8) 0x2061626f746f6b2e 8) 0x5d54554f206f2d5b 8) 0x46206e7572207c20 8) 0x6f746f6b2e454c49 8) 0x41202d2d5b206162 8) 0x7c205d2e2e2e4752 8) 0x69737265762d2d20 8) 0xa6e6f 3)
+        n (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x617375203a756d61 8) 0x20756d61203a6567 8) 0x4946206b63656863 8) 0x626f746f6b2e454c 8) 0x7061632d2d5b2061 8) 0x656974696c696261 8) 0x6d6f63207c205d73 8) 0x4c494620656c6970 8) 0x61626f746f6b2e45 8) 0x54554f206f2d5b20 8) 0x206e7572207c205d 8) 0x746f6b2e454c4946 8) 0x202d2d5b2061626f 8) 0x205d2e2e2e475241 8) 0x737265762d2d207c 8) 0xa6e6f69 4)
         w (kxrt-write-all 2 b n)] 2))
 (defn- kxrt-h-help [] :i64
   (let [b (kxrt-syscall 9 0 4096 3 16418 -1 0)
-        n (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6974616e20756d41 8) 0x78756e694c206576 8) 0xa34365f36387820 8) 0x686320756d612020 8) 0x454c4946206b6365 8) 0xa61626f746f6b2e 8) 0x6f6320756d612020 8) 0x494620656c69706d 8) 0x626f746f6b2e454c 8) 0x554f206f2d5b2061 8) 0x20200a5d54555054 8) 0x206e757220756d61 8) 0x746f6b2e454c4946 8) 0x202d2d5b2061626f 8) 0xa5d2e2e2e475241 8) 0x2d2d20756d612020 8) 0xa6e6f6973726576 8)
+        n (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6974616e20756d41 8) 0x78756e694c206576 8) 0xa34365f36387820 8) 0x686320756d612020 8) 0x454c4946206b6365 8) 0x2061626f746f6b2e 8) 0x62617061632d2d5b 8) 0x5d73656974696c69 8) 0x6320756d6120200a 8) 0x4620656c69706d6f 8) 0x6f746f6b2e454c49 8) 0x4f206f2d5b206162 8) 0x200a5d5455505455 8) 0x6e757220756d6120 8) 0x6f6b2e454c494620 8) 0x2d2d5b2061626f74 8) 0x5d2e2e2e47524120 8) 0x2d20756d6120200a 8) 0x6e6f69737265762d 8) 0xa 1)
         w (kxrt-write-all 1 b n)] 0))
 (defn- kxrt-h-status [st :i64] :i64
   (if (= (bit-and st 127) 0) (bit-and (u64-shift-right st 8) 255) (+ 128 (bit-and st 127))))
@@ -2234,7 +2266,7 @@
           c4 (kxrt-store8 (+ tmp c3) 45)
           c5 (+ (inc c3) (kxrt-dec (+ tmp (inc c3)) ns))
           cz (kxrt-store8 (+ tmp c5) 0)
-          rc (kxrt-h-compile-run sp envp page abs-src tmp d1 d1l td-buf tdl true)]
+          rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) tmp d1 d1l td-buf tdl true)]
       (if (not= rc 0) (let [u (kxrt-syscall 87 tmp 0 0 0 0 0)] rc)
         (let [ch (kxrt-syscall 90 tmp 493 0 0 0 0)
               fd (kxrt-syscall 257 -100 tmp 524288 0 0 0)
@@ -2258,7 +2290,7 @@
         d2 (+ page 16384) d2l (kxrt-h-dir d2 abs-out ol)]
     (if (kxrt-h-exists? abs-out (+ page 52000))
       (kxrt-h-eoutput (+ page 49000))
-      (let [rc (kxrt-h-compile-run sp envp page abs-src abs-out d1 d1l d2 d2l true)]
+      (let [rc (kxrt-h-compile-run sp envp page (kxrt-h-arg sp 2) abs-out d1 d1l d2 d2l true)]
         (if (not= rc 0) rc
           (if (< (kxrt-syscall 90 abs-out 493 0 0 0 0) 0) 70
             (let [b (+ page 49000)
@@ -2276,9 +2308,12 @@
         new-env (kxrt-h-env-add (+ page 56000) envp (if has-st 0 (+ s 128)) (kxrt-h-env-scope page d1 d1l 0 0))
         av (+ page 54000)
         a0 (kxrt-store64 av (kxrt-h-arg sp 1))
-        a1 (kxrt-store64 (+ av 8) abs-src)
-        a2 (kxrt-store64 (+ av 16) 0)]
-    (kxrt-host-inner sp 2 av new-env)))
+        ;; KOTOBA-1079: the path as it was typed (relative to the current directory), and --capabilities
+        a1 (kxrt-store64 (+ av 8) (kxrt-h-arg sp 2))
+        list? (= (kxrt-load64 sp) 4)
+        a2 (kxrt-store64 (+ av 16) (if list? (kxrt-h-arg sp 3) 0))
+        a3 (kxrt-store64 (+ av 24) 0)]
+    (kxrt-host-inner sp (if list? 3 2) av new-env)))
 (defn- kxrt-start [sp :i64] :i64
   (let [argc (kxrt-load64 sp) envp (+ sp (* 8 (+ argc 2)))
         has-sc (not= (kxrt-h-env-find envp 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22) 0)
@@ -2291,7 +2326,8 @@
             (kxrt-syscall 231 (kxrt-h-help) 0 0 0 0 0)
           (and (>= argc 2) (kxrt-cstr= cmd 0x6e7572 0 3))
             (let [page (kxrt-syscall 9 0 65536 3 16418 -1 0)] (kxrt-syscall 231 (kxrt-h-do-run sp argc envp page) 0 0 0 0 0))
-          (and (= argc 3) (kxrt-cstr= cmd 0x6b63656863 0 5) (not has-sc))
+          (and (or (= argc 3) (and (= argc 4) (kxrt-cstr= (kxrt-h-arg sp 3) 0x6962617061632d2d 0x73656974696c 14)))
+               (kxrt-cstr= cmd 0x6b63656863 0 5) (not has-sc))
             (let [page (kxrt-syscall 9 0 65536 3 16418 -1 0)] (kxrt-h-do-check sp envp page))
           (and (or (= argc 3) (= argc 5)) (kxrt-cstr= cmd 0x656c69706d6f63 0 7)
                (not (kxrt-h-has-flag? sp argc))

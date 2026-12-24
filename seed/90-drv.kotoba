@@ -450,10 +450,64 @@
         n (vector-at M MM-ERR-N)
         p0 (drv-ph-src (drv-ek0 c) src a b n)
         p1 (drv-ph-src (drv-ek1 c) src a b n)
-        msg (if (pos? (string-length (drv-r5b-text c)))
-              (drv-r5b-text c)
+        cap (drv-caps-msg M src "the first file of the program")   ; KOTOBA-1079
+        msg (cond (pos? (string-length cap)) cap
+                  (pos? (string-length (drv-r5b-text c))) (drv-r5b-text c)
+                  :else
               (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (drv-et2 c))))))]
     (drv-loc-format path c msg pos sfx src)))
+
+;; ==== KOTOBA-1079: what a program may touch ==============================================================================
+;; `check FILE` prints ok, then one sentence for every capability `amu run` does not grant; `check FILE --capabilities` prints
+;; every capability the program asks for, one per line and in the order of the names: NAME FILE:LINE:COLUMN (the first use).
+;; The wires `amu run` grants: :io/write 37, :cli/args 38, :io/write-error 39.
+(def drv-run-grants 962072674304)
+;; the one place of the sentence about `amu run`
+(defn- drv-caps-run-text [w :i64] :string "amu run does not grant it.")
+;; the wires in the order of their names
+(def drv-caps-order [38 7 23 33 35 34 42 3 41 37 39 11 44 45 43 46 47 20 40])
+(defn- drv-caps-list? [] :bool
+  (and (string=? (io-arg 0) "check") (= (drv-pj-has 1 (io-argc) "--capabilities") 1)))
+(defn- drv-caps-limit-text [n :i64 entry :string] :string
+  (if (< n 64) "(:capabilities ...) at the top of this file does not list it."
+    (string-concat entry " does not allow it. Its (:capabilities ...) is the limit for the whole program.")))
+;; the text of a capability refusal of M against its source src ("" for another error)
+(defn- drv-caps-msg [M :vector-i64 src :string entry :string] :string
+  (let [c (vector-at M MM-ERR) n (vector-at M MM-ERR-N)]
+    (cond (= c E-CAP-UNDECLARED) (string-concat (drv-r5b-wname (bit-and n 63)) (string-concat " is used here, but " (drv-caps-limit-text n entry)))
+          (= c E-CAP-UNKNOWN) (string-concat (drv-slice-src src (vector-at M MM-ERR-A) (vector-at M MM-ERR-B)) " is not a known capability.")
+          :else "")))
+(defn- drv-caps-fail [M :vector-i64 path :string entry :string] :i64
+  (let [src (if (drv-source-path? path) (io-read-file [0] path) "")
+        w (io-err (drv-loc-format path (vector-at M MM-ERR) (drv-caps-msg M src entry) (vector-at M MM-ERR-POS) "" src))]
+    1))
+;; one line for wire w of the places in L (60-proj pj-caps-note), "" when the program does not ask for it. P = "" for a program of one file, path
+(defn- drv-caps-line [L :vector-i64 P :string path :string w :i64 list? :bool] :string
+  (let [at (+ pj-w-base (* w pj-w-w)) k (vector-at L at) m (- (if (< k 0) (- 0 k) k) 1)
+        file (if (= (string-length P) 0) path (pj-p L P (pj-mf L m pj-mf-path)))
+        ln (mem-u2dec (vector-at L (+ at 1)))]
+    (cond (= k 0) ""
+          list? (str (drv-r5b-wname w) " " file ":" ln ":" (mem-u2dec (vector-at L (+ at 2))) "\n")
+          (not= (bit-and drv-run-grants (ck-wire-bit w)) 0) ""
+          :else (str (drv-r5b-wname w) " is used in " file ", line " ln ". " (drv-caps-run-text w) "\n"))))
+(defn- drv-caps-lines [L :vector-i64 P :string path :string list? :bool] :string
+  (let [n (vector-count drv-caps-order)
+        named (loop [i 0 acc ""] (if (>= i n) acc (recur (+ i 1) (string-concat acc (drv-caps-line L P path (vector-at drv-caps-order i) list?)))))]
+    ;; a wire that is not in the order (none today) is still printed, by its number
+    (loop [w 0 acc named]
+      (cond (>= w 48) acc
+            (loop [i 0] (cond (>= i n) false (= (vector-at drv-caps-order i) w) true :else (recur (+ i 1)))) (recur (+ w 1) acc)
+            :else (recur (+ w 1) (string-concat acc (drv-caps-line L P path w list?)))))))
+;; the places of a program of one file: M = its checked module, S its text
+(defn- drv-caps-single [M :vector-i64 S :string] :vector-i64
+  (pj-caps-note (vector-alloc (+ pj-w-base (* 48 pj-w-w))) S 0 (pj-caps-sites M (string-length S))))
+(defn- drv-caps-text [L :vector-i64 P :string path :string list? :bool] :string
+  (if list? (drv-caps-lines L P path true) (string-concat "ok\n" (drv-caps-lines L P path false))))
+(defn- drv-caps-ok [L :vector-i64 P :string path :string] :i64
+  (let [T (drv-caps-text L P path (drv-caps-list?))
+        w (if (= (string-length T) 0) 0 (io-out T))]
+    0))
+;; ==== END KOTOBA-1079 ====================================================================================================
 
 ;; report the error recorded in M; the source path is where {name} spans are sliced from. Status 1.
 (defn- drv-fail [M :vector-i64 path :string] :i64 (drv-fail-in M path ""))
@@ -514,7 +568,7 @@
   (let [w (io-out "ok\n")] 0))
 (defn- drv-c4 [M :vector-i64 S :string path :string mode :i64 out :string] :i64
   (cond (> (vector-at M MM-ERR) 0) (drv-fail M path)
-        (= mode 0) (let [g (drv-r5b-gate M path (vector-at M MM-CAPS))] (if (< g 0) (drv-ok M) g))
+        (= mode 0) (let [g (drv-r5b-gate M path (vector-at M MM-CAPS))] (if (< g 0) (drv-caps-ok (drv-caps-single M S) "" path) g))
         :else (drv-c5 (lw-run M) S path out)))
 ;; BEGIN LLM V1 WIRE EMBED (seed/runtime/llm-v1-wire.kotoba)
 (defn- drv-llm-wire-source [] :string
@@ -744,13 +798,15 @@
         b (vector-at M MM-ERR-B)
         w (if (> b flen) (-> M (vector-assoc! MM-ERR-A 0) (vector-assoc! MM-ERR-B 0)) M)
         w2 (if (> (vector-at M MM-ERR-POS) flen) (vector-assoc! M MM-ERR-POS -1) M)]
-    (drv-fail-in M path (if (> (vector-at L pj-k-errmod) 0) (string-concat " in " path) ""))))
+    (if (or (= (vector-at M MM-ERR) E-CAP-UNDECLARED) (= (vector-at M MM-ERR) E-CAP-UNKNOWN))
+      (drv-caps-fail M path (pj-p L P (pj-mf L 0 pj-mf-path)))
+    (drv-fail-in M path (if (> (vector-at L pj-k-errmod) 0) (string-concat " in " path) "")))))
 
 (defn- drv-pj-emit [M :vector-i64 L :vector-i64 P :string mode :i64 out :string] :i64
   (let [S (string-concat (pj-src M L P 0) (pj-trailer L P 0))
         M1 (if (or (= mode 0) (not (pj-ok M))) M (out-image M S L pj-img-base (vector-at L pj-k-img)))]
     (cond (> (vector-at M1 MM-ERR) 0) (drv-fail0 (vector-at M1 MM-ERR))
-          (= mode 0) (let [g (drv-r5b-gate M1 (pj-p L P (pj-mf L 0 pj-mf-path)) (vector-at L pj-k-caps))] (if (< g 0) (drv-ok M1) g))
+          (= mode 0) (let [g (drv-r5b-gate M1 (pj-p L P (pj-mf L 0 pj-mf-path)) (vector-at L pj-k-caps))] (if (< g 0) (drv-caps-ok L P "") g))
           ;; R5B: --policy against the capabilities of every module of the project
           :else (let [g (drv-r5b-gate M1 (pj-p L P (pj-mf L 0 pj-mf-path)) (vector-at L pj-k-caps))] (if (< g 0) (drv-emit2 M1 out) g)))))
 
@@ -848,7 +904,8 @@
         P0 (drv-pj-roots L (pj-new-p L) 1 n)
         w (vector-assoc! L pj-k-unpinned (drv-pj-has 1 n "--unpinned"))
         P-lock (drv-pj-lock M L P0 path)]
-    (if (and (pj-ok M) (>= o 0) (= (pj-l L pj-k-source-lock) 1))
+    ;; KOTOBA-1079: a check never takes a module from the object directory: its list names places, which an object does not hold
+    (if (and (pj-ok M) (>= o 0) (not= mode 0) (= (pj-l L pj-k-source-lock) 1))
       (drv-pj-compile-incr M L P-lock path mode out (io-arg o))
       (let [P1 (if (pj-ok M) (pj-project M L (pj-padd L P-lock path) (- (pj-n L) 1)) P-lock)]
         (if (> (vector-at M MM-ERR) 0)
@@ -1263,8 +1320,9 @@
     (= c 2169) "state slice 1 does not admit a call of the stateful function {name} inside a fn literal"
     (= c 2170) "malformed capability policy file (expected an :allow set of [:cap/call wire] items)"
     (= c 2171) "stateful function {name} takes more than 4 parameters (the state is passed first, at most 5 in all)"
-    (= c 2176) "cap-call uses a capability not declared in namespace :capabilities: {fx}"
-    (= c 2177) "capability policy denies required effects; missing grants {miss} (required {req}, allowed {allow})"
+    (= c 2176) "{cap} is used here, but {limit}"
+    (= c 2177) "{cap} is used here, but the policy file does not allow it."
+    (= c 2185) "{name} is not a known capability."
     :else ""))
 
 (def drv-r5b-m24 16777215)
@@ -1337,6 +1395,8 @@
           (string=? key "ty1") (drv-r5b-ty M path t1 0)
           (string=? key "ty2") (drv-r5b-ty M path t2 0)
           (string=? key "kw2") (drv-r5b-ty M path t2 1)
+          (string=? key "cap") (drv-r5b-wname (bit-and n 63))   ; KOTOBA-1079: N = the wire, + 64 for the entry's limit
+          (string=? key "limit") (drv-caps-limit-text n "the first file of the program")
           (string=? key "fx") (drv-r5b-set (bit-and n (bit-or drv-r5b-m47 drv-r5b-state)) "" "")
           ;; the node is read only for {node}: for an effect mask (E2176's {fx}) bits 0..23 are wires, not a node index
           (string=? key "node") (let [nd (vector-at M (+ MM-NODE-BASE (* t1 MM-NODE-W) NF-TOK))]

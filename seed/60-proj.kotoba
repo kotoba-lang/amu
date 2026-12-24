@@ -448,7 +448,7 @@
           (pj-is M S k ":require") (pj-specs M L P S (pj-next M k))
           (pj-is M S k ":export") (if (= (pj-next M (pj-next M k)) 0) (pj-declare M L P S (pj-next M k)) (let [w (pj-err M E-PROJ-NSFORM c)] P))
           (pj-is M S k ":schemas") (pj-own-schemas M L P S (pj-next M k))   ; R6A
-          (pj-is M S k ":capabilities") (let [w (pj-r5b-decl M L S (pj-next M k))] P)   ; R5B
+          (pj-is M S k ":capabilities") (let [w (if (pj-caps-form? M (pj-next M k)) (pj-r5b-decl M L S (pj-next M k)) (pj-err M E-PROJ-NSFORM c))] P)   ; R5B
           (pj-is M S k ":refer-clojure") P
           (pj-is M S k ":params") (pj-tpl-params M L P S (pj-next M k) k)   ; R6D: a template whose parameters all have defaults
           (pj-is M S k ":use") (let [w (pj-err M E-PROJ-USE k)] P)
@@ -1587,32 +1587,56 @@
 ;; ==== R5B (agent R5B, 2026-10-03): capability declarations and stateful exports =============================================
 ;; A module's (:capabilities #{..}) clause / {:kotoba/capabilities #{..}} entry is a capability mask (bit w = wire w) kept in
 ;; its module record (pj-mf-caps, mask + 1; 0 = no declaration: no check, as the reference distinguishes nil from #{}); after the
-;; module compiles, every capability its code calls (M[MM-CAPS], 21-check) must be declared (E2176), and the union over the
-;; modules (L[pj-k-caps]) is what 90-drv checks against --policy. A library's exported defn must not be stateful (E2150): the
+;; module compiles, every capability its text calls (pj-caps-sites) must be declared (E2176), by the module's own list and by the
+;; entry's, which is the limit for the whole program (KOTOBA-1079); the union over the modules is L[pj-k-caps]. A library's exported defn must not be stateful (E2150): the
 ;; trailer exports nothing from a library, so 21-check cannot see it.
 (def pj-k-caps 32)
 (def pj-mf-caps 14)
 
 (defn- pj-r5b-wire [s :string] :i64
-  (cond (string=? s ":hash/sha256") 3 (string=? s ":clock/now") 7 (string=? s ":env/read") 33 (string=? s ":fs/browse") 34
+  (cond (string=? s ":hash/sha256") 3 (string=? s ":clock/now") 7 (string=? s ":llm/generate") 11 (string=? s ":env/read") 33 (string=? s ":fs/browse") 34
         (string=? s ":fs/app-data") 35 (string=? s ":fs/app-data-bytes") 35 (string=? s ":io/write") 37 (string=? s ":cli/args") 38
         (string=? s ":io/write-error") 39 (string=? s ":io/read") 41 (string=? s ":gpu/compute") 42
         (string=? s ":process/spawn") 20 (string=? s ":entropy/draw") 23 (string=? s ":sys/cwd") 40
         (string=? s ":net/listen") 43 (string=? s ":net/accept") 44 (string=? s ":net/dial") 45
         (string=? s ":net/read") 46 (string=? s ":net/write") 47 :else -1))
+;; the other names of the capability catalogue (lang/capability-catalog.edn, kotoba-lang/kotoba-lang). This compiler has no
+;; call for them, so no program can use one; a clause may still list one. Every remaining name is refused (E2185).
+(defn- pj-r5b-catalogue? [s :string] :bool
+  (or (string=? s ":can/frame") (string=? s ":code/eval") (string=? s ":dataspace/transact")
+      (string=? s ":fs/browse-dir") (string=? s ":fs/transact") (string=? s ":git/run")
+      (string=? s ":host/cli-args") (string=? s ":host/env-read") (string=? s ":host/fs-app-data")
+      (string=? s ":host/fs-browse") (string=? s ":host/fs-browse-dir") (string=? s ":host/gpu-compute")
+      (string=? s ":host/io-read") (string=? s ":host/io-write") (string=? s ":host/io-write-error")
+      (string=? s ":host/sys-cwd") (string=? s ":http/accept") (string=? s ":http/get-stream")
+      (string=? s ":http/post") (string=? s ":http/reply") (string=? s ":identity/sign")
+      (string=? s ":identity/verify") (string=? s ":link/frame") (string=? s ":log/append")
+      (string=? s ":log/read") (string=? s ":net/datagram") (string=? s ":object/compare-and-set-ref")
+      (string=? s ":object/get-stream") (string=? s ":object/put-block") (string=? s ":screen/act")
+      (string=? s ":screen/observe") (string=? s ":secret/get") (string=? s ":state/transact")
+      (string=? s ":storage/transact") (string=? s ":stream/accept") (string=? s ":stream/send")
+      (string=? s ":ui/commit") (string=? s ":ui/next-event")))
+;; the first item of the declared set v that names no capability, 0 when every item names one (KOTOBA-1079)
+(defn- pj-caps-unknown [M :vector-i64 S :string v :i64] :i64
+  (loop [c (pj-first M v)]
+    (cond (= c 0) 0
+          (not= (pj-kind M c) ND-KW) c
+          (or (>= (pj-r5b-wire (pj-text M S c)) 0) (pj-r5b-catalogue? (pj-text M S c))) (recur (pj-next M c))
+          :else c)))
+;; the capability mask of the declared set v
+(defn- pj-caps-mask [M :vector-i64 S :string v :i64] :i64
+  (loop [c (pj-first M v) acc 0]
+    (if (= c 0) acc (recur (pj-next M c) (bit-or acc (ck-wire-bit (pj-r5b-wire (pj-text M S c))))))))
+;; exactly one set or vector after the head of the clause
+(defn- pj-caps-form? [M :vector-i64 v :i64] :bool
+  (and (> v 0) (= (pj-next M v) 0) (or (= (pj-kind M v) ND-SET) (= (pj-kind M v) ND-VEC))))
 ;; the declared set node v of the module being read (L[pj-k-errmod])
 (defn- pj-r5b-decl [M :vector-i64 L :vector-i64 S :string v :i64] :vector-i64
-  (let [m (pj-l L pj-k-errmod)
-        mask (loop [c (pj-first M v) acc 0]
-               (if (= c 0)
-                 acc
-                 (let [w (if (= (pj-kind M c) ND-KW) (pj-r5b-wire (pj-text M S c)) -1)]
-                   (recur (pj-next M c) (bit-or acc (cond (= w 47) 281474976710656
-                                                          (and (>= w 0) (< w 47)) (i64-shift-left 1 w)
-                                                          :else 0))))))]
-    (if (or (= (pj-kind M v) ND-SET) (= (pj-kind M v) ND-VEC))
-      (let [w (pj-mset L m pj-mf-caps (+ mask 1))] M)
-      (pj-err M E-PROJ-NSFORM v))))
+  (let [m (pj-l L pj-k-errmod)]
+    (cond (not (or (= (pj-kind M v) ND-SET) (= (pj-kind M v) ND-VEC))) (pj-err M E-PROJ-NSFORM v)
+          (> (pj-caps-unknown M S v) 0) (pj-err M E-CAP-UNKNOWN (pj-caps-unknown M S v))
+          (> (pj-mf L m pj-mf-caps) 0) (pj-err M E-PROJ-NSFORM v)   ; a second list would replace the first one unseen
+          :else (let [w (-> L (pj-mset m pj-mf-caps (+ (pj-caps-mask M S v) 1)) (pj-mset m pj-mf-cpos (+ (pj-a M v) 1)))] M))))
 
 ;; token t is the symbol right after `(with`
 (defn- pj-r5b-with? [M :vector-i64 S :string t :i64] :bool
@@ -1624,12 +1648,116 @@
 (defn- pj-r5b-err-sym [M :vector-i64 code :i64 f :i64] :vector-i64
   (let [sy (pj-ff M f FF-SYM)] (pj-err-span M code (pj-sf M sy SF-START) (pj-sf M sy SF-START) (pj-sf M sy SF-END))))
 
+;; ---- KOTOBA-1079: which capabilities a module's text asks for, and where ----
+;; The list must never miss one, so it has two sources: M[MM-CAPS], every capability call 21-check admitted (30-lower emits a
+;; capability call only from those), and every capability call node of the read and desugared module. The second one gives the
+;; places, and adds the calls 21-check types only on use: a stateful function no handler runs, a generic no call uses. A
+;; wire is a literal of the call form, so it is always known here; function values, protocol methods, handlers and macros only decide
+;; WHEN the call runs. Code that nothing calls is listed too.
+;; pj-caps-sites M n0 -> one word per wire: 0 not asked for, p + 1 = first used at byte p < n0, -1 = used, but only in text
+;; this module copied from another one (a library's generic; that library lists the place itself).
+(defn- pj-caps-node-wire [M :vector-i64 n :i64] :i64
+  (let [hd (if (= (pj-kind M n) ND-LIST) (ck-hd-of M n) 0)
+        w (nm-nth M n 1)]
+    (cond (= hd HD-TYPED-CAP-CALL) (if (= (pj-kind M w) ND-INT) (pj-nf M w NF-AUX) (ck-kw-wire (nm-head-of M w)))
+          (= hd HD-PERFORM) (ck-kw-wire (nm-head-of M w))
+          :else -1)))
+(defn- pj-caps-sites [M :vector-i64 n0 :i64] :vector-i64
+  (let [V (loop [n 1 V (vector-alloc 48)]
+            (if (>= n (vector-at M MM-NODE-N)) V
+              (let [w (pj-caps-node-wire M n)]
+                (if (or (< w 0) (> w 47)) (recur (+ n 1) V)
+                  (let [p (pj-a M n) old (vector-at V w)]
+                    (recur (+ n 1) (cond (and (>= p 0) (< p n0) (or (<= old 0) (< p (- old 1)))) (vector-assoc! V w (+ p 1))
+                                         (= old 0) (vector-assoc! V w -1)
+                                         :else V)))))))]
+    (loop [w 0 V V]
+      (cond (>= w 48) V
+            (and (= (vector-at V w) 0) (not= (bit-and (vector-at M MM-CAPS) (ck-wire-bit w)) 0)) (recur (+ w 1) (vector-assoc! V w -1))
+            :else (recur (+ w 1) V)))))
+(defn- pj-caps-sites-mask [V :vector-i64] :i64
+  (loop [w 0 acc 0] (if (>= w 48) acc (recur (+ w 1) (if (= (vector-at V w) 0) acc (bit-or acc (ck-wire-bit w)))))))
+;; the first wire of V outside mask, in the order of the text; the ones without a place last; -1 when none
+(defn- pj-caps-beyond [V :vector-i64 mask :i64] :i64
+  (loop [w 0 best -1]
+    (cond (>= w 48) best
+          (or (= (vector-at V w) 0) (not= (bit-and mask (ck-wire-bit w)) 0)) (recur (+ w 1) best)
+          (or (= best -1) (and (> (vector-at V w) 0) (or (< (vector-at V best) 0) (< (vector-at V w) (vector-at V best))))) (recur (+ w 1) w)
+          :else (recur (+ w 1) best))))
+;; refuse wire w of V: MM-ERR-N = w, + 64 when the entry's list refuses it (else the module's own); cpos = the byte of the
+;; module's own list, the place shown for a use without one
+(defn- pj-caps-refuse [M :vector-i64 V :vector-i64 w :i64 entry? :bool cpos :i64] :vector-i64
+  (let [p (if (> (vector-at V w) 0) (- (vector-at V w) 1) cpos)]
+    (-> (pj-err-span M E-CAP-UNDECLARED p 0 0) (vector-assoc! MM-ERR-N (if entry? (+ w 64) w)))))
+
+;; ---- the routes that compile one file without the project loader (the public Linux programs, the macOS host) ----
+;; They take the clause out of the text (20-names reads an ns form without it) and check it themselves afterwards.
+;; pj-caps-open M S -> [start end mask+1 place] of the (:capabilities ..) clause of the ns form M holds; all 0 without one; an
+;; error in the clause is recorded in M
+(defn- pj-caps-open [M :vector-i64 S :string] :vector-i64
+  (let [ns (pj-first M (vector-at M MM-ROOT))]
+    (if (not (pj-head? M S ns "ns")) [0 0 0 0]
+      (loop [c (pj-next M (pj-next M (pj-first M ns))) out [0 0 0 0]]
+        (cond (or (= c 0) (not (pj-ok M))) out
+              (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":capabilities"))
+              (let [v (pj-next M (pj-first M c)) e (lx-sk-form S (pj-a M c))]
+                (cond (or (> (vector-at out 2) 0) (not (pj-caps-form? M v)) (< e 0)) (let [w (pj-err M E-PROJ-NSFORM c)] out)
+                      (> (pj-caps-unknown M S v) 0) (let [w (pj-err M E-CAP-UNKNOWN (pj-caps-unknown M S v))] out)
+                      :else (recur (pj-next M c) [(pj-a M c) e (+ (pj-caps-mask M S v) 1) (pj-a M v)])))
+              :else (recur (pj-next M c) out))))))
+;; S with the clause of `open` blanked: every other byte keeps its place
+(defn- pj-caps-blank [S :string open :vector-i64] :string
+  (let [a (vector-at open 0) e (vector-at open 1)]
+    (if (= (vector-at open 2) 0) S
+      (let [pad (loop [i a acc ""]
+                  (if (>= i e) acc
+                    (let [cp (string-code-point-at S i)]
+                      (recur (+ i (mem-cpw cp))
+                             (string-concat acc (cond (= cp 10) "\n" (= (mem-cpw cp) 1) " " (= (mem-cpw cp) 2) "  " (= (mem-cpw cp) 3) "   " :else "    "))))))]
+        (string-concat (string-substring S 0 a) (string-concat pad (string-substring S e (string-length S))))))))
+;; the checked module M of a text whose first n0 bytes are the file: refused when it uses a capability outside the clause
+(defn- pj-caps-own [M :vector-i64 n0 :i64 open :vector-i64] :vector-i64
+  (if (or (not (pj-ok M)) (= (vector-at open 2) 0)) M
+    (let [V (pj-caps-sites M n0) w (pj-caps-beyond V (- (vector-at open 2) 1))]
+      (if (< w 0) M (pj-caps-refuse M V w false (vector-at open 3))))))
+
+;; L[pj-w-base ..]: per wire the first place of use in the project: module + 1 (0 = unused; negative: no place known in that
+;; module), line, column. The module discovered first wins (the entry is module 0); a known place wins over an unknown one.
+(def pj-w-base 8192) (def pj-w-w 3)
+(def pj-mf-cpos 22)       ; byte + 1 of the module's own capability list
+(def pj-k-limit 46)       ; incremental route: the entry's pj-mf-caps (there the module being compiled is module 0 of its own L)
+(defn- pj-line-col [S :string pos :i64] :i64
+  (loop [i 0 ln 1 col 1]
+    (if (or (>= i pos) (>= i (string-length S))) (+ (* ln 1048576) col)
+      (let [cp (string-code-point-at S i) w (mem-cpw cp)]
+        (cond (= cp 10) (recur (+ i 1) (+ ln 1) 1)
+              (= cp 13) (if (and (< (+ i 1) (string-length S)) (= (string-code-point-at S (+ i 1)) 10)) (recur (+ i 1) ln col) (recur (+ i 1) (+ ln 1) 1))
+              :else (recur (+ i w) ln (+ col 1)))))))
+(defn- pj-caps-note [L :vector-i64 S :string m :i64 V :vector-i64] :vector-i64
+  (loop [w 0]
+    (if (>= w 48) L
+      (let [v (vector-at V w)
+            at (+ pj-w-base (* w pj-w-w))
+            old (vector-at L at)
+            better (cond (= v 0) false (= old 0) true
+                         (> v 0) (or (< old 0) (< (+ m 1) old))
+                         :else (and (< old 0) (> (- 0 (+ m 1)) old)))
+            lc (if (and better (> v 0)) (pj-line-col S (- v 1)) 1048577)
+            x (if better (-> L (pj-ls at (if (> v 0) (+ m 1) (- 0 (+ m 1)))) (pj-ls (+ at 1) (quot lc 1048576)) (pj-ls (+ at 2) (rem lc 1048576))) L)]
+        (recur (+ w 1))))))
+;; the entry's list as pj-mf-caps has it (mask + 1; 0 = no list, no limit): it holds for every module of the program
+(defn- pj-caps-limit [L :vector-i64] :i64
+  (if (> (pj-l L pj-k-limit) 0) (pj-l L pj-k-limit) (pj-mf L 0 pj-mf-caps)))
+
 ;; after module m compiled (M holds it): the checks above; M (with MM-ERR set on a refusal)
 (defn- pj-r5b-after [M :vector-i64 L :vector-i64 P :string S :string m :i64] :vector-i64
-  (let [used (vector-at M MM-CAPS)
+  (let [V (pj-caps-sites M (pj-l L pj-k-trail))
         d (pj-mf L m pj-mf-caps)
-        extra (if (> d 0) (bit-and used (bit-not (- d 1))) 0)
-        w (pj-ls L pj-k-caps (bit-or (pj-l L pj-k-caps) used))
+        lim (pj-caps-limit L)
+        own (if (> d 0) (pj-caps-beyond V (- d 1)) -1)
+        over (if (> lim 0) (pj-caps-beyond V (- lim 1)) -1)
+        cpos (pj-max (- (pj-mf L m pj-mf-cpos) 1) 0)
+        w (pj-caps-note (pj-ls L pj-k-caps (bit-or (pj-l L pj-k-caps) (pj-caps-sites-mask V))) S m V)
         bad (cond (= (pj-mf L m pj-mf-entry) 1) 0
                   (> (pj-mf L m pj-mf-expk) 0)
                   (loop [k 0]
@@ -1641,7 +1769,8 @@
                                 (and (= (pj-ff M f FF-KIND) FK-DEFN) (pj-r5b-tmpl? M f) (not (ck-row-gen? M f))) f
                                 :else (recur (+ f 1)))))]
     (cond (> bad 0) (pj-r5b-err-sym M E-STATE-EXPORT bad)
-          (not= extra 0) (-> (pj-err-span M E-CAP-UNDECLARED -1 0 0) (vector-assoc! MM-ERR-N extra))
+          (>= own 0) (pj-caps-refuse M V own false cpos)
+          (>= over 0) (pj-caps-refuse M V over true cpos)
           :else M)))
 
 ;; ==== KOTOBA-1064: in-process incremental KSEEDO1 module reuse (under --source-lock --object-dir) =========================
@@ -1656,7 +1785,7 @@
 (def pj-k-incr-caps 45)   ; union of MM-CAPS across reused and emitted modules
 
 (defn- pj-incr-reset-l [LW :vector-i64] :vector-i64
-  (loop [i 0] (if (>= i 46) LW (let [w (vector-assoc! LW i 0)] (recur (+ i 1))))))
+  (loop [i 0] (if (>= i 47) LW (let [w (vector-assoc! LW i 0)] (recur (+ i 1))))))
 
 (defn- pj-incr-write [path :string text :string] :i64
   (let [b (vector-i64-from-bytes (string-to-utf8 text))
@@ -1760,6 +1889,11 @@
            (>= (pj-incr-parse-u64 (pj-incr-field ml 5)) 0)
            (pj-e-hash-ok? T kl isha)))))
 
+;; true when the capabilities recorded in object T are within the entry's list (no list: always)
+(defn- pj-caps-within? [L :vector-i64 T :string] :bool
+  (let [lim (pj-mf L 0 pj-mf-caps)]
+    (or (= lim 0) (= (bit-and (pj-incr-parse-u64 (pj-incr-field (pj-incr-line T 77) 5)) (bit-not (- lim 1))) 0))))
+
 (defn- pj-incr-inject-meta [T :string nm :string mline :string] :string
   (let [pfx (string-concat "KSEEDO1\nN " (string-concat nm "\n"))
         plen (string-length pfx)]
@@ -1787,7 +1921,7 @@
                   deps-sha (pj-incr-deps-hash L P m)
                   op (string-concat objdir (string-concat "/" (string-concat nm ".kso")))
                   T (if (= (io-exists op) 1) (io-read-file M op) "")]
-              (if (pj-incr-obj-ok? T nm entry src-sha deps-sha)
+              (if (and (pj-incr-obj-ok? T nm entry src-sha deps-sha) (pj-caps-within? L T))   ; KOTOBA-1079: else compiled again, which names the place
                 (let [ml (pj-incr-line T 77)
                       isha (pj-incr-field ml 4)
                       ucaps (pj-incr-parse-u64 (pj-incr-field ml 5))
@@ -1796,7 +1930,7 @@
                               (pj-ls pj-k-incr-caps (bit-or (pj-l L pj-k-incr-caps) ucaps)))]
                   (recur (+ k 1) (pj-padd L P isha) emitted))
                 (let [LW0 (pj-incr-reset-l LW)
-                      w0 (-> LW0 (pj-ls pj-k-root0 0) (pj-ls pj-k-nroot 1))
+                      w0 (-> LW0 (pj-ls pj-k-root0 0) (pj-ls pj-k-nroot 1) (pj-ls pj-k-limit (pj-mf L 0 pj-mf-caps)))
                       PW0 (pj-padd LW0 (pj-new-p LW0) objdir)
                       PW1 (pj-padd LW0 PW0 path)
                       MW (pj-reset M)
