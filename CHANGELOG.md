@@ -26,7 +26,8 @@ file's own addition was written with a changelog in mind.
 A map or set that grows (`assoc`, `conj`, `merge-with`) is no longer stopped at 31 entries or 32 items. `get`, `assoc` and
 `dissoc` on a large one take a number of steps that grows with the logarithm of its size, `count` takes one.
 - Limits that stay: a map WRITTEN OUT in the source has at most 31 entries (E2185) and a set at most 32 items (E2186).
-  One run can make 4,194,304 vectors on Linux and macOS and 524,288 on wasm32, and every changed map or set is one.
+  Every changed map or set is a new vector, and memory for them is limited per run: 2.3 to 4.1 million `assoc` on Linux,
+  1.2 to 2.0 million on macOS, about 0.3 to 0.5 million on wasm32-wasi and 0.15 to 0.25 million in a browser.
 - A program without a map or set, or in which none can grow, is byte for byte the same. With `get` and `assoc` it is
   about 9 to 13 KB larger, with everything 18 to 22 KB.
 - Slower than before: `count` of a map or set by about 0.2 ns and `nth` of a set by about 1 ns per call.

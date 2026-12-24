@@ -48,8 +48,19 @@ can receive one. Every other program is byte for byte what it was.
 
 - Written out in the source: 31 entries (E2185) and 32 items (E2186). The message gives the number found and says to use
   `assoc` or `conj`.
-- **4,194,304 vectors in one run** on Linux and macOS, 524,288 on wasm32. Each changed map or set is one vector, so
-  about four million `assoc` is the end of a run. The program then stops.
+- **What one run can create.** Each changed map or set is one new vector. A run has a fixed number of vectors and of
+  words in all vectors together, and stops when either is used up:
+
+  | | Vectors | Words | map of 40 entries, changed | one map grows: ascending | random | descending keys |
+  |---|--:|--:|--:|--:|--:|--:|
+  | Linux | 4,194,304 | 268,435,456 | 4.1 million | 3.7 million | 2.6 million | 2.3 million |
+  | macOS | 4,194,304 | 134,217,728 | 2.0 million | 1.9 million | 1.3 million | 1.2 million |
+  | wasm32-wasi | 524,288 | 33,554,432 | 0.5 million | 0.4 million | 0.3 million | 0.3 million |
+  | wasm32-browser, js-browser | 524,288 | 16,777,216 | 0.25 million | 0.2 million | 0.15 million | 0.15 million |
+
+  The last four columns count `assoc` with integer keys and values until the program stops. Linux and macOS and the
+  first number of js-browser are measured; the other Wasm numbers follow from the words. Strings and other vectors use
+  the same store. For a map of up to 31 entries the number of vectors decides on Linux and macOS.
 - Old versions are not given back during a run. 1,000,000 keys need 543 to 856 MB.
 - `:document` values keep their own limits.
 

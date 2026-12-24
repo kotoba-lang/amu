@@ -69,4 +69,5 @@ Bytes, before and after (`sizes.py`; `raw/sizes.txt` has all four targets).
 python3 run.py COMPILER PACKAGER|- RUSTC|- 9        # PACKAGER only on macOS, "-" on Linux
 python3 small.py OLD NEW PACKAGER|- 24
 python3 sizes.py OLD NEW
+python3 limits.py COMPILER [PACKAGER]               # how many assoc one run can do (ADR 0429)
 ```

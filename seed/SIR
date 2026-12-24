@@ -224,8 +224,8 @@
   "reference"          "r < 65536: the word offset of a node in the SAME vector; else vector handle * 65536 + offset in that vector.
                         It is an i64 that holds a handle: a pass that follows handles must treat it as an escape"
   "change"             "a change writes the nodes on the path from the root to the leaf into one new vector and refers to all others;
-                        a vector that a version can reach is never written again. One vector per changed value: at most 4,194,304
-                        vectors per run on Linux and macOS, 524,288 on wasm32, then the program stops"
+                        a vector that a version can reach is never written again. One vector of 65 or more words per changed
+                        value; a run has a fixed number of vectors and of words (ADR 0429), then the program stops"
   "code"               "the library functions __mt-* (Kotoba text, 21-check ck-mt-lib), added when the source uses a set or a map and
                         lowered only when they are called. The inline loops stay in front of them for the small form. A module
                         in which no set or map can grow (30-lower lw-mt-open?: no assoc / conj / merge-with on one, no :require, no

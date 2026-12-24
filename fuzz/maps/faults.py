@@ -25,7 +25,7 @@ F=[("split-leaf-size",K,"g (- m l) b (+ p 1 (* l wd))","g (- 8 l) b (+ p 1 (* l 
 ("path-reference",K,"(< w 65536)) (+ h w) w)","(< w 65536)) w w)"),
 ("lower-scan-value",L,"(lw-emit OP-CONST (inc t) 65535) (lw-emit OP-BIN BOP-AND t) (lw-emit OP-LSET i t)","(lw-emit OP-CONST (inc t) 32767) (lw-emit OP-BIN BOP-AND t) (lw-emit OP-LSET x t)"),
 ("lower-count",L,"(lw-emit OP-LABEL l) (lw-emit OP-LGET t (inc cs)) (cond-> (= w 2) (lw-halve t))","(lw-emit OP-LABEL l) (lw-emit OP-LGET t (inc cs))"),
-("lower-map-item-flat",L,"(+ 576 (if","(+ 64 (if"),
+("lower-map-item-flat",L,"(+ (if (lw-open? M) 576 64)","(+ (if (lw-open? M) 64 64)"),
 ("order-map-keys",K,"(if (= p q) 0 (__mt-words","(if (= p q) 1 (__mt-words"),
 ("order-map-keys-count",K,"(cond (< i j) -1 (> i j) 1 (= a0 b0) 0","(cond (= a0 b0) 0"),
 ("lower-merge-with",L,"(lw-emit OP-LGET (inc t) (+ s 6)) (lw-emit OP-LSET s (inc t))","(lw-emit OP-LGET (inc t) (+ s 6))")]
