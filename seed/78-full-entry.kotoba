@@ -50,12 +50,14 @@
                        (= (full-target? "x86_64-aiueos-kernel-v3") 1)
                        (= (full-target? "x86_64-linux") 1))
                    (or (string=? flag "--source-path") (string=? flag "--source-lock")
-                       (string=? flag "--source-lock-sha256") (string=? flag "--shown-cwd"))))
+                       (string=? flag "--source-lock-sha256") (string=? flag "--shown-cwd")
+                       (string=? flag "--shown-paths"))))
           (or (string=? command "compile") (string=? command "check"))
           (or (string=? flag "--source-path") (string=? flag "--source-lock") (string=? flag "--source-lock-sha256")
               (string=? flag "--policy") (string=? flag "--shown-paths") (string=? flag "--shown-cwd")
               (and (string=? command "compile") (or (string=? flag "--target") (string=? flag "--output")
                    (and (= (full-target? "wasm32") 1) (string=? flag "--fuel"))
+                   (and (= (full-target? "wasm32-wasi") 1) (string=? flag "--format"))
                    (and (or module (= (drv-pj-has 1 (io-argc) "--source-lock") 1)) (string=? flag "--object-dir")))))
           (string=? command "extract-native") (or (string=? flag "--symbol") (string=? flag "--output"))
           (string=? command "bench-build") (string=? flag "--runtime-profile")
@@ -193,7 +195,7 @@
         ;; JUN-353: guest and runtime in a browser Wasm module.
         (= (full-target? "wasm32-browser") 1) (xw-command false)
         ;; ADR 0414: the same runtime over wasi_snapshot_preview1 (_start, preopen 3, the kxrt-w- platform API)
-        (= (full-target? "wasm32-wasi") 1) (xw-command true)
+        (= (full-target? "wasm32-wasi") 1) (if (= (drv-pj-has 1 (io-argc) "--format") 1) (xw-public-command) (xw-command true))
         ;; ADR 0397 (JUN-706): the same SIR as one restricted ES module.
         (= (full-target? "js-browser") 1) (xj-command)
         ;; KOTOBA-174 (ADR 0396): build the public Linux x86_64 host entry, the

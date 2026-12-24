@@ -487,8 +487,9 @@
 (defn- drv-caps-list? [] :bool
   (and (string=? (io-arg 0) "check") (= (drv-pj-has 1 (io-argc) "--capabilities") 1)))
 (defn- drv-caps-limit-text [n :i64 entry :string] :string
-  (if (< n 64) "(:capabilities ...) at the top of this file does not list it."
-    (string-concat entry " does not allow it. Its (:capabilities ...) is the limit for the whole program.")))
+  (cond (< n 64) "(:capabilities ...) at the top of this file does not list it."
+        (>= n 128) "a Wasm program cannot have it. It can have :io/write, :cli/args and :io/write-error."   ; KOTOBA-1089
+        :else (string-concat entry " does not allow it. Its (:capabilities ...) is the limit for the whole program.")))
 ;; the text of a capability refusal of M against its source src ("" for another error)
 (defn- drv-caps-msg [M :vector-i64 src :string entry :string] :string
   (let [c (vector-at M MM-ERR) n (vector-at M MM-ERR-N)]
