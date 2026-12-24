@@ -1761,8 +1761,23 @@
 ;; ordinary faults, which RLIMIT_AS does not refuse. Touching every page cost ~240 faults.
 ;; The default budget is touched by a system call, which answers EFAULT where the mapping cannot grow (little memory, an
 ;; emulator with a stack of its own); then the next smaller size is tried, down to 1 MiB.
+;; amu#2025: Linux counts what stands above sp (the arguments, the environment and their texts, up to 6 MiB) as stack, so
+;; the limit is the budget plus that, and never more than the hard limit of the process. sp = the first stack pointer:
+;; argc, the arguments, 0, the environment, 0. The last text ends at most a path and 8 bytes below the end of the stack.
+(defn- kxrt-stack-above [sp :i64] :i64
+  (let [argc (kxrt-load64 sp) e (+ sp (* 8 (+ argc 2)))
+        s (loop [p e last (if (> argc 0) (kxrt-load64 (- e 16)) sp)]
+            (let [v (kxrt-load64 p)] (if (= v 0) last (recur (+ p 8) v))))
+        n (- (* 4096 (quot (+ s (kxrt-cstrlen s) 8200) 4096)) sp)]
+    (if (or (< n 0) (> n 8388608)) 0 n)))
+;; sets the limit for a budget of n bytes; answers how far below sp the stack may be touched
+(defn- kxrt-stack-room [sp :i64 n :i64] :i64
+  (let [p (+ (kxrt-gl 200) 12288) r (kxrt-syscall 97 3 p 0 0 0 0) hard (kxrt-load64 (+ p 8))
+        above (kxrt-stack-above sp) want (+ n above) lim (if (and (>= r 0) (>= hard 0) (> want hard)) hard want)
+        s (kxrt-rlimit 3 lim) room (- lim (+ above 65536))]
+    (if (< room 0) 0 room)))
 (defn- kxrt-stack-grow [sp :i64 stack :i64 own :bool] :i64
-  (let [s (kxrt-rlimit 3 stack) low (* 4096 (quot (- sp (- stack 65536)) 4096))]
+  (let [low (* 4096 (quot (- sp (kxrt-stack-room sp stack)) 4096))]
     (if (or own (<= stack 1048576)) (kxrt-load8 low)
       (if (< (kxrt-syscall 97 3 low 0 0 0 0) 0) (kxrt-stack-grow sp (quot stack 8) own) 0))))
 (defn- kxrt-limits [sp :i64] :i64
@@ -2141,8 +2156,10 @@
     (if (> ln 0)
       (let [c (kxrt-copy dst (+ src at) ln) z (kxrt-store8 (+ dst ln) 0)] ln)
       (let [k (kxrt-w dst 0 0x74756f2e61 5) z (kxrt-store8 (+ dst k) 0)] k))))
-(defn- kxrt-h-env-add [dst :i64 envp :i64 e1 :i64 e2 :i64] :i64
-  (let [p0 (if (= e1 0) 0 (let [z (kxrt-store64 dst e1)] 1))
+;; the environment and up to two entries more, in a list of its own: an environment can hold many thousand entries
+(defn- kxrt-h-env-add [envp :i64 e1 :i64 e2 :i64] :i64
+  (let [dst (kxrt-map (* 8 (+ 3 (loop [i 0] (if (= (kxrt-load64 (+ envp (* 8 i))) 0) i (recur (inc i)))))))
+        p0 (if (= e1 0) 0 (let [z (kxrt-store64 dst e1)] 1))
         p1 (if (= e2 0) p0 (let [z (kxrt-store64 (+ dst (* 8 p0)) e2)] (inc p0)))
         n (loop [i 0 k p1]
             (let [s (kxrt-load64 (+ envp (* 8 i)))]
@@ -2219,7 +2236,7 @@
         has-sc (not= (kxrt-h-env-find envp 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22) 0)
         e1 (if has-st 0 (+ s 128))
         e2 (if has-sc 0 (kxrt-h-env-scope page d1 d1l d2 d2l))
-        new-env (kxrt-h-env-add (+ page 56000) envp e1 e2)
+        new-env (kxrt-h-env-add envp e1 e2)
         av (+ page 54000)
         a0 (kxrt-store64 av (kxrt-h-arg sp 0))
         a1 (kxrt-store64 (+ av 8) s)
@@ -2269,7 +2286,7 @@
 ;; dash: the position of the -- before the program arguments
 (defn- kxrt-h-exec-guest-at [fd :i64 sp :i64 argc :i64 envp :i64 page :i64 dash :i64] :i64
   (let [cl (kxrt-h-close-except fd)
-        av (+ page 54500) ev (+ page 54400) emp (+ page 54392)
+        av (kxrt-map (* 8 (+ argc 2))) ev (+ page 54400) emp (+ page 54392)
         ze (kxrt-store8 emp 0)
         ;; the guest gets no environment except a stack size that the caller set (KOTOBA-1080)
         st (kxrt-h-env-find envp 0x4154535f4558454b 0x53455459425f4b43 0x3d 17)
@@ -2345,7 +2362,7 @@
         d1 (+ page 12288) d1l (kxrt-h-dir d1 abs-src sl)
         s (kxrt-h-build-strings page)
         has-st (not= (kxrt-h-env-find envp 0x4154535f4558454b 0x53455459425f4b43 0x3d 17) 0)
-        new-env (kxrt-h-env-add (+ page 56000) envp (if has-st 0 (+ s 128)) (kxrt-h-env-scope page d1 d1l 0 0))
+        new-env (kxrt-h-env-add envp (if has-st 0 (+ s 128)) (kxrt-h-env-scope page d1 d1l 0 0))
         av (+ page 54000)
         a0 (kxrt-store64 av (kxrt-h-arg sp 1))
         ;; KOTOBA-1079: the path as it was typed (relative to the current directory), and --capabilities
@@ -2520,7 +2537,7 @@
         root (+ big 86016) r0 (kxrt-store8 root 47) r1 (kxrt-store8 (inc root) 0)
         has-st (not= (kxrt-h-env-find envp 0x4154535f4558454b 0x53455459425f4b43 0x3d 17) 0)
         has-sc (not= (kxrt-h-env-find envp 0x5041435f4558454b 0x4352554f5345525f 0x3d35335f5345 22) 0)
-        env (kxrt-h-env-add (+ page 56000) envp (if has-st 0 (+ s 320)) (if has-sc 0 (kxrt-h-env-scope page root 1 root 0)))
+        env (kxrt-h-env-add envp (if has-st 0 (+ s 320)) (if has-sc 0 (kxrt-h-env-scope page root 1 root 0)))
         name (cond (not= form 2) 0 (= argc t) (let [d (+ page 20480) z (kxrt-h-defout d (kxrt-h-arg sp 2)) y (if wasm (kxrt-store8 (+ d (kxrt-w d z 0x6d7361772e 5)) 0) 0)] d) :else (kxrt-h-arg sp (inc t)))
         bad (or (= (kxrt-m-abs (+ page 4096) page cl (kxrt-h-arg sp 2)) 0)
                 (and locked (not one) (= (kxrt-m-abs lock page cl (kxrt-h-arg sp 4)) 0))
@@ -2962,8 +2979,8 @@
 ;; set plus read, close, ppoll, wait4 and kill; no pipe2, clone or execve, as
 ;; the children exist.
 (defn- kxrt-l-seal [sp :i64] :i64
-  (let [l0 (kxrt-rlimit 3 1048576)
-        t (loop [k 1] (if (> (* k 4096) 983040) 0 (let [z (kxrt-load8 (- sp (* k 4096)))] (recur (inc k)))))
+  (let [l0 (kxrt-stack-room sp 1048576)
+        t (loop [k 1] (if (> (* k 4096) l0) 0 (let [z (kxrt-load8 (- sp (* k 4096)))] (recur (inc k)))))
         l1 (kxrt-rlimit 4 0) l2 (kxrt-rlimit 9 67108864)
         act (+ (kxrt-gl 200) 8192)
         a0 (kxrt-store64 act 1) a1 (kxrt-store64 (+ act 8) 0) a2 (kxrt-store64 (+ act 16) 0) a3 (kxrt-store64 (+ act 24) 0)

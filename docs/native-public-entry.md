@@ -319,10 +319,12 @@ What is different from a native program:
 
 - **Deep recursion** ends earlier: about 20,000 calls on wasmtime and 10,000 on
   Node, where a native program makes more than 300,000. The host stops the
-  program itself: you see its message (`wasm trap: call stack exhausted`, exit
-  134, or `RangeError` on Node), and text that the program printed shortly
-  before is lost. `wasmtime -W max-wasm-stack=67108864` and
-  `node --stack-size=60000` allow more.
+  program itself: wasmtime prints `wasm trap: call stack exhausted` and exits
+  with 134, `run.mts` prints `program stopped: recursion too deep` and exits
+  with 120. Everything that the program printed before is there: a program
+  that can recurse writes each text at once, others collect up to 64 KiB
+  first. `wasmtime -W max-wasm-stack=67108864` and `node --stack-size=60000`
+  allow more.
 - **Memory:** the program asks for 443 MB of address space when it starts and
   uses only what it needs (about 15 MB with wasmtime for `hello`). A host that
   limits the memory of a Wasm program to less cannot start it.
