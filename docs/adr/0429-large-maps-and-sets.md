@@ -39,8 +39,8 @@ Large and small are never visible in a program, except in time and memory.
 ## When a program gets the code
 
 The library is lowered only for functions that are called, and only in a module where a set or map can grow: it has
-`assoc`, `conj` or `merge-with` on one, or it requires another module, or it exports a function that
-can receive one. Every other program is byte for byte what it was.
+`assoc`, `conj` or `merge-with` on one, or it belongs to a project, where another module can pass it a large one, or it
+exports a function that can receive one. Every other program is byte for byte what it was.
 
 `definition-cids` and the other identity commands leave the library out. Identities of definitions do not change.
 

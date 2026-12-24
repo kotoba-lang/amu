@@ -6397,9 +6397,9 @@
 ;; the text appended to module source S ("" when it needs no library group)
 ;; R6D: the same with keyword table T ("" = S's own table; else T, and the keyword group is included)
 (defn- ck-r6b-lib-t [S :string T :string] :string
-  (ck-r6b-lib-m S T (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw))))
+  (ck-r6b-lib-m S T (bit-or ck-mt-open-g (if (zero? (string-length T)) (ck-r6b-scan S) (bit-or (ck-r6b-scan S) ck-r6b-g-kw)))))   ; KOTOBA-1086: a module of a project
 (defn- ck-r6b-lib-m [S :string T :string m :i64] :string
-    (if (zero? m)
+    (if (zero? (bit-and m (bit-not ck-mt-open-g)))
       ""
       (-> "\n"
           (string-concat (ck-r6b-pick m ck-r6b-g-kw (ck-r6b-t-kw)))
@@ -6426,10 +6426,10 @@
           (string-concat (ck-r6m-t-lib m))   ; R6M
           (string-concat (if (and (pos? (bit-and m ck-r6b-g-doc)) (>= (string-index-of S "(reduce ") 0)) (ck-r6f-t-ditems) ""))
           (string-concat (ck-r6b-pick m ck-mt-g (ck-mt-lib)))
-          (string-concat (if (and (pos? (bit-and m ck-mt-g)) (>= (string-index-of S ":require") 0)) "(defn- __mt-open [] :i64 0)\n" ""))
+          (string-concat (if (and (pos? (bit-and m ck-mt-g)) (or (pos? (bit-and m ck-mt-open-g)) (>= (string-index-of S ":require") 0))) "(defn- __mt-open [] :i64 0)\n" ""))
           (string-concat (ck-r6b-pick m ck-mt-g "(defn- __mt-last [] :i64 0)\n")))))   ; R6F; KOTOBA-1086: last
 
-(defn- ck-r6b-lib [S :string] :string (ck-r6b-lib-t S ""))
+(defn- ck-r6b-lib [S :string] :string (ck-r6b-lib-m S "" (ck-r6b-scan S)))
 ;; KOTOBA-1086: the same for definition identities, where no code is made: without the large-map library, which no definition
 ;; of S refers to. The two keyword helpers that call __mt-flat get a plain one.
 (defn- ck-r6b-lib-ids [S :string] :string
@@ -6469,6 +6469,7 @@
 ;;   __mt-list    mode 0 the items as stored, 1 the keys, 2 the values of a large map
 ;;   __mt-fill    write the items below r to out from word p on
 (def ck-mt-g 1099511627776)
+(def ck-mt-open-g 2199023255552)   ; not from the scan: the module belongs to a project, so another one may pass it a large map
 (defn- ck-mt-lib [] :string "(defn- __mt-put [m :vector-i64 x :i64 y :i64 md :i64] :vector-i64
   (let [t (if (> (vector-count m) 62) m (__mt-tree m (bit-and md 3)))]
     (if (and (= (bit-and md 3) 1) (>= (__mt-find t x md) 0)) t (__mt-done (__mt-putr (__mt-root t) x y md 2 0 1)))))

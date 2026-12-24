@@ -1,5 +1,5 @@
 """faults.py TREE COMPILER [NAME..]: put one wrong change in each part of the large-map code, build that compiler, and see whether
-model.py or a fixed case (fuzz/differential/cases/large-map-*) notices it. TREE is a copy of this repository; COMPILER is an x86-64 Linux compiler built from it."""
+model.py, a fixed case (fuzz/differential/cases/large-map-*) or projects.py notices it. TREE is a copy of this repository; COMPILER is an x86-64 Linux compiler built from it."""
 import os,re,shutil,subprocess,sys,concurrent.futures as cf
 T,C=sys.argv[1:3]; ONLY=sys.argv[3:]; N=os.environ.get('N','60'); K="seed/21-check.kotoba"; L="seed/30-lower.kotoba"
 F=[("split-leaf-size",K,"g (- m l) b (+ p 1 (* l wd))","g (- 8 l) b (+ p 1 (* l wd))"),
@@ -28,6 +28,7 @@ F=[("split-leaf-size",K,"g (- m l) b (+ p 1 (* l wd))","g (- 8 l) b (+ p 1 (* l 
 ("lower-map-item-flat",L,"(+ (if (lw-open? M) 576 64)","(+ (if (lw-open? M) 64 64)"),
 ("order-map-keys",K,"(if (= p q) 0 (__mt-words","(if (= p q) 1 (__mt-words"),
 ("order-map-keys-count",K,"(cond (< i j) -1 (> i j) 1 (= a0 b0) 0","(cond (= a0 b0) 0"),
+("project-closed-module",K,"(ck-r6b-lib-m S T (bit-or ck-mt-open-g","(ck-r6b-lib-m S T (bit-or 0"),
 ("lower-merge-with",L,"(lw-emit OP-LGET (inc t) (+ s 6)) (lw-emit OP-LSET s (inc t))","(lw-emit OP-LGET (inc t) (+ s 6))")]
 H=os.path.dirname(os.path.abspath(__file__))
 def build(d):
@@ -42,7 +43,8 @@ def cases(c,d):
     for n in os.listdir(X+"/cases"):
         if n.startswith("large-map"): shutil.copy(X+"/cases/"+n,d+"/cases")
     r=subprocess.run(["python3",X+"/run.py","--compiler",c,"--target","x86_64-linux","--mode","general","--count","0","--jobs","1","--cases",d+"/cases"],capture_output=True,text=True)
-    return re.findall(r"case (large-map[a-z-]*)",r.stdout),r.returncode
+    q=subprocess.run(["python3",H+"/projects.py",c,H+"/../../seed/x86_64-kx64-runner.kotoba"],capture_output=True,text=True)
+    return re.findall(r"case (large-map[a-z-]*)",r.stdout)+(["projects"] if q.returncode else []),r.returncode or q.returncode
 def one(f):
     name,p,a,b=f; d=f"faults/{name}"; shutil.rmtree(d,ignore_errors=True); shutil.copytree(T+"/seed",d+"/tree/seed",ignore=shutil.ignore_patterns("bootstrap","tests","bench")); q=f"{d}/tree/{p}"; s=open(q).read()
     if s.count(a)<1: return name,"NO SUCH TEXT"

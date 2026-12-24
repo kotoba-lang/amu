@@ -827,8 +827,8 @@
 ;; the library function f is called
 (defn- lw-mt-use [M :vector-i64 f :i64] :vector-i64 (if (lw-mt? M f) (lw-mt-flag M f 1024) M))
 ;; Can a large map or set exist in this module at all? Bit 11 of __mt-put says so (lw-open?): a node that adds an item, a
-;; module that requires another one (21-check then adds __mt-open to the library), or an export with a parameter that is
-;; not a scalar. Without it the module gets the code for small ones only, as before KOTOBA-1086.
+;; module of a project, which can get one from another module (21-check ck-r6b-lib-t then adds __mt-open to the library), or
+;; an export with a parameter that is not a scalar. Without it the module gets the code for small ones only, as before KOTOBA-1086.
 (defn- lw-mt-grow? [M :vector-i64 n :i64] :bool
   (and (= (lw-nf M n NF-KIND) ND-LIST)
        (let [hd (lw-nf M n NF-RES)]

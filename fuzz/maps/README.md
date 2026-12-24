@@ -14,6 +14,8 @@ python3 fuzz/maps/model.py --compiler bin/amu-linux-x86_64 --target wasm --node 
 - `large.py` takes the same options: fewer programs, up to 100,000 keys and 300,000 changes each.
 - `faults.py TREE COMPILER` puts one wrong change into each part of the implementation and shows whether a test
   notices it. A change of this code should keep every line at `noticed`.
+- `projects.py` builds small projects in which a map or set crosses a module border, also into a module that never
+  changes one. `python3 fuzz/maps/projects.py bin/amu-linux-x86_64 seed/x86_64-kx64-runner.kotoba`
 - `../differential/cases/large-map-*` are fixed programs for what random ones rarely reach.
 
-Not covered: linked modules (one map crossing a module border was tested by hand), and running out of vectors.
+Not covered: random projects, and running out of vectors.
