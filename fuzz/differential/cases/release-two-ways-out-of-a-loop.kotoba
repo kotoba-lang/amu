@@ -1,0 +1,4 @@
+;; expect: 5
+(ns t (:export [main]))
+(defn- f [p :i64] [:option :string] (loop [i 0] (if (>= i 4) (option-none-of [:option :string]) (let [x (typed-map-new [:map :string :string] "ka" "egdbd" "kb" "c")] (if (= p 0) (option-some-of [:option :string] "dhbbd") (recur (+ i 1)))))))
+(defn main [] :i64 (option-match [:option :string] (f 0) 5 o (string-length o)))

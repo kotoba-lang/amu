@@ -1,0 +1,5 @@
+;; expect: 6051
+(ns t (:export [main]))
+(defn- put [v :vector-i64 a :i64] :vector-i64 (vector-conj v (pair a a)))
+(defn- first-pair [n :i64] :i64 (vector-at (put (put [] n) (+ n 1)) 1))
+(defn main [] :i64 (let [x (first-pair 5) y (first-pair 50)] (+ (* 1000 (pair-first x)) (pair-first y))))

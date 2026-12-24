@@ -1,5 +1,9 @@
 # KOTOBA-964 · Lean 4 proof of SIR CFG dead-code elimination and unreachable-branch pruning
 
+- **Proves:** A small dead-code remover, written for this proof and for programs without loops, keeps results, fuel and traps.
+- **Compiler code:** None. The compiler removes dead code in another way: [`t2-dce`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21718).
+- **CI checks that they match:** No. This is not the compiler's dead-code removal.
+
 ## Scope
 
 [`DceCfg.lean`](DceCfg.lean) formalizes a structured SIR control-flow graph (`Stmt`) with pure expressions (`Expr`), backward live-variable analysis (`dce`), dead pure-binding elimination, unreachable-branch pruning, identical-arm branch collapsing, and dead-code removal around unconditional traps in Lean 4 (`v4.21.0`), fully kernel-checked with zero `sorry` and zero custom axioms:

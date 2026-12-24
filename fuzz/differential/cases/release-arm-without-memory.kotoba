@@ -1,0 +1,5 @@
+;; expect: 34844
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- f [n :i64] :i64 (let [p (pair n 1) k (if (= n 3) 5 (string-length (string-concat "a" (if (= n 4) "b" (string-concat "c" "d")))))] (+ k (pair-first p))))
+(defn main [] :i64 (loop [i 0 a 0] (if (= i 9) a (recur (+ i 1) (+ (* a 3) (f i))))))

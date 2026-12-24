@@ -1,0 +1,5 @@
+;; expect: 999000
+(ns t (:export [main]))
+(defn- count-pairs [n :i64] :i64
+  (let [p (pair n (pair n n))] (+ (pair-first p) (pair-first (pair-second p)))))
+(defn main [] :i64 (loop [i 0 acc 0] (if (= i 1000) acc (recur (+ i 1) (+ acc (count-pairs i))))))

@@ -1,45 +1,29 @@
-# KOTOBA-963 · Lean proof of the T2 i64 constant addition rule
+# KOTOBA-963 · Lean proof of folding the sum of two i64 constants
+
+- **Proves:** Replacing the sum of two i64 constants with its value keeps the results that are still needed, the fuel and the traps.
+- **Compiler code:** [`lw-sfa-*`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L1895-L1930), which every compile runs through [`lw-sfa-run`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L2103).
+- **CI checks that they match:** Yes. The Lean rule and the compiler code come from `rule-spec.json`, and CI fails if they differ.
 
 ## Compiler path
 
-`(+ x y)` for two i64 literals still reaches SIR as `CONST t x`,
-`CONST (t+1) y`, `BIN BOP-ADD t`. `lw-bop` selects `BOP-ADD`, `lw-expr`
-emits `CONST` for each integer literal, and `lw-fold` emits `BIN` after
-lowering the right operand. SIR defines wrapping addition and writes the
-result to `t`. The test-only `lw-ix` interpreter reads both operands and
-writes that result. Its binary trap predicate excludes i64 addition.
-[SIR](../../seed/SIR#L12-L58) · [Lowering](../../seed/30-lower.kotoba#L189-L194) · [Interpreter](../../seed/30-lower.kotoba#L1334-L1374)
+`(+ x y)` for two i64 literals becomes three records in SIR, the compiler's internal form: `CONST t x`, `CONST (t+1) y`,
+`BIN BOP-ADD t`. After lowering, [`lw-run`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L810) calls [`lw-sfa-run`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L2103) in every compile. It replaces
+the three records with `CONST t (x+y)`, and keeps `CONST (t+1) y` when that value may still be used.
 
-The `aarch64-macos` compiler runs `lw-run` and `gn-run`. Its initial emitter
-can fold eagerly with constant descriptors in `srf-original-op-bin`. At
-`OP-END`, `t2-end` can recompile the function from SIR and select a new
-native entry. This proof targets **one existing rewrite in that selected
-T2 path**. `t2-op` reads the SSA IDs for `t` and `t+1` and binds a fresh
-result ID to `t`. In a reachable block, `t2-gvn-vals` recognizes two
-resolved constant operands via `t2-foldable?`, allocates a `t2-const`
-using `t2-foldk` → `gn-fold` (`BOP-ADD`), and sets `t2-f-repl` for the
-original result if allocation succeeds. `t2-res` follows the replacement
-when uses are counted and when the constant is materialized. T2's own
-size/admission checks still decide whether its entry is installed.
-[Driver](../../seed/90-drv.kotoba#L409-L419) · [Initial emitter](../../seed/41-a64gen.kotoba#L2576-L2588) · [SSA construction](../../seed/41-a64gen.kotoba#L20845-L20855) · [Fold and replacement](../../seed/41-a64gen.kotoba#L20973-L21006) · [Wrapping operation](../../seed/41-a64gen.kotoba#L2335-L2344) · [Use resolution](../../seed/41-a64gen.kotoba#L20019-L20023) · [Materialization](../../seed/41-a64gen.kotoba#L23610-L23616) · [T2 driver](../../seed/41-a64gen.kotoba#L24890-L24919)
-
-The [native witness](witness.kotoba) reaches that entry on the pinned Mac
-root. Both literal additions feed branches and the selected entry returns
-42. The entry marker and constant-return body are visible in the extracted
-code. This is an execution witness for choosing T2 over the initial emitter.
+The later ARM64 stage T2 has its own fold for constant operands that only appear there
+([`t2-gvn-vals`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21429), [`t2-foldable?`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21445), [`t2-foldk`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21455)). This proof does not cover it.
+An earlier version of this page described the proof as covering T2. Since `lw-sfa-run` was added, a sum of two literals is
+folded before T2, so the [native witness](witness.kotoba) no longer shows T2's fold.
 
 ## Model and boundary
 
-[`Fold.lean`](Fold.lean) models the literal-operand subset of that SSA
-rule. `accepts` checks a contiguous slice of one block containing two
+[`Fold.lean`](Fold.lean) models the rule on values with unique names (SSA). `accepts` checks a contiguous slice of one block containing two
 constant definitions and their add, with distinct SSA IDs for the two
 operands and result. The candidate binds the same logical result ID to the
-modular sum, abstracting the compiler's fresh constant ID and redirection.
-The real rewrite retains both operand definitions. The model includes a
+modular sum. The model includes a
 definition in the proposed slice whenever its value is live out. Leaving
 out an unobserved definition models that it needs no materialization for
-these observations. T2 counts resolved uses separately from the fold.
-[Use counting](../../seed/41-a64gen.kotoba#L21234-L21243)
+these observations.
 
 - `add_mod` states that the unsigned representation of the `BitVec 64`
   sum is `(x.toNat + y.toNat) % 2^64`. The candidate computes the bit
@@ -68,11 +52,10 @@ these observations. T2 counts resolved uses separately from the fold.
   outside the observation.
 
 The proof assumes that the real values, block boundary and live-out facts
-are represented correctly. It covers the checked literal slice only. T2's
-broader handling of resolved aliases and `t2-undef`, the construction and
-checking of actual compiler records, allocator failure, other optimizations,
-and machine-code emission are outside this proof. Checking actual compiler
-instances against the rule is follow-up work under KOTOBA-964/965.
+are represented correctly. It covers the checked literal slice only. The
+search for unused values ([`lw-sfa-rhs-live?`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L2002)), the loop that rewrites the
+records ([`lw-sfa-pass-opt`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/30-lower.kotoba#L2047)), T2, other optimizations and machine-code
+emission are outside this proof.
 
 ## Reproduce
 
@@ -95,33 +78,7 @@ instructions. `#guard_msgs` checks the output of `#print axioms`.
 `add_mod` depends on `propext`. `accepts_sound` and `continuation_sound`
 depend on `propext` and `Quot.sound`, both from Lean. Warnings are errors.
 
-On Apple Silicon, from the repository root, run the native witness and
-inspect the native root's selected export:
-
-```sh
-bin/amu run proofs/sir-i64-add/witness.kotoba
-root="$PWD/seed/bootstrap/aarch64-macos/amu-full-root.macho"
-probe=$(mktemp -d)
-cp proofs/sir-i64-add/witness.kotoba "$probe/"
-(
-  cd "$probe"
-  "$root" compile witness.kotoba --target aarch64-macos --output witness.kseed 3<.
-  "$root" extract-native witness.kseed --symbol main --output witness.raw 3<.
-  xxd -e -g4 witness.raw
-)
-```
-
-At the [reviewed source snapshot](https://github.com/kotoba-lang/amu/tree/87ec570aff47a0a21b4876fcda4fa9d4e3b934fb),
-the run printed `42`. The root SHA-256 was
-`2cf49c2346437a9c3bd85f29cd72b7947d3280c98bed091ef99a552707d22370`.
-The export offset was 60 bytes into the 96-byte payload. Its first four
-words were `d2800005 d2800549 aa0903e0 d65f03c0` (`mov x5,#0`,
-`mov x9,#42`, `mov x0,x9`, `ret`). The first word matches the `t2-emit1`
-entry marker, after the earlier emitted body ends.
-[T2 entry emitter](../../seed/41-a64gen.kotoba#L24740-L24765)
-
-The existing Mac CLI pure-forms corpus runs with
-`bin/amu run seed/tests/native-pure-forms.kotoba` and expects `0`.
+On Apple Silicon, from the repository root, `bin/amu run proofs/sir-i64-add/witness.kotoba` prints `42`.
 
 ## KOTOBA-964 · Shared specification and native SIR reconciliation
 

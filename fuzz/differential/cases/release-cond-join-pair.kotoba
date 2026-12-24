@@ -1,0 +1,7 @@
+;; expect: 1012
+(ns t (:export [main]))
+(defn- f [n :i64] :i64
+  (cond (= n 0) 0 (= n 1) (pair 10 20) :else (pair n (+ n 5))))
+(defn main [] :i64
+  (let [p (f 1) q (f 7)]
+    (+ (* 100 (pair-first p)) (pair-second q))))

@@ -1,0 +1,6 @@
+;; expect: 12
+(ns t (:export [main]))
+(defn- ok? [n :i64] :bool (>= (string-length (string-concat "a" "b")) 2))
+(defn- ev? [n :i64] :bool (if (= n 0) true (and (ok? n) (od? (- n 1)))))
+(defn- od? [n :i64] :bool (if (= n 0) false (and (ok? n) (ev? (- n 1)))))
+(defn main [] :i64 (+ (if (ev? 20000) 10 20) (if (od? 20000) 1 2)))

@@ -1,0 +1,6 @@
+;; expect: 4
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- go [h :i64 n :i64] :i64 (let [z (vector-assoc! (string-to-v h) 0 (pair n 3))] n))
+(defn- string-to-v [h :i64] :vector-i64 (vector-conj [h] 1))
+(defn main [] :i64 (go 3 4))

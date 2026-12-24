@@ -1,0 +1,100 @@
+name: differential
+# amu#2002: the pinned Linux compilers must agree with an independent evaluator on random programs and on every case that
+# was once compiled wrongly. selfhost-native proves that the pinned images come from this source.
+# A change runs fixed seeds. Every night runs new seeds on main, and only a failure there opens or updates an issue.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * *"
+  pull_request:
+    paths: &paths
+      - "seed/**"
+      - "bin/amu-linux-x86_64"
+      - "fuzz/differential/**"
+      - ".github/workflows/differential.yml"
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
+  push:
+    branches: [main]
+    paths: *paths
+permissions:
+  contents: read
+concurrency:
+  group: differential-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  fixed-seeds:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix: &machines
+        include:
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
+    name: fixed-seeds (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Known cases and 500 fixed-seed programs in each of the four modes
+        run: >-
+          python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
+          --mode general,vector,trap,diamond --seed 0 --count 500 --jobs 4 --fuel
+          --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: differential-failed-${{ matrix.target }}
+          path: ${{ runner.temp }}/failed
+          if-no-files-found: ignore
+  nightly:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix: *machines
+    name: nightly (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The run number makes the seeds new every time; the same run repeated by hand uses the same seeds.
+      - name: 8,000 programs with new seeds in each of the four modes
+        run: >-
+          python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
+          --mode general,vector,trap,diamond --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
+          --seconds 3000 --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: differential-nightly-failed-${{ matrix.target }}
+          path: ${{ runner.temp }}/failed
+          if-no-files-found: ignore
+  report-nightly-failure:
+    needs: [nightly]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && (needs.nightly.result == 'failure' || needs.nightly.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Report the failure in an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The nightly random comparison fails on main (differential)
+          BODY: |
+            The nightly comparison of compiled programs with the independent evaluator did not pass on main at ${{ github.sha }}.
+
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            The log names each program, for example `WRONG diamond 1234`. The programs are in the artifacts of the run. How to repeat one and add it to the known cases: `fuzz/differential/README.md`.
+        run: |
+          number=$(gh issue list --state open --limit 200 --json number,title --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --label bug --body "$BODY"
+          fi

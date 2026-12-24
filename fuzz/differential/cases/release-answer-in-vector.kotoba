@@ -1,0 +1,5 @@
+;; expect: 11003
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- mk [n :i64] :vector-i64 (let [s (string-concat "a" "b")] [(pair n 1) (pair n 2)]))
+(defn main [] :i64 (let [a (mk 5) b (mk 6)] (+ (use (vector-at a 1)) (use (vector-at b 0)))))

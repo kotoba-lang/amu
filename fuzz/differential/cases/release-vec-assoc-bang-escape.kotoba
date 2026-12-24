@@ -1,0 +1,10 @@
+;; expect: 4142
+(ns t (:export [main]))
+(defn- store-pair [v :vector-i64 a :i64] :i64
+  (let [z (vector-assoc! v 0 (pair a (+ a 1)))] 0))
+(defn main [] :i64
+  (let [v (vector-alloc 2)
+        z1 (store-pair v 41)
+        p1 (vector-at v 0)
+        z2 (let [q (pair 99 100)] (pair-first q))]
+    (+ (* 100 (pair-first p1)) (pair-second p1))))
