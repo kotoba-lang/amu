@@ -20,7 +20,7 @@
  ;; Index 0 of every table is the NULL record: it is never written, fills start at 1, and a field value 0
  ;; means "none" (no child, no symbol, no function, no label ...). `mem-new` sets every *-N fill to 1.
  :constants
- [[:c MM-WORDS 17563648 "words in M; below the native static runtime's 2^25-item vector limit"]
+ [[:c MM-WORDS 17694720 "words in M; below the native static runtime's 2^25-item vector limit"]
   [:c MM-NULL 0 "the null index of every table"]
   [:c MM-LAYOUT-VERSION 1 "value of M[MM-VERSION] after mem-new"]
 
@@ -116,16 +116,19 @@
   ;; (+512 KiB of ARM64 code); every later core base, MM-HEAP-END and MM-WORDS +131072 (heap size unchanged;
   ;; static profile overrides MM-CODE-CAP to 2097152 so 00-ns-static.kotoba is unchanged).
   [:c MM-CODE-BASE 10879232] [:c MM-CODE-W 1] [:c MM-CODE-CAP 786432]
-  [:c MM-FIX-BASE 11665664] [:c MM-FIX-W 4] [:c MM-FIX-CAP 98304]
-  [:c MM-LIT-BASE 12058880] [:c MM-LIT-W 4] [:c MM-LIT-CAP 16384]
+  ;; FIX growth (2026-12-25, KOTOBA-1076): the core image needed about 98,000 of 98304 fix-up records before the names people
+  ;; write first and their hints, and more after them. FIX +32768 records (+131072 words); every later core base, MM-HEAP-END
+  ;; and MM-WORDS +131072 (heap size unchanged; the static profile overrides MM-FIX-CAP, so 00-ns-static.kotoba is unchanged).
+  [:c MM-FIX-BASE 11665664] [:c MM-FIX-W 4] [:c MM-FIX-CAP 131072]
+  [:c MM-LIT-BASE 12189952] [:c MM-LIT-W 4] [:c MM-LIT-CAP 16384]
   ;; Decimal lowering grows this compiler's literal bytes past 262144. Keep
   ;; every other capacity and the heap size unchanged; shift following bases.
-  [:c MM-LITB-BASE 12124416] [:c MM-LITB-W 1] [:c MM-LITB-CAP 524288]
-  [:c MM-EXP-BASE 12648704] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
+  [:c MM-LITB-BASE 12255488] [:c MM-LITB-W 1] [:c MM-LITB-CAP 524288]
+  [:c MM-EXP-BASE 12779776] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
   ;; OUT growth (2026-10-15): the compiler's own image neared 2 MiB (T2 + certified kernels); MM-OUT-CAP +2097152 bytes,
   ;; MM-HEAP-BASE, MM-HEAP-END and MM-WORDS +2097152 (heap size unchanged; MM-WORDS 16252928 < 16M items).
-  [:c MM-OUT-BASE 12652800] [:c MM-OUT-W 1] [:c MM-OUT-CAP 3145728]
-  [:c MM-HEAP-BASE 15798528] [:c MM-HEAP-END 17563648]
+  [:c MM-OUT-BASE 12783872] [:c MM-OUT-W 1] [:c MM-OUT-CAP 3145728]
+  [:c MM-HEAP-BASE 15929600] [:c MM-HEAP-END 17694720]
 ;; Static profile (2026-10-22, JUN-29 / M2): seed/00-ns-static.kotoba, used by the loaderless static closures, is this
 ;; block with MM-TOK-CAP 786432, MM-CODE-CAP 2097152, MM-FIX-CAP 262144, MM-LITB-CAP 1048576 and MM-OUT-CAP 12582912 (every later base, MM-HEAP-END
 ;; and MM-WORDS shifted by 12845056; MM-WORDS 29491200, heap size unchanged). The stack-machine static
