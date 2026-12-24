@@ -112,9 +112,10 @@
 ;; scanners over S (read-only)
 ;; ---------------------------------------------------------------------------------------------------------
 ;; R3: a comment may hold UTF-8: step over whole code points (string-code-point-at traps inside one)
+;; the end of a comment: LF or CR, as in Clojure and as pj-line-col counts lines. Code an editor shows on its own line is code
 (defn- lx-eol [S :string i :i64] :i64
   (loop [j i]
-    (if (>= j (string-length S)) j (if (= (lx-ch S j) 10) j (recur (+ j (lx-cpw (lx-ch S j))))))))
+    (if (>= j (string-length S)) j (if (or (= (lx-ch S j) 10) (= (lx-ch S j) 13)) j (recur (+ j (lx-cpw (lx-ch S j))))))))
 
 (defn- lx-word-end [S :string i :i64] :i64
   (loop [j i]

@@ -641,7 +641,7 @@
           packed (xs-packed src out (io-arg 9) profile)
           :else (let [written (drv-read src) open (xs-caps-open written)
                       original (xs-caps-text written open) guest (string-concat original (ck-r6b-lib original))
-                      rt (if (= mode 7) (xs-rt-public-rt profile)
+                      rt (if (= mode 7) (xs-rt-public-rt profile (xs-public-kind (io-arg 7)))
                            (string-concat (xs-rt-core-profile profile)
                                           (cond (= mode 4) (xs-rt-launch) (= mode 5) (xs-rt-b2)
                                                 (= mode 6) (string-concat (xs-rt-host-ver-fn AMU-VERSION (xs-sha12 written)) (xs-rt-host-start))

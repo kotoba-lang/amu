@@ -29,8 +29,10 @@ capability is refused (E2185), so a spelling mistake cannot pass for a limit.
 
 Write the limit as the clause `(:capabilities [...])` in the `ns` form. In a program of several files,
 `{:kotoba/capabilities [...]}` in the attribute map of the `ns` form means the same; `compile` and `run` of a single file refuse
-an attribute map. A limit in metadata (`^{:capabilities [...]}`), or under a misspelled key, would have no effect, so the
-compiler refuses it (E2186).
+an attribute map. Nothing else is a limit. The compiler refuses the likely mistakes: a key with "capabilit" in its name in
+metadata (`^{:capabilities [...]}`) or in the attribute map (E2186), and any other unknown `:kotoba/` key there (E6007). It
+cannot recognise every misspelling: `^{:caps []}` is ordinary metadata and limits nothing. `amu check FILE --capabilities` shows what
+the program uses; a refusal is the proof that a limit counts.
 
 ## What counts
 

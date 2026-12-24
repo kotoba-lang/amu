@@ -150,7 +150,7 @@
     (want "meta-text" (amu-in (folder "meta-text" {"p.kotoba" "(ns ^{:doc \"the :capabilities clause\" ; :capabilities\n :x 1} p (:export [main]))\n(defn main [] :i64 5)\n"}) "run" "p.kotoba") [0 "5\n" ""])
     ;; the clause works however the ns form is laid out, and behind any comment
     (doseq [[name head] [["comment" "; use: (ns app (:require p))\n(ns p (:export [main])"] ["newline" "(ns\n p (:export [main])"] ["tab" "(ns\tp (:export [main])"]
-                         ["comma" "(ns, p (:export [main])"] ["space" "( ns p (:export [main])"]]]
+                         ["comma" "(ns, p (:export [main])"] ["cr" "; note\r(ns p (:export [main])"] ["crlf" "; note\r\n(ns p (:export [main])"] ["space" "( ns p (:export [main])"]]]
       (let [d (folder (str "layout-" name) {"ok.kotoba" (str head " (:capabilities [:io/write]))\n(defn main [] :i64 6)\n")
                                             "no.kotoba" (str head " (:capabilities [:io/write]))\n(defn main [] :i64 " call ")\n")})]
         (want name (amu-in d "run" "ok.kotoba") [0 "6\n" ""])
@@ -173,6 +173,7 @@
             deep-line (str "(defn deep [x :i64] :i64 (+ x " call "))")
             deep (str "(ns deep (:export [deep]))\n" deep-line "\n")
             sp ["--source-path" "."]
+            cache (if dev? ["--cache-dir" (str (.joinpath output "cache"))] [])   ; the macOS command has a module cache
             beyond (str "deep.kotoba:2:46: E2176 :net/dial is used here, but app.kotoba does not allow it. Its (:capabilities ...) is the limit for the whole program.\n"
                         deep-line "\n" (apply str (repeat 45 " ")) "^\n")
             files (fn [clause] {"app.kotoba" (app clause) "lib.kotoba" lib "deep.kotoba" deep})
@@ -182,9 +183,9 @@
         (want "library of a library" (am "check") [0 (ungranted "deep.kotoba" 2) ""])
         (stopped "project run" (am "run"))
         ;; an unlimited build fills the cache; the limit still refuses, and lifting it compiles again
-        (want "cached build" (vec (take 1 (am "compile" "-o" "x1" "--cache-dir" (str (.joinpath output "cache"))))) [0])
+        (want "cached build" (vec (take 1 (apply am "compile" "-o" "x1" cache))) [0])
         (.write_text (.joinpath d "app.kotoba") (app " (:capabilities [:io/write])"))
-        (doseq [args [["check"] ["run"] ["compile" "-o" "x2" "--cache-dir" (str (.joinpath output "cache"))] ["compile" "-o" "x2"]]]
+        (doseq [args [["check"] ["run"] (concat ["compile" "-o" "x2"] cache) ["compile" "-o" "x2"]]]
           (want (str "project limit " args) (apply am args) [1 "" beyond]))
         (u/chk (not (.exists (.joinpath d "x2"))) "a refused project compile wrote its output")
         (.write_text (.joinpath d "app.kotoba") (app " (:capabilities [:net/dial])"))
@@ -193,6 +194,20 @@
         (.write_text (.joinpath d "deep.kotoba") (.replace deep "(:export [deep])" "(:export [deep]) (:capabilities [])"))
         (let [[code _ err] (am "check")]
           (u/chk (and (= 1 code) (.startswith err "deep.kotoba:2:46: E2176 :net/dial is used here, but (:capabilities ...) at the top of this file")) err))
+        ;; the same through a lock file
+        (let [e (folder "locked" (files ""))
+              lock (fn [] (.write_text (.joinpath e "k.ksl")
+                            (str "KSL2\nentry " (.joinpath e "app.kotoba") "\n"
+                                 (apply str (for [m ["app" "deep" "lib"]] (str "module " m " " (.joinpath e (str m ".kotoba")) "\n")))
+                                 (apply str (for [m ["app" "deep" "lib"]] (str "file " (u/sha256-hex (.read_bytes (.joinpath e (str m ".kotoba")))) " " (.joinpath e (str m ".kotoba")) "\n"))))))
+              am (fn [& args] (apply amu-in e (concat [(first args) "app.kotoba" "--source-lock" "k.ksl"] (rest args))))]
+          (lock)
+          (want "locked list" (am "check" "--capabilities") [0 ":net/dial deep.kotoba:2:46\n" ""])
+          (want "locked check" (am "check") [0 (ungranted "deep.kotoba" 2) ""])
+          (stopped "locked run" (am "run"))
+          (.write_text (.joinpath e "app.kotoba") (app " (:capabilities [:io/write])"))
+          (lock)
+          (doseq [args [["check"] ["run"] ["compile" "-o" "x2"]]] (want (str "locked limit " args) (apply am args) [1 "" beyond])))
         ;; code of a library that exists only once it is used: a generic, a row function, a template
         (doseq [[name text use] [["generic" (str "(ns lib (:export [go]))\n(defn go [x :any] :i64 " call ")\n") "(+ (l/go 1) (l/go \"a\"))"]
                                  ["template" (str "(ns lib (:export [go]) (:params [t :i64]))\n(defn go [x t] :i64 (+ x " call "))\n") "(l/go 1)"]

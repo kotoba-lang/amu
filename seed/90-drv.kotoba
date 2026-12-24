@@ -30,7 +30,7 @@
         (string=? s "--source-lock-sha256") 1
         (string=? s "--policy") 1
         (string=? s "--object-dir") 1
-        (string=? s "--shown-paths") 1   ; KOTOBA-1079
+        (or (string=? s "--shown-paths") (string=? s "--shown-cwd")) 1   ; KOTOBA-1079
         (string=? s "--ns") 1   ; EMIT: compile-kir --emit-module --ns NAME
         :else (drv-flagv1 s)))
 (defn- drv-hexw [s :string] :i64 (drv-is s 3 3695806134807131338))
@@ -394,12 +394,17 @@
   (if (< pos 0) "" (string-concat " (byte " (string-concat (mem-u2dec pos) ")"))))
 
 ;; KOTOBA-1079: --shown-paths FILE, lines `PATH SHOWN`: a caller that compiles copies of the user's files (the macOS host) names the
-;; file the user knows for each copy. It changes texts only; a path without a line is printed as it is.
+;; file the user knows for each copy. --shown-cwd DIR (the Linux host): a path below DIR is printed from there. Both change texts
+;; only; any other path is printed as it is.
+(defn- drv-shown-arg [flag :string] :string
+  (if (not (or (string=? (io-arg 0) "check") (string=? (io-arg 0) "compile"))) ""
+    (loop [i 1] (cond (>= (+ i 1) (io-argc)) "" (string=? (io-arg i) flag) (io-arg (+ i 1)) :else (recur (+ i 1))))))
 (defn- drv-shown [path :string] :string
-  (let [at (loop [i 1] (cond (or (>= (+ i 1) (io-argc)) (not (or (string=? (io-arg 0) "check") (string=? (io-arg 0) "compile")))) -1
-                             (string=? (io-arg i) "--shown-paths") (+ i 1) :else (recur (+ i 1))))]
-    (if (or (< at 0) (= (io-exists (io-arg at)) 0)) path
-      (let [T (io-read-file [0] (io-arg at)) key (string-concat path " ") n (string-length key)]
+  (let [file (drv-shown-arg "--shown-paths") cwd (string-concat (drv-shown-arg "--shown-cwd") "/") c (string-length cwd)]
+    (cond (and (> c 1) (> (string-length path) c) (string=? (string-substring path 0 c) cwd)) (string-substring path c (string-length path))
+          (or (= (string-length file) 0) (= (io-exists file) 0)) path
+          :else
+      (let [T (io-read-file [0] file) key (string-concat path " ") n (string-length key)]
         (loop [i 0]
           (if (>= i (string-length T)) path
             (let [e (drv-loc-line-end T i (string-length T))]
