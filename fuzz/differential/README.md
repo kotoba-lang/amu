@@ -40,7 +40,7 @@ Maps and sets have their own test: `../maps`.
 programs are in `cases-modules/`, all modules of a program in one file; `--target wasm32-wasi` needs `wasmtime`.
 
 `.github/workflows/differential.yml` runs the three Linux tests with fixed seeds on every change, and more programs with
-new seeds every night. How many depends on the target, because qemu is slow: see `fixed`, `night` and `shared` in that file. A failed night opens an issue, or adds a comment if that issue is already open.
+new seeds every night. How many depends on the target, because qemu is slow: see `fixed` and `count` in that file. A failed night opens an issue, or adds a comment if that issue is already open.
 
 A mode and a seed always give the same program, so `WRONG diamond 13` can be repeated with `--mode diamond --seed 13
 --count 1 --keep DIR`. When a wrong result is found, reduce it by hand or with a script, and add the small program to

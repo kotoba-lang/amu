@@ -313,7 +313,10 @@ Every job of `selfhost-native` and of the other native workflows starts with `./
   jobs (`bootstrap-arm64-root`, `one-compiler-arm64`, `x86-native-qualification`, `x86-complete`) restore the exact
   derived compiler files when their inputs (tree minus gate-only `check-*`/`test_*` scripts they do not reference)
   are unchanged. Markers/caches are saved only after a job passed.
-- push to main, the schedule and workflow_dispatch never skip and never restore: they run the full suite and only save.
+- The schedule and workflow_dispatch never skip and never restore: they run the full suite and only save. A push to main
+  does the same with one exception: a `selfhost-native` job that does the same work in the merge group names itself in
+  `merge-group-jobs`, and skips when the merge group passed it for the same commit (compared by commit, not by tree; a
+  failed look-up runs the job). A job that does more on main than in the merge group must never name itself there.
 - A new gate-only script that a derivation starts to call must be reachable by name from the derivation's roots in
   the workflow (`roots:`), or its edits will not bust that derivation's key.
 

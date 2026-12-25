@@ -102,6 +102,43 @@
   (doseq [event ["push" "schedule" "workflow_dispatch" ""]]
     (is (not (G/docs-only? event env (opener ["README.md"]))))))
 
+(def push-env {"GITHUB_REPOSITORY" "o/r" "GITHUB_TOKEN" "t" "GITHUB_SHA" (apply str (repeat 40 "a")) "GITHUB_EVENT_NAME" "push"
+               "GITHUB_REF" "refs/heads/main" "GITHUB_WORKFLOW_REF" "o/r/.github/workflows/w.yml@refs/heads/main"})
+(def mg-run {"id" 7 "event" "merge_group" "head_sha" (apply str (repeat 40 "a")) "path" ".github/workflows/w.yml"
+             "head_branch" "gh-readonly-queue/main/pr-1-b"})
+(defn mg-opener [run jobs]
+  (fn [request _]
+    (io/BytesIO (.encode (json/dumps (->py (if (str/includes? (.-full_url request) "/runs/7/jobs")
+                                             {"jobs" (vec (for [[n c] jobs] {"name" n "conclusion" c}))}
+                                             {"workflow_runs" [run]})))))))
+(def green [["j" "success"] ["k (1)" "success"]])
+
+(deftest merge-group-result-counts-for-the-same-commit-only
+  (is (G/merge-group-passed? ["j"] push-env (mg-opener mg-run green)))
+  (is (G/merge-group-passed? ["j" "k (1)"] push-env (mg-opener mg-run green)))
+  (doseq [[k v] {"head_sha" (apply str (repeat 40 "b")) "event" "pull_request" "path" ".github/workflows/other.yml"
+                 "head_branch" "gh-readonly-queue/release/pr-1-b"}]
+    (is (not (G/merge-group-passed? ["j"] push-env (mg-opener (assoc mg-run k v) green))) k)))
+
+(deftest merge-group-doubt-runs-the-job
+  (doseq [jobs [[] [["j" "failure"]] [["j" "cancelled"]] [["j" "skipped"]] [["j" nil]] [["j" "success"] ["j" "failure"]]]]
+    (is (not (G/merge-group-passed? ["j"] push-env (mg-opener mg-run jobs))) (str jobs)))
+  (is (not (G/merge-group-passed? ["j" "missing"] push-env (mg-opener mg-run green))))
+  (is (not (G/merge-group-passed? [] push-env (mg-opener mg-run green))))
+  (is (not (G/merge-group-passed? ["j"] push-env (fn [_ _] (throw (python/OSError "offline"))))))
+  (is (not (G/merge-group-passed? ["j"] push-env (fn [_ _] (io/BytesIO (.encode "not json"))))))
+  (is (not (G/merge-group-passed? ["j"] (dissoc push-env "GITHUB_TOKEN") (mg-opener mg-run green))))
+  (is (not (G/merge-group-passed? ["j"] (assoc push-env "GITHUB_REF" "refs/heads/x") (mg-opener mg-run green)))))
+
+(deftest only-a-push-asks-the-merge-group
+  (let [e (assoc push-env "MG_JOBS" "j | k (1)") o (mg-opener mg-run green)]
+    (is (G/tested? "marker" e o))
+    (is (not (G/tested? "derive" e o)))
+    (is (not (G/tested? "marker" (assoc e "MG_JOBS" "") o)))
+    (is (G/tested? "marker" (assoc e "MG_JOBS" "" "TESTED_BY" "true") o))
+    (doseq [event ["pull_request" "merge_group" "schedule" "workflow_dispatch"]]
+      (is (not (G/tested? "marker" (assoc e "GITHUB_EVENT_NAME" event "TESTED_BY" "true") o)) event))))
+
 (deftest rename-out-of-a-real-path-is-not-docs-only
   (is (not (G/docs-only? "pull_request" env
                          (fn [_ _] (io/BytesIO (.encode (json/dumps (->py {"files" [{"filename" "docs/a.md" "previous_filename" "seed/a.kotoba"}]
@@ -251,3 +288,18 @@
                          row (unguarded text)]
                      (into [(.-name path)] row)))]
     (is (= may-run-when-skipped found))))
+
+;; The jobs that do more on main than in the merge group, and the jobs they need.
+(def always-on-main ["bootstrap-arm64-root" "one-compiler-arm64" "x86-native-qualification" "x86-complete"])
+
+(deftest jobs-that-do-more-on-main-never-ask-the-merge-group
+  (let [text (.read_text (first (filter #(= "selfhost-native.yml" (.-name %)) workflows)))
+        block (fn [job] (first (re/split "\n  \\S" (second (.split text (str "\n  " job ":\n") 1)) 1)))]
+    (doseq [job always-on-main]
+      (is (str/includes? (block job) gate) job)
+      (is (not (re/search "merge-group-jobs|tested-by" (block job))) job))
+    (is (str/includes? (block "qualify-x86-shards") "matrix.shard != 'x86-dupes' && "))
+    ;; a job that names a level (TIER) and asks would hide what only main tests; qualify-x86_64 only compares the shards
+    (doseq [[job _] (steps-by-job text)
+            :when (and (str/includes? (block job) "TIER:") (not= job "qualify-x86_64"))]
+      (is (not (re/search "merge-group-jobs|tested-by" (block job))) job))))

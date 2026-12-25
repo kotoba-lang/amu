@@ -7,6 +7,8 @@ name: dwarf-defcid-cache
 on:
   workflow_dispatch:
   pull_request:
+    # a draft that is marked as ready starts everything
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: &paths
       - "seed/**"
       - "bin/amu-linux-x86_64"
@@ -23,6 +25,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   produce:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
