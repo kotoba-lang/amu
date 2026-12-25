@@ -23517,7 +23517,14 @@
 (defn- t2-acc-add [M :vector-i64 v :i64 ix :i64 p :i64] :vector-i64
   (let [n (t2-g M t2-s-nacc)
         M1 (-> M (t2-s t2-s-aa 0) (t2-s t2-s-ac 0) (t2-s t2-s-an 0) (t2-s t2-s-af 0) (t2-aff ix 1 p 0))]
-    (if (or (not= (t2-g M1 t2-s-af) 0) (>= n t2-maxacc) (not (t2-small? (t2-g M1 t2-s-ac))) ) (t2-s M1 t2-s-af 0)
+    (if (or (not= (t2-g M1 t2-s-af) 0) (>= n t2-maxacc) (not (t2-small? (t2-g M1 t2-s-ac))) )
+      (let [r (t2-vr M1 (t2-res M1 ix) 0)]
+        (if (and (< n t2-maxacc) (not= r t2-rg-unk) (>= (t2-rg-lo r) 0) (<= (t2-rg-hi r) 4095)
+                 (= (t2-op-of M1 v) t2-vat))
+          (-> M1 (t2-accs n 0 v) (t2-accs n 1 0) (t2-accs n 2 (t2-rg-hi r)) (t2-accs n 3 0)
+                 (t2-s t2-s-nacc (inc n)) (t2-s t2-s-af 0)
+                 (t2-xs v t2-x-flags (bit-or (t2-xf M1 v t2-x-flags) 16)))
+          (t2-s M1 t2-s-af 0)))
       (let [M2 (-> M1 (t2-accs n 0 v) (t2-accs n 1 (t2-g M1 t2-s-aa)) (t2-accs n 2 (t2-g M1 t2-s-ac)) (t2-accs n 3 (t2-g M1 t2-s-an))
                    (t2-s t2-s-nacc (inc n)) (t2-xs v t2-x-flags (bit-or (t2-xf M1 v t2-x-flags) 16)))]
         (loop [k 0 m M2] (if (>= k (t2-g M1 t2-s-an)) m
