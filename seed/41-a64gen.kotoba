@@ -21087,6 +21087,8 @@
               (= op t2-op-dtab) (if (t2-hbit? w a) (recur (inc k) w (+ cost 5) a hi) -1)
               :else -1)))))
 ;; the arm [i, j) is one constant
+(defn- t2-arm-hassel? [M :vector-i64 i :i64 j :i64] :bool
+  (and (< i j) (or (= (gn-op M i) t2-op-sel) (t2-arm-hassel? M (inc i) j))))
 (defn- t2-armk? [M :vector-i64 i :i64 j :i64] :bool
   (let [k (t2-skipnop M i j)] (and (< k j) (= (gn-op M k) OP-CONST) (= (t2-skipnop M (inc k) j) j))))
 (defn- t2-armk [M :vector-i64 i :i64 j :i64] :i64 (gn-sir M (t2-skipnop M i j) IF-B))
@@ -21124,24 +21126,27 @@
                 sc (+ cA cB (t2-selcost ak (if ak (t2-armk M (inc i) j) 0) bk (if bk (t2-armk M (+ j 2) k) 0)))
                 ;; (+ 1 when both arms compute values: the branch path also pays a move into the join's register)
                 br (+ (gn-min (+ 2 cA (if ak 1 0)) (+ 1 cB (if bk 1 0))) (if (or ak bk) 0 1))]
-            (if (> sc br) M
+            (if (> sc (if (or (t2-arm-hassel? M (inc i) j) (t2-arm-hassel? M (+ j 2) k)) (inc br) br)) M
               (let [na (- j (inc i)) nb (- k (+ j 2))]
                 (-> M (t2-bmoves i (inc i) j 1) (t2-bmoves (+ i na) (+ j 2) k 2)
                     (t2-bput (+ i na nb) t2-op-sel t (if nz (+ t 2) (inc t)) (if nz (inc t) (+ t 2)))
-                    (t2-bnops (+ i na nb 1) k)
+                    (t2-bnops (+ i na nb 1) (if (= (t2-lref M Lx) 1) (inc k) k))
                     (t2-lref-dec L) (t2-lref-dec Lx)
                     (t2-xdepth (+ t 3 (gn-max (bit-and ca 255) (bit-and cb 255))))
                     (t2-s t2-s-cvch 1)))))
           M))
-      (and (= jop OP-LABEL) (= (gn-sir M j IF-A) L) (>= (t2-lref M L) 1) (not (t2-feeds-br? M j e t)))
-      (let [cx (t2-arm M (inc i) j t)]
+      (and (= jop OP-LABEL) (= (gn-sir M j IF-A) L) (>= (t2-lref M L) 1)
+           (or (not (t2-feeds-br? M j e t)) (= (t2-lref M L) 1)))
+      (let [feeds (t2-feeds-br? M j e t)
+            cx (t2-arm M (inc i) j t)]
         (if (< cx 0) M
           (let [xk (t2-armk? M (inc i) j) kx (if xk (t2-armk M (inc i) j) 0)
                 sc (+ (quot cx 256) (if nz (t2-selcost false 0 xk kx) (t2-selcost xk kx true 0)))]
-            (if (> sc 1) M
+            (if (if feeds (> (quot cx 256) 4) (> sc 1)) M
               (let [nx (- j (inc i))]
                 (-> M (t2-bmoves i (inc i) j 1)
                     (t2-bput (+ i nx) t2-op-sel t (if nz t (inc t)) (if nz (inc t) t))
+                    (cond-> (= (t2-lref M L) 1) (t2-bput j t2-op-nop 0 0 0))
                     (t2-lref-dec L)
                     (t2-xdepth (+ t 2 (bit-and cx 255)))
                     (t2-s t2-s-cvch 1)))))))
@@ -21946,9 +21951,62 @@
                   (t2-xs M v t2-x-flags (bit-or (t2-xf M v t2-x-flags) 128))
                   M)
                 b (inc v) v1)))
+(defn- t2-cc-leaf? [M :vector-i64 v :i64 b :i64] :bool
+  (and (> v 0) (not (t2-gone? M v)) (= (t2-vf M v t2-f-blk) b)
+       (= (bit-and (t2-xf M v t2-x-flags) 5) 0) (= (t2-op-of M v) t2-cmp)))
+(defn- t2-cc-kind-d [M :vector-i64 v0 :i64 b :i64 d :i64] :i64
+  (let [v (t2-res M v0)]
+    (if (or (> d 8) (<= v 0) (t2-gone? M v) (not= (t2-vf M v t2-f-blk) b)
+            (not= (t2-op-of M v) t2-sel) (not= (bit-and (t2-xf M v t2-x-flags) 5) 0)) 0
+      (let [c (t2-res M (t2-vf M v t2-f-a)) x (t2-res M (t2-vf M v t2-f-b)) y (t2-res M (t2-vf M v t2-f-c))
+            is-and (or (= y c) (and (t2-isconst? M y) (= (t2-kval M y) 0)))
+            is-or  (or (= x c) (and (t2-isconst? M x) (= (t2-kval M x) 1)))]
+        (cond (and is-and (not= c x)
+                   (= (t2-xf M c t2-x-uses) (if (= y c) 2 1))
+                   (= (t2-xf M x t2-x-uses) 1)
+                   (or (t2-cc-leaf? M c b) (= (t2-cc-kind-d M c b (inc d)) 1))
+                   (or (t2-cc-leaf? M x b) (= (t2-cc-kind-d M x b (inc d)) 1))) 1
+              (and is-or (not= c y)
+                   (= (t2-xf M c t2-x-uses) (if (= x c) 2 1))
+                   (= (t2-xf M y t2-x-uses) 1)
+                   (or (t2-cc-leaf? M c b) (= (t2-cc-kind-d M c b (inc d)) 2))
+                   (or (t2-cc-leaf? M y b) (= (t2-cc-kind-d M y b (inc d)) 2))) 2
+              :else 0)))))
+(defn- t2-cc-kind [M :vector-i64 v :i64 b :i64] :i64 (t2-cc-kind-d M v b 0))
+(defn- t2-cc-mark [M :vector-i64 v0 :i64 b :i64] :vector-i64
+  (let [v (t2-res M v0) M1 (t2-xs M v t2-x-flags (bit-or (t2-xf M v t2-x-flags) 128))]
+    (if (= (t2-op-of M v) t2-cmp) M1
+      (let [k (t2-cc-kind M v b)]
+        (if (= k 0) M1
+          (-> M1 (t2-cc-mark (t2-vf M v t2-f-a) b)
+                 (t2-cc-mark (if (= k 1) (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)) b)))))))
+(defn- t2-cc-cond [M :vector-i64 v0 :i64] :i64
+  (let [v (t2-res M v0)]
+    (if (= (t2-op-of M v) t2-cmp) (t2-cmp-cond M v)
+      (let [k (t2-cc-kind M v (t2-vf M v t2-f-blk))]
+        (t2-cc-cond M (if (= k 1) (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)))))))
+(defn- t2-ccfuse-b [M :vector-i64 b :i64 v :i64 v1 :i64] :vector-i64
+  (if (>= v v1) M
+    (let [M1 (cond (and (= (t2-op-of M v) t2-sel) (not (t2-gone? M v))
+                        (= (bit-and (t2-xf M v t2-x-flags) 128) 0))
+                   (let [k (t2-cc-kind M v b) c (t2-res M (t2-vf M v t2-f-a))]
+                     (cond (> k 0)
+                           (-> M (t2-cc-mark c b)
+                                 (t2-cc-mark (if (= k 1) (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)) b))
+                           (and (= (t2-xf M c t2-x-uses) 1) (> (t2-cc-kind M c b) 0)
+                                (not= (t2-res M (t2-vf M v t2-f-b)) c)
+                                (not= (t2-res M (t2-vf M v t2-f-c)) c))
+                           (t2-cc-mark M c b)
+                           :else M))
+                   :else M)]
+      (t2-ccfuse-b M1 b (inc v) v1))))
 (defn- t2-sfuse [M :vector-i64 b :i64] :vector-i64
   (if (>= b (t2-g M t2-s-nb)) M
-    (t2-sfuse (if (= (t2-bget M t2-a-breach b) 1) (t2-sfuse-b M b (t2-bget M t2-a-bv0 b) (t2-bget M t2-a-bv1 b)) M) (inc b))))
+    (t2-sfuse (if (= (t2-bget M t2-a-breach b) 1)
+                (let [v0 (t2-bget M t2-a-bv0 b) v1 (t2-bget M t2-a-bv1 b)]
+                  (t2-ccfuse-b (t2-sfuse-b M b v0 v1) b v0 v1))
+                M)
+              (inc b))))
 ;; validate vector/table ops; record handle class members, string slots and tables
 (defn- t2-tab-reg [M :vector-i64 lit :i64 adj :i64 k :i64 n :i64] :vector-i64
   (cond (>= k n) (if (>= n 16) (t2-fail M 9)
@@ -22344,6 +22402,16 @@
 ;; of the block, so no definition can take an operand register it still reads
 (defn- t2-pos-phis [M :vector-i64 v :i64 p :i64] :vector-i64
   (if (= v 0) M (t2-pos-phis (if (= (t2-vf M v t2-f-repl) 0) (t2-xs M v t2-x-pos p) M) (t2-vf M v t2-f-link) p)))
+(defn- t2-pos-ccmp [M :vector-i64 v0 :i64 p :i64] :vector-i64
+  (let [v (t2-res M v0)]
+    (cond (= (t2-op-of M v) t2-cmp) (if (= (bit-and (t2-xf M v t2-x-flags) 128) 128) (t2-xs M v t2-x-pos p) M)
+          (= (t2-op-of M v) t2-sel)
+          (let [k (t2-cc-kind M v (t2-vf M v t2-f-blk))]
+            (if (> k 0)
+              (-> M (t2-pos-ccmp (t2-vf M v t2-f-a) p)
+                    (t2-pos-ccmp (if (= k 1) (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)) p))
+              M))
+          :else M)))
 (defn- t2-pos-vals [M :vector-i64 v :i64 v1 :i64 p :i64] :vector-i64
   (cond (>= v v1) (t2-s M t2-s-npos p)
         (or (= (t2-op-of M v) t2-phi) (t2-gone? M v) (= (bit-and (t2-xf M v t2-x-flags) 33) 1)
@@ -22353,10 +22421,12 @@
                              (let [c (t2-res M (t2-vf M v t2-f-a))]
                                (if (and (> c 0) (not= (bit-and (t2-xf M c t2-x-flags) 129) 0)) (t2-xs M1 c t2-x-pos p) M1))
                              (= (bit-and (t2-xf M v t2-x-flags) 64) 64) (t2-xs M1 (t2-fusedop M v) t2-x-pos p)
-                             ;; a compare emitted by its selects takes the position of the last of them
+                             ;; a compare or ccmp chain emitted by its selects takes the position of the last of them
                              (= (t2-op-of M v) t2-sel)
                              (let [c (t2-res M (t2-vf M v t2-f-a))]
-                               (if (= (bit-and (t2-xf M c t2-x-flags) 128) 128) (t2-xs M1 c t2-x-pos p) M1))
+                               (cond (> (t2-cc-kind M v (t2-vf M v t2-f-blk)) 0) (t2-pos-ccmp M1 v p)
+                                     (= (bit-and (t2-xf M c t2-x-flags) 128) 128) (t2-pos-ccmp M1 c p)
+                                     :else M1))
                              :else M1)]
                 (t2-pos-vals M2 (inc v) v1 (inc p)))))
 (defn- t2-positions [M :vector-i64 b :i64 p :i64] :vector-i64
@@ -24552,7 +24622,7 @@
       (= op t2-bin) (t2-e-bin M v)
       (= op t2-cmp) (if (or (t2-dead? M v) (not= (bit-and (t2-xf M v t2-x-flags) 133) 0)) M
                       (-> M (t2-e-cmpflags v) (gn-emit (enc-cset d (t2-cmp-cond M v)))))
-      (= op t2-sel) (if (t2-dead? M v) M (t2-e-sel M v))
+      (= op t2-sel) (if (or (t2-dead? M v) (= (bit-and (t2-xf M v t2-x-flags) 128) 128)) M (t2-e-sel M v))
       ;; an inlined callee's lookup replaces a call (about 2 words) for the size rule, outside fast and cold copies
       (= op t2-dtab) (if (t2-dead? M v) M
                        (let [at (vector-at M MM-CODE-N) M1 (t2-e-dtab M v)]
@@ -24649,12 +24719,45 @@
 ;; v = sel(c, x, y): the condition in the flags (a fused compare, else c != 0), then one csel/csinc/csinv/cset; an arm
 ;; equal to c is 0 on the zero side and 1 (a compare) or c on the other; constants 0, 1, -1 need no register, others are
 ;; put in x16/x17 after the flags are set
+;; NZCV value making ARM64 condition cc evaluate to FALSE when a preceding ccmp condition failed
+(defn- t2-nzcv-false [cc :i64] :i64
+  (cond (or (= cc 1) (= cc 12)) 4
+        (or (= cc 3) (= cc 9)) 2
+        (= cc 10) 8
+        :else 0))
+(defn- t2-ccmpr [n :i64 m :i64 nzcv :i64 c :i64] :i64
+  (+ 0xfa400000 (i64-shift-left m 16) (i64-shift-left c 12) (i64-shift-left n 5) nzcv))
+(defn- t2-e-ccmpflags [M :vector-i64 v :i64 nzcv :i64 pcc :i64] :vector-i64
+  (let [sw (t2-cmp-swapped? M v)
+        x (t2-res M (if sw (t2-vf M v t2-f-c) (t2-vf M v t2-f-b)))
+        y (t2-res M (if sw (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)))
+        ky (t2-kval M y)]
+    (if (and (t2-isconst? M y) (>= ky 0) (< ky 32) (not (t2-isconst? M x)))
+      (let [M1 (t2-src M x 16)] (gn-emit M1 (t2-ccmpi (t2-last M1) ky nzcv pcc)))
+      (let [M1 (t2-src M x 16) rx (t2-last M1) M2 (t2-src M1 y 17) ry (t2-last M2)]
+        (gn-emit M2 (t2-ccmpr rx ry nzcv pcc))))))
+(defn- t2-e-cc-chain [M :vector-i64 v0 :i64 pcc :i64 is-or :bool] :vector-i64
+  (let [v (t2-res M v0)]
+    (if (= (t2-op-of M v) t2-cmp)
+      (if (< pcc 0) (t2-e-cmpflags M v)
+        (let [cc (t2-cmp-cond M v)
+              nzcv (if is-or (t2-nzcv-false (bit-xor cc 1)) (t2-nzcv-false cc))
+              guard (if is-or (bit-xor pcc 1) pcc)]
+          (t2-e-ccmpflags M v nzcv guard)))
+      (let [k (t2-cc-kind M v (t2-vf M v t2-f-blk))
+            c (t2-vf M v t2-f-a)
+            r (if (= k 1) (t2-vf M v t2-f-b) (t2-vf M v t2-f-c))
+            M1 (t2-e-cc-chain M c pcc is-or)]
+        (t2-e-cc-chain M1 r (t2-cc-cond M c) (= k 2))))))
 (defn- t2-e-sel [M :vector-i64 v :i64] :vector-i64
   (let [d (t2-dst M v) c (t2-res M (t2-vf M v t2-f-a)) x (t2-res M (t2-vf M v t2-f-b)) y (t2-res M (t2-vf M v t2-f-c))
-        fused (= (bit-and (t2-xf M c t2-x-flags) 128) 128)
-        boolc (= (t2-op-of M c) t2-cmp)
-        M1 (if fused (t2-e-cmpflags M c) (let [Ma (t2-src M c 16)] (gn-emit Ma (enc-cmp-i (t2-last Ma) 0))))
-        cc (if fused (t2-cmp-cond M c) 1)
+        self-cc (> (t2-cc-kind M v (t2-vf M v t2-f-blk)) 0)]
+    (if self-cc
+      (-> (t2-e-cc-chain M v -1 false) (gn-emit (enc-cset d (t2-cc-cond M v))))
+      (let [fused (= (bit-and (t2-xf M c t2-x-flags) 128) 128)
+            boolc (or (= (t2-op-of M c) t2-cmp) (and fused (= (t2-op-of M c) t2-sel)))
+            M1 (if fused (t2-e-cc-chain M c -1 false) (let [Ma (t2-src M c 16)] (gn-emit Ma (enc-cmp-i (t2-last Ma) 0))))
+            cc (if fused (t2-cc-cond M c) 1)
         nc (bit-xor cc 1)
         xc (or (t2-isconst? M x) (and (= x c) boolc))
         kx (if (t2-isconst? M x) (t2-kval M x) 1)
@@ -24688,7 +24791,7 @@
             (= ky 1) (gn-emit My (enc-csinc d rx 31 cc))
             (= ky -1) (gn-emit My (t2-e-csinv d rx 31 cc))
             :else (-> My (gn-mov-imm 17 ky) (gn-emit (enc-csel d rx 17 cc))))
-      :else (gn-emit My (enc-csel d rx ry cc)))))
+      :else (gn-emit My (enc-csel d rx ry cc)))))))
 ;; v = item clamp(x, base, top) - base of a literal table (top = base + n - 1). Unsigned variant (both outer items equal):
 ;; i = x - base, i := i <=u n - 1 ? i : n - 1. Signed variant: i := max(x, base), i := min(i, top), the base register
 ;; pointing at item -base. Both are exact for every x (t2-dtab-at); nothing traps.
