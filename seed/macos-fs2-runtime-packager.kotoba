@@ -3339,7 +3339,8 @@
     (mh-lw 0 23 612) (mh-sys 6)
     (mh-imm 8 0) (mh-imm 9 0) (mh-b 0x14000000 69)
     ;; Wait for the end of the child, or for a signal that waits for amu (HOLD): the child gets it, and amu goes on waiting.
-    ;; kevent ends at both; only sigpending says which signal it is, so one that came earlier counts too.
+    ;; kevent ends at both. sigpending finds a signal that came earlier; for a later one the event has the number, because
+    ;; macOS reports the event a moment before the signal is pending.
     ;; macOS can lose a signal that reaches the child while it is in execve: the child then sleeps and nothing is pending. So
     ;; the child gets the signal again every 50 ms until it has ended (KOTOBA-1080).
     (mh-label 64) (mh-str 31 23 2200) (mh-str 31 23 2208)
@@ -3357,7 +3358,8 @@
     (mh-str 31 23 2216) (mh-imm 8 50000000) (mh-str 8 23 2224) (mh-add 5 23 2216)
     (mh-label 395) (mh-ldr 0 23 2208) (mh-imm 1 0) (mh-imm 2 0) (mh-add 3 23 2400) (mh-imm 4 1)
     (mh-sys 363) (mh-b 0x54000003 397) (mh-cmpi 0 4) (mh-b 0x54000000 394) (mh-b 0x14000000 396)
-    (mh-label 397) (mh-b (bit-or 0xb4000000 0) 394) (mh-lw 8 23 2408) (mh-imm 9 65535) (mh-and 8 8 9) (mh-imm 9 0xfffb) (mh-cmp 8 9) (mh-b 0x54000001 394)
+    (mh-label 397) (mh-b (bit-or 0xb4000000 0) 394) (mh-lw 8 23 2408) (mh-imm 9 65535) (mh-and 8 8 9) (mh-imm 9 0xfffb) (mh-cmp 8 9) (mh-b 0x54000000 396)
+    (mh-ldr 9 23 2200) (mh-b (bit-or 0xb5000000 9) 394) (mh-ldr 9 23 2400) (mh-str 9 23 2200) (mh-b 0x14000000 394)
     (mh-label 396) (mh-ldr 0 23 2208) (mh-b (bit-or 0xb4000000 0) 398) (mh-sys 6)
     (mh-label 398) (mh-mov 0 26) (mh-add 1 23 576)
     (mh-imm 2 0) (mh-imm 3 0) (mh-sys 7) (mh-b 0x54000003 65)
