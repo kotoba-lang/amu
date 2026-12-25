@@ -1,0 +1,4 @@
+;; expect: 1234093418340234
+;; vector-drop: each side is changed after the other was made from it
+(ns u (:export [main]))
+(defn main [] :i64 (let [v [1 2 3 4] d (vector-drop v 1) _ (vector-assoc! d 0 9) u [1 2 3 4] e (vector-drop u 1) _ (vector-assoc! u 1 8)] (+ (* 1000000000000 (reduce (fn [h x] (+ (* h 10) x)) 0 v)) (* 100000000 (reduce (fn [h x] (+ (* h 10) x)) 0 d)) (* 10000 (reduce (fn [h x] (+ (* h 10) x)) 0 u)) (reduce (fn [h x] (+ (* h 10) x)) 0 e))))
