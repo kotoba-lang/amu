@@ -343,11 +343,14 @@
                             :stdout subprocess/PIPE :stderr subprocess/PIPE)
         child (fn [] (first (str/split-lines (text "/usr/bin/pgrep" "-P" (str (.-pid p))))))
         program? (fn [c] (str/starts-with? (text "/bin/ps" "-o" "args=" "-p" c) "amu-program"))
-        c (loop [n 0] (let [c (child)] (cond (and (seq c) (or (= phase "compile") (program? c))) c (or (> n 1000) (.poll p)) nil :else (do (time/sleep 0.01) (recur (inc n))))))
-        folder (when c (first (keep (fn [l] (when (str/starts-with? l "n") (subs l 1))) (str/split-lines (text "/usr/sbin/lsof" "-a" "-p" c "-d" "cwd" "-Fn")))))
+        place (fn [c] (first (keep (fn [l] (when (str/starts-with? l "n") (subs l 1))) (str/split-lines (text "/usr/sbin/lsof" "-a" "-p" c "-d" "cwd" "-Fn")))))
+        ;; a step of the compilation can end before its folder is read: then the next one is taken
+        [c folder] (loop [n 0]
+                     (let [c (child) f (when (and (seq c) (or (= phase "compile") (program? c))) (place c))]
+                       (cond (and f (str/starts-with? f "/private/tmp/amu-")) [c f] (or (> n 1000) (.poll p)) [nil nil] :else (do (time/sleep 0.01) (recur (inc n))))))
         _ (when (nil? (.poll p)) (os/kill (.-pid p) sig))
         [out err] (vec (.communicate p ** :timeout 60))
-        problems (concat (when-not (and folder (str/starts-with? folder "/private/tmp/amu-")) [(str "not running: " c " " folder)])
+        problems (concat (when-not folder ["not running"])
                          (when (not= [(+ 128 sig) "" ""] [(.-returncode p) (.decode out) (.decode err)]) [(str [(.-returncode p) (.decode out) (.decode err)])])
                          (when (and c (seq (text "/bin/ps" "-o" "pid=" "-p" c))) ["the program goes on"])
                          (when (and folder (.exists (pathlib/Path folder))) [(str "left " folder)]))
