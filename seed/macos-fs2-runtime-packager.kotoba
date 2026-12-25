@@ -3385,7 +3385,9 @@
     ;; An exec-preserved kernel timer bounds the child even if the CLI dies.
     (mh-str 31 23 640) (mh-str 31 23 648) (mh-str 31 23 656)
     (mh-imm 0 14) (mh-add 1 23 640) (mh-imm 2 0) (mh-sys 46) (mh-b 0x54000002 89)
-    (mh-imm 8 8192) (mh-str 8 23 656)
+    ;; SIGXCPU too: a caller that ignores or blocks it must not take the time limit away from a guest.
+    (mh-imm 0 24) (mh-add 1 23 640) (mh-imm 2 0) (mh-sys 46) (mh-b 0x54000002 89)
+    (mh-imm 8 0x802000) (mh-str 8 23 656)
     (mh-imm 0 2) (mh-add 1 23 656) (mh-imm 2 0) (mh-sys 48) (mh-b 0x54000002 89)
     (mh-str 31 23 672) (mh-str 31 23 680) (mh-str 31 23 696)
     (mh-ldr 8 23 512) (mh-b (bit-or 0xb4000000 8) 77)
