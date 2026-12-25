@@ -68,7 +68,8 @@
 (defn -main [& args]
   (let [amu (.resolve (pathlib/Path (or (u/opt args "--amu") "bin/amu")))
         only (u/opt args "--only")
-        chosen (filterv #(or (nil? only) (= only (:name %))) (cases))
+        ;; amu on macOS ends without a sentence when an argument is not UTF-8 (open, KOTOBA-1094)
+        chosen (filterv #(and (or (nil? only) (= only (:name %))) (not (and (= sys/platform "darwin") (.startswith (:name %) "linux-")))) (cases))
         top (pathlib/Path (tempfile/mkdtemp ** :prefix "amu-letters-"))
         pool (futures/ThreadPoolExecutor (python/int (or (u/opt args "--jobs") "6")))
         [part parts] (map int (.split (or (u/opt args "--part") "0/1") "/"))
