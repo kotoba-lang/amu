@@ -121,4 +121,4 @@ Key branch-miss reductions (`perf stat`, `x9` vs `preview.3`): `huff-freq` `448.
 - `19/19` Embench kernels compiled cleanly on `aarch64-macos`, `x86_64-linux` (`--format static`), `wasm32-wasi`, and `aarch64-linux` (`--format static`).
 - `PASS_X86_BC_SAFETY` (`scripts/seed/check-x86-bc-safety.cljc`, 4 negative controls) and 8/8 edge-case ELFs (`46c47fe6e`).
 - x86-64 differential fuzz: `20,700/20,700` across all 9 modes (`e56f397f4`), plus `1,600/1,600` (`general`/`vector`/`diamond`/`lines`) on each of `x6` (`7a1ab0956`), `x8` (`e7072cdbd`), and `x9`.
-- M4 differential fuzz (`e56f397f4`, 3 lanes × 7,500 = 22,500 + 78 fixed cases + 5 small tools): `15,000/15,000` passed through mode 2/3 (`general`, `vector`, `diamond`, `fold`, `owner`, `holder`); mode 3/3 (`trap`, `shared`, `lines`) currently running.
+- M4 differential fuzz (`e56f397f4`, 3 lanes × 7,500 = 22,500 + 78 fixed cases + 5 small tools): `22,500/22,500` passed across all 9 modes (`general`, `vector`, `trap`, `diamond`, `fold`, `shared`, `owner`, `holder`, `lines` × 2,500 each, 0 failed), plus `78/78` fixed cases (`54` single-file, `24` module projects) and `5/5` small-tools smoke checks.
