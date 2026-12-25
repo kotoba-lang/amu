@@ -26,10 +26,18 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `trap` | `quot` by zero, `quot` overflow, indexes out of range |
 | `fold` | constants in every operation, small constants, shift counts of 64 and more or below 0, numbers near a power of two |
 | `diamond` | a loop whose `if` has `recur` in both arms (amu#2002) |
+| `shared` | vectors made from each other with `conj` and `vector-drop` and changed with `vector-assoc!`: through a second name, a function, a function value, a protocol method, a record, a list, a map, an option, nested loops and `arena-scope` (amu#2011) |
+| `owner` | trees of appends and changes on vectors that mostly have one user, through random helper functions (ADR 0432) |
+| `holder` | the same with vectors in records, a record in a record, lists, options, atoms and function values |
+| `lines` | short functions of plain statements that read an old name again after an append, a change or a call |
 
 `--target aarch64-linux` tests another code writer (`seed/80`) than macOS uses (`seed/41`).
 
-Not generated: floats, strings, records, documents, maps and closures. Maps and sets have their own test: `../maps`.
+Not generated: floats, strings, documents and closures over a vector; records, maps and function values only in `shared` and `holder`.
+Maps and sets have their own test: `../maps`.
+
+`--target x86_64-kx64` with the modes `shared`, `owner`, `holder` and `lines` makes two or three modules of each program; its fixed
+programs are in `cases-modules/`, all modules of a program in one file; `--target wasm32-wasi` needs `wasmtime`.
 
 `.github/workflows/differential.yml` runs the three Linux tests with fixed seeds on every change, and 8,000 programs
 per mode with new seeds every night. A failed night opens an issue, or adds a comment if that issue is already open.

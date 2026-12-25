@@ -1,0 +1,10 @@
+;; expect: 3009
+;; the same with a vector that the library made
+(ns lib (:export [same make]))
+(defn- mk [n :i64] :vector-i64 (vector-conj (vector-conj (vector-conj (vector-alloc 0) n) 2) 3))
+(defn same [v :vector-i64] :vector-i64 v)
+(defn make [n :i64] :vector-i64 (mk n))
+(ns main (:export [main]) (:require [lib :as l]))
+(defn- mk [n :i64] :vector-i64 (vector-conj (vector-conj (vector-conj (vector-alloc 0) n) 2) 3))
+(defn- go [n :i64] :i64 (let [v (mk n)] (let [a (l/make (vector-at v 0)) w (l/same a) u (vector-conj w 4) z (vector-assoc! u 0 9)] (+ (* 1000 (vector-at a 0)) (vector-at u 0)))))
+(defn main [] :i64 (go 3))
