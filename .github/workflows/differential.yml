@@ -29,10 +29,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix: &machines
+        # Programs in each mode: with fixed seeds, in a night, and in a night with vectors that share memory. Measured on
+        # 2026-12-25: 25 programs a second on x86_64-linux, 5.8 on aarch64-linux and 1.5 for macos-code under qemu. A program
+        # that does not run in time counts as a failure, so the numbers leave some room.
         include:
-          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
-          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
-          - {target: macos-code, runner: ubuntu-24.04, compiler: ./amu-from-source}
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64, fixed: 500, night: 8000, shared: 2000}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf, fixed: 300, night: 2000, shared: 1200}
+          - {target: macos-code, runner: ubuntu-24.04, compiler: ./amu-from-source, fixed: 120, night: 500}
     name: fixed-seeds (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -45,10 +48,10 @@ jobs:
         run: |
           python3 fuzz/differential/build.py bin/amu-linux-x86_64 ./amu-from-source
           command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
-      - name: Known cases and 500 fixed-seed programs in each of the modes
+      - name: Known cases and ${{ matrix.fixed }} fixed-seed programs in each of the modes
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode general,vector,trap,diamond,fold${{ matrix.target != 'macos-code' && ',shared,owner,holder,lines' || '' }} --seed 0 --count 500 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,fold${{ matrix.target != 'macos-code' && ',shared,owner,holder,lines' || '' }} --seed 0 --count ${{ matrix.fixed }} --jobs 4 --fuel
           --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - name: Known projects and 150 fixed-seed projects of two or three modules that share vectors (KOTOBA-1085)
         if: matrix.target == 'x86_64-linux'
@@ -111,16 +114,16 @@ jobs:
           python3 fuzz/differential/build.py bin/amu-linux-x86_64 ./amu-from-source
           command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
       # The run number makes the seeds new every time; the same run repeated by hand uses the same seeds.
-      - name: 8,000 programs with new seeds in each of the first five modes
+      - name: ${{ matrix.night }} programs with new seeds in each of the first five modes
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode general,vector,trap,diamond,fold --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,fold --seed "$((GITHUB_RUN_NUMBER * 10000))" --count ${{ matrix.night }} --jobs 4 --fuel
           --seconds 2000 --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
-      - name: 2,000 programs with new seeds in each of the modes with vectors that share memory (KOTOBA-1085)
+      - name: ${{ matrix.shared }} programs with new seeds in each of the modes with vectors that share memory (KOTOBA-1085)
         if: matrix.target != 'macos-code'
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode shared,owner,holder,lines --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 2000 --jobs 4 --fuel
+          --mode shared,owner,holder,lines --seed "$((GITHUB_RUN_NUMBER * 10000))" --count ${{ matrix.shared }} --jobs 4 --fuel
           --seconds 1200 --keep "$RUNNER_TEMP/failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
