@@ -1,0 +1,9 @@
+;; expect: 321106
+;; the same when a called function makes the first change
+(ns u (:export [main]))
+(defn- put [v :vector-i64 x :i64 d :i64] :i64 (if (= d 0) (let [_ (vector-assoc! v 0 x)] 0) (put v x (- d 1))))
+(defn- run [v :vector-i64 n :i64] :i64
+  (loop [i 0 s 0]
+    (if (= i n) s
+      (let [a (vector-at v 0) z (put v (+ a 1) 3) c (vector-at v 0)] (recur (+ i 1) (+ (* s 2) a (* 3 c) z))))))
+(defn main [] :i64 (let [v [1 2 3] w (conj v 4) s (run w 5)] (+ (* 1000 s) (* 100 (vector-at v 0)) (vector-at w 0))))
