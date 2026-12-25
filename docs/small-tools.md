@@ -56,6 +56,10 @@ descriptor 3 when it starts, without a word ([see below](#one-profile-is-differe
   it; the profile above is the one exception. `--` is required between an option and the arguments of the program, so an
   argument that merely looks like an option is not taken for a grant; with no arguments it can be left out.
 - `--allow-read=PATH` means the same as `--allow-read PATH`.
+- `--` always ends the options and is never the value of one. An option without a value, or with an empty one, is refused.
+  A file whose name is `--` is written `./--` or `--allow-read=--`.
+- The shell replaces `*` by file names before `amu` sees them, and a name such as `--allow-write=.` then reads like an
+  option. Write `./*`, or put the names after `--`.
 
 Allow writing to a folder with care: whoever gets `--allow-write` for a folder can change every script and every settings
 file in it, which you or another program may run or read later. Never allow writing to the folder where `amu` keeps its
