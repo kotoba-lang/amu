@@ -331,10 +331,10 @@
         p (subprocess/Popen (python/list (map str (concat [amu "run" "spin.kotoba" "--no-cache" "--time-limit" "60"] P))) ** :cwd d :env env :start_new_session true
                             :stdout subprocess/PIPE :stderr subprocess/PIPE)
         child (fn [] (first (str/split-lines (text "/usr/bin/pgrep" "-P" (str (.-pid p))))))
-        program? (fn [c] (str/ends-with? (text "/bin/ps" "-o" "comm=" "-p" c) "program.macho"))
-        c (loop [n 0] (let [c (child)] (cond (and (seq c) (or (= phase "compile") (program? c))) c (or (> n 2000) (.poll p)) nil :else (do (time/sleep 0.01) (recur (inc n))))))
+        program? (fn [c] (str/starts-with? (text "/bin/ps" "-o" "args=" "-p" c) "amu-program"))
+        c (loop [n 0] (let [c (child)] (cond (and (seq c) (or (= phase "compile") (program? c))) c (or (> n 1000) (.poll p)) nil :else (do (time/sleep 0.01) (recur (inc n))))))
         folder (when c (first (keep (fn [l] (when (str/starts-with? l "n") (subs l 1))) (str/split-lines (text "/usr/sbin/lsof" "-a" "-p" c "-d" "cwd" "-Fn")))))
-        _ (os/kill (.-pid p) sig)
+        _ (when (nil? (.poll p)) (os/kill (.-pid p) sig))
         [out err] (vec (.communicate p ** :timeout 60))
         problems (concat (when-not (and folder (str/starts-with? folder "/private/tmp/amu-")) [(str "not running: " c " " folder)])
                          (when (not= [(+ 128 sig) "" ""] [(.-returncode p) (.decode out) (.decode err)]) [(str [(.-returncode p) (.decode out) (.decode err)])])

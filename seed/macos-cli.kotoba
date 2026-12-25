@@ -1917,7 +1917,8 @@
               :else (mc-error (str "write -- before the arguments of the program: " line " -- " s) 2))))))
 (defn- mo-bad-option [bad :i64] :i64
   (let [a (hc-raw-arg (quot bad 4)) n (string-length a) name (if (= (string-code-point-at a (- n 1)) 61) (string-substring a 0 (- n 1)) a)]
-    (mc-error (if (= (rem bad 4) 1) (str name " needs a value after it") (str "the value of " name " is empty")) 2)))
+    (mc-error (case (rem bad 4) 1 (str name " needs a value after it") 2 (str "the value of " name " is empty")
+                (let [b (hc-raw-arg (+ (quot bad 4) 1))] (str name " needs a value, but the next word is " b ". Write ./" b " for a file of that name"))) 2)))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -2395,7 +2396,7 @@
                         clean (mc-clean dir)]
                     (cond (= (vector-count L) 0) 1 more (recur (+ i 4) (pj-reset arena) L) :else 0))))))))
 
-(defn- seed-main [] :i64
+(defn- mc-command [] :i64
   (let [command (hc-arg 0) source (hc-arg 1) raw-n (hc-argc)
         ctail (mc-cache-tail-start command raw-n)
         ctail-end (mc-cache-tail-end ctail raw-n)
@@ -2448,10 +2449,8 @@
         guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)
         target (hc-target) word (hc-target-word)
         cross? (and (> (string-length target) 0) (not (string=? target "aarch64-macos")))
-        roots? (and cross? (= (mc-sp-mode command n) 2)) bad (hc-bad-option)]
-    (cond (> bad 0) (mo-bad-option bad)
-      (and (string=? command "run") (> (hc-raw-argc) MO-MAX-ARGS))
-            (mc-error (str "amu run takes up to " (hc-dec MO-MAX-ARGS) " words; this command has " (hc-dec (hc-raw-argc)) ". A compiled program takes more") 2)
+        roots? (and cross? (= (mc-sp-mode command n) 2))]
+    (cond
       (and (string=? command "run") (> (hc-option source) 0))
             (mc-usage)
       (and (string=? command "run") (< (mo-limit) 0))
@@ -2580,3 +2579,10 @@
         (mc-error (string-concat "EREMOVED " (string-concat command " was removed with the C loader (docs/c-loader-removal.md)")) 2)
       (and (string=? command "run") (= (hc-option source) 0)) (mo-wrong)
       :else (mc-usage))))
+;; the options are checked before anything else reads a word of the command line
+(defn- seed-main [] :i64
+  (let [bad (hc-bad-option)]
+    (cond (> bad 0) (mo-bad-option bad)
+          (and (> (hc-raw-argc) MO-MAX-ARGS) (string=? (hc-raw-arg 0) "run"))
+            (mc-error (str "amu run takes up to " (hc-dec MO-MAX-ARGS) " words; this command has " (hc-dec (hc-raw-argc)) ". A compiled program takes more") 2)
+          :else (mc-command))))

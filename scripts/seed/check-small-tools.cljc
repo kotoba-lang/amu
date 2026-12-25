@@ -344,6 +344,7 @@
        ;; -- always ends the options and is never the value of one: what follows it is for the program, in every command
        #(let [w (.joinpath d "ends") _ (.mkdir w) after ["--allow-write=." "--" "write" "new" "x"] t (src "tool") none (fn [o] [2 "" (str "amu: " o " needs a value after it\n")])
               empty-value (fn [o] [2 "" (str "amu: the value of " o " is empty\n")])
+              dashes (fn [o w] [2 "" (str "amu: " o " needs a value, but the next word is " w ". Write ./" w " for a file of that name\n")])
               run-options ["--allow-read" "--allow-write" "--time-limit" "--source-path" "--source-lock" "--runtime-profile" "--target" "--cache-dir" "--cache-domain"]
               options ["--source-path" "--source-lock" "--runtime-profile" "-o" "--output" "--target" "--cache-dir" "--cache-domain"]
               tests (vec (concat
@@ -355,12 +356,12 @@
                        ;; an option is no value of another one: some are taken out before the others are read
                        [(concat ["run" t "--time-limit" "9" "--allow-write" "--"] after) (none "--allow-write")]]
                       (for [o run-options between [["--no-cache"] ["--cache-stats"] ["--cache-dir" "c"] ["--target" "x86_64-linux"] ["--allow-write"]] front [true false] more [after ["--allow-write" "." "--" "write" "new" "x"]]]
-                        [(concat ["run"] (when-not front [t]) [o] between (when front [t]) ["--"] more) (none o)])))
+                        [(concat ["run"] (when-not front [t]) [o] between (when front [t]) ["--"] more) (dashes o (first between))])))
               got (pmap* (fn [[args expected]] [args (run (cons amu args) :cwd w) expected]) tests)
               wrong (vec (remove (fn [[_ a b]] (= a b)) got))]
           (result "-- always ends the options" (and (empty? wrong) (= [] (vec (os/listdir w)))) [(take 5 wrong) (os/listdir w)]))
        #(let [w (.joinpath d "ends2") _ (.mkdir w) tool (.joinpath bin "tool")
-              got (vec (for [o ["--allow-read" "--allow-write"] v [["--" "--allow-write=."] ["" "--allow-write=."] ["" ] []]]
+              got (vec (for [o ["--allow-read" "--allow-write"] v [["--" "--allow-write=."] ["" "--allow-write=."] ["--allow-write" "."] ["--allow-write=."] ["" ] []]]
                          [(run (concat [tool o] v ["--" "write" "new" "x"]) :cwd w) [2 "" (stop (str o " needs a path after it"))]]))
               ;; without a value the word -- that ends the line is never one either
               got (remove (fn [[a b]] (= a b)) got)]
