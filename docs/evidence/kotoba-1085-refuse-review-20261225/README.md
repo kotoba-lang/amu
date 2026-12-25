@@ -124,7 +124,11 @@ Replaces `de451d5da` with a smaller pure AST check over user-source `[0, ulen)` 
 - **Four tools (`wc`, `tally`, `csvsum`, `top`):** all 4 `ok`.
 - **Test suites (`amu-v2c-fs35`):** `scripts/seed/check-vector-old-names.py` `PASS 22/22`; `scripts/seed/check-e2104-hints.py` `PASS 22/22`; `compile bad.kotoba --target x86_64-linux` refuses with `E3005`.
 - **`cases.py` (53 programs):** every previous false positive is `ok`; the only `VALID`-labelled refusal is `let_count_new_only` (`(let [v [1 2 3] w (vector-assoc! v 0 9)] (+ (vector-at v 0) (vector-count w)))`), where `w` IS bound and used and `v` IS read unconditionally after it.
-- **The 2 remaining corpus refusals (both real violations):**
-  1. `amu/seed/runtime/document-sha256.kotoba:43:54`: `(-> state (vector-assoc! 0 ...) (vector-assoc! 1 (... (vector-at state 1) ...)))` — answer of step 1 passed into step 2 while `state` is read further right in step 2.
-  2. `kotoba/lib/kotoba.hata/src/hata/admission.kotoba:166:111`: `(vector-assoc! (vector-assoc! next start outcome) (+ start 2) (vector-at next 3))` — answer of inner `vector-assoc!` passed into outer `vector-assoc!` while `next` is read further right.
+- **The 2 remaining corpus refusals (both real violations, both now fixed):**
+  1. `amu/seed/runtime/document-sha256.kotoba:43:54`: fixed on `kotoba-1085-refuse-2` (along with embedded `ck-r6b-t-doc-runtime60..61` in `seed/21-check.kotoba`) by computing `s0..s7` before the first `vector-assoc!`; verified side-by-side with `p4` on 4 FIPS-180-4 / standard vectors (`""`, `"abc"`, `"abcdbcde..."`, `"The quick brown fox..."`, `OLD == NEW: True`), `document-sha256.kotoba` and `document_sha256_test.kotoba` now check `ok`.
+  2. `kotoba/lib/kotoba.hata/src/hata/admission.kotoba:166:111`: already fixed on `kotoba-lang/kotoba` `origin/main` (`4f7c29866`) by `kotoba#1478` (binds `step (vector-at next 3)` before `vector-assoc!`); our earlier scan had read a stale local checkout (`57d5c9268`). Verified `origin/main:lib/kotoba.hata/src/hata/admission.kotoba` and all `.kotoba` files under `lib/kotoba.hata/` on `origin/main` pass `amu-v3-fs35` with `0 E3005`.
+- **Two site programs that stop on purpose (not E3005):**
+  - `tour_04_errors.kotoba`: `(+ 1 "hello")` stops on purpose with `E2104 type mismatch in '+': expected :i64` (error-message lesson).
+  - `qs_10.kotoba`: `(ns shop (:require [prices :as p]) (:export [main]))` stops on purpose with `E6002 required module prices is missing from the explicit source paths` (two-file example extracted without `prices`).
+- **Rebased onto `origin/com-junkawasaki/kotoba-1095-inline-loop` (`97104e9da`, newer than `378466276`):** `amu-v3-fs35` (`5,097,392`-byte unity, `7.9 MiB` static binary, no pins regenerated) passed `scripts/seed/check-vector-old-names.py` (`PASS 22/22`) and `scripts/seed/check-e2104-hints.py` (`PASS 22/22`).
 - **Known non-goals:** recorded one line each in `docs/adr/0432-a-change-stays-in-its-vector.md`.
