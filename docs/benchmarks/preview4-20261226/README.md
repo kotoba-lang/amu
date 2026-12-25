@@ -22,9 +22,17 @@ All previous draft numbers from `5855d642f` / `5f8a80d9e` have been replaced. Ev
 | Field | Value |
 | --- | --- |
 | CPU / OS | `AMD RYZEN AI MAX+ 395 w/ Radeon 8060S`, Ubuntu `24.04` |
-| Pinning / load | `taskset -c 15 nice -n 19`, load `9.79, 8.46, 13.72` → `9.13, 8.43, 13.54` (shared host; pinned to one core) |
+| Pinning / sibling gate / load | Core `15,31` (`thread_siblings_list`): pinned to `cpu15` (`taskset -c 15 nice -n 19`), sibling `cpu31` left untouched. Every timed run was read from `/proc/stat` immediately before and after and counted only when the sibling was `>= 95%` idle. Load `2.73, 3.84, 6.51` → `2.61, 3.73, 6.39`. Total discarded runs: `0` for C, `0` for Amu (Embench) and `0` for all 3 tools. |
 | Compilers | `Ubuntu clang version 18.1.3 (1ubuntu1)`, `Python 3.12.3` |
-| `af3288f2f` Linux `amu` | Cross-compiled from `af3288f2f` `seed/FULL-MANIFEST` (`--target x86_64-linux --format host-entry`) using the fresh `af3288f2f` compiler; SHA-256 `e42b5d6fecc5f75ea00f8b9d809152c3f785e6fda18ab1497c876f129cf254d0` (`8,261,208` B) |
+| `ac1958415` Linux `amu` | `bin/x86_64-linux/amu` (`ac1958415`, codegen identical to `af3288f2f` — only `MM-TOK-CAP` changed `1048576 → 1064960`); SHA-256 `cb0d6d6164566cdeeb7728fef1a44b3b6355cabb0a4dce361ed8d80174ead4f7` (`8,261,208` B) |
+
+Re-measurement rules used for Linux x86-64 (required because an earlier run on `gad` suffered SMT sibling contention, inflating `edn-fir`, `aha-mont64`, and `matmult-int` to `1.7028×` geomean):
+1. Look up the sibling thread in `/sys/devices/system/cpu/cpuN/topology/thread_siblings_list`. Pin only to the first thread (`cpu15`); leave the second thread (`cpu31`) untouched.
+2. Read the sibling thread's idle and total jiffies from `/proc/stat` directly before and after each run; keep the run only if idle `>= 95%` (for sub-10 ms runs where `/proc/stat`'s jiffy counter did not tick, `dt == 0`, the run is kept and counted in `zeroTickC`/`zeroTickAmu`). Repeat until 24 counted alternating rounds per kernel (5 per 10 MB tool), tracking discarded runs separately for C and Amu.
+3. If a core fails to stay quiet for 5 minutes, rotate to another core (never stop other processes). Here core `15,31` stayed quiet throughout (`0` rotations, `0` discards).
+4. Record `perf stat -e cycles,instructions` once per kernel for C and Amu on the same pinned thread.
+
+Note on Apple M4 (`judah-lan`): Apple M4 has no SMT (one hardware thread per core). Although an unrelated `child` process (PID `63776`) kept one core at 100% throughout the M4 runs, there is no sibling thread to contend with execution units, so the M4 numbers are kept unchanged.
 
 ## 1. Real multi-module build times (Apple M4, ms, p50 / p95, `24` runs)
 
@@ -94,51 +102,75 @@ Full table and notes are in [`vectors/README.md`](vectors/README.md) (harness: [
 
 ## 5. 19 Embench kernels: macOS ARM64 vs Linux x86-64 (`24` alternating rounds vs Clang `-O2`)
 
-First published Linux x86-64 numbers since 2026-12-18. Harness: [`run_part_b.py`](run_part_b.py). Raw data: [`raw/mac-partB-af3288f2f.json`](raw/mac-partB-af3288f2f.json) and [`raw/gad-partB-af3288f2f.json`](raw/gad-partB-af3288f2f.json).
+First published Linux x86-64 numbers since 2026-12-18 (re-measured with SMT sibling idle gating; `0` discarded runs for C and `0` for Amu). Harnesses: [`run_part_b.py`](run_part_b.py) (M4) and [`run_part_b_smt.py`](run_part_b_smt.py) (Linux x86-64). Raw data: [`raw/mac-partB-af3288f2f.json`](raw/mac-partB-af3288f2f.json) and [`raw/gad-partB-af3288f2f.json`](raw/gad-partB-af3288f2f.json).
 
 | Kernel | M4 Clang `-O2` (ms) | M4 Amu (ms) | M4 `Amu/C` | x86-64 Clang `-O2` (ms) | x86-64 Amu (ms) | x86-64 `Amu/C` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `crc32` | 5.35 | 5.39 | 1.007× | 4.84 | 5.10 | 1.054× |
-| `aha-mont64` | 5.13 | 5.80 | 1.131× | 5.02 | 10.34 | 2.062× |
-| `matmult-int` | 8.23 | 10.47 | 1.273× | 16.74 | 31.99 | 1.912× |
-| `sha256-mix` | 3.66 | 4.77 | 1.302× | 4.07 | 8.18 | 2.010× |
-| `shellsort` | 1.63 | 2.40 | 1.474× | 1.06 | 1.85 | 1.752× |
-| `bitcount` | 13.26 | 18.59 | 1.402× | 24.17 | 29.60 | 1.224× |
-| `primecount` | 6.47 | 7.29 | 1.126× | 10.54 | 13.31 | 1.263× |
-| `edn-fir` | 2.88 | 4.63 | 1.608× | 3.85 | 11.19 | 2.904× |
-| `ud-modinv` | 8.95 | 9.57 | 1.070× | 8.18 | 10.80 | 1.321× |
-| `md5-mix` | 5.67 | 6.55 | 1.156× | 2.94 | 4.19 | 1.426× |
-| `huff-freq` | 5.90 | 11.58 | 1.964× | 5.12 | 12.60 | 2.459× |
-| `tar-cksum` | 5.37 | 5.50 | 1.024× | 4.49 | 4.19 | **0.934×** |
-| `statemate-fsm` | 6.39 | 8.86 | 1.387× | 6.76 | 8.36 | 1.237× |
-| `sglib-hash` | 6.86 | 12.06 | 1.757× | 8.78 | 18.04 | 2.055× |
-| `aes-mix` | 5.28 | 7.56 | 1.430× | 6.27 | 14.94 | 2.381× |
-| `nsichneu-net` | 7.76 | 14.07 | 1.812× | 10.33 | 18.01 | 1.744× |
-| `picojpeg-dct` | 2.06 | 3.11 | 1.513× | 1.66 | 3.05 | 1.835× |
-| `qrduino-gf` | 4.67 | 6.36 | 1.363× | 4.75 | 7.96 | 1.674× |
-| `slre-match` | 5.03 | 8.18 | 1.626× | 5.87 | 15.71 | 2.678× |
-| **Geomean (19)** | — | — | **1.3655×** | — | — | **1.7028×** |
+| `crc32` | 5.35 | 5.39 | 1.007× | 5.98 | 6.03 | 1.008× |
+| `aha-mont64` | 5.13 | 5.80 | 1.131× | 4.43 | 6.70 | 1.514× |
+| `matmult-int` | 8.23 | 10.47 | 1.273× | 11.97 | 16.14 | 1.348× |
+| `sha256-mix` | 3.66 | 4.77 | 1.302× | 3.05 | 4.72 | 1.551× |
+| `shellsort` | 1.63 | 2.40 | 1.474× | 0.83 | 1.25 | 1.501× |
+| `bitcount` | 13.26 | 18.59 | 1.402× | 15.59 | 18.97 | 1.217× |
+| `primecount` | 6.47 | 7.29 | 1.126× | 10.07 | 12.09 | 1.200× |
+| `edn-fir` | 2.88 | 4.63 | 1.608× | 2.81 | 6.23 | 2.220× |
+| `ud-modinv` | 8.95 | 9.57 | 1.070× | 7.75 | 9.93 | 1.281× |
+| `md5-mix` | 5.67 | 6.55 | 1.156× | 3.18 | 4.44 | 1.397× |
+| `huff-freq` | 5.90 | 11.58 | 1.964× | 4.94 | 12.05 | 2.441× |
+| `tar-cksum` | 5.37 | 5.50 | 1.024× | 4.02 | 4.34 | 1.080× |
+| `statemate-fsm` | 6.39 | 8.86 | 1.387× | 6.85 | 8.51 | 1.241× |
+| `sglib-hash` | 6.86 | 12.06 | 1.757× | 4.33 | 8.60 | 1.985× |
+| `aes-mix` | 5.28 | 7.56 | 1.430× | 6.17 | 13.81 | 2.239× |
+| `nsichneu-net` | 7.76 | 14.07 | 1.812× | 9.67 | 17.31 | 1.790× |
+| `picojpeg-dct` | 2.06 | 3.11 | 1.513× | 1.57 | 2.90 | 1.844× |
+| `qrduino-gf` | 4.67 | 6.36 | 1.363× | 4.91 | 7.78 | 1.585× |
+| `slre-match` | 5.03 | 8.18 | 1.626× | 5.51 | 14.24 | 2.585× |
+| **Geomean (19)** | — | — | **1.3655×** | — | — | **1.5729×** |
+
+Linux x86-64 `perf stat -e cycles,instructions` (one run per kernel on `cpu15`, sibling `cpu31` idle):
+
+| Kernel | C cycles | C instructions | C IPC | Amu cycles | Amu instructions | Amu IPC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `crc32` | 17,127,646 | 23,321,705 | 1.36 | 17,654,201 | 58,248,659 | 3.30 |
+| `aha-mont64` | 15,081,580 | 31,228,693 | 2.07 | 26,298,397 | 134,058,514 | 5.10 |
+| `matmult-int` | 51,410,093 | 214,769,433 | 4.18 | 72,776,543 | 582,130,104 | 8.00 |
+| `sha256-mix` | 9,569,978 | 67,319,670 | 7.03 | 19,113,051 | 131,178,666 | 6.86 |
+| `shellsort` | 989,831 | 1,017,128 | 1.03 | 4,002,786 | 6,950,973 | 1.74 |
+| `bitcount` | 66,606,522 | 312,814,536 | 4.70 | 82,070,468 | 504,921,464 | 6.15 |
+| `primecount` | 41,869,159 | 96,652,381 | 2.31 | 51,372,794 | 126,787,091 | 2.47 |
+| `edn-fir` | 9,884,422 | 45,166,890 | 4.57 | 24,894,303 | 201,779,175 | 8.11 |
+| `ud-modinv` | 30,422,010 | 45,085,058 | 1.48 | 41,811,788 | 82,078,305 | 1.96 |
+| `md5-mix` | 10,444,251 | 44,972,912 | 4.31 | 16,308,567 | 103,364,808 | 6.34 |
+| `huff-freq` | 17,997,253 | 50,250,831 | 2.79 | 51,918,766 | 159,797,565 | 3.08 |
+| `tar-cksum` | 16,052,215 | 49,253,099 | 3.07 | 16,203,130 | 90,984,756 | 5.62 |
+| `statemate-fsm` | 27,963,261 | 86,624,800 | 3.10 | 35,179,754 | 179,095,457 | 5.09 |
+| `sglib-hash` | 17,834,528 | 107,349,400 | 6.02 | 39,014,752 | 262,230,618 | 6.72 |
+| `aes-mix` | 23,762,512 | 138,552,443 | 5.83 | 65,064,053 | 419,086,308 | 6.44 |
+| `nsichneu-net` | 41,305,778 | 232,787,604 | 5.64 | 78,776,893 | 323,518,052 | 4.11 |
+| `picojpeg-dct` | 4,617,981 | 19,374,676 | 4.20 | 11,586,194 | 80,245,266 | 6.93 |
+| `qrduino-gf` | 18,566,846 | 28,787,996 | 1.55 | 32,848,758 | 126,138,739 | 3.84 |
+| `slre-match` | 20,627,561 | 18,887,391 | 0.92 | 65,474,672 | 200,138,221 | 3.06 |
 
 Where Amu is slower on Embench:
 - On **Apple M4**, Amu is slower than Clang `-O2` on all 19 kernels (`1.007×` to `1.964×`; slowest: `huff-freq` `1.964×`, `nsichneu-net` `1.812×`, `sglib-hash` `1.757×`).
-- On **Linux x86-64**, Amu beats Clang `-O2` on `tar-cksum` (`0.934×`) and is slower on the other 18 kernels (`1.054×` to `2.904×`; slowest: `edn-fir` `2.904×`, `slre-match` `2.678×`, `huff-freq` `2.459×`, `aes-mix` `2.381×`).
+- On **Linux x86-64**, Amu is slower than Clang `-O2` on all 19 kernels (`1.008×` to `2.585×`; slowest: `slre-match` `2.585×`, `huff-freq` `2.441×`, `aes-mix` `2.239×`, `edn-fir` `2.220×`).
 
 ## 6. Three CLI tools on 10 MB input (`tally`, `csvsum`, `top`, `5` runs, stdout matched C and Python)
 
-Note: `examples/tools/tally.kotoba` implements `wc`-style `lines words bytes` (matched identically in C and Python). All 6 tool runs exited `0` with identical output across C, Python, and Amu.
+Note: `examples/tools/tally.kotoba` implements `wc`-style `lines words bytes` (matched identically in C and Python). All 6 tool runs exited `0` with identical output across C, Python, and Amu. On Linux x86-64, all three tools moved by more than `5%` under the idle-sibling gate (`tally` `-7.2%`, `csvsum` `-45.9%`, `top` `-5.1%` vs the earlier contended run), so all three Linux rows were replaced (`0` discarded runs).
 
 | Tool | Input | Platform | C (`clang -O2`, ms) | Python 3 (ms) | Amu (ms) | `Amu/C` | `Amu/Py` |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | `tally` | `9,999,986` B | Apple M4 | 52.5 | 102.0 | **96.1** | 1.83× | **0.94×** |
-| `tally` | `9,999,986` B | Linux x86-64 | 15.6 | 80.4 | **45.7** | 2.93× | **0.57×** |
+| `tally` | `9,999,986` B | Linux x86-64 | 12.9 | 60.7 | **42.4** | 3.29× | **0.70×** |
 | `csvsum` | `9,988,663` B | Apple M4 | 57.6 | 546.1 | **394.6** | 6.85× | **0.72×** |
-| `csvsum` | `9,988,663` B | Linux x86-64 | 16.8 | 705.8 | 1155.7 | 68.72× | 1.64× |
+| `csvsum` | `9,988,663` B | Linux x86-64 | 11.1 | 404.2 | 625.4 | 56.57× | 1.55× |
 | `top` | `9,999,720` B | Apple M4 | 64.7 | 343.2 | 3132.3 | 48.39× | 9.13× |
-| `top` | `9,999,720` B | Linux x86-64 | 17.8 | 275.9 | 1557.0 | 87.40× | 5.64× |
+| `top` | `9,999,720` B | Linux x86-64 | 17.5 | 265.7 | 1478.3 | 84.58× | 5.56× |
 
 Where Amu is slower on 10 MB tools:
-- Amu is slower than C (`clang -O2`) on all 6 rows (`1.83×` to `87.40×`).
-- Compared to Python 3, Amu beats Python on `tally` (both platforms: `0.94×` M4, `0.57×` x86-64) and `csvsum` on M4 (`0.72×`), and is slower than Python on `csvsum` on Linux x86-64 (`1.64×`) and on `top` on both platforms (`9.13×` M4, `5.64×` x86-64).
+- Amu is slower than C (`clang -O2`) on all 6 rows (`1.83×` to `84.58×`).
+- Compared to Python 3, Amu beats Python on `tally` (both platforms: `0.94×` M4, `0.70×` x86-64) and `csvsum` on M4 (`0.72×`), and is slower than Python on `csvsum` on Linux x86-64 (`1.55×`) and on `top` on both platforms (`9.13×` M4, `5.56×` x86-64).
 
 ## Integrity
 
