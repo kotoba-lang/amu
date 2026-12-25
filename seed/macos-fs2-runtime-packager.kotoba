@@ -46,7 +46,7 @@
 (def METAL-BYTES 152)
 (def METAL-BIND-BYTES 16)
 (def LLM-ADAPTER-BYTES 2048)
-(def STOP-WORDS (+ VECTOR-RUNTIME-START 184))  ; KOTOBA-1080: numbered brk words
+(def STOP-WORDS (+ VECTOR-RUNTIME-START 184))  ; KOTOBA-1080: numbered brk words, 6 rows; code follows them (codepoint-fast-words)
 (def STOP-BYTES 4096)      ; the stop handler and its sentences, at the end of __TEXT
 (def LLM-REQUEST-BYTES 131648)
 (def LLM-RESULT-BYTES 66112)
@@ -91,8 +91,8 @@
 (def MAC-PACKAGER-ENTRY-OFFSET 44880)
 ;; KOTOBA-1045: the largest raw image the general build mode admits (an extracted compiler main). Raised from
 ;; 4194304 when the complete compiler reached 4192464 bytes, and from 4456448 when it reached 4520888 (KOTOBA-1080) and
-;; 4523848 with the runtime of small tools (KOTOBA-1073); check-full-build-capacity-native reports what is left.
-(def MAC-GENERAL-RAW-BYTES 4718592)
+;; 4523848 with the runtime of small tools (KOTOBA-1073), and from 4718592 when it reached 4690416 (KOTOBA-1094); check-full-build-capacity-native reports what is left.
+(def MAC-GENERAL-RAW-BYTES 4980736)
 
 (defn- amu-program-metal? [mode :string] :bool
   (string=? mode "amu-program-metal"))
@@ -548,8 +548,12 @@
        0xa94363f7 0xa9446bf9 0x910183ff 0xd65f03c0 0xd4200000 0x17fffd80])))
 
 ;; A marked pair has already passed the canonical whole-string UTF-8 check.
-;; Return ASCII bytes directly; the original validator handles the first use,
-;; non-ASCII scalars and all refusal paths, then marks the immutable pair.
+;; Return ASCII bytes directly; the original validator handles the first use
+;; and all refusal paths, then marks the immutable pair. KOTOBA-1094: the other
+;; characters of a marked pair are decoded in place by words 46 and 47 and by
+;; the words 52..63 at VECTOR-RUNTIME-START. They read only this character, so
+;; a scan over text that is not ASCII takes linear time. A position inside a
+;; character goes to the validator, which refuses it.
 ;; The final two BL words are patched to the bounded span resolver and the
 ;; original codepoint callback. Assembly derived these words once; packaging
 ;; uses only the Kotoba literal and Amu native output.
@@ -561,9 +565,9 @@
        0xf9409668 0xd1000689 0x8b091108 0xa9402d0a 0xb7f80235 0xeb0b02bf
        0x540001e2 0xf9409a76 0x8b0902d6 0x394002c8 0x7100051f 0x54000141
        0xaa1303e0 0xaa0a03e1 0xaa0b03e2 0x94000013 0x38756808 0x7102011f
-       0x54000062 0xaa0803e0 0x1400000a 0xaa1303e0 0xaa1403e1 0xaa1503e2
+       0x54000202 0xaa0803e0 0x1400000a 0xaa1303e0 0xaa1403e1 0xaa1503e2
        0x9400000b 0xf9409a68 0xd1000689 0x8b090108 0x52800029 0x39000109
-       0xa9425bf5 0xa94153f3 0xa8c47bfd 0xd65f03c0 0xd4202020 0xd4202040])
+       0xa9425bf5 0xa94153f3 0xa8c47bfd 0xd65f03c0 0x2a2867ea 0x17fffdf7])
       (vector-assoc! 27 (bl-direct (+ start 108) (+ RUNTIME-START 52)))
       (vector-assoc! 36 (bl-direct (+ start 144) CODEPOINT-START))))
 
@@ -601,8 +605,8 @@
        0x92800004 0xaa1f03e5 0xd28018b0 0xf2a40010 0xd4001001 0x54000202 0xf91f4260 0xf900a260
        0xaa1f03e0 0xd2a20001 0xd2800062 0xd2820043 0x92800004 0xaa1f03e5 0xd28018b0 0xf2a40010
        0xd4001001 0x54000082 0xf91f4a60 0xf900a660 0xd65f03c0 0xd4200000 0x00000000 0x00000000
-       0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000
-       0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000 0x00000000])
+       0x00000000 0x00000000 0x00000000 0x00000000 0x8b150009 0x5ac0114a 0x34003f2a 0x528007eb
+       0x1aca256b 0x0a0b0100 0x38401d2b 0x1200156b 0x2a001960 0x7100054a 0x54ffff81 0x140001f9])
       (append-runtime-words 64 [
        0xf9400008 0xf1002d1f 0x54000361 0xf100003f 0x5400032b 0xd2a04008 0xeb08003f 0x540002c8
        0xf95f4c09 0xeb08013f 0x54000268 0xcb09010a 0xeb0a003f 0x54000208 0xf95f440b 0xd2a0080c
@@ -1199,6 +1203,8 @@
       ;; LC_MAIN enters the wrapper, which calls the extracted function.
       (u32-at (+ at 352) 2147483688) (u32-at (+ at 356) 24)
       (u64-at (+ at 360) 1024)
+      ;; stacksize 64 MiB, as on Linux: for programs, and (KOTOBA-416) for amu itself, whose walks go one frame deep per form
+      (u64-at (+ at 368) 67108864)
       ;; LC_BUILD_VERSION: macOS 13.0.0.
       (u32-at (+ at 376) 50) (u32-at (+ at 380) 24)
       (u32-at (+ at 384) 1)
@@ -3735,8 +3741,6 @@
   (-> v
     (words-at (+ at start) (mh-stop-words start))
     (u32-at (+ at 1204) (bl-direct 1204 start))
-    ;; LC_MAIN stacksize: 64 MiB, as on Linux
-    (u64-at (+ at 368) 67108864)
     (mh-stop-at at [(+ HELPER-START 20) 4 (+ RUNTIME-START 720) 4 (+ VECTOR-RUNTIME-START 180) 4 (+ VECTOR-RUNTIME-START 372) 4
                     (+ VECTOR-RUNTIME-START 544) 1 (+ VECTOR-RUNTIME-START 676) 1 (+ VECTOR-RUNTIME-START 928) 4
                     (+ VECTOR-RUNTIME-START 1248) 4 (+ SUBSTRING-START 252) 1 (+ CODEPOINT-START 560) 1

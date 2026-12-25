@@ -331,7 +331,8 @@
         fraction-end (if dot (dc-digit-end text fraction-start length) integer-end)
         marker (dc-point-at text fraction-end length)
         exponent (or (= marker 101) (= marker 69))
-        sign (dc-point-at text (+ fraction-end 1) length)
+        ;; KOTOBA-1094: only after the ASCII letter e: the next byte of any other character is not the start of one
+        sign (if exponent (dc-point-at text (+ fraction-end 1) length) 0)
         exponent-start (if exponent
                          (if (or (= sign 43) (= sign 45)) (+ fraction-end 2) (+ fraction-end 1))
                          fraction-end)

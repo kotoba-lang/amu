@@ -212,7 +212,7 @@
     (if (= (io-exists path) 1) path "")))
 
 (defn- pj-kotoba? [path :string] :bool
-  (and (>= (string-length path) 7) (string=? (string-substring path (- (string-length path) 7) (string-length path)) ".kotoba")))
+  (mem-ends? path ".kotoba"))
 
 ;; the file of namespace nm over the roots: "" none; "\n" ambiguous (two roots, not exactly one .kotoba among them)
 (defn- pj-locate [L :vector-i64 P :string nm :string] :string
@@ -1475,7 +1475,7 @@
 
 ;; T starts "KSEEDO1\nN " and its N line is nm ("" = any); the N name
 (defn- pj-obj-ok [T :string nm :string] :bool
-  (and (> (string-length T) 10) (string=? (string-substring T 0 10) "KSEEDO1\nN ")
+  (and (> (string-length T) 10) (mem-at? T 0 (string-length T) "KSEEDO1\nN ")
        (or (= (string-length nm) 0) (string=? (string-substring T 10 (pj-eol T 10)) nm))))
 
 ;; Content-hashed ASCII .kso filename (<sha256(nm)>.kso): safe for non-ASCII names,
@@ -1983,7 +1983,7 @@
 (defn- pj-incr-inject-meta [T :string nm :string mline :string] :string
   (let [pfx (string-concat "KSEEDO1\nN " (string-concat nm "\n"))
         plen (string-length pfx)]
-    (if (and (>= (string-length T) plen) (string=? (string-substring T 0 plen) pfx))
+    (if (mem-at? T 0 (string-length T) pfx)
       (string-concat pfx (string-concat mline (string-substring T plen (string-length T))))
       T)))
 

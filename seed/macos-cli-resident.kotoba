@@ -146,7 +146,7 @@
             rest (string-substring body expires-start (string-length body))
             cut (string-index-of rest "\ntokens=") n (string-length rest)]
         (if (or (not (mr-lower-hex? digest 64)) (< cut 1) (>= (+ cut 9) n)
-                (not= (string-code-point-at rest (- n 1)) 10)) []
+                (not (ksl-ended? rest))) []
           (let [expires (mr-decimal (string-substring rest 0 cut))
                 tokens (mr-decimal (string-substring rest (+ cut 8) (- n 1)))]
             (if (and (> expires 0) (llmw-in-range? tokens 1 4096))
