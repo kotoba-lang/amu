@@ -952,7 +952,7 @@
   (let [rel (- at (+ (xg-pos M) 2))] (-> M (xg-byte cc) (xg-byte rel))))
 (defn- xg-cpa [M :vector-i64 S :vector-i64 t :i64] :vector-i64
   (let [m0 (-> M (xg-flush-except S t (inc t)) (xg-load-t S t 6) (xg-load-t S (inc t) 2))
-        z0 (-> S (xg-clear-t t) (xg-clear-t (inc t)))
+        z0 (-> S (xg-clear-t t) (xg-clear-t (inc t)) (vector-assoc! 192 0))
         p (xg-pos m0) slow (+ p 79)
         m1 (-> m0 (xg-bytes 0xff4e8d48 4) (xg-bytes 0x893b49 3) (xg-bytes 1032 4) (xg-cpa-short 0x73 slow)  ; handle - 1 <u pairs
                (xg-bytes 0x818b49 3) (xg-bytes 1040 4) (xg-bytes 0x00083c80 4) (xg-cpa-short 0x74 slow)     ; marked
@@ -1947,8 +1947,8 @@
                     (let [zf (vector-assoc! S 192 0)]
                       (xg-code-run (xg-rt-inline mf S a b) S (inc i))))
                   (if (and (xs-on? mf) (= a RT-STRING-CODE-POINT-AT) (= c 2))
-                  (xg-code-run (xg-cpa mf S b) S (inc i))
-                  (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i))))))
+                    (xg-code-run (xg-cpa mf S b) S (inc i))
+                    (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i))))))
             (= op OP-FUEL)
               (let [zf (if (not (xs-rt? M (xg-get M 0))) (vector-assoc! S 185 (inc (vector-at S 185))) S)]
                 (xg-code-run M S (inc i)))
