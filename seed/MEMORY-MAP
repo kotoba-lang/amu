@@ -175,11 +175,15 @@
 ;; build. With the pass that follows vectors it needs about 655,420 SIR records and stopped with E3001 at 655360. The static profile raises SIR
 ;; by 32768 records (+131072 words); every later base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS
 ;; 33456128 < 2^25). Capacity only.
+;; NODE growth (2026-12-25, KOTOBA-1095): after trimming ~363 duplicate/single-use nodes in seed/41 and seed/70, the Linux
+;; command (--format host-entry) still exceeded MM-NODE-CAP 851968 (af3288f2f had 128..191 NODE records free, ~99.98% full; this branch adds
+;; ~6,349 NODE records). The static profile raises NODE by 8192 records (+65536 words); every later base, MM-HEAP-END and
+;; MM-WORDS shift equally (heap size unchanged, MM-WORDS 33521664 < 2^25, 32768 words still free). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1048576]
-;; [:s MM-NODE-CAP 851968]
+;; [:s MM-NODE-CAP 860160]
 ;; [:s MM-FN-CAP 10240]
 ;; [:s MM-SIR-CAP 688128]
 ;; [:s MM-CODE-CAP 2097152]

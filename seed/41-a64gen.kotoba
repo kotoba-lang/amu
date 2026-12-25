@@ -20685,7 +20685,6 @@
           back (let [nh (cond (= hdr -1) L (= hdr L) hdr :else -2)]
                  (if (= nh -2) 2 (t2-nback-h M s (inc i) nh)))
           :else (t2-nback-h M s (inc i) hdr))))
-(defn- t2-nback [M :vector-i64 s :i64 i :i64 n :i64] :i64 (t2-nback-h M s i -1))
 (defn- t2-callee-pre? [M :vector-i64 g :i64 n :i64 depth :i64 big :bool] :bool
   (let [k (gn-fnf M g FF-KIND) p (gn-fnf M g FF-SIR)]
     (and (> g 0) (< g (vector-at M MM-FN-N)) (<= depth t2-xdepth-max) (not= g (t2-g M t2-s-f))
@@ -20695,7 +20694,7 @@
          (t2-xops-ok? M (inc p))
          (or (not (t2-loops? M (inc p)))
              (and (= (t2-g M t2-s-xloop) 1) (t2-callfree? M (inc p))
-                  (<= (t2-nback M (inc p) (inc p) 0) 1)
+                  (<= (t2-nback-h M (inc p) (inc p) -1) 1)
                   (<= (bit-and (t2-xcost M (inc p) 0 0) 65535) 192)))
          (not= (t2-g M (+ t2-a-st g)) 4)   ; a kernel carrying the keep marker stays a real call
          ;; ordinary inlining skips a link that itself specializes a non-leaf callee with constant arguments (each
@@ -22008,39 +22007,32 @@
 (defn- t2-cc-leaf? [M :vector-i64 v :i64 b :i64] :bool
   (and (> v 0) (not (t2-gone? M v)) (= (t2-vf M v t2-f-blk) b)
        (= (bit-and (t2-xf M v t2-x-flags) 5) 0) (= (t2-op-of M v) t2-cmp)))
-(defn- t2-rng-x [M :vector-i64 v0 :i64] :i64
+(defn- t2-rng-f [M :vector-i64 v0 :i64 w :i64] :i64
+  ;; w: 0 = variable operand, 1 = normalized cc, 2 = constant operand
   (let [v (t2-res M v0) sw (t2-cmp-swapped? M v)
         a (t2-res M (if sw (t2-vf M v t2-f-c) (t2-vf M v t2-f-b)))
-        b (t2-res M (if sw (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)))]
-    (cond (and (not (t2-isconst? M a)) (t2-isconst? M b)) a
-          (and (t2-isconst? M a) (not (t2-isconst? M b))) b
-          :else 0)))
-(defn- t2-rng-cc [M :vector-i64 v0 :i64] :i64
-  (let [v (t2-res M v0) cc (t2-cmp-cond M v) sw (t2-cmp-swapped? M v)
-        a (t2-res M (if sw (t2-vf M v t2-f-c) (t2-vf M v t2-f-b)))]
-    (if (t2-isconst? M a) (t2-swapcc cc) cc)))
-(defn- t2-rng-k [M :vector-i64 v0 :i64] :i64
-  (let [v (t2-res M v0) sw (t2-cmp-swapped? M v)
-        a (t2-res M (if sw (t2-vf M v t2-f-c) (t2-vf M v t2-f-b)))
-        b (t2-res M (if sw (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)))]
-    (if (t2-isconst? M a) (t2-kval M a) (t2-kval M b))))
-(defn- t2-rng-lo [M :vector-i64 c1 :i64 c2 :i64] :i64
-  (let [cc1 (t2-rng-cc M c1) k1 (t2-rng-k M c1) cc2 (t2-rng-cc M c2) k2 (t2-rng-k M c2)]
-    (cond (= cc1 10) k1 (= cc1 12) (inc k1) (= cc2 10) k2 (= cc2 12) (inc k2) :else 0)))
-(defn- t2-rng-hi [M :vector-i64 c1 :i64 c2 :i64] :i64
-  (let [cc1 (t2-rng-cc M c1) k1 (t2-rng-k M c1) cc2 (t2-rng-cc M c2) k2 (t2-rng-k M c2)]
-    (cond (= cc1 13) k1 (= cc1 11) (dec k1) (= cc2 13) k2 (= cc2 11) (dec k2) :else -1)))
+        b (t2-res M (if sw (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)))
+        ak (t2-isconst? M a) bk (t2-isconst? M b)]
+    (cond (= w 0) (cond (and (not ak) bk) a (and ak (not bk)) b :else 0)
+          (= w 1) (let [cc (t2-cmp-cond M v)] (if ak (t2-swapcc cc) cc))
+          ak (t2-kval M a)
+          :else (t2-kval M b))))
+(defn- t2-rng-lh [M :vector-i64 c1 :i64 c2 :i64 hi? :bool] :i64
+  (let [cc1 (t2-rng-f M c1 1) k1 (t2-rng-f M c1 2) cc2 (t2-rng-f M c2 1) k2 (t2-rng-f M c2 2)]
+    (if hi?
+      (cond (= cc1 13) k1 (= cc1 11) (dec k1) (= cc2 13) k2 (= cc2 11) (dec k2) :else -1)
+      (cond (= cc1 10) k1 (= cc1 12) (inc k1) (= cc2 10) k2 (= cc2 12) (inc k2) :else 0))))
 (defn- t2-rng-pair? [M :vector-i64 c1 :i64 c2 :i64 b :i64] :bool
   (if (not (and (t2-cc-leaf? M c1 b) (t2-cc-leaf? M c2 b))) false
-    (let [x1 (t2-rng-x M c1) x2 (t2-rng-x M c2)]
+    (let [x1 (t2-rng-f M c1 0) x2 (t2-rng-f M c2 0)]
       (if (or (<= x1 0) (not= x1 x2)) false
-        (let [cc1 (t2-rng-cc M c1) cc2 (t2-rng-cc M c2)
+        (let [cc1 (t2-rng-f M c1 1) cc2 (t2-rng-f M c2 1)
               lo1 (or (= cc1 10) (= cc1 12)) hi1 (or (= cc1 13) (= cc1 11))
               lo2 (or (= cc2 10) (= cc2 12)) hi2 (or (= cc2 13) (= cc2 11))]
           (if (not (or (and lo1 hi2) (and hi1 lo2))) false
-            (let [k1 (t2-rng-k M c1) k2 (t2-rng-k M c2)]
+            (let [k1 (t2-rng-f M c1 2) k2 (t2-rng-f M c2 2)]
               (if (or (< k1 -4094) (> k1 4094) (< k2 -4094) (> k2 4094)) false
-                (let [lo (t2-rng-lo M c1 c2) hi (t2-rng-hi M c1 c2)]
+                (let [lo (t2-rng-lh M c1 c2 false) hi (t2-rng-lh M c1 c2 true)]
                   (and (>= lo -4095) (<= lo 4095) (>= hi lo) (< (- hi lo) 4096)))))))))))
 (defn- t2-rng-sel? [M :vector-i64 v0 :i64 b :i64] :bool
   (let [v (t2-res M v0)]
@@ -24829,47 +24821,34 @@
 ;; equal to c is 0 on the zero side and 1 (a compare) or c on the other; constants 0, 1, -1 need no register, others are
 ;; put in x16/x17 after the flags are set
 ;; NZCV value making ARM64 condition cc evaluate to FALSE when a preceding ccmp condition failed
-(defn- t2-nzcv-false [cc :i64] :i64
-  (cond (or (= cc 1) (= cc 12)) 4
-        (or (= cc 3) (= cc 9)) 2
-        (= cc 10) 8
-        :else 0))
 (defn- t2-ccmpr [n :i64 m :i64 nzcv :i64 c :i64] :i64
   (+ 0xfa400000 (i64-shift-left m 16) (i64-shift-left c 12) (i64-shift-left n 5) nzcv))
-(defn- t2-e-ccmpflags [M :vector-i64 v :i64 nzcv :i64 pcc :i64] :vector-i64
-  (let [sw (t2-cmp-swapped? M v)
-        x (t2-res M (if sw (t2-vf M v t2-f-c) (t2-vf M v t2-f-b)))
-        y (t2-res M (if sw (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)))
-        ky (t2-kval M y)]
-    (if (and (t2-isconst? M y) (>= ky 0) (< ky 32) (not (t2-isconst? M x)))
-      (let [M1 (t2-src M x 16)] (gn-emit M1 (t2-ccmpi (t2-last M1) ky nzcv pcc)))
-      (let [M1 (t2-src M x 16) rx (t2-last M1) M2 (t2-src M1 y 17) ry (t2-last M2)]
-        (gn-emit M2 (t2-ccmpr rx ry nzcv pcc))))))
-(defn- t2-e-cc-rng [M :vector-i64 v :i64 pcc :i64 is-or :bool] :vector-i64
-  (let [c1 (t2-res M (t2-vf M v t2-f-a)) c2 (t2-res M (t2-vf M v t2-f-b))
-        x (t2-rng-x M c1) lo (t2-rng-lo M c1 c2) span (- (t2-rng-hi M c1 c2) lo)
-        M1 (t2-src M x 16) rx (t2-last M1)
-        M2 (cond (= lo 0) M1
-                 (> lo 0) (gn-emit M1 (enc-sub-i 16 rx lo))
-                 :else (gn-emit M1 (enc-add-i 16 rx (- 0 lo))))
-        ri (if (= lo 0) rx 16)]
-    (if (< pcc 0)
-      (gn-emit M2 (enc-cmp-i ri span))
-      (let [nzcv (if is-or 0 2)
-            guard (if is-or (bit-xor pcc 1) pcc)]
-        (if (< span 32)
-          (gn-emit M2 (t2-ccmpi ri span nzcv guard))
-          (-> M2 (gn-mov-imm 17 span) (gn-emit (t2-ccmpr ri 17 nzcv guard))))))))
 (defn- t2-e-cc-chain [M :vector-i64 v0 :i64 pcc :i64 is-or :bool] :vector-i64
   (let [v (t2-res M v0)]
     (cond (= (t2-op-of M v) t2-cmp)
           (if (< pcc 0) (t2-e-cmpflags M v)
             (let [cc (t2-cmp-cond M v)
-                  nzcv (if is-or (t2-nzcv-false (bit-xor cc 1)) (t2-nzcv-false cc))
-                  guard (if is-or (bit-xor pcc 1) pcc)]
-              (t2-e-ccmpflags M v nzcv guard)))
+                  fcc (if is-or (bit-xor cc 1) cc)
+                  nzcv (cond (or (= fcc 1) (= fcc 12)) 4 (or (= fcc 3) (= fcc 9)) 2 (= fcc 10) 8 :else 0)
+                  guard (if is-or (bit-xor pcc 1) pcc)
+                  sw (t2-cmp-swapped? M v)
+                  x (t2-res M (if sw (t2-vf M v t2-f-c) (t2-vf M v t2-f-b)))
+                  y (t2-res M (if sw (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)))
+                  ky (t2-kval M y)]
+              (if (and (t2-isconst? M y) (>= ky 0) (< ky 32) (not (t2-isconst? M x)))
+                (let [M1 (t2-src M x 16)] (gn-emit M1 (t2-ccmpi (t2-last M1) ky nzcv guard)))
+                (let [M1 (t2-src M x 16) rx (t2-last M1) M2 (t2-src M1 y 17) ry (t2-last M2)]
+                  (gn-emit M2 (t2-ccmpr rx ry nzcv guard))))))
           (t2-rng-sel? M v (t2-vf M v t2-f-blk))
-          (t2-e-cc-rng M v pcc is-or)
+          (let [c1 (t2-res M (t2-vf M v t2-f-a)) c2 (t2-res M (t2-vf M v t2-f-b))
+                x (t2-rng-f M c1 0) lo (t2-rng-lh M c1 c2 false) span (- (t2-rng-lh M c1 c2 true) lo)
+                M1 (t2-src M x 16) rx (t2-last M1)
+                M2 (cond (= lo 0) M1 (> lo 0) (gn-emit M1 (enc-sub-i 16 rx lo)) :else (gn-emit M1 (enc-add-i 16 rx (- 0 lo))))
+                ri (if (= lo 0) rx 16)]
+            (if (< pcc 0) (gn-emit M2 (enc-cmp-i ri span))
+              (let [nzcv (if is-or 0 2) guard (if is-or (bit-xor pcc 1) pcc)]
+                (if (< span 32) (gn-emit M2 (t2-ccmpi ri span nzcv guard))
+                  (-> M2 (gn-mov-imm 17 span) (gn-emit (t2-ccmpr ri 17 nzcv guard)))))))
           :else
           (let [k (t2-cc-kind M v (t2-vf M v t2-f-blk))
                 c (t2-vf M v t2-f-a)

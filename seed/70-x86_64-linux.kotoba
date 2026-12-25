@@ -761,7 +761,7 @@
 (defn- xg-demote-rax [M :vector-i64 S :vector-i64] :vector-i64
   (let [rt (vector-at S 176)]
     (cond (< rt 0) M
-          (< (vector-at S 183) 0)
+          (and (< (vector-at S 183) 0) (= (vector-at S 193) 0))
             (let [m1 (xg-mov-rr M 10 0)
                   z (-> S (vector-assoc! 176 -1) (xg-set-t rt 4 0))]
               m1)
@@ -1692,17 +1692,16 @@
 ;; Matches chains of 2..6 pure leaves (optional CONST/LGET/non-div BIN at t, CMP cc t, optional UN NOT t)
 ;; joined by BRZ (and) or BRNZ (or) to a private exit label (xg-lrefs == branch count), including nested
 ;; sub-chains (e.g. (or (and ...) (and ...) ...)). Accumulates 0/1 in r10b (pushing outer levels by shl 8).
-(defn- xg-bc-pure-bin? [op :i64] :bool
-  (and (>= op 1) (<= op 10) (not= op 4)))
+;; While r10b holds the accumulated result (to-r10? false), S[193]=1 forbids xg-demote-rax from touching r10.
 (defn- xg-bc-leaf-end [M :vector-i64 j :i64 t :i64 skip-setup? :bool] :i64
   (let [n (vector-at M MM-SIR-N)
         k (if skip-setup? j
             (loop [p j]
               (if (or (>= p n) (> (- p j) 8)) -1
-                (let [op (xg-si M p IF-OP)]
+                (let [op (xg-si M p IF-OP) a (xg-si M p IF-A)]
                   (cond (or (= op OP-CONST) (= op OP-LGET))
-                          (if (>= (xg-si M p IF-A) t) (recur (inc p)) -1)
-                        (and (= op OP-BIN) (xg-bc-pure-bin? (xg-si M p IF-A)) (= (xg-si M p IF-B) t))
+                          (if (and (>= a t) (< a (+ t 4)) (< a 48)) (recur (inc p)) -1)
+                        (and (= op OP-BIN) (>= a 1) (<= a 10) (not= a 4) (= (xg-si M p IF-B) t))
                           (recur (inc p))
                         (= op OP-CMP) p
                         :else -1)))))]
@@ -1759,7 +1758,9 @@
 ;; Emit leaf setup + compare + setcc into al (or r10b if to-r10? true).
 ;; Expects S to hold the operands for skip-setup? = true, or to be cleared for skip-setup? = false.
 (defn- xg-bc-emit-leaf-m [M :vector-i64 S :vector-i64 pos :i64 t :i64 skip-setup? :bool to-r10? :bool] :vector-i64
-  (let [cur (if skip-setup? M
+  (let [prev-pin (vector-at S 193)
+        zpin (vector-assoc! S 193 (if to-r10? prev-pin 1))
+        cur (if skip-setup? M
               (loop [p pos m M]
                 (let [op (xg-si m p IF-OP) a (xg-si m p IF-A) b (xg-si m p IF-B)]
                   (cond (= op OP-CONST) (let [z (xg-set-t (xg-clear-t S a) a 1 b)] (recur (inc p) m))
@@ -1777,65 +1778,42 @@
         eff (if swap? (case cc 1 1 2 3 3 2 4 5 5 4 0) cc)
         setop (bit-xor (xg-cc eff) (if has-not 1 0))
         m1 (xg-emit-cmp-pair cur S t)
-        z0 (xg-clear-all S)]
+        bad (and (not to-r10?) (>= (vector-at S 183) 0))
+        z0 (-> (xg-clear-all S) (vector-assoc! 193 prev-pin))
+        m2 (if bad (xg-err m1 7102 -1) m1)]
     (if to-r10?
-      (-> m1 (xg-byte 0x41) (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc2))
-      (-> m1 (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc0)))))
+      (-> m2 (xg-byte 0x41) (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc2))
+      (-> m2 (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc0)))))
 ;; KOTOBA-1095 (x86-64 step 2): recognize pure range tests (and (>= s lo) (<= s hi)) (either order, < / > / <= / >=,
 ;; lo/hi in [-2^31+1, 2^31-1], lo <= hi, hi - lo <= 2^31-1) and emit lea/sub + cmp + setbe (1 unsigned compare).
-;; Returns packed info: 0 if no match, else local-slot in bits 0..15, wait: use a small helper reading M/S into a vec R.
-;; R[0]=ok(0/1), R[1]=slot, R[2]=lo, R[3]=span.
-(defn- xg-bc-bound-info [cc :i64 k :i64] :i64
-  ;; Encode (is-upper? 0/1) in bit 60, valid in bit 61, adjusted bound in signed 32 bits? Simpler: return -1/0/1 + write out.
-  ;; Use a 2-step caller with helper returning bound or sentinel 9999999999.
-  (cond (or (= cc 5) (= cc 4)) k
-        (= cc 3) (if (< k 2147483647) (inc k) 9999999999)
-        (= cc 2) (if (> k -2147483648) (dec k) 9999999999)
-        :else 9999999999))
+(defn- xg-bc-put-b [cc :i64 k :i64 s :i64 R :vector-i64 off :i64] :bool
+  (let [b (cond (or (= cc 5) (= cc 4)) k (= cc 3) (if (< k 2147483647) (inc k) 9999999999)
+                (= cc 2) (if (> k -2147483648) (dec k) 9999999999) :else 9999999999)]
+    (if (or (= b 9999999999) (< b -2147483647) (> b 2147483647)) false
+      (let [z (-> R (vector-assoc! off s) (vector-assoc! (inc off) (if (or (= cc 2) (= cc 4)) 1 0)) (vector-assoc! (+ off 2) b))] true))))
 (defn- xg-bc-leaf-cmp [M :vector-i64 S :vector-i64 pos :i64 t :i64 skip-setup? :bool R :vector-i64 off :i64] :bool
-  ;; Writes R[off]=local_slot, R[off+1]=is_upper(0/1), R[off+2]=bound if simple (cmp local, s32-const) with no BIN/NOT.
-  (let [n (vector-at M MM-SIR-N)]
-    (if skip-setup?
-      (let [lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))
-            cc (xg-si M pos IF-A)
-            has-not (and (< (inc pos) n) (= (xg-si M (inc pos) IF-OP) OP-UN)
-                         (= (xg-si M (inc pos) IF-A) UOP-NOT) (= (xg-si M (inc pos) IF-B) t))]
-        (cond has-not false
-              (and (= lk 2) (> lv 0) (= rk 1) (xg-s32? rv) (>= cc 2) (<= cc 5))
-                (let [b (xg-bc-bound-info cc rv) up (if (or (= cc 2) (= cc 4)) 1 0)]
-                  (if (or (= b 9999999999) (< b -2147483647) (> b 2147483647)) false
-                    (let [z (-> R (vector-assoc! off lv) (vector-assoc! (inc off) up) (vector-assoc! (+ off 2) b))] true)))
-              (and (= rk 2) (> rv 0) (= lk 1) (xg-s32? lv) (>= cc 2) (<= cc 5))
-                (let [scc (case cc 2 3 3 2 4 5 5 4 0)
-                      b (xg-bc-bound-info scc lv) up (if (or (= scc 2) (= scc 4)) 1 0)]
-                  (if (or (= b 9999999999) (< b -2147483647) (> b 2147483647)) false
-                    (let [z (-> R (vector-assoc! off rv) (vector-assoc! (inc off) up) (vector-assoc! (+ off 2) b))] true)))
-              :else false))
-      (if (or (>= (+ pos 3) n)
-              (not (or (= (xg-si M pos IF-OP) OP-LGET) (= (xg-si M pos IF-OP) OP-CONST)))
-              (not (or (= (xg-si M (inc pos) IF-OP) OP-LGET) (= (xg-si M (inc pos) IF-OP) OP-CONST)))
-              (not= (xg-si M (+ pos 2) IF-OP) OP-CMP)
-              (not= (xg-si M (+ pos 2) IF-B) t))
-        false
-        (let [o1 (xg-si M pos IF-OP) a1 (xg-si M pos IF-A) b1 (xg-si M pos IF-B)
-              o2 (xg-si M (inc pos) IF-OP) a2 (xg-si M (inc pos) IF-A) b2 (xg-si M (inc pos) IF-B)
-              cc (xg-si M (+ pos 2) IF-A)
-              has-not (and (< (+ pos 3) n) (= (xg-si M (+ pos 3) IF-OP) OP-UN)
-                           (= (xg-si M (+ pos 3) IF-A) UOP-NOT) (= (xg-si M (+ pos 3) IF-B) t))
-              pair-ok (or (and (= a1 t) (= a2 (inc t))) (and (= a2 t) (= a1 (inc t))))]
-          (if (or has-not (not pair-ok) (< cc 2) (> cc 5)) false
-            (let [lo1 (if (= a1 t) o1 o2) lb1 (if (= a1 t) b1 b2)
-                  ro1 (if (= a1 t) o2 o1) rb1 (if (= a1 t) b2 b1)]
-              (cond (and (= lo1 OP-LGET) (> lb1 0) (= ro1 OP-CONST) (xg-s32? rb1))
-                      (let [b (xg-bc-bound-info cc rb1) up (if (or (= cc 2) (= cc 4)) 1 0)]
-                        (if (or (= b 9999999999) (< b -2147483647) (> b 2147483647)) false
-                          (let [z (-> R (vector-assoc! off lb1) (vector-assoc! (inc off) up) (vector-assoc! (+ off 2) b))] true)))
-                    (and (= ro1 OP-LGET) (> rb1 0) (= lo1 OP-CONST) (xg-s32? lb1))
-                      (let [scc (case cc 2 3 3 2 4 5 5 4 0)
-                            b (xg-bc-bound-info scc lb1) up (if (or (= scc 2) (= scc 4)) 1 0)]
-                        (if (or (= b 9999999999) (< b -2147483647) (> b 2147483647)) false
-                          (let [z (-> R (vector-assoc! off rb1) (vector-assoc! (inc off) up) (vector-assoc! (+ off 2) b))] true)))
-                    :else false))))))))
+  (let [n (vector-at M MM-SIR-N)
+        ci (if skip-setup? pos (+ pos 2))]
+    (cond (or (>= (inc ci) n)
+              (and (not skip-setup?)
+                   (or (not (or (= (xg-si M pos IF-OP) OP-LGET) (= (xg-si M pos IF-OP) OP-CONST)))
+                       (not (or (= (xg-si M (inc pos) IF-OP) OP-LGET) (= (xg-si M (inc pos) IF-OP) OP-CONST)))
+                       (not= (xg-si M ci IF-OP) OP-CMP) (not= (xg-si M ci IF-B) t)))
+              (and (= (xg-si M (inc ci) IF-OP) OP-UN) (= (xg-si M (inc ci) IF-A) UOP-NOT) (= (xg-si M (inc ci) IF-B) t)))
+            false
+          :else
+            (let [cc (xg-si M ci IF-A)]
+              (if (or (< cc 2) (> cc 5)) false
+                (let [o1 (if skip-setup? 0 (xg-si M pos IF-OP)) a1 (if skip-setup? t (xg-si M pos IF-A)) b1 (if skip-setup? 0 (xg-si M pos IF-B))
+                      o2 (if skip-setup? 0 (xg-si M (inc pos) IF-OP)) a2 (if skip-setup? (inc t) (xg-si M (inc pos) IF-A)) b2 (if skip-setup? 0 (xg-si M (inc pos) IF-B))
+                      lk (if skip-setup? (xg-tkind S t) (if (= a1 t) (if (= o1 OP-LGET) 2 1) (if (= o2 OP-LGET) 2 1)))
+                      lv (if skip-setup? (xg-tval S t) (if (= a1 t) b1 b2))
+                      rk (if skip-setup? (xg-tkind S (inc t)) (if (= a1 t) (if (= o2 OP-LGET) 2 1) (if (= o1 OP-LGET) 2 1)))
+                      rv (if skip-setup? (xg-tval S (inc t)) (if (= a1 t) b2 b1))]
+                  (cond (and (not skip-setup?) (not (or (and (= a1 t) (= a2 (inc t))) (and (= a2 t) (= a1 (inc t)))))) false
+                        (and (= lk 2) (> lv 0) (= rk 1) (xg-s32? rv)) (xg-bc-put-b cc rv lv R off)
+                        (and (= rk 2) (> rv 0) (= lk 1) (xg-s32? lv)) (xg-bc-put-b (case cc 2 3 3 2 4 5 5 4 0) lv rv R off)
+                        :else false)))))))
 (defn- xg-bc-range? [M :vector-i64 S :vector-i64 pos :i64 t :i64 skip-setup? :bool R :vector-i64] :bool
   (let [n (vector-at M MM-SIR-N)
         le1 (xg-bc-leaf-end M pos t skip-setup?)]
