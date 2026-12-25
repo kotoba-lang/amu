@@ -1,0 +1,11 @@
+;; expect: 510168411
+;; a stack in functions: item 0 is its height; 300,000 rounds of two pushes and one pop, then everything is popped
+(ns u (:export [main]))
+(defn- push [s :vector-i64 x :i64] :vector-i64
+  (let [n (+ (vector-at s 0) 1) t (if (< n (vector-count s)) (vector-assoc! s n x) (vector-conj s x))] (vector-assoc! t 0 n)))
+(defn- peek1 [s :vector-i64] :i64 (vector-at s (vector-at s 0)))
+(defn- pop1 [s :vector-i64] :vector-i64 (vector-assoc! s 0 (- (vector-at s 0) 1)))
+(defn- height [s :vector-i64] :i64 (vector-at s 0))
+(defn main [] :i64
+  (let [s (loop [s (vector-conj (vector-i64) 0) i 0] (if (= i 300000) s (recur (pop1 (push (push s i) (* 2 i))) (+ i 1))))]
+    (loop [s s a 0] (if (= (height s) 0) a (let [x (peek1 s)] (recur (pop1 s) (rem (+ (* a 7) x) 1000000007)))))))

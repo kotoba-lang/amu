@@ -12,6 +12,8 @@ python3 fuzz/maps/model.py --compiler bin/amu-linux-x86_64 --target wasm --node 
 ```
 
 - `large.py` takes the same options: fewer programs, up to 100,000 keys and 300,000 changes each.
+- `literals.py COMPILER [linux|wasm|macos] [NODE|PACKAGER] [COUNT] [SEED]`: maps and sets written out in the source, with
+  computed keys in any order, the same item twice in a set, and the same key twice in a map (the program stops).
 - `faults.py TREE COMPILER` puts one wrong change into each part of the implementation and shows whether a test
   notices it. A change of this code should keep every line at `noticed`.
 - `projects.py` builds small projects in which a map or set crosses a module border, also into a module that never

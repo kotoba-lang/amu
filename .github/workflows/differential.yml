@@ -1,6 +1,8 @@
 name: differential
 # amu#2002: the pinned Linux compilers must agree with an independent evaluator on random programs and on every case that
 # was once compiled wrongly. selfhost-native proves that the pinned images come from this source.
+# macos-code is the ARM64 code that the compiler writes for macOS (seed/41), run on Linux under qemu. Its compiler is built
+# from the source of the change, so a change is tested before its pins are made.
 # A change runs fixed seeds. Every night runs new seeds on main, and only a failure there opens or updates an issue.
 on:
   workflow_dispatch:
@@ -29,9 +31,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Measured on 2026-12-25: 25 programs a second on x86_64-linux, 5.8 on aarch64-linux and 1.5 for macos-code under
+        # qemu. A program that does not run in time counts as a failure, so the numbers here and below leave some room.
         include:
-          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
-          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64, fixed: 500}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf, fixed: 300}
+          - {target: macos-code, runner: ubuntu-24.04, compiler: ./amu-from-source, fixed: 120}
     name: fixed-seeds (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -39,11 +44,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Known cases and 500 fixed-seed programs in each of the four modes
+      - name: Build the compiler from this source, and install qemu
+        if: matrix.target == 'macos-code'
+        run: |
+          python3 fuzz/differential/build.py bin/amu-linux-x86_64 ./amu-from-source
+          command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
+      - name: Known cases and ${{ matrix.fixed }} fixed-seed programs in each of the modes
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode general,vector,trap,diamond --seed 0 --count 500 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,fold${{ matrix.target != 'macos-code' && ',shared,owner,holder,lines' || '' }} --seed 0 --count ${{ matrix.fixed }} --jobs 4 --fuel
           --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
+      - name: Known projects and 150 fixed-seed projects of two or three modules that share vectors (KOTOBA-1085)
+        if: matrix.target == 'x86_64-linux'
+        run: >-
+          python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target x86_64-kx64
+          --mode shared,owner,holder,lines --seed 0 --count 150 --jobs 4
+          --cases fuzz/differential/cases-modules --keep "$RUNNER_TEMP/failed"
       - name: 150 fixed-seed programs with maps and sets of every size (KOTOBA-1086)
         if: matrix.target == 'x86_64-linux'
         run: >-
@@ -58,17 +74,41 @@ jobs:
           name: differential-failed-${{ matrix.target }}
           path: ${{ runner.temp }}/failed
           if-no-files-found: ignore
+  # A compiled program and the compiler start with a large environment, many arguments and small stacks (amu#2025). The compiler
+  # is built from the source of the change, twice, so that the second one starts with the new start code itself.
+  start:
+    if: github.event_name != 'schedule' && !github.event.pull_request.draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
+    name: start (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the compiler from this source, twice
+        run: |
+          python3 fuzz/differential/build.py ${{ matrix.compiler }} ./amu-first ${{ matrix.target }}
+          python3 fuzz/differential/build.py ./amu-first ./amu-second ${{ matrix.target }}
+      - name: Large environments, many arguments and small stacks
+        run: python3 scripts/seed/check-start-limits.py --compiler ./amu-second --target ${{ matrix.target }}
   nightly:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
-      # arm64 runs about 3.4 times fewer programs a second than x86-64: all four modes need about 70 minutes there
-      # (measured 2026-12-24, 22,786 of 32,010 in 50 minutes), so two machines share them.
+      # Programs in each mode. The modes with vectors that share memory (KOTOBA-1085) have their own machines.
       matrix:
         include:
-          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64, modes: "general,vector,trap,diamond", part: ""}
-          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf, modes: "general,vector", part: ", general and vector"}
-          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf, modes: "trap,diamond", part: ", trap and diamond"}
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64, modes: "general,vector,trap,diamond,fold", part: "", count: 8000}
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64, modes: "shared,owner,holder,lines", part: ", vectors that share memory", count: 8000}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf, modes: "general,vector,trap,diamond,fold", part: "", count: 2600}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf, modes: "shared,owner,holder,lines", part: ", vectors that share memory", count: 3000}
+          - {target: macos-code, runner: ubuntu-24.04, compiler: ./amu-from-source, modes: "general,vector,trap,diamond,fold", part: "", count: 500}
     name: nightly (${{ matrix.target }}${{ matrix.part }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -76,11 +116,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Build the compiler from this source, and install qemu
+        if: matrix.target == 'macos-code'
+        run: |
+          python3 fuzz/differential/build.py bin/amu-linux-x86_64 ./amu-from-source
+          command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
       # The run number makes the seeds new every time; the same run repeated by hand uses the same seeds.
-      - name: 8,000 programs with new seeds in each mode
+      - name: ${{ matrix.count }} programs with new seeds in each mode
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode ${{ matrix.modes }} --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
+          --mode ${{ matrix.modes }} --seed "$((GITHUB_RUN_NUMBER * 10000))" --count ${{ matrix.count }} --jobs 4 --fuel
           --seconds 3000 --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

@@ -1,0 +1,9 @@
+;; expect: 12
+;; main gives the vector to lib for good, but lib reads it again after it has lent it to b, so the append in b must not trust the gift
+(ns b (:export [add set1]))
+(defn add [v :vector-i64 x :i64] :vector-i64 (vector-conj v x))
+(defn set1 [v :vector-i64 x :i64] :vector-i64 (vector-assoc! v 0 x))
+(ns lib (:require [b :as b]) (:export [f]))
+(defn f [h :vector-i64] :i64 (let [c (b/set1 (b/add h 5) 2)] (+ (* 10 (vector-at h 0)) (vector-at c 0))))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn main [] :i64 (l/f (vector-conj (vector-i64) 1)))

@@ -91,6 +91,8 @@
     (= c 1101) "unexpected '"
     (= c 1102) "unclosed '"
     (= c 1103) "mismatched bracket '"
+    (= c 1007) "the file is not UTF-8 text. Save it as UTF-8"
+    (= c 1104) "too many forms inside each other (at most 3000, and a fn counts as six). Give a part of it a name with let or defn"
     (= c 1105) "maps are not supported"
     (= c 2001) "duplicate definition '"
     (= c 2003) "unsupported top-level form '"
@@ -100,6 +102,7 @@
     (= c 2007) "closed dispatch: '"
     (= c 2008) "export of private function '"
     (= c 2009) "export of function '"
+    (= c 2010) "(:command "
     (= c 2101) "unknown or unsupported form '"
     (= c 2102) "unknown symbol '"
     (= c 2103) "wrong number of arguments to '"
@@ -152,6 +155,7 @@
     (= c 4101) "code buffer full"
     (= c 4102) "internal: unsupported SIR op "
     (= c 4103) "frame too large ("
+    (= c 4106) "'"
     (= c 4201) "branch out of range ("
     (= c 5001) "output buffer full"
     (= c 5003) "malformed kseed container"
@@ -207,6 +211,7 @@
     (= c 2103) "': expected "
     (= c 2104) "': expected "
     (= c 2105) "'"
+    (= c 4106) "' has more than 5 parameters and is exported. On this system only a function that is not exported can have so many"
     (= c 2107) " arguments"
     (= c 2108) "'"
     (= c 2111) "'"
@@ -235,6 +240,7 @@
     (= c 2006) "'"
     (= c 2007) "' is not declared in this module (no cross-module or runtime extension)"
     (= c 2008) "' (^:private or {:private true}: not part of the module's interface)"
+    (= c 2010) "): a command always starts with its function main; write (:command main)"
     (= c 2009) "' whose signature reaches a private record (^:private or {:private true} defrecord: not part of the module's interface)"
     (= c 2179) "'"
     (= c 2180) "' for this receiver's type"
@@ -250,8 +256,8 @@
     (= c 5002) "' not exported by the container"
     (= c 1006) "'"
     (= c 6002) " is missing from the explicit source paths"
-    (= c 6006) " is not admitted: an unqualified ambient namespace is outside the language; the admitted clauses are :export, :capabilities, :schemas, :params and :require"
-    (= c 6007) " is not admitted: the admitted clauses are :export, :capabilities, :schemas, :params and :require"
+    (= c 6006) " is not admitted: an unqualified ambient namespace is outside the language; the admitted clauses are :export, :command, :capabilities, :schemas, :params and :require"
+    (= c 6007) " is not admitted: the admitted clauses are :export, :command, :capabilities, :schemas, :params and :require"
     (= c 6009) " exports nothing: every top-level defn is private; declare one with defn, or add an explicit :export vector"
     (= c 6010) " is not a registered capability"
     (= c 6017) " uses a type the seed does not carry across modules (records, keywords, functions, variadic clauses)"
@@ -260,6 +266,16 @@
     (= c 6021) "'"
     (= c 6025) " has no object in the object directory"
     :else ""))
+;; KOTOBA-1094: what a full table (E101) means for the program
+(defn- drv-full-text [n :i64] :string
+  (let [w (cond (= n 1) (string-concat (mem-u2dec MM-TOK-CAP) " words and brackets")
+                (= n 2) (string-concat (mem-u2dec MM-LIT-CAP) " texts in quotes")
+                (= n 3) (string-concat (mem-u2dec MM-LITB-CAP) " bytes of text in quotes")
+                (= n 4) (string-concat (mem-u2dec MM-NODE-CAP) " forms")
+                (= n 5) (string-concat (mem-u2dec MM-SYM-CAP) " different names")
+                (= n 6) (string-concat (mem-u2dec MM-FN-CAP) " functions")
+                :else "")]
+    (if (= (string-length w) 0) "" (string-concat ". One program has room for " (string-concat w ". Large data belongs into a file that the program reads")))))
 ;; error text piece 2
 (defn- drv-et2 [c :i64] :string
   (cond
@@ -314,6 +330,7 @@
     (= c 2007) 1
     (= c 2008) 1
     (= c 2009) 1
+    (= c 2010) 1
     (= c 2179) 1
     (= c 2180) 1
     (= c 2181) 1
@@ -326,6 +343,7 @@
     (= c 3004) 2
     (= c 4001) 2
     (= c 4102) 2
+    (= c 4106) 1
     (= c 4103) 2
     (= c 4201) 2
     (= c 4202) 2
@@ -392,9 +410,7 @@
         :else ""))
 
 (defn- drv-source-path? [path :string] :bool
-  (let [n (string-length path)]
-    (or (and (>= n 7) (string=? (string-substring path (- n 7) n) ".kotoba"))
-        (and (>= n 5) (string=? (string-substring path (- n 5) n) ".cljk")))))
+  (or (mem-ends? path ".kotoba") (mem-ends? path ".cljk")))
 
 (defn- drv-at [pos :i64] :string
   (if (< pos 0) "" (string-concat " (byte " (string-concat (mem-u2dec pos) ")"))))
@@ -407,14 +423,14 @@
     (loop [i 1] (cond (>= (+ i 1) (io-argc)) "" (string=? (io-arg i) flag) (io-arg (+ i 1)) :else (recur (+ i 1))))))
 (defn- drv-shown [path :string] :string
   (let [file (drv-shown-arg "--shown-paths") cwd (string-concat (drv-shown-arg "--shown-cwd") "/") c (string-length cwd)]
-    (cond (and (> c 1) (> (string-length path) c) (string=? (string-substring path 0 c) cwd)) (string-substring path c (string-length path))
+    (cond (and (> c 1) (> (string-length path) c) (mem-at? path 0 (string-length path) cwd)) (string-substring path c (string-length path))
           (or (= (string-length file) 0) (= (io-exists file) 0)) path
           :else
       (let [T (io-read-file [0] file) key (string-concat path " ") n (string-length key)]
         (loop [i 0]
           (if (>= i (string-length T)) path
             (let [e (drv-loc-line-end T i (string-length T))]
-              (if (and (> (- e i) n) (string=? (string-substring T i (+ i n)) key)) (string-substring T (+ i n) e) (recur (+ e 1))))))))))
+              (if (and (> (- e i) n) (mem-at? T i e key)) (string-substring T (+ i n) e) (recur (+ e 1))))))))))
 
 ;; Format path:line:col: E<code> <msg><sfx>\n<line>\n<indent>^\n (KOTOBA-1070).
 ;; Line and column are 1-based Unicode code point counts; tabs preserve alignment.
@@ -503,6 +519,13 @@
   (string-concat " vector list-of array make-vector \twrite [1 2 3]\n"
   (string-concat " hash-map dict make-map make-hash sorted-map empty-map map-new \twrite {\"a\" 1}, or (typed-map-new [:map :string :i64]) for an empty map\n"
   " set hash-set sorted-set \twrite (typed-set-new [:set :i64] 1 2)\n"))))))))))))))))))
+(defn- drv-hint-t4 [] :string   ; KOTOBA-1073
+  (string-concat " gets getline readline readLine read-char input prompt scanf stdin read-stdin line-seq \twrite (read-line). It gives an option: (if-some [line (read-line)] ... ...). All of the input is (slurp *in*)\n"
+  (string-concat " read-file readFile open file-read load-file slurp-file with-open \twrite (slurp path), and start the program with --allow-read and the path\n"
+  (string-concat " write-file writeFile save file-write append-file \twrite (spit path text), and start the program with --allow-write and the path\n"
+  (string-concat " argv args sys.argv ARGV command-line-args getopt \twrite *command-line-args*. It is a list of strings\n"
+  (string-concat " print-error perror warn console.error printerr stderr \twrite (eprintln x)\n"
+  " exit System/exit sys.exit quit halt \tthe value of main is the exit code when ns has (:command main)\n"))))))
 (defn- drv-hint-t3 [] :string
   (string-concat " str/split clojure.string/split split str-split .split \twrite (string-split s \",\"). The separator is text, and empty texts at the end stay in the list\n"
   (string-concat " str/join clojure.string/join join str-join \twrite (string-join \", \" xs)\n"
@@ -527,7 +550,7 @@
   " sqrt math/sqrt \twrite (f64-sqrt x)\n")))))))))))))))))))))
 ;; the names that a typing mistake is compared with
 (defn- drv-hint-names [] :string
-  (string-concat " println print str count nth conj assoc dissoc get contains? keys vals first second last rest take drop empty? reverse concat range sort vec map filter reduce apply doseq dotimes for loop recur let cond case when when-not if-not if-let if-some when-some quot rem mod inc dec min max abs even? odd? zero? pos? neg? and or not not= assert atom deref reset! swap! merge "
+  (string-concat " println print eprintln eprint slurp spit read-line read-input read-part try-slurp try-spit str count nth conj assoc dissoc get contains? keys vals first second last rest take drop empty? reverse concat range sort vec map filter reduce apply doseq dotimes for loop recur let cond case when when-not if-not if-let if-some when-some quot rem mod inc dec min max abs even? odd? zero? pos? neg? and or not not= assert atom deref reset! swap! merge "
   (string-concat "bit-and bit-or bit-xor bit-not i64-shift-left i64-shift-right string-length string-substring string-byte-at string-index-of string-contains? string-compare string-upper string-fold-case string-replace-all string-split string-join string-trim string-starts-with? string-ends-with? string-from-utf8 string-to-utf8 parse-long "
   (string-concat "option-or option-some-of option-none-of result-ok-of result-err-of typed-list-new typed-map-new typed-set-new typed-cap-call vector-assoc vector-count vector-alloc subvec "
   "f64-add f64-sub f64-mul f64-div f64-sqrt f64-abs f64-lt f64-le f64-gt f64-ge f64-eq f64-neg i64-to-f64-rounded f64-to-i64-truncating defn defrecord "))))
@@ -548,9 +571,15 @@
     old))
 (defn- drv-hint-min [a :i64 b :i64] :i64 (if (< a b) a b))
 ;; the number of single changes (a letter added, left out, replaced, or two neighbours exchanged) between a and b
-(defn- drv-hint-dist [a :string b :string] :i64
-  (let [n (string-length a)
-        m (string-length b)
+;; KOTOBA-1094: the letters of s, one item each
+(defn- drv-hint-letters [s :string] :vector-i64
+  (loop [i 0 v (vector-new)]
+    (if (>= i (string-length s)) v
+      (let [c (string-code-point-at s i)] (recur (+ i (mem-cpw c)) (vector-conj v c))))))
+(defn- drv-hint-dist [a :string b :string] :i64 (drv-hint-dist-v (drv-hint-letters a) (drv-hint-letters b)))
+(defn- drv-hint-dist-v [a :vector-i64 b :vector-i64] :i64
+  (let [n (vector-count a)
+        m (vector-count b)
         w (+ m 1)]
     (loop [i 0 j 0 d (vector-alloc (* (+ n 1) w))]
       (cond (> i n) (vector-at d (+ (* n w) m))
@@ -559,18 +588,18 @@
             (let [v (cond (= i 0) j
                           (= j 0) i
                           :else
-                          (let [ca (string-code-point-at a (- i 1))
-                                cb (string-code-point-at b (- j 1))
+                          (let [ca (vector-at a (- i 1))
+                                cb (vector-at b (- j 1))
                                 x (drv-hint-min (+ 1 (vector-at d (+ (* (- i 1) w) j))) (+ 1 (vector-at d (+ (* i w) (- j 1)))))
                                 y (drv-hint-min x (+ (if (= ca cb) 0 1) (vector-at d (+ (* (- i 1) w) (- j 1)))))]
-                            (if (and (> i 1) (> j 1) (= ca (string-code-point-at b (- j 2))) (= cb (string-code-point-at a (- i 2))))
+                            (if (and (> i 1) (> j 1) (= ca (vector-at b (- j 2))) (= cb (vector-at a (- i 2))))
                               (drv-hint-min y (+ 1 (vector-at d (+ (* (- i 2) w) (- j 2)))))
                               y)))]
               (recur i (+ j 1) (vector-assoc! d (+ (* i w) j) v)))))))
-(defn- drv-hint-ascii? [s :string] :bool
-  (loop [i 0] (cond (>= i (string-length s)) true
-                    (> (string-code-point-at s i) 127) false
-                    :else (recur (+ i 1)))))
+;; w has more than two letters and at most `most` more or less than k
+(defn- drv-hint-gap? [w :string k :string most :i64] :bool
+  (let [n (vector-count (drv-hint-letters w)) d (- n (vector-count (drv-hint-letters k)))]
+    (and (> n 2) (<= d most) (>= d (- 0 most)))))
 ;; the word of the space separated list T closest to k, at most `most` changes away and not k itself; "" when there is none
 (defn- drv-hint-word [T :string k :string most :i64] :string
   (loop [i 0 best "" bd (+ most 1)]
@@ -579,7 +608,7 @@
         best
         (let [w (string-substring T i (+ i e0))
               gap (- (string-length w) (string-length k))
-              near? (and (> (string-length w) 2) (<= gap most) (>= gap (- 0 most)) (drv-hint-ascii? w))
+              near? (and (> (string-length w) 2) (<= gap (* 3 most)) (>= gap (* -3 most)) (drv-hint-gap? w k most))
               d (if near? (drv-hint-dist k w) 99)]
           (if (and (> d 0) (< d bd)) (recur (+ (+ i e0) 1) w d) (recur (+ (+ i e0) 1) best bd)))))))
 ;; the names of src[from, to) with a space after each: every symbol outside strings and comments
@@ -612,9 +641,11 @@
               f (ck-r6b-symend src s)]
           (recur f (string-concat acc (string-concat (string-substring src s f) " "))))))))
 (defn- drv-hint-near [src :string pos :i64 k :string] :string
-  (let [n (string-length k)
+  ;; four bytes at most for a letter: a word of more than 160 has more than 40 letters, and is not taken apart
+  (let [n (if (> (string-length k) 160) 41 (vector-count (drv-hint-letters k)))
         most (cond (< n 4) 0 (< n 7) 1 :else 2)]
-    (if (or (= most 0) (> n 40) (not (drv-hint-ascii? k)))
+    ;; a source over 1 MiB is no file of a person (the compiler itself): the list of its names would use up the memory for text
+    (if (or (= most 0) (> n 40) (> (string-length src) 1048576))
       ""
       (let [own (string-concat (drv-hint-syms src (drv-hint-top src pos) pos) (drv-hint-defs src))
             w0 (drv-hint-word (drv-hint-names) k most)
@@ -629,10 +660,11 @@
         r1 (cond (string-contains? src (string-concat "(defrecord " (string-concat k " "))) (string-concat "write (->" (string-concat k " ...) with the fields in their order"))
                  (or (string-contains? src (string-concat "[" (string-concat k " (fn "))) (string-contains? src (string-concat " " (string-concat k " (fn ")))) (string-concat "a fn cannot call itself by the name that let gives it. Write (defn " (string-concat k " [...] ...) above this function"))
                  (and (string=? k "str") (drv-hint-before? src pos "str)")) "str needs at least one value. An empty text is \"\""
+                 (drv-hint-in? k " def defn defn- ") (string-concat "write (" (string-concat k " ...) at the top level of the file, outside of the other functions"))   ; KOTOBA-1094
                  (drv-hint-in? k (drv-hint-names)) (string-concat k " is the name of a value here, so it is no function. Give that value another name")
                  :else (drv-hint-row (drv-hint-t1) q))
         r2 (if (= (string-length r1) 0) (drv-hint-row (drv-hint-t2) q) r1)
-        r3 (if (= (string-length r2) 0) (drv-hint-row (drv-hint-t3) q) r2)]
+        r3 (if (= (string-length r2) 0) (drv-hint-row (string-concat (drv-hint-t3) (drv-hint-t4)) q) r2)]
     (if (= (string-length r3) 0) (drv-hint-near src pos k) r3)))
 ;; the end of the bracket that opens at i
 (defn- drv-hint-close [src :string i :i64] :i64
@@ -710,6 +742,8 @@
         "it takes text, :i64 and true or false. For the items of a vector write (doseq [x xs] (println x)), for a value of a map (get m key 0)"
         (or (string=? k "option-value") (string=? k "option-or")) (string-concat "in (" (string-concat k " x default) x is a value that may be missing, and default has the type of what is in it"))
         (string=? k "string-join") "the items must be text or :i64. For others make text first: (string-join \" \" (map (fn [x] (str x)) xs))"
+        (string=? k "contains?") "of a record, {:a 1}, write the key itself: (contains? m :a). A key that is known only when the program runs needs a map with texts or numbers as keys, {\"a\" 1}"
+        (string=? k "vals") "a record gives its values as a list only when all have the same type. Read them by name, (:a m)"
         (string=? k "conj") "an empty [] holds :i64 values. For text start with (typed-list-new [:list :string])"
         (string=? k "concat") "every argument must be a vector or a list of the same type. For one value x write [x]"
         (and (= t 3) (or (string=? k "nth") (string=? k "count"))) "for a text the length is (string-length s), one letter is (string-substring s i (+ i 1))"
@@ -743,9 +777,9 @@
           :else "")))
 ;; the text w stands directly before pos
 (defn- drv-hint-after? [src :string pos :i64 w :string] :bool
-  (let [n (string-length w)] (and (and (>= pos n) (<= pos (string-length src))) (string=? (string-substring src (- pos n) pos) w))))
+  (let [n (string-length w)] (and (and (>= pos n) (<= pos (string-length src))) (mem-edge? src 0 (- pos n)) (mem-at? src (- pos n) pos w))))
 (defn- drv-hint-before? [src :string pos :i64 w :string] :bool
-  (let [e (+ pos (string-length w))] (and (and (>= pos 0) (<= e (string-length src))) (string=? (string-substring src pos e) w))))
+  (and (>= pos 0) (mem-at? src pos (string-length src) w)))
 ;; the program defines the function k and writes types for its parameters
 (defn- drv-hint-typed? [src :string k :string] :bool
   (let [w (string-concat " " (string-concat k " ["))
@@ -762,7 +796,8 @@
     (string-concat "write (let [" (string-concat w (string-concat " value] ...). What uses " (string-concat w " stands inside this let, before its )"))))))
 (defn- drv-hint-text [c :i64 src :string pos :i64 k :string n :i64] :string
   (cond (or (= c 2101) (= c 6010)) (drv-hint-name src pos k)
-        (= c 2102) (cond (string=? (if (> (string-length k) 0) (string-substring k 0 1) "") "%") "% stands for the value only inside #( )"
+        (= c 2005) (if (string=? k "main") "the program has no main; add for example (defn main [] :i64 42)" "")
+        (= c 2102) (cond (mem-at? k 0 (string-length k) "%") "% stands for the value only inside #( )"
                          (or (string=? k "nil") (or (string=? k "null") (string=? k "None")))
                          "for a value that may be missing use an option: (option-some-of [:option :i64] x) or (option-none-of [:option :i64])"
                          (drv-hint-in? k " + - * / < > <= >= = not= max min str quot rem mod string-concat concat and or ")
@@ -775,6 +810,9 @@
         (= c 2136) (if (drv-hint-after? src pos "(reduce ") (drv-hint-start k) "")
         (= c 2104) (drv-hint-mismatch src pos k n)
         (= c 1005) (drv-hint-syntax src pos k)
+        (= c 4106) "take it out of (:export [...])"
+        (and (= c 2105) (drv-hint-before? src pos "[:fn ")) "the types of the parameters stand in brackets of their own: [:fn [[:i64 :i64] :i64]] takes two numbers and gives a number"
+        (= c 2140) "swap!, reset! and @ work only directly in the let that makes the atom, not inside dotimes, doseq, loop or fn. To count in a loop write (loop [i 0 sum 0] (if (= i n) sum (recur (+ i 1) (+ sum i)))), for the items of a vector (reduce + 0 xs)"
         (= c 1103) "the bracket that is open here closes with another sign. ( needs ), [ needs ] and { needs }"
         (= c 2111) (if (string=? k "for") "for takes one name and one value: (for [x xs] (* x x)). To print for every item write (doseq [x xs] ...)" (cond (string=? k "fn") "a fn has no name: (fn [x] ...). For a function that calls itself write defn"
                                  (string=? k "loop") "write (loop [i 0] ...), at least one name with its first value"
@@ -811,7 +849,7 @@
   (if (not (or (= c 2101) (or (= c 2102) (or (= c 6010) (or (= c 2104) (= c 2111))))))
     ""
     (let [n (string-length src)
-          T (string-concat (drv-hint-t1) (string-concat (drv-hint-t2) (drv-hint-t3)))]
+          T (string-concat (drv-hint-t1) (string-concat (drv-hint-t2) (string-concat (drv-hint-t3) (drv-hint-t4))))]
       (loop [i 0 ln 1 seen (string-concat " " (string-concat (if (and (>= a 0) (<= b n)) (drv-slice-src src a b) "") " defn defn- defrecord ns main nil? record string set vector ")) k 0 out ""]
         (if (or (>= i n) (> k 4))
           out
@@ -861,25 +899,29 @@
         p1 (drv-ty-text M src (drv-ek1 c) n (drv-ph-src (drv-ek1 c) src a b n))
         cap (drv-caps-msg M src "the first file of the program")   ; KOTOBA-1079
         msg (cond (pos? (string-length cap)) cap
-                  (pos? (string-length (drv-r5b-text c))) (drv-r5b-text c)
+                  (pos? (string-length (drv-r5b-text c))) (drv-r5b-fill M src (drv-r5b-text c) "")   ; KOTOBA-1094: with the names filled in
                   :else
-              (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (drv-et2 c))))))]
+              (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (if (= c 101) (drv-full-text n) (drv-et2 c)))))))]
     (string-concat (drv-loc-format path c (string-concat msg (drv-hint c user pos a b n)) pos sfx src) (drv-hint-more c user pos a b))))
 
 ;; ==== KOTOBA-1079: what a program may touch ==============================================================================
 ;; `check FILE` prints ok, then one sentence for every capability `amu run` does not grant; `check FILE --capabilities` prints
 ;; every capability the program asks for, one per line and in the order of the names: NAME FILE:LINE:COLUMN (the first use).
-;; The wires `amu run` grants: :io/write 37, :cli/args 38, :io/write-error 39.
-(def drv-run-grants 962072674304)
+;; The wires `amu run` grants: :io/write 37, :cli/args 38, :io/write-error 39, :io/read 41.
+(def drv-run-grants 3161095929856)
 ;; the one place of the sentence about `amu run`
-(defn- drv-caps-run-text [w :i64] :string "amu run does not grant it.")
+(defn- drv-caps-run-text [w :i64] :string
+  (cond (= w 48) "amu run allows it for the paths you give with --allow-read."
+        (= w 49) "amu run allows it for the paths you give with --allow-write."
+        :else "amu run does not grant it."))
 ;; the wires in the order of their names
-(def drv-caps-order [38 7 23 33 35 34 42 3 41 37 39 11 44 45 43 46 47 20 40])
+(def drv-caps-order [38 7 23 33 35 34 48 49 42 3 41 37 39 11 44 45 43 46 47 20 40])
 (defn- drv-caps-list? [] :bool
   (and (string=? (io-arg 0) "check") (= (drv-pj-has 1 (io-argc) "--capabilities") 1)))
 (defn- drv-caps-limit-text [n :i64 entry :string] :string
-  (if (< n 64) "(:capabilities ...) at the top of this file does not list it."
-    (string-concat entry " does not allow it. Its (:capabilities ...) is the limit for the whole program.")))
+  (cond (< n 64) "(:capabilities ...) at the top of this file does not list it."
+        (>= n 128) "a Wasm program cannot have it. It can have :io/write, :cli/args and :io/write-error."   ; KOTOBA-1089
+        :else (string-concat entry " does not allow it. Its (:capabilities ...) is the limit for the whole program.")))
 ;; the text of a capability refusal of M against its source src ("" for another error)
 (defn- drv-caps-msg [M :vector-i64 src :string entry :string] :string
   (let [c (vector-at M MM-ERR) n (vector-at M MM-ERR-N)]
@@ -933,8 +975,8 @@
         p0 (drv-ph (drv-ek0 c) path a b n)
         p1 (drv-ty-text M src (drv-ek1 c) n (drv-ph (drv-ek1 c) path a b n))
         msg (if (pos? (string-length (drv-r5b-text c)))
-              (drv-r5b-fill M path (drv-r5b-text c) "")
-              (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (drv-et2 c))))))
+              (drv-r5b-fill M (if (pos? (string-length src)) src (io-read-file [0] path)) (drv-r5b-text c) "")
+              (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (if (= c 101) (drv-full-text n) (drv-et2 c)))))))
         w (io-err (string-concat (drv-loc-format path c (string-concat msg (drv-hint c src pos a b n)) pos sfx src) (drv-hint-more c src pos a b)))]
     1))
 
@@ -1183,6 +1225,12 @@
     (drv-fail M path)))
 
 (defn- drv-read [path :string] :string (io-fs2-text 65 path ""))
+;; KOTOBA-1094: true, with the error printed, when the file is there and is not UTF-8 text
+(defn- drv-not-text? [path :string] :bool
+  (let [p (if (= (io-exists path) 1) (io-not-text path) 0)]
+    (if (= p 0) false
+      (let [w (io-err (string-concat (drv-shown path) (string-concat ":" (string-concat (mem-u2dec (quot p 16777216)) (string-concat ":"
+                (string-concat (mem-u2dec (bit-and p 16777215)) (string-concat ": E1007 " (string-concat (drv-et0 1007) "\n"))))))))] true))))
 
 ;; ==== BEGIN R5A project route (owner: agent R5A; module seed/60-proj.kotoba) =========================================
 ;;   compile <entry> [--source-path D ..] [--unpinned] [--policy P] --output X
@@ -1752,7 +1800,7 @@
         (string=? s ":io/write-error") 39 (string=? s ":io/read") 41 (string=? s ":gpu/compute") 42
         (string=? s ":process/spawn") 20 (string=? s ":entropy/draw") 23 (string=? s ":sys/cwd") 40
         (string=? s ":net/listen") 43 (string=? s ":net/accept") 44 (string=? s ":net/dial") 45
-        (string=? s ":net/read") 46 (string=? s ":net/write") 47 :else -1))
+        (string=? s ":net/read") 46 (string=? s ":net/write") 47 (string=? s ":fs/read") 48 (string=? s ":fs/write") 49 :else -1))
 ;; the items of mask m (bit 47 = :state first, then the wires in ascending order), each wrapped by pre/post, as #{..}. R5B rung
 ;; proof (a handler written in the language): the text is the state of handler drv-acc, whose put APPENDS (it was a loop
 ;; accumulator); drv-r5b-items is stateful and self-recursive
@@ -1792,33 +1840,33 @@
             (drv-slice-src src (vector-at M (+ MM-SYM-BASE (* sy MM-SYM-W) SF-START)) (vector-at M (+ MM-SYM-BASE (* sy MM-SYM-W) SF-END))))
           :else (drv-tyname t))))   ; KOTOBA-1076: + the types it left as ?
 ;; the value of placeholder key
-(defn- drv-r5b-ph [M :vector-i64 path :string key :string] :string
+(defn- drv-r5b-ph [M :vector-i64 src :string key :string] :string
   (let [n (vector-at M MM-ERR-N)
         a (vector-at M MM-ERR-A)
         b (vector-at M MM-ERR-B)
         op (bit-and (u64-shift-right n (if (= (vector-at M MM-ERR) 2153) 56 48)) 3)   ; E2153 carries an effect mask in bits 0..55
         t1 (bit-and n drv-r5b-m24)
         t2 (bit-and (u64-shift-right n 24) drv-r5b-m24)]
-    (cond (string=? key "name") (drv-slice path a b)
+    (cond (string=? key "name") (drv-slice-src src a b)
           (string=? key "n") (mem-u2dec n)
           (string=? key "t") (drv-tyname n)
           (string=? key "op") (if (= op 2) "put" "get")
-          (string=? key "ty1") (drv-r5b-ty M (io-read-file [0] path) t1 0)
-          (string=? key "ty2") (drv-r5b-ty M (io-read-file [0] path) t2 0)
-          (string=? key "kw2") (drv-r5b-ty M (io-read-file [0] path) t2 1)
+          (string=? key "ty1") (drv-r5b-ty M src t1 0)
+          (string=? key "ty2") (drv-r5b-ty M src t2 0)
+          (string=? key "kw2") (drv-r5b-ty M src t2 1)
           (string=? key "cap") (drv-r5b-wname (bit-and n 63))   ; KOTOBA-1079: N = the wire, + 64 for the entry's limit
           (string=? key "limit") (drv-caps-limit-text n "the first file of the program")
           (string=? key "fx") (drv-r5b-set (bit-and n (bit-or drv-r5b-m47 drv-r5b-state)) "" "")
           ;; the node is read only for {node}: for an effect mask (E2176's {fx}) bits 0..23 are wires, not a node index
           (string=? key "node") (let [nd (vector-at M (+ MM-NODE-BASE (* t1 MM-NODE-W) NF-TOK))]
-                                  (drv-slice path (vector-at M (+ MM-TOK-BASE (* nd MM-TOK-W) TF-START)) (vector-at M (+ MM-TOK-BASE (* nd MM-TOK-W) TF-END))))
+                                  (drv-slice-src src (vector-at M (+ MM-TOK-BASE (* nd MM-TOK-W) TF-START)) (vector-at M (+ MM-TOK-BASE (* nd MM-TOK-W) TF-END))))
           (string=? key "want") (if (= op 2) "[state value]" "[state]")
           (string=? key "req") (drv-r5b-set n "[:cap/call " "]")
           (string=? key "allow") (drv-r5b-set a "[:cap/call " "]")
           (string=? key "miss") (drv-r5b-set (bit-and n (bit-not a)) "[:cap/call " "]")
           :else (string-concat "{" (string-concat key "}")))))
 ;; template tpl with every {key} replaced, appended to acc
-(defn- drv-r5b-fill [M :vector-i64 path :string tpl :string acc :string] :string
+(defn- drv-r5b-fill [M :vector-i64 src :string tpl :string acc :string] :string
   (let [i (string-index-of tpl "{")
         len (string-length tpl)]
     (if (< i 0)
@@ -1827,8 +1875,8 @@
             j (string-index-of rest "}")]
         (if (< j 0)
           (string-concat acc tpl)
-          (drv-r5b-fill M path (string-substring rest (+ j 1) (string-length rest))
-                        (string-concat acc (string-concat (string-substring tpl 0 i) (drv-r5b-ph M path (string-substring rest 0 j))))))))))
+          (drv-r5b-fill M src (string-substring rest (+ j 1) (string-length rest))
+                        (string-concat acc (string-concat (string-substring tpl 0 i) (drv-r5b-ph M src (string-substring rest 0 j))))))))))
 
 ;; ---- the capability policy (--policy P, the stage-0 file shape {:allow #{[:cap/call N] [:cap/call :name] ..}}) ----
 ;; decimal digits of s from i to its end, -1 when s has another byte or none

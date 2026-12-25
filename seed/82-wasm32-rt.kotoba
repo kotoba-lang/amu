@@ -266,12 +266,14 @@
 (defn- kxrt-typed-cap-call [id :i64 rk :i64 sk :i64 req :i64] :i64
   (cond (not (kxrt-admitted? id)) (kxrt-not-granted id)
         (not= rk sk) (kxrt-fail)
-        (and (= rk 1) (= id 37)) (kxrt-valid (kxrt-io-write req))
+        ;; context word 400: the program can recurse, so its text must be out before the next call (seed/81 xw-recursive?)
+        (and (= rk 1) (= id 37)) (let [r (kxrt-valid (kxrt-io-write req))] (if (or (= (kxrt-load64 (+ (kxrt-ctx) 400)) 0) (= (kxrt-flush) 1)) r (kxrt-fail)))
         (and (= rk 1) (= id 39)) (kxrt-valid (kxrt-io-error req))
         (and (= rk 1) (= id 38)) (kxrt-valid (kxrt-in-args req))
         (and (= rk 1) (= id 35)) (kxrt-valid (kxrt-in-fs req))
         (= rk 1) (let [v (kxrt-valid req) r (kxrt-host-cap id (kxrt-saddr req) (kxrt-ps req))]
-                   (if (< r 0) (kxrt-not-granted id) (kxrt-valid (kxrt-cap-answer r))))
+                   ;; -1 = refused; -2 = the page allowed :io/read but gave no text; -3 = the request itself is wrong
+                   (case r -1 (kxrt-not-granted id) -2 (kxrt-stop 14) -3 (kxrt-fail) (kxrt-valid (kxrt-cap-answer r))))
         :else (kxrt-cap-refused id)))
 
 ")
@@ -320,3 +322,13 @@
 ;; fd or -errno, pread / read one call's byte count or -errno, size the file's length), write (flushing the runtime's
 ;; own output first, seed/77's kxrt-flush), the monotonic clock and exit.
 ;; (That text is the wasi branch of xw-rt-head, above.)
+;; KOTOBA-1089, --format public: as a public native program (seed/76 xs-rt-public-rt): the result of main on a line of
+;; its own instead of the report, no report after a trap, and only 37, 38 and 39. "" when a place is not found (E7106).
+(defn- xw-rt-swap [T :string a :string b :string] :string
+  (let [i (string-index-of T a)]
+    (if (< i 0) "" (string-concat (string-substring T 0 i) (string-concat b (string-substring T (+ i (string-length a)) (string-length T)))))))
+(defn- xw-rt-public [] :string
+  (xw-rt-swap (xw-rt-swap (xw-rt-swap (xw-rt-src true)
+    "(= kind 2) (if (or (= i 35) (= i 37)" "(= kind 2) (if (or (= i 37)")
+    "rp (kxrt-gs 160 1)" "rp (kxrt-gs 160 0)")
+    "z (kxrt-report r)]" "b (kxrt-gl 200) n (kxrt-sdec b r) nl (kxrt-store8 (+ b n) 10) z (kxrt-write-all 1 b (inc n))]"))

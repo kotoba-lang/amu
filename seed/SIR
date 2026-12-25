@@ -101,17 +101,18 @@
                              kind twice (T2 measured wire 37 kinds 1,1 and wire 35 kinds 8,8)"]
   [:c RT-STRING-CODE-POINT-AT 144 "string_code_point_at(ctx, s, i)"]
   [:c RT-VECTOR-NEW-EMPTY 152 "vector_new_empty(ctx)"]
-  [:c RT-VECTOR-CONJ 160 "vector_conj(ctx, v, x)"]
+  [:c RT-VECTOR-CONJ 160 "vector_conj(ctx, v, x) -- v may have 1 or 2 in the bits from 32 on (ADR 0432): 1 = nobody uses v again, 2 = nobody does if v was given and is not borrowed"]
   [:c RT-VECTOR-COUNT 168 "vector_count(ctx, v)"]
   [:c RT-VECTOR-AT 176 "vector_at(ctx, v, i) -- traps out of range"]
   [:c RT-VECTOR-ASSOC 184 "vector_assoc(ctx, v, i, x) persistent"]
   [:c RT-VECTOR-ALLOC 200 "vector_alloc(ctx, n)"]
   [:c RT-VECTOR-ASSOC-IN-PLACE 208 "vector_assoc_in_place(ctx, v, i, x)"]
+  [:c RT-VECTOR-OWN 248 "vector_own(ctx, v) -> v: when conj in place or drop made v share its items with another vector, v gets items of its own"]
   [:c RT-BYTES-FROM-VECTOR 360 "bytes_from_vector(ctx, v) -- ABI v11; NULL in kexe-benchmark (no port uses it)"]
   ;; -- R3 (2026-10-03): more of the context's helpers, called through the generic RT path (no new SIR op) --
   [:c RT-STRING-EQUAL 112 "string_equal(ctx, a, b) -> 1/0"]
   [:c RT-STRING-SUBSTRING 136 "string_substring(ctx, s, start, end) -- byte offsets, traps off code point boundaries"]
-  [:c RT-VECTOR-DROP 192 "vector_drop(ctx, v, k) -- the items after the first k (a view)"]
+  [:c RT-VECTOR-DROP 192 "vector_drop(ctx, v, k) -- the items after the first k (a view); v with 1 .. 7 in the bits from 32 on is no drop but a note about v for another module (ADR 0432, seed/76 kxrt-hand), the answer is v"]
   [:c RT-STRING-INDEX-OF 216 "string_index_of(ctx, h, n) -> byte offset or -1; an empty needle traps"]
   [:c RT-STRING-COMPARE 240 "string_compare(ctx, a, b) -> -1/0/1 (byte order)"]
   [:c RT-BYTES-SLICE 368 "R4B: bytes_slice(ctx, b, start, end) -- a view; traps unless 0 <= start <= end <= count (ABI v11)"]
@@ -199,9 +200,12 @@
                               and conj on a vector/list = RT VECTOR-CONJ; count = RT VECTOR-COUNT (a map: halved with BIN USHR)"
   "sets and maps"            "inline loops over the vector, no FUEL inside (30-lower lw-scan lw-ins lw-sdel lw-proj lw-equal):
                               scan = index of the item/key (stride 1/2) or -1 (contains, get, typed-map-get); insert = find the
-                              first item >= x, a present item is kept (set), its value replaced (assoc) or TRAP (a duplicate key
-                              in typed-map-new / a map literal), else a copy with x at its place (a small collection
-                              that would pass 32 items / 31 entries becomes a large one, :r3-large); disj/dissoc/pop/keys/vals = a copy loop with RT VECTOR-AT + VECTOR-CONJ; equal = same
+                              first item >= x, a present item is kept (set) or its value replaced (assoc), else a copy with x at its place (a small collection
+                              that would pass 32 items / 31 entries becomes a large one, :r3-large); disj/dissoc/pop/keys/vals = a copy without
+                              some words. Every copy is one RT VECTOR-ALLOC of the final length, filled with VECTOR-AT and
+                              VECTOR-ASSOC-IN-PLACE. A new set/map (a literal, typed-set-new, typed-map-new) = all words as VEC t n,
+                              then sorted in place by insertion: a set keeps one of equal items (and is copied to the shorter
+                              length), a key given twice is TRAP 18, after all keys and values were evaluated; equal = same
                               count and every item/key of the first found in the second (maps: equal values). Hidden slots:
                               hs collection, s1 item/key, s2 count, s3 index, s4 map value, s5 new vector, s6 inner index"
   "(string-from-i64 x)"      "digits of m = -|x| (no overflow at MIN) by quot 10 into a reversed vector, '-' when x < 0, reversed

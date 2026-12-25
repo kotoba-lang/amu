@@ -113,7 +113,7 @@
 (defn- kpc-defcid-tag-ok? [tag :string] :bool
   (cond (string=? tag "unverified-defcid:source-lock-only") true
         (and (= (string-length tag) 74)
-             (string=? (string-substring tag 0 10) "defcid-v2:")
+             (ksl-prefix? tag 0 74 "defcid-v2:")
              (kpc-digest? (string-substring tag 10 74))) true
         :else false))
 
@@ -218,36 +218,64 @@
         hlen (string-length hdr-text)]
     (loop [at 0]
       (if (>= at hlen) ""
-        (let [nl (loop [j at] (if (or (>= j hlen) (= (string-code-point-at hdr-text j) 10)) j (recur (+ j 1))))]
-          (if (and (>= (- nl at) plen) (string=? (string-substring hdr-text at (+ at plen)) prefix))
+        (let [nl (ksl-end hdr-text at)]
+          (if (ksl-prefix? hdr-text at nl prefix)
             (string-substring hdr-text (+ at plen) nl)
             (recur (+ nl 1))))))))
 
-;; Verify KPC1 envelope against EVERY expected dimension, producer, domain, TTL, and SHA-256.
-;; Returns payload bytes on exact pass, or [] (fail-closed) on any mismatch/corruption/expiry.
-(defn- kpc-decode-verify [raw :vector-i64 key :string domain :string compiler :string
+;; Verify KPC1 header against EVERY expected dimension, producer, domain, and TTL.
+;; Returns "<poff-4hex><decl-sha-64hex>" (len 68) on exact pass, or "" on any mismatch/corruption/expiry.
+(defn- kpc-hex4 [n :i64] :string
+  (string-concat (hc-hex-digit (bit-and (u64-shift-right n 12) 15))
+  (string-concat (hc-hex-digit (bit-and (u64-shift-right n 8) 15))
+  (string-concat (hc-hex-digit (bit-and (u64-shift-right n 4) 15))
+                 (hc-hex-digit (bit-and n 15))))))
+
+(defn- kpc-hex-nib [c :i64] :i64
+  (cond (and (>= c 48) (<= c 57)) (- c 48)
+        (and (>= c 97) (<= c 102)) (- c 87)
+        :else 0))
+
+(defn- kpc-hex32-raw [s :string] :vector-i64
+  (loop [i 0 out (vector-alloc 32)]
+    (if (= i 32) out
+      (let [hi (kpc-hex-nib (string-code-point-at s (* i 2)))
+            lo (kpc-hex-nib (string-code-point-at s (+ (* i 2) 1)))]
+        (recur (+ i 1) (vector-assoc! out i (+ (* hi 16) lo)))))))
+
+(defn- kpc-u64-le [n :i64] :vector-i64
+  (loop [i 0 x n out (vector-alloc 8)]
+    (if (= i 8) out
+      (recur (+ i 1) (u64-shift-right x 8) (vector-assoc! out i (bit-and x 255))))))
+
+(defn- kpc-read-u64-le [v :vector-i64 off :i64] :i64
+  (loop [i 7 acc 0]
+    (if (< i 0) acc
+      (recur (- i 1) (+ (* acc 256) (vector-at v (+ off i)))))))
+
+(defn- kpc-verify-header [head :vector-i64 total-len :i64 key :string domain :string compiler :string
                           packager :string target :string profile :string dialect :string
-                          inline-meta :string lock-sha :string defcid-tag :string now :i64] :vector-i64
-  (let [n (vector-count raw)
-        poff (kpc-payload-offset raw)]
-    (if (or (< n 64) (< poff 64) (> poff 4096)) []
-      (let [hbytes (hc-slice raw 0 (- poff 4))]
-        (if (not (ksl-utf8? hbytes)) []
-          (let [hfull (hc-text hbytes)  ; includes trailing '\n' before "---\n"
+                          inline-meta :string lock-sha :string defcid-tag :string now :i64] :string
+  (let [poff (kpc-payload-offset head)]
+    (if (or (< total-len 64) (< poff 64) (> poff 4096)) ""
+      (let [hbytes (hc-slice head 0 (- poff 4))]
+        (if (not (ksl-utf8? hbytes)) ""
+          (let [hfull (hc-text hbytes)
                 hlen (string-length hfull)
                 hmarker (string-index-of hfull "\nheader-sha256 ")]
             (if (or (< hmarker 5)
-                    (not (string=? (string-substring hfull 0 5) KPC-MAGIC)))
-              []
+                    (not (ksl-prefix? hfull 0 hlen KPC-MAGIC)))
+              ""
               (let [hbody (string-substring hfull 0 (+ hmarker 1))
-                    hsha-line (string-substring hfull (+ hmarker 15) (- hlen 1))
+                    hsha-line (string-substring hfull (+ hmarker 15) (if (ksl-ended? hfull) (- hlen 1) hlen))
                     expected-isha (kpc-sha256-text inline-meta)
-                    plen (- n poff)
+                    plen (- total-len poff)
                     decl-len (kpc-parse-u64 (kpc-header-val hbody "payload-bytes "))
                     decl-sha (kpc-header-val hbody "payload-sha256 ")
                     created (kpc-parse-u64 (kpc-header-val hbody "created "))
                     expires (kpc-parse-u64 (kpc-header-val hbody "expires "))]
                 (if (or (not (kpc-digest? hsha-line))
+                        (not (kpc-digest? decl-sha))
                         (not (string=? (kpc-sha256-text hbody) hsha-line))
                         (not (string=? (kpc-header-val hbody "key ") key))
                         (not (string=? (kpc-header-val hbody "domain ") domain))
@@ -263,9 +291,22 @@
                         (<= plen 0) (> plen KPC-MAX-ENTRY-BYTES)
                         (< created 0) (<= expires created)
                         (and (> now 0) (or (<= expires now) (> created (+ now KPC-MAX-CLOCK-SKEW)))))
-                  []
-                  (let [payload (hc-slice raw poff plen)]
-                    (if (string=? (kpc-sha256-bytes payload) decl-sha) payload [])))))))))))
+                  ""
+                  (string-concat (kpc-hex4 poff) decl-sha))))))))))
+
+;; Verify KPC1 envelope against EVERY expected dimension, producer, domain, TTL, and SHA-256.
+;; Returns payload bytes on exact pass, or [] (fail-closed) on any mismatch/corruption/expiry.
+(defn- kpc-decode-verify [raw :vector-i64 key :string domain :string compiler :string
+                          packager :string target :string profile :string dialect :string
+                          inline-meta :string lock-sha :string defcid-tag :string now :i64] :vector-i64
+  (let [n (vector-count raw)
+        vh (kpc-verify-header raw n key domain compiler packager target profile dialect
+             inline-meta lock-sha defcid-tag now)]
+    (if (not= (string-length vh) 68) []
+      (let [poff (kpc-payload-offset raw)
+            decl-sha (string-substring vh 4 68)
+            payload (hc-slice raw poff (- n poff))]
+        (if (string=? (kpc-sha256-bytes payload) decl-sha) payload [])))))
 
 ;; ---- Secure directory / lock / atomic write / clock helpers (AMUH only) ----
 (defn- kpc-now [] :i64
@@ -292,6 +333,10 @@
 (defn- kpc-entry-path [dom-dir :string key :string] :string
   (if (or (= (string-length dom-dir) 0) (not (kpc-digest? key))) ""
     (mc-join dom-dir (string-concat key ".kpc"))))
+
+(defn- kpc-exec-path [dom-dir :string key :string] :string
+  (if (or (= (string-length dom-dir) 0) (not (kpc-digest? key))) ""
+    (mc-join dom-dir (string-concat key ".macho"))))
 
 ;; Exclusive non-blocking flock on domain dir (AMUH op 38).
 ;; Returns 0=acquired, 1=contended (EWOULDBLOCK), -1=refused/error.
@@ -320,7 +365,7 @@
   (let [n (string-length line)]
     (loop [at 0 k 0]
       (if (>= at n) ""
-        (let [sp (loop [j at] (if (or (>= j n) (= (string-code-point-at line j) 32)) j (recur (+ j 1))))]
+        (let [sp (ksl-space line at n)]
           (if (= k idx) (string-substring line at sp) (recur (+ sp 1) (+ k 1))))))))
 
 (defn- kpc-idx-valid-line? [line :string] :bool
@@ -336,7 +381,7 @@
   (let [n (string-length text)]
     (loop [at 0 out ""]
       (if (>= at n) out
-        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))
+        (let [nl (ksl-end text at)
               line (string-substring text at nl)
               k (kpc-idx-field line 0)
               e (kpc-parse-u64 (kpc-idx-field line 3))]
@@ -352,7 +397,7 @@
     (let [n (string-length text)]
       (loop [at 0 out ""]
         (if (>= at n) out
-          (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))
+          (let [nl (ksl-end text at)
                 line (string-substring text at nl)
                 k (kpc-idx-field line 0)
                 e (kpc-parse-u64 (kpc-idx-field line 3))]
@@ -364,14 +409,14 @@
   (let [n (string-length text)]
     (loop [at 0 c 0]
       (if (>= at n) c
-        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))]
+        (let [nl (ksl-end text at)]
           (recur (+ nl 1) (if (> nl at) (+ c 1) c)))))))
 
 (defn- kpc-idx-total [text :string] :i64
   (let [n (string-length text)]
     (loop [at 0 sum 0]
       (if (>= at n) sum
-        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))
+        (let [nl (ksl-end text at)
               line (string-substring text at nl)
               b (kpc-parse-u64 (kpc-idx-field line 1))]
           (recur (+ nl 1) (if (> b 0) (+ sum b) sum)))))))
@@ -381,7 +426,7 @@
   (let [n (string-length text)]
     (loop [at 0 best-k "" best-a 9223372036854775807]
       (if (>= at n) best-k
-        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at text j) 10)) j (recur (+ j 1))))
+        (let [nl (ksl-end text at)
               line (string-substring text at nl)
               k (kpc-idx-field line 0)
               a (kpc-parse-u64 (kpc-idx-field line 2))]
@@ -414,10 +459,12 @@
   (let [n (string-length keys)]
     (loop [at 0 count 0]
       (if (>= at n) count
-        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at keys j) 10)) j (recur (+ j 1))))
+        (let [nl (ksl-end keys at)
               k (string-substring keys at nl)
               p (kpc-entry-path dom-dir k)
-              rm (if (> (string-length p) 0) (hc-path-call 4 p) [1 22 0])]
+              ep (kpc-exec-path dom-dir k)
+              rm (if (> (string-length p) 0) (hc-path-call 4 p) [1 22 0])
+              rm2 (if (> (string-length ep) 0) (hc-path-call 4 ep) [1 22 0])]
           (recur (+ nl 1) (+ count (if (hc-ok? rm) 1 0))))))))
 
 ;; O(M) batch index planner: parses old-idx once into a compact integer table (no string
@@ -429,7 +476,7 @@
   (let [nnew (string-length new-rows)
         ns (loop [at 0 cnt 0 tot 0]
              (if (>= at nnew) [cnt tot]
-               (let [nl (loop [j at] (if (or (>= j nnew) (= (string-code-point-at new-rows j) 10)) j (recur (+ j 1))))
+               (let [nl (ksl-end new-rows at)
                      line (string-substring new-rows at nl)
                      b (kpc-parse-u64 (kpc-idx-field line 1))]
                  (if (kpc-idx-valid-line? line)
@@ -443,7 +490,7 @@
             tab (vector-alloc (* cap 5))  ; [start, end, bytes, atime, alive]
             parsed (loop [at 0 rc 0 sum 0]
                      (if (or (>= at nold) (>= rc cap)) [rc sum]
-                       (let [nl (loop [j at] (if (or (>= j nold) (= (string-code-point-at old-text j) 10)) j (recur (+ j 1))))
+                       (let [nl (ksl-end old-text at)
                              line (string-substring old-text at nl)
                              k (kpc-idx-field line 0)
                              b (kpc-parse-u64 (kpc-idx-field line 1))
@@ -502,7 +549,7 @@
   (let [n (string-length old-text)]
     (loop [at 0 out ""]
       (if (>= at n) out
-        (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at old-text j) 10)) j (recur (+ j 1))))
+        (let [nl (ksl-end old-text at)
               line (string-substring old-text at nl)
               k (kpc-idx-field line 0)]
           (if (and (kpc-idx-valid-line? line) (< (string-index-of new-text k) 0))
@@ -510,9 +557,20 @@
             (recur (+ nl 1) out)))))))
 
 ;; ---- Public high-level operations ----
+;; Check cache file state via AMUH op 64: refuses com.apple.quarantine and reports MNT_NOEXEC.
+;; Returns 0 (clean, exec allowed), 1 (clean, noexec volume), or -1 (missing/error/quarantined).
+(defn- kpc-file-state [path :string] :i64
+  (let [r (hc-path-call 64 path)]
+    (if (and (hc-ok? r) (= (vector-count r) 2)) (vector-at r 1) -1)))
+
+;; Read a cache file only if AMUH op 64 confirms it does not carry com.apple.quarantine.
+(defn- kpc-read-clean [path :string] :vector-i64
+  (let [st (hc-path-call 64 path)]
+    (if (hc-ok? st) (hc-read path) st)))
+
 ;; Lookup returns [status, ...payload] where status:
 ;;   0 = hit (payload starts at index 1)
-;;   1 = miss (absent)
+;;   1 = miss (absent or quarantined)
 ;;   2 = corrupt/tampered/expired/mismatched (fail-closed miss; caller should rebuild)
 ;;   3 = insecure dir (symlink, wrong mode, wrong owner)
 (defn- kpc-lookup [cache-root :string domain :string key :string compiler :string packager :string
@@ -526,9 +584,13 @@
             (if (= (hc-errno (hc-path-call 40 dom-dir)) KPC-ERRNO-ENOENT) [1] [3])
           :else
             (let [path (kpc-entry-path dom-dir key)
-                  rd (hc-read path)]
+                  ep (kpc-exec-path dom-dir key)
+                  ep-st (hc-path-call 64 ep)
+                  rd (if (and (not (hc-ok? ep-st)) (not= (hc-errno ep-st) KPC-ERRNO-ENOENT))
+                       [1 KPC-ERRNO-ENOENT 0]
+                       (kpc-read-clean path))]
               (cond (not (hc-ok? rd))
-                      (if (= (hc-errno rd) KPC-ERRNO-ENOENT) [1] [2])
+                      (if (or (= (hc-errno rd) KPC-ERRNO-ENOENT) (= (hc-errno rd) 13)) [1] [2])
                     :else
                       (let [now (kpc-now)
                             raw (mc-read-data rd)
@@ -537,6 +599,43 @@
                         (if (= (vector-count payload) 0)
                           [2]
                           (hc-cat [0] payload))))))))
+
+;; Zero-copy compile-hit path (AMUH op 66 READ-HEAD + op 67 COPY-VERIFY-EXEC).
+;; Returns: 0=hit+emitted, 1=miss, 2=corrupt/tampered/expired, 3=insecure dir, 4=output error.
+(defn- kpc-lookup-emit [cache-root :string domain :string key :string compiler :string packager :string
+                        target :string profile :string dialect :string inline-meta :string
+                        lock-sha :string defcid-tag :string output :string] :i64
+  (let [dom-dir (kpc-domain-dir cache-root domain)]
+    (cond (or (= (string-length dom-dir) 0) (not (kpc-digest? key))) 2
+          (not (hc-ok? (hc-path-call 40 cache-root)))
+            (if (= (hc-errno (hc-path-call 40 cache-root)) KPC-ERRNO-ENOENT) 1 3)
+          (not (hc-ok? (hc-path-call 40 dom-dir)))
+            (if (= (hc-errno (hc-path-call 40 dom-dir)) KPC-ERRNO-ENOENT) 1 3)
+          :else
+            (let [path (kpc-entry-path dom-dir key)
+                  ep (kpc-exec-path dom-dir key)
+                  ep-st (hc-path-call 64 ep)
+                  hr (if (and (not (hc-ok? ep-st)) (not= (hc-errno ep-st) KPC-ERRNO-ENOENT))
+                       [1 KPC-ERRNO-ENOENT 0]
+                       (hc-path-call 66 path))]
+              (cond (not (hc-ok? hr))
+                      (if (or (= (hc-errno hr) KPC-ERRNO-ENOENT) (= (hc-errno hr) 13)) 1 2)
+                    (< (vector-count hr) 9) 2
+                    :else
+                      (let [total-len (kpc-read-u64-le hr 1)
+                            head (hc-slice hr 9 (- (vector-count hr) 9))
+                            vh (kpc-verify-header head total-len key domain compiler packager target
+                                 profile dialect inline-meta lock-sha defcid-tag (kpc-now))]
+                        (if (not= (string-length vh) 68) 2
+                          (let [poff (kpc-payload-offset head)
+                                decl-sha (string-substring vh 4 68)
+                                tail (hc-cat (kpc-u64-le poff)
+                                       (hc-cat (kpc-hex32-raw decl-sha)
+                                         (hc-bytes (string-concat (hc-field path) (hc-field output)))))
+                                er (hc-call 67 tail)]
+                            (cond (hc-ok? er) 0
+                                  (= (vector-at er 0) 2) 4
+                                  :else 2)))))))))
 
 (def KPC-MAX-MOD-ENTRIES 512)
 (def KPC-MOD-INDEX-NAME "mods.kci")
@@ -569,7 +668,7 @@
             (not (hc-ok? (hc-path-call 40 cache-root)))
             (not (hc-ok? (hc-path-call 40 dom-dir))))
       ""
-      (let [rd (hc-read (mc-join dom-dir KPC-PIN-NAME))]
+      (let [rd (kpc-read-clean (mc-join dom-dir KPC-PIN-NAME))]
         (if (or (not (hc-ok? rd)) (> (vector-count rd) (+ KPC-MAX-PIN-BYTES 1)))
           ""
           (let [pbytes (mc-read-data rd)]
@@ -580,8 +679,8 @@
                     dom-line (string-concat KPC-PIN-MAGIC (string-concat "domain " (string-concat domain "\n")))
                     dlen (string-length dom-line)]
                 (if (or (< marker dlen)
-                        (not= (string-code-point-at text (- hlen 1)) 10)
-                        (not (string=? (string-substring text 0 dlen) dom-line)))
+                        (not (ksl-ended? text))
+                        (not (ksl-prefix? text 0 hlen dom-line)))
                   ""
                   (let [body (string-substring text 0 (+ marker 1))
                         decl (string-substring text (+ marker 8) (- hlen 1))]
@@ -598,10 +697,10 @@
           n (string-length lines)]
       (loop [at 0]
         (if (>= at n) ""
-          (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))
+          (let [nl (ksl-end lines at)
                 ll (- nl at)]
             (if (and (= ll (+ 68 slen))
-                     (string=? (string-substring lines at (+ at 4)) "pin ")
+                     (ksl-prefix? lines at nl "pin ") (ksl-hex? lines (+ at 4))
                      (string=? (string-substring lines (+ at 68) nl) suffix)
                      (kpc-digest? (string-substring lines (+ at 4) (+ at 68))))
               (string-substring lines (+ at 4) (+ at 68))
@@ -616,7 +715,7 @@
           n (string-length lines)]
       (loop [at 0]
         (if (>= at n) false
-          (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))]
+          (let [nl (ksl-end lines at)]
             (if (string=? (string-substring lines at nl) wanted) true (recur (+ nl 1)))))))))
 
 ;; Replace any existing row for (digest, path) and append the newly verified row.
@@ -626,12 +725,12 @@
     (let [n (string-length lines)
           kept (loop [at 0 acc ""]
                  (if (>= at n) acc
-                   (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lines j) 10)) j (recur (+ j 1))))
+                   (let [nl (ksl-end lines at)
                          line (string-substring lines at nl)
                          same? (and (> (- nl at) 198)
-                                    (string=? (string-substring line 0 4) "pin ")
+                                    (ksl-prefix? line 0 (- nl at) "pin ") (ksl-hex? line 4)
                                     (string=? (string-substring line 4 68) digest)
-                                    (string=? (string-substring line 198 (- nl at)) path))]
+                                    (= (- nl at) (+ 198 (string-length path))) (mc-ends? line path))]
                      (recur (+ nl 1) (if same? acc (string-concat acc (string-concat line "\n")))))))
           row (string-concat "pin " (string-concat digest (string-concat " "
                 (string-concat stat-hex (string-concat " " (string-concat path "\n"))))))
@@ -652,16 +751,19 @@
   (if (or (= (string-length dom-dir) 0) (not (kpc-digest? key))) ""
     (mc-join dom-dir (string-concat key ".kmod"))))
 
-;; Atomic write without dir fsync (caller MUST hold flock on dom-dir and fsync dom-dir once after batch).
-(defn- kpc-atomic-write-batch [dom-dir :string dst :string data :vector-i64 rand-hex :string tag :string] :bool
+;; Atomic publish without fsync (O_EXCL 0600 temp -> rename). Used for content-verified
+;; cache entries (.kmod/.kpc) and indexes (mods.kci/index.kci) that are SHA-256 checked on read.
+(defn- kpc-atomic-write-nofsync [dom-dir :string dst :string data :vector-i64 rand-hex :string tag :string] :bool
   (let [tmp (mc-join dom-dir (string-concat "tmp-" (string-concat rand-hex (string-concat "-" tag))))
         w (hc-write tmp data)]
     (if (not (hc-ok? w)) false
-      (let [fs1 (hc-path-call 39 tmp)]
-        (if (not (hc-ok? fs1))
-          (let [rm (hc-path-call 4 tmp)] false)
-          (let [rn (hc-call 7 (hc-bytes (string-concat (hc-field tmp) (hc-field dst))))]
-            (if (hc-ok? rn) true (let [rm (hc-path-call 4 tmp)] false))))))))
+      (let [rn (hc-call 7 (hc-bytes (string-concat (hc-field tmp) (hc-field dst))))]
+        (if (hc-ok? rn) true (let [rm (hc-path-call 4 tmp)] false))))))
+
+;; Atomic write without dir fsync (caller holds flock on dom-dir).
+;; Per-module .kmod entries are verified by SHA-256 on read, so no per-file fsync is needed.
+(defn- kpc-atomic-write-batch [dom-dir :string dst :string data :vector-i64 rand-hex :string tag :string] :bool
+  (kpc-atomic-write-nofsync dom-dir dst data rand-hex tag))
 
 ;; Sweep orphaned *.<ext> entries not present in cur-idx and any stale tmp-* files
 ;; while the exclusive flock on dom-dir is held. Returns number of files unlinked.
@@ -674,12 +776,12 @@
             n (string-length lst)]
         (loop [at 0 unlinked 0]
           (if (>= at n) unlinked
-            (let [nl (loop [j at] (if (or (>= j n) (= (string-code-point-at lst j) 10)) j (recur (+ j 1))))
+            (let [nl (ksl-end lst at)
                   name (string-substring lst at nl)
                   len (string-length name)
-                  stale-tmp? (and (> len 4) (string=? (string-substring name 0 4) "tmp-"))
+                  stale-tmp? (and (> len 4) (ksl-prefix? name 0 len "tmp-"))
                   match-ext? (and (= len want-len)
-                                  (string=? (string-substring name 64 want-len) ext)
+                                  (ksl-hex? name 0) (string=? (string-substring name 64 want-len) ext)
                                   (kpc-digest? (string-substring name 0 64)))
                   orphan? (and match-ext? (< (string-index-of cur-idx (string-substring name 0 64)) 0))
                   rm (if (or stale-tmp? orphan?) (hc-path-call 4 (mc-join dom-dir name)) [1 22 0])]
@@ -700,10 +802,10 @@
                       inline-meta lock-sha defcid-tag (if (>= now 0) now 0) expires payload)
                 dst (kpc-entry-path dom-dir key)]
             (if (or (= (vector-count env) 0)
-                    (not (kpc-atomic-write dom-dir dst env rand-hex "entry.tmp")))
+                    (not (kpc-atomic-write-nofsync dom-dir dst env rand-hex "entry.tmp")))
               "error"
               (let [idx-path (mc-join dom-dir KPC-INDEX-NAME)
-                    ird (hc-read idx-path)
+                    ird (kpc-read-clean idx-path)
                     old-idx (if (and (hc-ok? ird) (<= (vector-count ird) KPC-MAX-INDEX-BYTES) (ksl-utf8? (mc-read-data ird)))
                               (hc-text (mc-read-data ird)) "")
                     now0 (if (>= now 0) now 0)
@@ -714,9 +816,62 @@
                     new-idx (kpc-idx-batch-plan old-idx row KPC-MAX-ENTRIES KPC-MAX-TOTAL-BYTES now0)
                     removed (kpc-idx-removed-keys old-idx new-idx)
                     unlinked (kpc-unlink-list dom-dir removed)
-                    idx-ok (kpc-atomic-write dom-dir idx-path (hc-bytes new-idx) rand-hex "idx.tmp")
-                    swept (if idx-ok (kpc-sweep-orphans-locked dom-dir ".kpc" new-idx) 0)]
+                    idx-ok (kpc-atomic-write-nofsync dom-dir idx-path (hc-bytes new-idx) rand-hex "idx.tmp")
+                    swept (if idx-ok (kpc-sweep-orphans-locked dom-dir ".kpc" new-idx) 0)
+                    swept2 (if idx-ok (kpc-sweep-orphans-locked dom-dir ".macho" new-idx) 0)]
                 (if idx-ok "store" "error"))))))
+
+;; Atomic publish of an executable cached binary (<dom-dir>/<key>.macho) under held flock.
+(defn- kpc-atomic-write-exec [dom-dir :string dst :string data :vector-i64 rand-hex :string tag :string] :bool
+  (let [tmp (mc-join dom-dir (string-concat "tmp-" (string-concat rand-hex (string-concat "-" tag))))
+        w (hc-write tmp data)]
+    (if (not (hc-ok? w)) false
+      (let [ch (hc-path-call 6 tmp)]
+        (if (not (hc-ok? ch))
+          (let [rm (hc-path-call 4 tmp)] false)
+          (let [fs1 (hc-path-call 39 tmp)]
+            (if (not (hc-ok? fs1))
+              (let [rm (hc-path-call 4 tmp)] false)
+              (let [rn (hc-call 7 (hc-bytes (string-concat (hc-field tmp) (hc-field dst))))]
+                (if (not (hc-ok? rn))
+                  (let [rm (hc-path-call 4 tmp)] false)
+                  (hc-ok? (hc-path-call 39 dom-dir)))))))))))
+
+;; Verify or materialize the reusable in-place executable <dom-dir>/<key>.macho for `amu run`.
+;; Checks owner-only folders (op 40) and verifies the exact SHA-256 of the file before returning it.
+;; Reusing the same inode avoids macOS re-checking a newly written Mach-O on every run.
+;; The mode is set again each time: a copy or a restore of the folder may have changed it to 600.
+;; The amu that writes the file keeps the lock of the folder until the program has ended. Do not release it earlier: macOS checks
+;; a new program for about 200 ms at its first start, and a file that another amu sweeps in that time kills the program or
+;; lets it hang.
+;; Returns "" on any error/contention so the caller silently falls back to a temp copy.
+(defn- kpc-ensure-exec [cache-root :string domain :string key :string payload :vector-i64 rand-hex :string] :string
+  (if (or (= (vector-count payload) 0) (not (kpc-digest? key))
+          (not (hc-ok? (hc-path-call 40 cache-root))))
+    ""
+    (let [dom-dir (kpc-domain-dir cache-root domain)]
+      (if (or (= (string-length dom-dir) 0) (not (hc-ok? (hc-path-call 40 dom-dir))))
+        ""
+        (let [dst (kpc-exec-path dom-dir key)
+              want (kpc-sha256-bytes payload)
+              dst-st (kpc-file-state dom-dir)]
+          (if (not= dst-st 0)
+            ""
+            (let [er-st (hc-path-call 64 dst)]
+              (cond (and (hc-ok? er-st) (= (vector-at er-st 1) 0))
+                      (let [er (hc-path-call 65 dst)]
+                        (if (and (hc-ok? er) (= (vector-count er) 65) (string=? (hc-text (mc-read-data er)) want) (hc-ok? (hc-path-call 6 dst)))
+                          dst
+                          (let [lk (kpc-try-lock dom-dir)]
+                            (if (not= lk 0) ""
+                              (if (kpc-atomic-write-exec dom-dir dst payload rand-hex "exec.tmp")
+                                dst "")))))
+                    (= (hc-errno er-st) KPC-ERRNO-ENOENT)
+                      (let [lk (kpc-try-lock dom-dir)]
+                        (if (not= lk 0) ""
+                          (if (kpc-atomic-write-exec dom-dir dst payload rand-hex "exec.tmp")
+                            dst "")))
+                    :else ""))))))))
 
 ;; Store returns status string: "store" | "contended" | "insecure" | "oversized" | "error"
 ;; On corrupt-regen, caller may have already received status 2 from kpc-lookup;

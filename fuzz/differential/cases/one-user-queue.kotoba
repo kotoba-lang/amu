@@ -1,0 +1,11 @@
+;; expect: 7530113091
+;; a queue in one vector: item 0 is the index of the first entry; 60,000 rounds put two in and take one out
+(ns u (:export [main]))
+(defn- put [q :vector-i64 x :i64] :vector-i64 (vector-conj q x))
+(defn- first1 [q :vector-i64] :i64 (vector-at q (vector-at q 0)))
+(defn- take1 [q :vector-i64] :vector-i64 (vector-assoc! q 0 (+ 1 (vector-at q 0))))
+(defn- size [q :vector-i64] :i64 (- (vector-count q) (vector-at q 0)))
+(defn main [] :i64
+  (loop [q (vector-conj (vector-i64) 1) i 0 a 0]
+    (if (= i 60000) (+ (* a 10) (if (= (size q) 60000) 1 0))
+      (let [r (put (put q i) (+ i 7)) x (first1 r)] (recur (take1 r) (+ i 1) (rem (+ (* a 7) x) 1000000007))))))

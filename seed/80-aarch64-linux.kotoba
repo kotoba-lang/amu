@@ -152,8 +152,14 @@
     (-> M (xa-ctx 0) (xa-w (bit-or 0xF9400010 (i64-shift-left (quot slot 8) 10))) (xa-w 0xD63F0200) (xa-x7))))
 (defn- xa-rt-args [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
   (if (= i n) M (xa-rt-args (xa-lt M (inc i) (+ t i)) t (inc i) n)))
+;; KOTOBA-1085: slot 248 only while the mark "items shared" of the handle x1 is set (as xr-own, seed/71):
+;; mov x0,x1 ; ldr x16,[x7,#1712] ; add x16,x16,x1,lsl #3 ; ldurb w16,[x16,#-4] ; tbz w16,#0,+5 ; the slot call (4 words)
+(defn- xa-own [M :vector-i64 t :i64] :vector-i64
+  (-> M (xa-lt 1 t) (xa-w 0xAA0103E0) (xa-w 0xF94358F0) (xa-w 0x8B010E10) (xa-w 0x385FC210) (xa-w 0x360000B0)
+      (xa-slot RT-VECTOR-OWN) (xa-st 0 t)))
 (defn- xa-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
-  (-> M (xa-rt-args t 0 n) (xa-slot slot) (xa-st 0 t)))
+  (if (= slot RT-VECTOR-OWN) (xa-own M t)
+    (-> M (xa-rt-args t 0 n) (xa-slot slot) (xa-st 0 t))))
 (defn- xa-cap [M :vector-i64 wire :i64 kind :i64 t :i64] :vector-i64
   (-> M (xa-lt 4 t) (xa-mov64 1 wire) (xa-mov64 2 kind) (xa-mov64 3 kind)
       (xa-slot RT-TYPED-CAP-CALL) (xa-st 0 t)))
@@ -183,6 +189,15 @@
       (-> v (xa-w 0xD63F0200) (xa-x7) (xa-st 0 t)))))
 (defn- xa-zero-args [M :vector-i64 i :i64] :vector-i64
   (if (= i 7) M (xa-zero-args (xa-w M (bit-or 0xAA1F03E0 i)) (inc i))))
+;; the build mode of the tool runtime for macOS (KOTOBA-1073, xa-tool-build below). It is negative because the builds without
+;; a runtime (seed/83, seed/84) keep their fuel budget in the same word: with 6 here, a budget of 6 was refused (KOTOBA-1080)
+(def XA-TOOL -6)
+;; the system call: Linux takes the number in x8 and answers -errno; Darwin takes 0x2000000 + number in x16 and sets carry
+;; with the errno, which becomes -errno here:  mov x16, x8 ; movk x16, #0x200, lsl #16 ; svc #0x80 ; cneg x0, x0, cs
+(defn- xa-trap-in [M :vector-i64] :vector-i64
+  (if (= (xg-get M 2) XA-TOOL)
+    (-> M (xa-w 0xAA0803F0) (xa-w 0xF2A04010) (xa-w 0xD4001001) (xa-w 0xDA803400))
+    (xa-w M 0xD4000001)))
 ;; intrinsics (static builds only; see seed/75)
 (defn- xa-intrinsic [M :vector-i64 k :i64 t :i64] :vector-i64
   (case k
@@ -191,8 +206,8 @@
     2 (-> M (xa-lt 9 t) (xa-w 0x39400129) (xa-st 9 t))
     3 (-> M (xa-lt 9 t) (xa-lt 10 (inc t)) (xa-w 0x3900012A) (xa-st 10 t))
     4 (-> M (xa-lt 8 t) (xa-lt 0 (+ t 1)) (xa-lt 1 (+ t 2)) (xa-lt 2 (+ t 3)) (xa-lt 3 (+ t 4))
-          (xa-lt 4 (+ t 5)) (xa-lt 5 (+ t 6)) (xa-w 0xD4000001) (xa-x7) (xa-st 0 t))
-    5 (-> M (xa-abs 9 16 0) (xa-st 9 t))
+          (xa-lt 4 (+ t 5)) (xa-lt 5 (+ t 6)) (xa-trap-in) (xa-x7) (xa-st 0 t))
+    5 (if (= (xg-get M 2) XA-TOOL) (-> M (xa-ctx 9) (xa-st 9 t)) (-> M (xa-abs 9 16 0) (xa-st 9 t)))
     ;; guest main as the loader calls it: fn(0, 0, 0, 0, 0, 0, 0, context in x7)
     6 (-> M (xa-zero-args 0) (xa-lt 7 t) (xa-fixrec 11 (xg-get M 1)) (xa-w 0x94000000) (xa-x7) (xa-st 0 t))
     ;; runtime refusal: udf #1 (SIGILL; udf #0 is generated code's position outside, KOTOBA-1080), as the loader's helpers raise SIGILL;
@@ -362,6 +377,8 @@
               (if (or (< d -262144) (> d 262143)) (xg-err M 7103 i)
                 (xa-fix (xa-patch-word M at (bit-or (xa-code-word M at) (i64-shift-left (bit-and d 524287) 5))) (inc i)))
             (= kind 15) (xa-fix (xa-patch-mov M at target 0) (inc i))
+            ;; the tool runtime is one piece of code that runs wherever it is put: an absolute address is an error there
+            (and (= (xg-get M 2) XA-TOOL) (or (= kind 14) (= kind 16) (= kind 17))) (xg-err M 7103 i)
             (= kind 16) (xa-fix (xa-patch-mov M at (+ 0x400000 (xg-get M 3)) 0) (inc i))
             :else (xa-fix (xa-patch-mov M at (+ 0x401000 target) 0) (inc i))))))
 
@@ -446,6 +463,29 @@
           (not= (vector-at H MM-R3) 0)
             (let [w (io-err "seed-aarch64-linux: E7105 the packed payload's main must take no arguments\n")] 1)
           :else (xa-compile src out 2 V (vector-at H MM-R1) (vector-at H MM-R2) (vector-at H MM-R0) profile))))
+;; ---- tool-runtime --output NEW (KOTOBA-1073): the runtime of small tools for macOS, raw code without a header ----
+;; The macOS packager puts it into the image of a program that needs it. It has four doors, 8 bytes each, that take the
+;; program's context: +0 start (x0 = context), +8 a capability call (as context slot 128), +16 the end of a command
+;; (x0 = the result of main, x19 = context), +24 a character of a text (as context slot 144). It uses x0..x17 only.
+(defn- xa-tool-door [M :vector-i64 from :i64 f :i64] :vector-i64
+  (-> M (xa-w (bit-or 0xAA0003E7 (i64-shift-left from 16))) (xa-fixrec 11 f) (xa-w 0x14000000)))
+(defn- xa-tool-build [] :vector-i64
+  (let [guest "(ns t (:export [main]))\n(defn main [] :i64 0)\n" s (string-concat guest (tl-blob-text)) M (xg-front s)
+        a (-> M (ac-clear) (xs-clear 197) (mem-set 197 (string-length guest)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 XA-TOOL) (xg-set 4 1)
+              (xg-check-fns s 1) (xg-check-sir 1) (xa-check-float 1) (xr-check 1) (xs-scan s 1) (xs-check 1 0))]
+    (cond (not= (vector-at a MM-ERR) 0) a
+          (or (= (vector-at a 198) 0) (= (vector-at a 199) 0) (= (vector-at a 216) 0) (= (vector-at a 217) 0) (= (vector-at a 218) 0)) (xg-err a 7102 1)
+          :else (let [g (-> a (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1) (xg-index-labels 1)
+                            (xa-tool-door 0 (vector-at a 199)) (xa-tool-door 0 (vector-at a 216)) (xa-tool-door 19 (vector-at a 217)) (xa-tool-door 0 (vector-at a 218))
+                            (xa-code 1) (xr-pool 1))]
+                  (-> (xa-fix g 1) (mem-set MM-OUT-N 1) (xg-out-code 1))))))
+(defn- xa-tool-command [] :i64
+  (let [out (io-arg 2)]
+    (if (or (not= (io-argc) 3) (not (string=? (io-arg 1) "--output")) (= (string-length out) 0) (= (io-exists out) 1))
+      (drv-fail0 E-USAGE)
+      (let [m (xa-tool-build)]
+        (if (not= (vector-at m MM-ERR) 0) (drv-fail0 (vector-at m MM-ERR))
+          (let [w (out-write-v m out (+ MM-OUT-BASE 1) (dec (vector-at m MM-OUT-N)))] (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))))
 (defn- xa-command [] :i64
   (let [src (io-arg 1) out (io-arg 5) fmt (io-arg 7)
         mode (cond (string=? fmt "static") 0 (string=? fmt "runner") 1 (string=? fmt "packed") 2 (string=? fmt "launcher") 4

@@ -14,18 +14,17 @@
         word-at (+ 2 (quot (- 56 48) 8)) original (vector-at R word-at)
         G (xg-front guest) before (vector-at G MM-FN-N)
         corrupted (vector-assoc! R word-at (bit-or (i64-shift-left XW-NIMPORT 8) (bit-and original 255)))
-        bad (xw-project-runtime-bind G R L)]
+        bad (xw-project-runtime-bind G R)]
     (cond (not (pj-ok archived)) 1 (= expected 0) 2 (= original 0) 3
           (pj-ok bad) 4 (not= (vector-at G MM-FN-N) before) 5 (not= (vector-at G 207) 0) 6
           :else (let [restore (vector-assoc! R word-at original)
-                      clear (-> G (mem-set MM-ERR 0) (mem-set MM-CODE-N 1))
                       wrong (vector-assoc! R word-at (bit-or (bit-and original -256) 1))
-                      rejected (xw-project-runtime-bind clear R L)
-                      refusal (pj-ok rejected)
+                      refusal (xw-project-runtime-archive-valid? L R XW-NIMPORT)
                       restore-again (vector-assoc! R word-at original)
-                      reset (mem-set G MM-ERR 0)
-                      bound (xw-project-runtime-bind reset R L)
+                      whole (xw-project-runtime-archive-valid? L R XW-NIMPORT)
+                      reset (-> G (mem-set MM-ERR 0) (mem-set MM-CODE-N 1))
+                      bound (xw-project-runtime-bind reset R)
                       slot (xw-slot-fn bound 56 2)
                       emitted (if (> slot 0) (xw-rt bound 56 0 2) bound)]
-                  (cond refusal 12 (not (pj-ok bound)) 7 (= slot 0) 8 (not= (xw-idx bound slot) expected) 9
+                  (cond refusal 12 (not whole) 13 (not (pj-ok bound)) 7 (= slot 0) 8 (not= (xw-idx bound slot) expected) 9
                         (not (pj-ok emitted)) 10 (<= (xg-pos emitted) 0) 11 :else 0)))))

@@ -45,9 +45,9 @@
             _ (u/chk (= expected-static (.read_bytes good)))
             text (.read_text policy)
             cases [["zero-node" (.replace text ";; [:s MM-NODE-CAP 851968]" ";; [:s MM-NODE-CAP 0]")]
-                   ["zero-sir" (.replace text ";; [:s MM-SIR-CAP 655360]" ";; [:s MM-SIR-CAP 0]")]
-                   ["missing-sir" (.replace text ";; [:s MM-SIR-CAP 655360]\n" "")]
-                   ["missing-fn" (.replace text ";; [:s MM-FN-CAP 9216]\n" "")]
+                   ["zero-sir" (.replace text ";; [:s MM-SIR-CAP 688128]" ";; [:s MM-SIR-CAP 0]")]
+                   ["missing-sir" (.replace text ";; [:s MM-SIR-CAP 688128]\n" "")]
+                   ["missing-fn" (.replace text ";; [:s MM-FN-CAP 10240]\n" "")]
                    ["vector-budget" (.replace text ";; [:s MM-NODE-CAP 851968]" ";; [:s MM-NODE-CAP 33554432]")]
                    ["duplicate-override" (str text "\n;; [:s MM-NODE-CAP 851968]\n")]
                    ["missing-override" (.replace text ";; [:s MM-OUT-CAP 12582912]\n" "")]]]

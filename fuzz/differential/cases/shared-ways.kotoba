@@ -1,0 +1,19 @@
+;; expect: 11111
+;; every way a shared vector can reach vector-assoc!: a function's answer, the first and the last way of an if, a function value's answer,
+;; cond. Each digit is 1 when the other vector (b) kept its 1.
+(ns u (:export [main]))
+(defn- same [v :vector-i64] :vector-i64 v)
+(defn- pass [v :vector-i64] :vector-i64 v)
+(defn- one [] :vector-i64 (vector-conj (vector-conj (vector-i64) 1) 2))
+(defn- by-answer [] :i64
+  (let [a (one) b (vector-conj a 3) q (vector-assoc! (same a) 0 9)] (vector-at b 0)))
+(defn- by-first [n :i64] :i64
+  (let [a (one) b (vector-conj a 3) q (vector-assoc! (if (> n 0) a (vector-alloc 2)) 0 9)] (vector-at b 0)))
+(defn- by-last [n :i64] :i64
+  (let [a (one) b (vector-conj a 3) q (vector-assoc! (if (> n 0) (vector-alloc 2) a) 0 9)] (vector-at b 0)))
+(defn- by-value [f [:fn [[:vector-i64] :vector-i64]]] :i64
+  (let [a (one) b (vector-conj a 3) q (vector-assoc! (f a) 0 9)] (vector-at b 0)))
+(defn- by-cond [n :i64] :i64
+  (let [a (one) b (vector-conj a 3) p (cond (= n 0) (vector-alloc 2) (= n 1) (vector-alloc 3) (= n 2) a :else (vector-alloc 4)) q (vector-assoc! p 0 9)] (vector-at b 0)))
+(defn main [] :i64
+  (+ (* 10000 (by-answer)) (+ (* 1000 (by-first 1)) (+ (* 100 (by-last 0)) (+ (* 10 (by-value (fn [q] (pass q)))) (by-cond 2))))))

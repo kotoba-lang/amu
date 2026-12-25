@@ -1,0 +1,7 @@
+;; expect: 10203
+;; A branch on (not x), where x is the last compare of an inlined (or ...): the compare must stay (KOTOBA-1064).
+(ns t (:export [main]))
+(defn- known [n :i64] :i64 (if (or (= n 512) (= n 4096)) 1 0))
+(defn- size-ok [n :i64] :bool (or (= n 512) (= n 4096)))
+(defn- pick [n :i64 k :i64] :i64 (if (or (not (size-ok n)) (not= k 1)) 3 2))
+(defn main [] :i64 (+ (* 10000 (known 512)) (+ (* 100 (pick 512 1)) (pick 513 1))))

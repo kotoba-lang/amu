@@ -154,7 +154,7 @@
           (iv-hex "488bb42480000000488b942488000000488b8c24a0000000e8") (xg-bytes call-disp 4)
           (iv-hex "418f4108") (iv-pops) (iv-hex "4883c40848cf")))))
 (defn- iv-isr-prefix? [S :string] :bool
-  (and (>= (string-length S) 11) (string=? (string-substring S 0 11) "aiueos-isr-")))
+  (mem-at? S 0 (string-length S) "aiueos-isr-"))
 (defn- iv-vector [S :string] :i64
   (let [n (string-length S)]
     (if (or (not (iv-isr-prefix? S)) (< n 12) (> n 13)

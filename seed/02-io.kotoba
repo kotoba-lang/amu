@@ -45,6 +45,24 @@
   (io-fs2-text 65 path ""))
 
 
+;; KOTOBA-1094: 0 when the file is UTF-8 text, else the place of the first byte that is not: line * 2^24 + column. It reads the
+;; bytes, because a file that is not text stops the program when it is read as text.
+(defn- io-not-text [path :string] :i64
+  (arena-scope
+    (let [b (typed-cap-call :fs/app-data :string :bytes (io-fs2-header 65 path)) n (bytes-count b)]
+      (loop [i 5 ln 1 col 1]
+        (if (>= i n) 0
+          (let [c (bytes-at b i)
+                w (cond (< c 128) 1 (< c 194) 0 (< c 224) 2 (< c 240) 3 (< c 245) 4 :else 0)
+                d (if (and (> w 1) (<= (+ i w) n)) (bytes-at b (+ i 1)) 0)]
+            (if (and (> w 0) (<= (+ i w) n)
+                     (or (= w 1)
+                         (and (= (bit-and d 192) 128)
+                              (not (or (and (= c 224) (< d 160)) (and (= c 237) (>= d 160)) (and (= c 240) (< d 144)) (and (= c 244) (>= d 144))))
+                              (or (< w 3) (= (bit-and (bytes-at b (+ i 2)) 192) 128))
+                              (or (< w 4) (= (bit-and (bytes-at b (+ i 3)) 192) 128)))))
+              (if (= c 10) (recur (+ i 1) (+ ln 1) 1) (recur (+ i w) ln (+ col 1)))
+              (+ (* ln 16777216) col))))))))
 (defn- io-write-text [path :string s :string] :i64
   (let [r (io-fs2-text 66 path s)]
     (string-length r)))
@@ -165,6 +183,7 @@
     11 "range with a start and an end too far apart"
     12 "it asked for "
     13 ", which is not allowed"
+    14 "the page gave no text for :io/read"
     18 "the same key twice in a map"
     19 "no branch matches the value"
     20 "pop of an empty vector"
@@ -202,6 +221,8 @@
     45 ":net/dial"
     46 ":net/read"
     47 ":net/write"
+    48 ":fs/read"
+    49 ":fs/write"
     ""))
 ;; 64 and up name an operation and a reason: n = 64 * reason + operation, printed "operation: reason". The macOS packager
 ;; (seed/macos-fs2-runtime-packager.kotoba, mh-stop-table) holds the same three tables; fuzz/differential/stops.py compares.
@@ -259,7 +280,8 @@
     ""))
 ;; the runtime (seed/76, seed/77, seed/82) has no strings: the sentences become 8-byte stores into its text buffer.
 ;; (kxrt-stop-part b i k) writes part k at offset i and answers the new offset: k = the number below 64, 64 + the operation,
-;; 128 + the reason, 192 + the capability.
+;; 128 + the reason, 192 + the capability. A program that asks for wire 48 or 49 gets the runtime that grants them (seed/76
+;; tl-*), so their names stay out of the runtime and every other program keeps its bytes.
 (defn- io-stop-words [text :string at :i64 inner :string] :string
   (let [n (string-length text)]
     (if (>= at n) inner
@@ -272,7 +294,7 @@
   (if (> k 255) acc
     (let [text (cond (< k 64) (io-stop-text k) (< k 128) (io-stop-op (- k 64)) (< k 192) (io-stop-why (- k 128)) :else (io-cap-name (- k 192)))]
       (io-stop-parts (+ k 1)
-        (if (= (string-length text) 0) acc
+        (if (or (= (string-length text) 0) (>= k 240)) acc
           (string-concat acc (string-concat "\n    " (string-concat (mem-u2dec k) (string-concat " " (io-stop-words text 0 "i"))))))))))
 (defn- io-stop-source [] :string
   (string-concat "(defn- kxrt-stop-part [b :i64 i :i64 k :i64] :i64\n  (case k"

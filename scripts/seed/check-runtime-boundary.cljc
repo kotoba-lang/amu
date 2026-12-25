@@ -67,8 +67,8 @@
     (doseq [[target fmt] formats]
       (doseq [[name body] probes]
         (let [[r dst] (compile- "new" name (guest body) target fmt)
-              ;; A bare private function symbol is already rejected by name resolution; explicit fn-ref must reach the backend boundary.
-              diagnostic (if (= name "bare-alias") "E2102" "E7101")]
+              ;; A bare function name is a function value (as with fn-ref), so bare-alias is refused by the backend boundary, too.
+              diagnostic "E7101"]
           (chk (and (not= (.-returncode r) 0) (u/has-bytes? (b diagnostic) (.-stderr r)) (not (.exists dst))) (last-call))
           (.append refused (pyenv "name" name "target" target "format" fmt "diagnostic" diagnostic))))
       (doseq [[name body] shadows]
