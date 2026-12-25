@@ -142,11 +142,11 @@
         (.append (u/geti report "mutations") (u/pydict "name" "off-by-one-vector-bound" "builtSuccessfully" true "executed" true
                                                       "compiler" (u/pin bound-mutant) "image" (u/pin bound-bad)
                                                       "detectedBy" "missing named vector-table refusal")))
-      (let [highwater "r (kxrt-store64 (+ (kxrt-gl 688) (* u 8)) 0) high (if (> (+ off n) (kxrt-gl 760)) (kxrt-gs 760 (+ off n)) 0) w (kxrt-gs 48 (inc u))"
-            without "r (kxrt-store64 (+ (kxrt-gl 688) (* u 8)) 0) w (kxrt-gs 48 (inc u))"]
+      (let [highwater "high (if (> e (kxrt-load64 (+ g 760))) (kxrt-store64 (+ g 760) e) 0) w (kxrt-store64 (+ g 48) (inc u))"
+            without "w (kxrt-store64 (+ g 48) (inc u))"]
         (u/chk (= 2 (.count unity highwater)))
         (doseq [[name changed] [["missing-watermark" (.replace unity highwater without)]
-                                ["relative-watermark" (.replace unity "(kxrt-gs 760 (+ off n))" "(kxrt-gs 760 n)")]
+                                ["relative-watermark" (.replace unity "(kxrt-store64 (+ g 760) e)" "(kxrt-store64 (+ g 760) n)")]
                                 ["last-word" (.replace unity "byte-end (+ base (* 8 count))" "byte-end (+ base (* 8 (if (> count 0) (dec count) 0)))")]]]
           (let [mutated (build (str name "-compiler") changed)
                 bad (build (str name "-oracle") zero-source :profile "large-vectors-v1" :producer mutated)
