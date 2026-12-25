@@ -189,7 +189,8 @@
             [1 "" "amu: ETARGET this runtime profile is for a native program; leave --runtime-profile out with --target wasm32-wasi\n"])
       (doseq [more [["--target"] ["--target="] ["--target" wasm "--target" wasm] [(str "--target=" wasm) (str "--target=" wasm)] ["--target" wasm "--no-such-flag"] ["--target" wasm "-o"]]]
         (let [[code out err] (apply amu-in d "compile" "p.kotoba" more)]
-          (u/chk (and (= 2 code) (= "" out) (.startswith err "amu: usage: ")) (str more code out err))))
+          (u/chk (and (= 2 code) (= "" out) (.startswith err (case (first more) "--target=" "amu: the value of --target is empty\n" (case (last more) ("--target" "-o") (str "amu: " (last more) " needs a value after it\n") "amu: usage: "))))
+                 (str more code out err))))
       (u/chk (= before (count (vec (python/list (.iterdir d))))) "a refused compile wrote a file"))
     (println "OK compile --target on" host)))
 

@@ -163,7 +163,7 @@
    ["profile-resident" ["compile" "one.kotoba" "--runtime-profile" "amu-program-resident-v1" "-o" "p-resident"] {"macos" 0 "linux" 1} :any
     {"macos" nil "linux" "amu: ETARGET this runtime profile needs macOS"}]
    ["profile-unknown" ["compile" "one.kotoba" "--runtime-profile" "amu-other" "-o" "p-other"] 2 "" "usage: amu check"]
-   ["profile-no-value" ["compile" "one.kotoba" "--runtime-profile"] 2 "" "usage: amu check"]
+   ["profile-no-value" ["compile" "one.kotoba" "--runtime-profile"] 2 "" "amu: --runtime-profile needs a value after it\n"]
    ;; the ns form is found by reading, not by looking for its text
    ["ns-after-comment" (concat ["run" "ns-comment.kotoba"] P) 0 "42\n" nil]
    ["ns-docstring" (concat ["run" "ns-docstring.kotoba"] P) 0 "42\n" nil]
@@ -195,10 +195,10 @@
    ["options-two-files" ["run" "one.kotoba" "sum.kotoba"] 2 "" "amu: write -- before the arguments of the program: amu run one.kotoba -- sum.kotoba"]
    ["options-unknown" ["run" "--no-such" "one.kotoba"] 2 "" "amu: --no-such is not an option of amu run"]
    ["options-unknown-after" ["run" "one.kotoba" "--no-such"] 2 "" "amu: --no-such is not an option of amu run"]
-   ["options-no-value" ["compile" "one.kotoba" "-o"] 2 "" "usage: amu check"]
+   ["options-no-value" ["compile" "one.kotoba" "-o"] 2 "" "amu: -o needs a value after it\n"]
    ["options-twice" ["compile" "-o" "any-4" "one.kotoba" "-o" "any-5"] 2 "" "usage: amu check"]
    ["profile-run" ["run" "one.kotoba" "--runtime-profile" "amu-command"] 2 "" "usage: amu check"]
-   ["no-root-value" ["run" "one.kotoba" "--source-path"] 2 "" "usage: amu check"]])
+   ["no-root-value" ["run" "one.kotoba" "--source-path"] 2 "" "amu: --source-path needs a value after it\n"]])
 
 ;; [program exit stdout stderr folder?]: a compiled program is a normal file that needs no compiler, lock or setting.
 ;; Only an fs35 profile can read files, and only inside the folder it is given: macOS takes it as open
@@ -261,6 +261,19 @@
         problems (when (not= got ["0o755" "0o755" "0o755" "0o644"]) [(str got)])]
     (println (if problems "FAIL" "ok  ") "modes" (str/join problems))
     {"name" "modes" "problems" (vec problems)}))
+
+;; a file that compile writes has the mode of any other new file: 0777 (a program) or 0666 (Wasm) without the bits of umask
+(defn check-umask [amu d env]
+  (let [forms [["one.kotoba"] (concat ["sum.kotoba"] P) ["one.kotoba" "--runtime-profile" "amu-command"]]
+        got (vec (for [m [0 2 23 63] [k form] (map-indexed vector forms) wasm (if (= k 2) [false] [false true])]
+                   (let [out (str "umask-" m "-" k (when wasm ".wasm"))
+                         r (subprocess/run (python/list (map str (concat [amu "compile"] form (when wasm ["--target" "wasm32-wasi"]) ["-o" out]))) ** :cwd (str d) :env env :timeout 300
+                                           :stdin subprocess/DEVNULL :capture_output true :preexec_fn (fn [] (os/umask m)))
+                         f (pathlib/Path d out)]
+                     [out (if (= 0 (.-returncode r)) (bit-and 4095 (.-st_mode (os/stat f))) (str (.-stderr r))) (bit-and (if wasm 438 511) (- 511 m))])))
+        problems (vec (map str (remove (fn [[_ a b]] (= a b)) got)))]
+    (println (if (seq problems) "FAIL" "ok  ") "modes by umask" (str/join "; " problems))
+    {"name" "modes by umask" "problems" problems}))
 
 (defn check-case [amu d system env [name args exit out err tmp]]
   (let [r (run-in d (concat [amu] args) (if tmp (python/dict env ** :TMPDIR (str (pathlib/Path d tmp))) env))
@@ -329,7 +342,7 @@
         env (u/pydict "PATH" "/nonexistent" "HOME" (str d) "TMPDIR" (str (pathlib/Path d "tmp")))
         results (mapv (partial check-case amu d system env) cases)
         interrupts (if (= system "linux") (conj (mapv (partial check-interrupt amu d env) ["compile" "run"]) (check-killed amu d env) (check-cut-off amu d env)) [])
-        programs (into (conj interrupts (check-modes d)) (mapv (partial run-program d system) programs))
+        programs (into (conj interrupts (check-modes d) (check-umask amu d env)) (mapv (partial run-program d system) programs))
         left (python/sorted (map str (os/listdir (pathlib/Path d "tmp"))))
         failed (filterv #(seq (get % "problems")) (concat results programs))]
     (.write_text (pathlib/Path d "public-projects.json")

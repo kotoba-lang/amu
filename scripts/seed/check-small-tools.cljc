@@ -307,7 +307,35 @@
        #(want "not a time" [amu "run" (src "tool") "--time-limit" "x"] [2 "" number])
        #(want "no time" [amu "run" (src "tool") "--time-limit" "0"] [2 "" number])
        #(want "too much time" [amu "run" (src "tool") "--time-limit" "86401"] [2 "" number])
-       #(starts "an option without a path" [amu "run" (src "tool") "--allow-read"] 2 "usage: amu check")
+       #(want "an option without a path" [amu "run" (src "tool") "--allow-read"] [2 "" "amu: --allow-read needs a value after it\n"])
+       ;; -- always ends the options and is never the value of one: what follows it is for the program, in every command
+       #(let [w (.joinpath d "ends") _ (.mkdir w) after ["--allow-write=." "--" "write" "new" "x"] t (src "tool") none (fn [o] [2 "" (str "amu: " o " needs a value after it\n")])
+              empty-value (fn [o] [2 "" (str "amu: the value of " o " is empty\n")])
+              run-options ["--allow-read" "--allow-write" "--time-limit" "--source-path" "--source-lock" "--runtime-profile" "--target" "--cache-dir" "--cache-domain"]
+              options ["--source-path" "--source-lock" "--runtime-profile" "-o" "--output" "--target" "--cache-dir" "--cache-domain"]
+              tests (vec (concat
+                      (mapcat (fn [o] [[(concat ["run" t o "--"] after) (none o)] [(concat ["run" o "--"] after) (none o)] [["run" t "--allow-read" "." o] (none o)]
+                                       [["run" t o "" "--" "exit" "0"] (empty-value o)]]) run-options)
+                      (mapcat (fn [c] (mapcat (fn [o] [[[c t o "--"] (none o)] [[c t o] (none o)] [[c o "" t] (empty-value o)]]) options)) ["check" "compile"])
+                      (for [o ["--allow-read" "--allow-write" "--time-limit"]] [["run" t (str o "=") "--" "exit" "0"] (empty-value o)])
+                      [[["compile" t "--target="] (empty-value "--target")]
+                       ;; also a word that is itself a value, and an option after another one
+                       [(concat ["run" t "--source-path" "--allow-write" "--"] after) (none "--allow-write")]
+                       [(concat ["run" t "--time-limit" "9" "--allow-write" "--"] after) (none "--allow-write")]]))
+              got (pmap* (fn [[args expected]] [args (run (cons amu args) :cwd w) expected]) tests)
+              wrong (vec (remove (fn [[_ a b]] (= a b)) got))]
+          (result "-- always ends the options" (and (empty? wrong) (= [] (vec (os/listdir w)))) [(take 5 wrong) (os/listdir w)]))
+       #(let [w (.joinpath d "ends2") _ (.mkdir w) tool (.joinpath bin "tool")
+              got (vec (for [o ["--allow-read" "--allow-write"] v [["--" "--allow-write=."] ["" "--allow-write=."] ["" ] []]]
+                         [(run (concat [tool o] v ["--" "write" "new" "x"]) :cwd w) [2 "" (stop (str o " needs a path after it"))]]))
+              ;; without a value the word -- that ends the line is never one either
+              got (remove (fn [[a b]] (= a b)) got)]
+          (result "compiled: -- always ends the options" (and (empty? got) (= [] (vec (os/listdir w)))) [(vec got) (os/listdir w)]))
+       ;; a file of that name can be written in two other ways
+       #(let [w (.joinpath d "ends3") _ (.mkdir w)
+              got (vec (for [[k argv] (map-indexed vector [[amu "run" (src "tool") "--allow-write" "./--"] [amu "run" (src "tool") "--allow-write=--"] [(.joinpath bin "tool") "--allow-write" "./--"] [(.joinpath bin "tool") "--allow-write=--"]])]
+                         [(run (concat argv ["--" "write" "./--" (str k)]) :cwd w) (.read_text (.joinpath w "--"))]))]
+          (result "a file with the name --" (= got (vec (for [k (range 4)] [[0 "0\n" ""] (str k)]))) got))
        #(want "compiled: an option without a path" [(.joinpath bin "tool") "--allow-read"] [2 "" (stop "--allow-read needs a path after it")])
        #(want "compiled: options without --" [(.joinpath bin "tool") "--allow-read" "." "exit" "0"]
               [2 "" (stop "exit is neither --allow-read nor --allow-write. Write -- before the arguments of the program")])

@@ -1852,6 +1852,9 @@
                 (mc-error (str s " is not an option of amu run, which has --allow-read, --allow-write and --time-limit. Write -- before the arguments of the program") 2)
               file (recur (+ r 1) (str line " " s) false)
               :else (mc-error (str "write -- before the arguments of the program: " line " -- " s) 2))))))
+(defn- mo-bad-option [bad :i64] :i64
+  (let [a (hc-raw-arg (quot bad 4)) n (string-length a) name (if (= (string-code-point-at a (- n 1)) 61) (string-substring a 0 (- n 1)) a)]
+    (mc-error (if (= (rem bad 4) 1) (str name " needs a value after it") (str "the value of " name " is empty")) 2)))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -2381,8 +2384,9 @@
         guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)
         target (hc-target) word (hc-target-word)
         cross? (and (> (string-length target) 0) (not (string=? target "aarch64-macos")))
-        roots? (and cross? (= (mc-sp-mode command n) 2))]
-    (cond (and (string=? command "run") (or (> (hc-option source) 0) (and (> (hc-raw-argc) (hc-argc)) (> (hc-raw-argc) 62))))
+        roots? (and cross? (= (mc-sp-mode command n) 2)) bad (hc-bad-option)]
+    (cond (> bad 0) (mo-bad-option bad)
+      (and (string=? command "run") (or (> (hc-option source) 0) (and (> (hc-raw-argc) (hc-argc)) (> (hc-raw-argc) 62))))
             (mc-usage)
       (and (string=? command "run") (< (mo-limit) 0))
             (let [said (hc-err "amu: --time-limit needs a whole number of seconds from 1 to 86400\n")] 2)
