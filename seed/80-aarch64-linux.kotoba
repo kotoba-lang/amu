@@ -189,8 +189,9 @@
       (-> v (xa-w 0xD63F0200) (xa-x7) (xa-st 0 t)))))
 (defn- xa-zero-args [M :vector-i64 i :i64] :vector-i64
   (if (= i 7) M (xa-zero-args (xa-w M (bit-or 0xAA1F03E0 i)) (inc i))))
-;; the build mode of the tool runtime for macOS (KOTOBA-1073, xa-tool-build below)
-(def XA-TOOL 6)
+;; the build mode of the tool runtime for macOS (KOTOBA-1073, xa-tool-build below). It is negative because the builds without
+;; a runtime (seed/83, seed/84) keep their fuel budget in the same word: with 6 here, a budget of 6 was refused (KOTOBA-1080)
+(def XA-TOOL -6)
 ;; the system call: Linux takes the number in x8 and answers -errno; Darwin takes 0x2000000 + number in x16 and sets carry
 ;; with the errno, which becomes -errno here:  mov x16, x8 ; movk x16, #0x200, lsl #16 ; svc #0x80 ; cneg x0, x0, cs
 (defn- xa-trap-in [M :vector-i64] :vector-i64
