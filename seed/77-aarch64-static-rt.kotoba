@@ -2108,6 +2108,9 @@
         g1 (kxrt-signal 4 act) g2 (kxrt-signal 5 act) g3 (kxrt-signal 7 act) g4 (kxrt-signal 8 act) g5 (kxrt-signal 11 act)
         g6 (kxrt-signal 14 act) g7 (kxrt-signal 24 act) g8 (kxrt-signal 31 act)
         g9 (kxrt-signal 2 act) g10 (kxrt-signal 15 act)
+        ;; from here on context word 400 is the text pool, as on macOS: the code of a payload (modes 1 and 2) reads a marked
+        ;; pool string in line (KOTOBA-1096, CTX-STRING-POOL in seed/41). Before, the word was the handler's address.
+        spb (kxrt-store64 (+ ctx 400) (kxrt-gl 24))
         lim (kxrt-limits sp)
         sb (kxrt-sandbox)
         ;; diagnostic: a syscall outside the filter must trap (SIGSYS, exit 120)
