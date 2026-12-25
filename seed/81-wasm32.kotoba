@@ -30,6 +30,9 @@
 (def XW-CTX 4096)
 (def XW-POOL 65536)
 (def XW-NIMPORT 5)
+(defn- xw-nimport [M :vector-i64] :i64 (if (= (vector-at M 204) 1) 10 XW-NIMPORT))
+(def pj-k-wrec 48)   ; L header: 1 when a module linked so far can recurse (xw-recursive?)
+(def pj-k-wtab 47)   ; L header: function values (table slots) of the modules linked so far
 ;; --target wasm32-wasi (ADR 0414): M cell 204 = 1 (free in this phase; xs-clear zeroes it), the imports are the 10
 ;; wasi_snapshot_preview1 functions of seed/82's xw-rt-head (kxrt-wasi-*), kotoba:host is Kotoba code over them,
 ;; the export is _start, and a guest may call the runtime's kxrt-w- functions (checked in xw-build).
@@ -93,11 +96,11 @@
 ;; The project checker remains responsible for the signature/refinement match.
 (defn- xw-project-stubs-valid? [M :vector-i64 L :vector-i64 first :i64 count :i64 start :i64] :bool
   (if (or (< first 1) (< count 0) (> count pj-t-cap) (> first (vector-at M MM-FN-N))
-          (> count (- (vector-at M MM-FN-N) first)) (< start XW-NIMPORT) (> start 4294967295)) false
+          (> count (- (vector-at M MM-FN-N) first)) (< start (xw-nimport M)) (> start 4294967295)) false
     (if (not (loop [k 0]
                (if (>= k count) true
                  (let [target (pj-l L (+ pj-t-base k))]
-                   (and (>= target XW-NIMPORT) (< target start) (recur (+ k 1))))))) false
+                   (and (>= target (xw-nimport M)) (< target start) (recur (+ k 1))))))) false
       (if (= count 0) true
         (let [seen (vector-alloc count)]
           (loop [i 1 found 0]
@@ -108,7 +111,7 @@
                     (let [marked (vector-assoc! seen slot 1)] (recur (+ i 1) (+ found 1))))
                   (recur (+ i 1) found))))))))))
 (defn- xw-project-assign-loop [M :vector-i64 L :vector-i64 S :string i :i64 next :i64 first :i64 count :i64] :vector-i64
-  (cond (or (not (pj-ok M)) (>= i (vector-at M MM-SIR-N))) (xg-set M 3 (- next XW-NIMPORT))
+  (cond (or (not (pj-ok M)) (>= i (vector-at M MM-SIR-N))) (xg-set M 3 (- next (xw-nimport M)))
         (= (xg-si M i IF-OP) OP-FN)
           (let [f (xg-si M i IF-A) sp (xw-sp M S f) kind (u64-shift-right sp 8) ix (bit-and (u64-shift-right sp 4) 15)]
             (cond (> (xg-f M f FF-NPARAMS) 16) (xg-err M 7102 f)
@@ -135,12 +138,12 @@
   (loop [entry first clause 0]
     (if (>= entry end) true
       (let [count (pj-if L entry pj-if-ncl)]
-        (cond (or (<= count 0) (> count pj-if-maxcl)) false
+        (cond (or (< count 0) (> count pj-if-maxcl)) false   ; 0: an exported generic, which carries its source
               (>= clause count) (recur (+ entry 1) 0)
               :else (let [offset (pj-if L entry (+ pj-if-off0 clause)) delta (- offset base)
                           index (+ (quot delta 4) 1)]
                       (and (>= offset base) (>= delta 0) (= (bit-and delta 3) 0)
-                           (>= index XW-NIMPORT) (< index (+ XW-NIMPORT (xg-get M 3)))
+                           (>= index (xw-nimport M)) (< index (+ (xw-nimport M) (xg-get M 3)))
                            (recur entry (+ clause 1)))))))))
 (defn- xw-iface-remap [M :vector-i64 L :vector-i64 first :i64 end :i64 base :i64] :vector-i64
   (if (or (< first 0) (< end first) (> end (pj-l L pj-k-nif)) (> end pj-i-cap) (< base 0)
@@ -159,8 +162,8 @@
     (let [f (xg-si M i IF-A)]
       (if (and (= (xg-si M i IF-OP) OP-FN) (not (xs-rt? M f)))
         (and (= (u64-shift-right (xw-code-of M f) 32) 0)
-             (>= (xw-idx M f) XW-NIMPORT)
-             (< (xw-idx M f) (+ XW-NIMPORT (xg-get M 3)))
+             (>= (xw-idx M f) (xw-nimport M))
+             (< (xw-idx M f) (+ (xw-nimport M) (xg-get M 3)))
              (xw-iface-unpacked? M (+ i 1)))
         (xw-iface-unpacked? M (+ i 1))))))
 (defn- xw-project-iface [M :vector-i64 L :vector-i64 P :string S :string module :i64] :string
@@ -398,54 +401,79 @@
         (and (= (xg-si M i IF-OP) OP-FN) (let [f (xg-si M i IF-A)] (or (> (xw-inline M f) 0) (< (xw-idx M f) (if (= (vector-at M 204) 1) 10 XW-NIMPORT)))))
           (xw-code M (xw-skip M i))
         :else (xw-code (xw-one M i) (inc i))))
+;; amu#2026: can the program's calls go deeper and deeper? The engine ends a too deep recursion without a word to the
+;; module, so what is still in the output buffer would be lost; such a program writes its text at once (context word 400,
+;; seed/82 kxrt-typed-cap-call), every other one keeps the buffer. depth[f] = the longest chain of calls from f, where a
+;; tail call adds nothing; depth[0] stands for every function that is used as a value, and for the functions of other
+;; modules (FIRST, COUNT), which can call such a value. In a cycle with a call that is not a tail call the depth grows
+;; without end: more than all functions together, or still growing after 64 rounds. Run it after the code: the labels are set.
+(defn- xw-recursive? [M :vector-i64 first :i64 count :i64] :bool
+  (let [n (vector-at M MM-FN-N) end (vector-at M MM-SIR-N) depth (vector-alloc n)]
+    (loop [i 1 f 0 round 0 more false]
+      (if (>= i end)
+        (cond (not more) false (> round 62) true :else (recur 1 0 (inc round) false))
+        (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
+          (cond (= op OP-FN) (recur (inc i) (if (or (xs-rt? M a) (and (>= a first) (< a (+ first count)))) 0 a) round more)
+                (= f 0) (recur (inc i) 0 round more)
+                (not (or (= op OP-CALL) (= op OP-CALLI) (= op OP-FADDR))) (recur (inc i) f round more)
+                (and (= op OP-CALL) (xs-rt? M a)) (recur (inc i) f round more)
+                :else
+                  (let [to (if (= op OP-FADDR) 0 f)
+                        from (cond (= op OP-FADDR) b (= op OP-CALLI) 0 (and (>= a first) (< a (+ first count))) 0 :else a)
+                        d (+ (vector-at depth from) (if (or (= op OP-FADDR) (and (<= c 5) (xg-tail? M (inc i) b 64))) 0 1))]
+                    (cond (<= d (vector-at depth to)) (recur (inc i) f round more)
+                          (> d n) true
+                          :else (let [w (vector-assoc! depth to d)] (recur (inc i) f round true))))))))))
 ;; Imported stubs refer to already-defined functions and have no body in the
 ;; combined module. Runtime imports and inline intrinsics are likewise skipped.
 (defn- xw-project-code [M :vector-i64 i :i64 first :i64 count :i64] :vector-i64
   (cond (or (not (pj-ok M)) (>= i (vector-at M MM-SIR-N))) M
         (and (= (xg-si M i IF-OP) OP-FN)
              (let [f (xg-si M i IF-A)]
-               (or (and (>= f first) (< f (+ first count))) (> (xw-inline M f) 0) (< (xw-idx M f) XW-NIMPORT))))
+               (or (and (>= f first) (< f (+ first count))) (> (xw-inline M f) 0) (< (xw-idx M f) (xw-nimport M)))))
           (xw-project-code M (xw-skip M i) first count)
         :else (xw-project-code (xw-one M i) (inc i) first count)))
 ;; Preserve each module's already-emitted Wasm bodies after its frontend M is
 ;; reused for another module. The project image holds consecutive records:
 ;; u32 function index, u8 arity, u32 body byte length, then the exact body.
 ;; This is an internal linker archive, not a Wasm file. Validate the entire
-;; batch and its contiguous global index range before writing any bytes. Thunk
-;; records are refused until the project table archive is implemented.
+;; batch and its contiguous global index range before writing any bytes. The
+;; thunks of a module's function values (kind 32) follow its functions; their
+;; arity byte is 128 + 5, and the k-th of them in the archive is table slot k.
 (defn- xw-project-archive-valid? [M :vector-i64 k :i64 n :i64 used :i64 next :i64 finish :i64] :bool
   (if (>= k n) (= next finish)
     (let [kind (xw-fix M k 1)]
-      (cond (not= kind 30) false
+      (cond (= kind 31) (xw-project-archive-valid? M (+ k 1) n used next finish)
+            (and (not= kind 30) (not= kind 32)) false
             :else (let [a (xw-fix M k 0) b (xw-fix M k 3) f (xw-fix M k 2) len (- b a)]
                     (and (>= a 0) (> b a) (<= b (xg-pos M))
                          (> f 0) (< f (vector-at M MM-FN-N))
-                         (= (xw-idx M f) next) (>= (xg-f M f FF-NPARAMS) 0)
+                         (or (= kind 32) (= (xw-idx M f) next)) (>= (xg-f M f FF-NPARAMS) 0)
                          (<= (xg-f M f FF-NPARAMS) 16) (<= used (- pj-img-cap 9))
                          (<= len (- (- pj-img-cap used) 9))
                          (xw-project-archive-valid? M (+ k 1) n (+ used 9 len) (+ next 1) finish)))))))
 (defn- xw-project-archive-bytes [M :vector-i64 L :vector-i64 src :i64 end :i64 dst :i64] :vector-i64
   (if (>= src end) L
     (xw-project-archive-bytes M (pj-ibset L dst (xg-code-byte M src)) (+ src 1) end (+ dst 1))))
-(defn- xw-project-archive-write [M :vector-i64 L :vector-i64 k :i64 n :i64 at :i64] :vector-i64
+(defn- xw-project-archive-write [M :vector-i64 L :vector-i64 k :i64 n :i64 at :i64 next :i64] :vector-i64
   (cond (>= k n) (pj-ls L pj-k-img at)
+        (= (xw-fix M k 1) 31) (xw-project-archive-write M L (+ k 1) n at next)
         :else (let [a (xw-fix M k 0) b (xw-fix M k 3) f (xw-fix M k 2) len (- b a)
-                    header (-> L (pj-put32 at (xw-idx M f)) (pj-ibset (+ at 4) (xg-f M f FF-NPARAMS))
+                    header (-> L (pj-put32 at next) (pj-ibset (+ at 4) (if (= (xw-fix M k 1) 32) 133 (xg-f M f FF-NPARAMS)))
                                  (pj-put32 (+ at 5) len))
                     copied (xw-project-archive-bytes M header a b (+ at 9))]
-                (xw-project-archive-write M copied (+ k 1) n (+ at 9 len)))))
+                (xw-project-archive-write M copied (+ k 1) n (+ at 9 len) (+ next 1)))))
 (defn- xw-project-archive [M :vector-i64 L :vector-i64 start :i64] :vector-i64
   (let [used (pj-l L pj-k-img) n (vector-at M MM-FIX-N) count (xg-get M 3)]
     (if (or (not (pj-ok M)) (< used 0) (> used pj-img-cap) (< n 1) (> n MM-FIX-CAP)
-            (< count 0) (> count 4294967291) (< start XW-NIMPORT) (> start (+ XW-NIMPORT count))
-            (not (xw-project-archive-valid? M 1 n used start (+ XW-NIMPORT count))))
+            (< count 0) (> count 4294967200) (< start (xw-nimport M)) (> start (+ (xw-nimport M) count))
+            (not (xw-project-archive-valid? M 1 n used start (+ (xw-nimport M) count))))
       (xg-err M 7104 0)
-      (let [written (xw-project-archive-write M L 1 n used)] M))))
+      (let [written (xw-project-archive-write M L 1 n used start)] M))))
 
 ;; Read back the internal archive into Wasm function-section type indices and
 ;; code-section bodies. The archive is untrusted until its complete extent,
-;; index order, arity and body lengths have been validated. Thunk records are
-;; not represented by this format and remain a separate linker requirement.
+;; index order, arity and body lengths have been validated.
 (defn- xw-project-archive-u32 [L :vector-i64 at :i64] :i64
   (bit-or (bit-or (pj-ib L at) (i64-shift-left (pj-ib L (+ at 1)) 8))
           (bit-or (i64-shift-left (pj-ib L (+ at 2)) 16) (i64-shift-left (pj-ib L (+ at 3)) 24))))
@@ -453,7 +481,7 @@
   (if (= remaining 0) (= at end)
     (if (or (< at 0) (> at end) (< (- end at) 9)) false
       (let [index (xw-project-archive-u32 L at) arity (pj-ib L (+ at 4)) len (xw-project-archive-u32 L (+ at 5))]
-        (and (= index expected) (<= arity 16) (> len 0) (<= len (- (- end at) 9))
+        (and (= index expected) (or (<= arity 16) (= arity 133)) (> len 0) (<= len (- (- end at) 9))
              (xw-project-archive-scan L (+ at 9 len) end (+ expected 1) (- remaining 1)))))))
 (defn- xw-project-archive-readable? [L :vector-i64 start :i64 count :i64] :bool
   (let [end (pj-l L pj-k-img)]
@@ -463,10 +491,12 @@
 (defn- xw-project-type-rows [M :vector-i64 L :vector-i64 at :i64 count :i64] :vector-i64
   (if (or (= count 0) (not (pj-ok M))) M
     (let [len (xw-project-archive-u32 L (+ at 5))]
-      (xw-project-type-rows (xw-uleb M (pj-ib L (+ at 4))) L (+ at 9 len) (- count 1)))))
-(defn- xw-project-archive-types [M :vector-i64 L :vector-i64 start :i64 count :i64] :vector-i64
-  (if (not (xw-project-archive-readable? L start count)) (xg-err M 7103 0)
-    (xw-project-type-rows (xw-uleb M count) L 0 count)))
+      (xw-project-type-rows (xw-uleb M (bit-and (pj-ib L (+ at 4)) 127)) L (+ at 9 len) (- count 1)))))
+;; the element segment: the index of every thunk, in slot order
+(defn- xw-project-elem-rows [M :vector-i64 L :vector-i64 at :i64 count :i64] :vector-i64
+  (if (or (= count 0) (not (pj-ok M))) M
+    (let [m (if (= (pj-ib L (+ at 4)) 133) (xw-uleb M (xw-project-archive-u32 L at)) M)]
+      (xw-project-elem-rows m L (+ at 9 (xw-project-archive-u32 L (+ at 5))) (- count 1)))))
 (defn- xw-project-body-bytes [M :vector-i64 L :vector-i64 at :i64 end :i64] :vector-i64
   (if (or (>= at end) (not (pj-ok M))) M
     (xw-project-body-bytes (xg-byte M (pj-ib L at)) L (+ at 1) end)))
@@ -474,10 +504,6 @@
   (if (or (= count 0) (not (pj-ok M))) M
     (let [len (xw-project-archive-u32 L (+ at 5)) begin (+ at 9) end (+ begin len)]
       (xw-project-body-rows (xw-project-body-bytes (xw-uleb M len) L begin end) L end (- count 1)))))
-(defn- xw-project-archive-bodies [M :vector-i64 L :vector-i64 start :i64 count :i64] :vector-i64
-  (if (not (xw-project-archive-readable? L start count)) (xg-err M 7103 0)
-    (xw-project-body-rows (xw-uleb M count) L 0 count)))
-
 ;; thunks: type 5 (five i64) -> the target's first p parameters
 (defn- xw-thunks [M :vector-i64 k :i64 n :i64] :vector-i64
   (cond (or (not= (vector-at M MM-ERR) 0) (= k n)) M
@@ -536,11 +562,23 @@
 ;; Compile one already checked/lowered module into the shared project state.
 ;; The caller owns source admission, typed interfaces and runtime scanning.
 ;; Any error aborts the whole project; no partially built module is emitted.
+;; Table slots go on from the modules before; the slots are taken out of the
+;; function records again, so that these hold plain indices for the interface.
 (defn- xw-project-compile-unit [M :vector-i64 L :vector-i64 V :vector-i64 S :string first :i64 count :i64 start :i64] :vector-i64
-  (let [ready (-> M (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1) (xw-pool 1)
-                  (xw-project-pool-append V) (xw-project-assign L S first count start)
-                  (xw-tables 1) (xw-project-code 1 first count))]
-    (xw-project-archive ready L start)))
+  (let [slot0 (pj-l L pj-k-wtab)
+        code (-> M (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1) (xw-pool 1)
+                 (xw-project-pool-append V) (xw-project-assign L S first count start)
+                 (mem-set 203 slot0) (xw-tables 1) (xw-project-code 1 first count))
+        slots (vector-at code 203)
+        rec (if (and (pj-ok code) (= (pj-l L pj-k-wrec) 0) (xw-recursive? code first count)) (pj-ls L pj-k-wrec 1) L)
+        ready (cond (not (pj-ok code)) code
+                    (> slots 65000) (xg-err code 7104 slots)
+                    :else (let [t (xw-thunks code 1 (vector-at code MM-FIX-N))] (xg-set t 3 (+ (xg-get t 3) (- slots slot0)))))
+        saved (xw-project-archive ready L start)
+        kept (if (pj-ok saved) (pj-ls L pj-k-wtab slots) L)]
+    (loop [f 1 m saved]
+      (if (or (>= f (vector-at m MM-FN-N)) (not (pj-ok m))) m
+        (recur (inc f) (if (and (>= (xw-tab m f) 0) (= (xw-inline m f) 0)) (xw-set-code m f (xw-idx m f)) m))))))
 
 ;; A successfully compiled library publishes the existing typed project
 ;; interface with its Wasm indices. A failed unit must publish no interface.
@@ -551,49 +589,53 @@
 ;; Run the project's normal namespace/reference pipeline before Wasm lowering.
 ;; S includes the generated project trailer and L's trail offset is set by the
 ;; caller. Retry type refinements before any shared Wasm archive is modified.
-(defn- xw-project-front-h [M :vector-i64 L :vector-i64 P :string S :string module :i64 H :vector-i64] :vector-i64
+;; main?: this module is the program itself, so its main is checked as in a program of one file
+(defn- xw-project-front-h [M :vector-i64 L :vector-i64 P :string S :string module :i64 main? :bool H :vector-i64] :vector-i64
   (let [read (pj-read M S)
         refs (if (pj-ok read) (pj-refcheck (pj-qscan (pj-norm read L S) L P S module) L P module) read)
         tree (if (pj-ok refs) (pj-splice refs L) refs)
         names (if (pj-ok tree) (nm-run tree S) tree)
         stub0 (if (pj-ok names) (pj-ls L pj-k-stub0 (- (vector-at names MM-FN-N) (pj-l L pj-k-nstub))) L)
-        checked (if (pj-ok names) (ck-run-h names S H) names)]
-    (if (ck-hint-again? H checked)
-      (xw-project-front-h (pj-reset checked) L P S module H)
-      (let [lowered (if (pj-ok checked) (lw-run checked) checked)
+        typed (if (pj-ok names) (ck-run-h names S H) names)
+        checked (if (and (pj-ok typed) main? (not (ck-hint-again? H typed))) (drv-main-gate typed S true) typed)]
+    (if (and (pj-ok checked) (ck-hint-again? H checked))
+      (xw-project-front-h (pj-reset checked) L P S module main? H)
+      (let [placed (if (pj-ok checked) checked (pj-err-back checked L S module (pj-l L pj-k-trail)))
+            lowered (if (pj-ok placed) (lw-run placed) placed)
             policy (if (pj-ok lowered) (pj-r5b-after lowered L P S module) lowered)]
         (if (pj-ok policy)
-          (-> policy (xg-set 0 0) (xg-set 1 0) (xg-set 4 1)
+          (-> policy (xs-clear 197) (xg-set 0 0) (xg-set 1 0) (xg-set 4 1)
               (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1))
           policy)))))
 (defn- xw-project-front [M :vector-i64 L :vector-i64 P :string S :string module :i64] :vector-i64
-  (xw-project-front-h M L P S module (ck-hint-new)))
+  (xw-project-front-h M L P S module false (ck-hint-new)))
+
+;; KOTOBA-1089: what a Wasm program may have: :io/write, :cli/args, :io/write-error, as a public native program.
+;; Anything else is refused here, when compiling (MM-ERR-N = the wire + 128, seed/90-drv drv-caps-msg).
+(defn- xw-caps-only [M :vector-i64 n0 :i64] :vector-i64
+  (if (not (pj-ok M)) M
+    (let [V (pj-caps-sites M n0) w (pj-caps-beyond V (bit-or (ck-wire-bit 37) (bit-or (ck-wire-bit 38) (ck-wire-bit 39))))]
+      (if (< w 0) M (mem-set (pj-caps-refuse M V w false 0) MM-ERR-N (+ w 128))))))
 
 ;; Process a discovered project module using the locked source cache and the
-;; regular trailer/interface machinery. Until shared runtime and global table
-;; binding exist, reject operations that need those bindings before archiving.
-(defn- xw-project-unbound-op [M :vector-i64 i :i64] :i64
-  (if (>= i (vector-at M MM-SIR-N)) 0
-    (let [op (xg-si M i IF-OP)]
-      (if (or (= op OP-RT) (= op OP-CAP) (= op OP-STR) (= op OP-VEC) (= op OP-VECP)
-              (= op OP-TAB) (= op OP-FADDR) (= op OP-CALLI) (= op OP-RES2) (= op OP-RET2))
-        op (xw-project-unbound-op M (+ i 1))))))
-(defn- xw-project-load-unit [M :vector-i64 L :vector-i64 V :vector-i64 P :string module :i64 start :i64] :string
+;; regular trailer/interface machinery. R is the runtime's slot map.
+(defn- xw-project-load-unit [M :vector-i64 L :vector-i64 V :vector-i64 R :vector-i64 P :string module :i64 start :i64] :string
   (let [which (pj-ls L pj-k-errmod module)
         S0 (pj-src M L P module)
         trailer (pj-trailer L P module)
         S1 (if (pj-ok M) (string-concat S0 (ck-r6b-lib-t S0 (pj-kw-table M L P module S0))) S0)
         S (string-concat S1 trailer)
         setup (-> L (pj-ls pj-k-trail (string-length S1)) (pj-ls pj-k-base 0))
-        front (if (pj-ok M) (xw-project-front M L P S module) M)
-        unbound (if (pj-ok front) (if (ck-r6b-needs-kw? S0) OP-RT (xw-project-unbound-op front 1)) 0)
-        checked (if (> unbound 0) (xg-err front 7101 unbound) front)
-        ready (if (pj-ok checked) (mem-set checked 197 (string-length S)) checked)
+        front (if (pj-ok M) (xw-caps-only (xw-project-front-h M L P S module (= module 0) (ck-hint-new)) (string-length S1)) M)
+        ready (if (pj-ok front) (xw-project-runtime-bind (-> front (mem-set 197 (string-length S)) (mem-set 204 1)) R) front)
         first (pj-l L pj-k-stub0) count (pj-l L pj-k-nstub)]
     (if (not (pj-ok ready)) P
-      (if (= (pj-mf L module pj-mf-entry) 0)
-        (xw-project-compile-library ready L V P S first count start module)
-        (let [compiled (xw-project-compile-unit ready L V S first count start)] P)))))
+      (let [entry? (not= (pj-mf L module pj-mf-entry) 0)
+            compiled (if entry? (let [c (xw-project-compile-unit ready L V S first count start)] P)
+                       (xw-project-compile-library ready L V P S first count start module))
+            kw (ck-r6b-fn M (pj-kw-h))
+            noted (pj-mset L module pj-mf-kwt (if (and (pj-ok M) (> kw 0)) (xw-idx M kw) 0))]
+        compiled))))
 
 ;; Validate the discovered topological order before mutating the archive.
 (defn- xw-project-order-valid? [L :vector-i64] :bool
@@ -614,22 +656,41 @@
                                    (and (>= d 0) (< d n) (= (vector-at seen d) 1) (recur (+ k 1)))))))]
                   (if (not deps) false
                     (let [mark (vector-assoc! seen m 1)] (recur (+ i 1)))))))))))))
-;; W[0] is the next Wasm index, W[1] the validated entry function index.
-;; This stage is intentionally not the public compiler: runtime/table binding
-;; still needs to be implemented before a project artifact may be published.
-(defn- xw-project-load-graph [M :vector-i64 L :vector-i64 V :vector-i64 W :vector-i64 P :string] :string
+;; W[0] is the next Wasm index (the runtime is linked before), W[1] the validated entry function index.
+(defn- xw-project-load-graph [M :vector-i64 L :vector-i64 V :vector-i64 R :vector-i64 W :vector-i64 P :string] :string
   (if (or (not (pj-ok M)) (< (vector-count W) 2) (not (xw-project-order-valid? L)))
     (let [e (xg-err M 7103 0)] P)
-    (let [init (-> W (vector-assoc! 0 XW-NIMPORT) (vector-assoc! 1 0))]
-      (loop [i 0 pool P]
-        (if (or (not (pj-ok M)) (>= i (pj-l L pj-k-nord))) pool
-          (let [m (pj-l L (+ pj-o-base i)) next (vector-at W 0)
-                compiled (xw-project-load-unit M L V pool m next)
-                main (if (and (pj-ok M) (= m 0)) (xg-get M 1) 0)
-                checked (if (and (pj-ok M) (= m 0) (= main 0)) (xg-err M 7102 0) M)
-                update (if (pj-ok checked) (-> W (vector-assoc! 0 (+ XW-NIMPORT (xg-get M 3)))
-                                                  (vector-assoc! 1 (if (= m 0) (xw-idx M main) (vector-at W 1)))) W)]
-            (recur (+ i 1) compiled)))))))
+    (loop [i 0 pool P]
+      (if (or (not (pj-ok M)) (>= i (pj-l L pj-k-nord))) pool
+        (let [m (pj-l L (+ pj-o-base i)) next (vector-at W 0)
+              compiled (xw-project-load-unit M L V R pool m next)
+              main (if (and (pj-ok M) (= m 0)) (xg-get M 1) 0)
+              checked (if (and (pj-ok M) (= m 0) (= main 0)) (xg-err M 7102 0) M)
+              update (if (pj-ok checked) (-> W (vector-assoc! 0 (+ (xw-nimport M) (xg-get M 3)))
+                                                (vector-assoc! 1 (if (= m 0) (xw-idx M main) (vector-at W 1)))) W)]
+          (recur (+ i 1) compiled))))))
+
+;; Every library's keyword table function must answer with the entry's union (seed/98 xpj-kw-patch): its body becomes a
+;; tail call of the entry's, filled with nops to the old length.
+(defn- xw-project-kw-body [L :vector-i64 at :i64 len :i64 arity :i64 target :i64] :bool
+  (if (or (> arity 16) (< len (+ 8 (* 2 arity)))) false
+    (let [locals (pj-ibset L at 0)
+          args (loop [k 0] (if (= k arity) 0 (let [w (-> L (pj-ibset (+ at 1 (* 2 k)) 32) (pj-ibset (+ at 2 (* 2 k)) k))] (recur (inc k)))))
+          c (+ at 1 (* 2 arity)) op (pj-ibset L c 18)
+          index (loop [k 0] (if (= k 5) 0
+                  (let [w (pj-ibset L (+ c 1 k) (bit-or (if (= k 4) 0 128) (bit-and (u64-shift-right target (* 7 k)) 127)))] (recur (inc k)))))
+          fill (loop [i (+ c 6)] (if (>= i (- (+ at len) 1)) 0 (let [w (pj-ibset L i 1)] (recur (inc i)))))
+          end (pj-ibset L (- (+ at len) 1) 11)] true)))
+(defn- xw-project-kw-patch [M :vector-i64 L :vector-i64 count :i64] :vector-i64
+  (let [root (pj-mf L 0 pj-mf-kwt)]
+    (loop [m 1]
+      (cond (or (= root 0) (not (pj-ok M)) (>= m (pj-l L pj-k-nmod))) M
+            (= (pj-mf L m pj-mf-kwt) 0) (recur (inc m))
+            :else (let [at (loop [at 0 k 0] (cond (>= k count) -1 (= (xw-project-archive-u32 L at) (pj-mf L m pj-mf-kwt)) at
+                                                  :else (recur (+ at 9 (xw-project-archive-u32 L (+ at 5))) (inc k))))
+                        done (if (< at 0) false (xw-project-kw-body L (+ at 9) (xw-project-archive-u32 L (+ at 5)) (pj-ib L (+ at 4)) root))
+                        w (if done M (xg-err M 7103 m))]
+                    (recur (inc m)))))))
 
 ;; A checked runtime is assigned first (including a reserved main trampoline).
 ;; Its slot map records global Wasm index and arity independently of that
@@ -640,16 +701,16 @@
     (let [f (vector-at M (+ 200 (quot slot 8)))]
       (and (or (= f 0)
                (and (> f 0) (< f (vector-at M MM-FN-N)) (xs-rt? M f)
-                    (> (xw-idx M f) XW-NIMPORT) (< (xw-idx M f) (+ XW-NIMPORT count))
+                    (> (xw-idx M f) (xw-nimport M)) (< (xw-idx M f) (+ (xw-nimport M) count))
                     (> (xg-f M f FF-NPARAMS) 0) (<= (xg-f M f FF-NPARAMS) 16)))
            (xw-project-rt-slots-valid? M count (+ slot 8))))))
 (defn- xw-project-runtime-capture [M :vector-i64 R :vector-i64] :vector-i64
   (let [count (xg-get M 3) start (vector-at M 199) main (xg-get M 1)]
     (if (or (not (pj-ok M)) (< (vector-count R) XW-RT-MAP-WORDS)
             (<= count 0) (> count 4294967291) (<= start 0) (>= start (vector-at M MM-FN-N))
-            (<= main 0) (not= (xw-idx M main) XW-NIMPORT) (not (xs-rt? M start))
+            (<= main 0) (not= (xw-idx M main) (xw-nimport M)) (not (xs-rt? M start))
             (not= (xg-f M start FF-NPARAMS) 1)
-            (<= (xw-idx M start) XW-NIMPORT) (>= (xw-idx M start) (+ XW-NIMPORT count))
+            (<= (xw-idx M start) (xw-nimport M)) (>= (xw-idx M start) (+ (xw-nimport M) count))
             (= (vector-at M 250) 0) (not (xw-project-rt-slots-valid? M count 48)))
       (xg-err M 7102 0)
       (let [a (vector-assoc! R 0 count) b (vector-assoc! R 1 (xw-idx M start))
@@ -662,42 +723,42 @@
 (defn- xw-project-runtime-map-valid? [R :vector-i64 M :vector-i64] :bool
   (if (< (vector-count R) XW-RT-MAP-WORDS) false
     (let [count (vector-at R 0) start (vector-at R 1) n (vector-at M MM-FN-N)]
-      (and (> count 0) (<= count 4294967291) (> start XW-NIMPORT) (< start (+ XW-NIMPORT count))
+      (and (> count 0) (<= count 4294967291) (> start (xw-nimport M)) (< start (+ (xw-nimport M) count))
            (not= (vector-at R (+ 2 (quot (- 400 48) 8))) 0)
            (>= n 1) (<= n MM-FN-CAP)
            (loop [slot 48 active 0]
              (if (> slot 440) (<= active (- MM-FN-CAP n))
                (let [word (vector-at R (+ 2 (quot (- slot 48) 8))) idx (u64-shift-right word 8) arity (bit-and word 255)]
                  (and (= (vector-at M (+ 200 (quot slot 8))) 0)
-                      (or (= word 0) (and (> idx XW-NIMPORT) (< idx (+ XW-NIMPORT count)) (> arity 0) (<= arity 16)))
+                      (or (= word 0) (and (> idx (xw-nimport M)) (< idx (+ (xw-nimport M) count)) (> arity 0) (<= arity 16)))
                       (recur (+ slot 8) (if (= word 0) active (+ active 1)))))))))))
 ;; The metadata must describe actual archived bodies, not just numbers in
 ;; range. Call only on the complete runtime archive, before appending guests.
 (defn- xw-project-runtime-arity [L :vector-i64 at :i64 index :i64 target :i64] :i64
   (if (= index target) (pj-ib L (+ at 4))
     (xw-project-runtime-arity L (+ at 9 (xw-project-archive-u32 L (+ at 5))) (+ index 1) target)))
-(defn- xw-project-runtime-archive-slots? [L :vector-i64 R :vector-i64 slot :i64] :bool
+(defn- xw-project-runtime-archive-slots? [L :vector-i64 R :vector-i64 slot :i64 first :i64] :bool
   (if (> slot 440) true
     (let [word (vector-at R (+ 2 (quot (- slot 48) 8)))]
       (and (or (= word 0)
-               (= (bit-and word 255) (xw-project-runtime-arity L 0 XW-NIMPORT (u64-shift-right word 8))))
-           (xw-project-runtime-archive-slots? L R (+ slot 8))))))
-(defn- xw-project-runtime-archive-valid? [L :vector-i64 R :vector-i64] :bool
-  (and (xw-project-archive-readable? L XW-NIMPORT (vector-at R 0))
-       (= (xw-project-runtime-arity L 0 XW-NIMPORT (vector-at R 1)) 1)
-       (xw-project-runtime-archive-slots? L R 48)))
+               (= (bit-and word 255) (xw-project-runtime-arity L 0 first (u64-shift-right word 8))))
+           (xw-project-runtime-archive-slots? L R (+ slot 8) first)))))
+(defn- xw-project-runtime-archive-valid? [L :vector-i64 R :vector-i64 first :i64] :bool
+  (and (xw-project-archive-readable? L first (vector-at R 0))
+       (= (xw-project-runtime-arity L 0 first (vector-at R 1)) 1)
+       (xw-project-runtime-archive-slots? L R 48 first)))
 ;; Replace the reserved zero-argument main body with a call to the actual
 ;; zero-argument entry. A fixed-width u32 LEB keeps the replacement bounded.
 ;; Validate the complete archive and target before changing any image bytes.
 (defn- xw-project-trampoline [M :vector-i64 L :vector-i64 runtime-count :i64 count :i64 entry :i64] :vector-i64
   (let [end (pj-l L pj-k-img)]
     (if (or (not (pj-ok M)) (<= runtime-count 0) (<= count runtime-count)
-            (< entry (+ XW-NIMPORT runtime-count)) (>= entry (+ XW-NIMPORT count))
-            (not (xw-project-archive-readable? L XW-NIMPORT count)))
+            (< entry (+ (xw-nimport M) runtime-count)) (>= entry (+ (xw-nimport M) count))
+            (not (xw-project-archive-readable? L (xw-nimport M) count)))
       (xg-err M 7103 0)
       (let [old (xw-project-archive-u32 L 5) delta (- 8 old) new-end (+ end delta)]
         (if (or (not= (pj-ib L 4) 0)
-                (not= (xw-project-runtime-arity L 0 XW-NIMPORT entry) 0)
+                (not= (xw-project-runtime-arity L 0 (xw-nimport M) entry) 0)
                 (< new-end 0) (> new-end pj-img-cap)) (xg-err M 7103 0)
           (let [moved (if (> delta 0)
                         (loop [i (- end 1)] (if (< i (+ 9 old)) 0
@@ -712,9 +773,8 @@
                       (pj-ibset 14 (bit-or 128 (bit-and (u64-shift-right entry 21) 127)))
                       (pj-ibset 15 (bit-and (u64-shift-right entry 28) 15)) (pj-ibset 16 11))
                 done (pj-ls L pj-k-img new-end)] M))))))
-(defn- xw-project-runtime-bind [M :vector-i64 R :vector-i64 L :vector-i64] :vector-i64
-  (if (or (not (pj-ok M)) (not (xw-project-runtime-map-valid? R M))
-          (not (xw-project-runtime-archive-valid? L R))) (xg-err M 7102 0)
+(defn- xw-project-runtime-bind [M :vector-i64 R :vector-i64] :vector-i64
+  (if (or (not (pj-ok M)) (not (xw-project-runtime-map-valid? R M))) (xg-err M 7102 0)
     (loop [slot 48 next (vector-at M MM-FN-N)]
       (if (> slot 440) (mem-set M MM-FN-N next)
         (let [word (vector-at R (+ 2 (quot (- slot 48) 8)))]
@@ -754,8 +814,12 @@
   (cond (or (= k n) (not= (vector-at M MM-ERR) 0)) M
         (not (xw-body? M k)) (xw-bodies M (inc k) n)
         :else (let [a (xw-fix M k 0) b (xw-fix M k 3)] (xw-bodies (xw-copy (xw-uleb M (- b a)) a b) (inc k) n))))
-(defn- xw-sections [M :vector-i64] :vector-i64
-  (let [nt (vector-at M 203) nf (xg-get M 3) plen (xg-get M 2)
+;; V = [] for one file: functions, thunks and literals are in M. Else a linked project: count bodies in L, literals in
+;; V, start = the index of the runtime's start function.
+(defn- xw-sections [M :vector-i64 L :vector-i64 V :vector-i64 count :i64 start :i64] :vector-i64
+  (let [p (> (vector-count V) 0)
+        nt (if p (pj-l L pj-k-wtab) (vector-at M 203)) nf (if p (- count nt) (xg-get M 3)) plen (if p (vector-at V 0) (xg-get M 2))
+        entry (if p start (xw-idx M (vector-at M 199)))
         pages (quot (+ XW-POOL plen 65535) 65536)
         w (= (vector-at M 204) 1) ns (if w 1 0) si (+ 10 nf nt)
         a1 (xg-pos M) m1 (xw-section (if w (loop [g (xw-types (xw-uleb M 28) 0) k 0]
@@ -775,25 +839,28 @@
                                                             (xg-byte 0) (xw-uleb (+ 17 k))) (inc k))))
                                         (-> m1 (xw-uleb 5) (xw-host-name 0) (xw-host-name 1) (xw-host-name 2) (xw-host-name 3) (xw-host-name 4))) 2 a2)
         nrec (vector-at m2 MM-FIX-N)
-        a3 (xg-pos m2) m3 (xw-section (let [g (xw-ftypes (xw-uleb m2 (+ nf (+ nt ns))) 1 nrec)] (if w (xw-uleb g 27) g)) 3 a3)
+        a3 (xg-pos m2) m3 (xw-section (let [h (xw-uleb m2 (+ nf (+ nt ns))) g (if p (xw-project-type-rows h L 0 count) (xw-ftypes h 1 nrec))] (if w (xw-uleb g 27) g)) 3 a3)
         a4 (xg-pos m3) m4 (xw-section (-> m3 (xw-uleb 1) (xg-byte 0x70) (xg-byte 1) (xw-uleb nt) (xw-uleb nt)) 4 a4)
         a5 (xg-pos m4) m5 (xw-section (-> m4 (xw-uleb 1) (xg-byte 0) (xw-uleb pages)) 5 a5)
         a6 (xg-pos m5) m6 (xw-section (-> m5 (xw-uleb 1) (xg-byte 0x7e) (xg-byte 1) (xw-i64 0) (xg-byte 0x0b)) 6 a6)
         a7 (xg-pos m6) m7 (xw-section (if w (-> m6 (xw-uleb 2) (xw-uleb 6) (xg-bytes 0x79726f6d656d 6) (xg-byte 2) (xw-uleb 0)
                                                 (xw-uleb 6) (xg-bytes 0x74726174735f 6) (xg-byte 0) (xw-uleb si))
                                           (-> m6 (xw-uleb 2) (xw-uleb 6) (xg-bytes 0x79726f6d656d 6) (xg-byte 2) (xw-uleb 0)
-                                          (xw-uleb 5) (xg-bytes 0x7472617473 5) (xg-byte 0) (xw-uleb (xw-idx m6 (vector-at m6 199))))) 7 a7)
+                                          (xw-uleb 5) (xg-bytes 0x7472617473 5) (xg-byte 0) (xw-uleb entry))) 7 a7)
         a9 (xg-pos m7) m9 (if (= nt 0) m7
-                            (xw-section (-> m7 (xw-uleb 1) (xg-byte 0) (xw-i32 0) (xg-byte 0x0b) (xw-uleb nt) (xw-elems 0 nt)) 9 a9))
-        a10 (xg-pos m9) m10 (xw-section (let [g (xw-bodies (xw-uleb m9 (+ nf (+ nt ns))) 1 nrec)]
+                            (xw-section (let [h (-> m7 (xw-uleb 1) (xg-byte 0) (xw-i32 0) (xg-byte 0x0b) (xw-uleb nt))]
+                                          (if p (xw-project-elem-rows h L 0 count) (xw-elems h 0 nt))) 9 a9))
+        a10 (xg-pos m9) m10 (xw-section (let [h (xw-uleb m9 (+ nf (+ nt ns))) g (if p (xw-project-body-rows h L 0 count) (xw-bodies h 1 nrec))]
                                           ;; _start: kxrt-start(0) (no fuel limit), which ends the run with proc_exit
-                                          (if w (let [at (xw-idx g (vector-at g 199))]
+                                          (if w (let [at entry]
                                                   (-> g (xw-uleb (+ 6 (cond (< at 128) 1 (< at 16384) 2 :else 3))) (xg-byte 0) (xw-i64 0)
                                                       (xw-op 0x10 at) (xg-byte 0x1a) (xg-byte 0x0b)))
                                             g)) 10 a10)
         a11 (xg-pos m10)
-        m11 (-> m10 (xw-uleb 2) (xg-byte 0) (xw-i32 XW-POOL) (xg-byte 0x0b) (xw-uleb plen) (xw-copy 0 plen)
-                (xg-byte 0) (xw-i32 (+ XW-CTX 384)) (xg-byte 0x0b) (xw-uleb 16) (xg-bytes XW-POOL 8) (xg-bytes plen 8))]
+        pool (-> m10 (xw-uleb 2) (xg-byte 0) (xw-i32 XW-POOL) (xg-byte 0x0b) (xw-uleb plen))
+        m11 (-> (if p (xw-project-pool-emit pool V) (xw-copy pool 0 plen))
+                (xg-byte 0) (xw-i32 (+ XW-CTX 384)) (xg-byte 0x0b) (xw-uleb 24) (xg-bytes XW-POOL 8) (xg-bytes plen 8)
+                (xg-bytes (if p (pj-l L pj-k-wrec) (if (xw-recursive? M 0 0) 1 0)) 8))]
     (xw-section m11 11 a11)))
 
 ;; ---- output: magic, version, then every recorded section ----
@@ -811,30 +878,15 @@
   (xw-out (-> M (mem-set MM-OUT-N 1) (xg-out 0x6d736100 4) (xg-out 1 4)) 1 (vector-at M MM-FIX-N)))
 
 ;; Assemble a complete module from a validated project archive and shared
-;; literal pool. Function-value thunks need a separate global index/table pass;
-;; callers must not use this path until that pass is implemented.
+;; literal pool.
 (defn- xw-project-module [M :vector-i64 L :vector-i64 V :vector-i64 count :i64 start :i64] :vector-i64
   (if (or (not (pj-ok M)) (< (vector-count V) 1)) (xg-err M 7103 0)
-    (let [plen (vector-at V 0) cap (* (- (vector-count V) 1) 8)]
+    (let [plen (vector-at V 0) cap (* (- (vector-count V) 1) 8) first (xw-nimport M)]
       (if (or (< plen 0) (> plen cap) (> plen (- (* 8 MM-CODE-CAP) 1))
-              (<= count 0) (< start XW-NIMPORT) (>= start (+ XW-NIMPORT count))
-              (not (xw-project-archive-readable? L XW-NIMPORT count)))
+              (<= count 0) (< start first) (>= start (+ first count))
+              (not (xw-project-archive-readable? L first count)))
         (xg-err M 7103 0)
-        (let [m0 (-> M (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1))
-              pages (quot (+ XW-POOL plen 65535) 65536)
-              a1 (xg-pos m0) m1 (xw-section (xw-types (xw-uleb m0 17) 0) 1 a1)
-              a2 (xg-pos m1) m2 (xw-section (-> m1 (xw-uleb 5) (xw-host-name 0) (xw-host-name 1) (xw-host-name 2) (xw-host-name 3) (xw-host-name 4)) 2 a2)
-              a3 (xg-pos m2) m3 (xw-section (xw-project-archive-types m2 L XW-NIMPORT count) 3 a3)
-              a4 (xg-pos m3) m4 (xw-section (-> m3 (xw-uleb 1) (xg-byte 0x70) (xg-byte 1) (xw-uleb 0) (xw-uleb 0)) 4 a4)
-              a5 (xg-pos m4) m5 (xw-section (-> m4 (xw-uleb 1) (xg-byte 0) (xw-uleb pages)) 5 a5)
-              a6 (xg-pos m5) m6 (xw-section (-> m5 (xw-uleb 1) (xg-byte 0x7e) (xg-byte 1) (xw-i64 0) (xg-byte 0x0b)) 6 a6)
-              a7 (xg-pos m6) m7 (xw-section (-> m6 (xw-uleb 2) (xw-uleb 6) (xg-bytes 0x79726f6d656d 6) (xg-byte 2) (xw-uleb 0)
-                                                (xw-uleb 5) (xg-bytes 0x7472617473 5) (xg-byte 0) (xw-uleb start)) 7 a7)
-              a10 (xg-pos m7) m10 (xw-section (xw-project-archive-bodies m7 L XW-NIMPORT count) 10 a10)
-              a11 (xg-pos m10) m11 (-> m10 (xw-uleb 2) (xg-byte 0) (xw-i32 XW-POOL) (xg-byte 0x0b) (xw-uleb plen)
-                                         (xw-project-pool-emit V) (xg-byte 0) (xw-i32 (+ XW-CTX 384))
-                                         (xg-byte 0x0b) (xw-uleb 16) (xg-bytes XW-POOL 8) (xg-bytes plen 8))]
-          (xw-module (xw-section m11 11 a11)))))))
+        (xw-module (xw-sections (-> M (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)) L V count start))))))
 
 ;; The JS ESM emitter (seed/81-js-esm) shares runtime admission but does not implement floating-point SIR;
 ;; it refuses it with this check before emitting anything. The Wasm emitter lowers it (xw-fbin, xw-fcmp, xw-fun).
@@ -846,7 +898,7 @@
 
 ;; wasm32-wasi: the guest may call the runtime functions named kxrt-w- and nothing else of the runtime (seed/98's
 ;; xb-check-api for kxrt-b-); mode 5 lets xs-check admit guest calls of the runtime at all
-(defn- xw-build [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
+(defn- xw-admit [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
   (let [a0 (-> M (xs-clear 197) (mem-set 197 rt) (mem-set 204 (if wasi 1 0)) (xg-set 0 0) (xg-set 1 0) (xg-set 2 (if wasi 5 0))
               (xg-set 3 0) (xg-set 4 1)
               (drv-main-gate S true) (xg-check-fns S 1) (xg-check-sir 1) (xr-check 1) (xs-scan S 1) (xs-check 1 0))
@@ -863,10 +915,14 @@
     (cond (not= (vector-at a MM-ERR) 0) a
           (= (xg-get a 1) 0) (xg-err a 7102 0)
           (or (= (vector-at a 199) 0) (= (vector-at a 198) 0) (= (vector-at a 250) 0)) (xg-err a 7102 1)
+          :else a)))
+(defn- xw-build [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
+  (let [a (xw-admit M S rt wasi)]
+    (cond (not= (vector-at a MM-ERR) 0) a
           :else (let [g (-> a (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1) (xw-pool 1)
                             (xw-assign S 1 (if (= (vector-at a 204) 1) 10 XW-NIMPORT)) (xw-tables 1) (xw-code 1))
                       t (xw-thunks g 1 (vector-at g MM-FIX-N))]
-                  (if (not= (vector-at t MM-ERR) 0) t (xw-module (xw-sections t)))))))
+                  (if (not= (vector-at t MM-ERR) 0) t (xw-module (xw-sections t [] [] 0 0)))))))
 (defn- xw-report [M :vector-i64 path :string out :string] :i64
   (let [e (vector-at M MM-ERR)]
     (cond (and (> e 0) (< e 7100)) (drv-fail M path)
@@ -905,6 +961,57 @@
         graph (if (pj-ok M) (pj-discover M L (pj-padd L locked path) (- (pj-n L) 1)) locked)]
     (cond (not (pj-ok M)) (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M path "") (drv-pj-fail M L graph))
           :else (let [w (io-err "seed-wasm32-browser: E7107 locked project linker is not implemented; no artifact emitted\n")] 2))))
+
+;; ---- compile SRC --target wasm32-wasi --format public --output NEW [--source-lock LOCK ..] (KOTOBA-1089) ----
+;; What `amu compile FILE --target wasm32-wasi` runs. The program behaves as a public native one: main's result on a line
+;; of its own, exit 0, and 37, 38 and 39 are all it may have. The other form above keeps its report line.
+(defn- xw-public-fail [M :vector-i64 path :string] :i64
+  (let [e (vector-at M MM-ERR) d (vector-at M MM-ERR-N)]
+    (if (< e 7100) (drv-fail M path)
+      (let [w (io-err (string-concat "amu: "
+                          (string-concat (if (= e 7104) "ELIMIT the program is too large for one Wasm file" (cond (and (= e 7101) (or (= d 448) (= d 464))) "ETARGET bytes-sha256 cannot be compiled to Wasm yet"
+                                               (and (= e 7101) (or (= d 456) (= d 472))) "ETARGET bytes-blake3 cannot be compiled to Wasm yet"
+                                               :else "ETARGET the program uses something that cannot be compiled to Wasm yet"))
+                            (string-concat " (E" (string-concat (mem-u2dec e) (string-concat ", detail " (string-concat (mem-u2dec d) ")\n")))))))] 1))))
+(defn- xw-public-single [src :string out :string] :i64
+  (let [written (drv-read src) open (xs-caps-open written) original (xs-caps-text written open)
+        guest (string-concat original (ck-r6b-lib original)) n (string-length guest)
+        s (string-concat guest (nm-lib-wrap (xw-rt-public)))
+        front (xw-caps-only (xs-caps-front s written n open) n)
+        built (if (pj-ok front) (xw-build front s n true) front)]
+    (if (pj-ok built) (xw-report built src out) (xw-public-fail built src))))
+(defn- xw-public-project [src :string out :string] :i64
+  (let [M (mem-new) L (pj-new-l) roots (drv-pj-roots L (pj-new-p L) 1 (io-argc))
+        locked (drv-pj-lock M L roots src)
+        graph (if (pj-ok M) (pj-discover M L (pj-padd L locked src) (- (pj-n L) 1)) locked)]
+    (if (not (pj-ok M)) (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in M src "") (drv-pj-fail M L graph))
+      (let [guest "(ns amu-project (:export [main]))\n(defn main [] :i64 0)\n"
+            s (string-concat guest (xw-rt-public))
+            V (vector-alloc 1048577) R (vector-alloc XW-RT-MAP-WORDS) W (vector-alloc 2)
+            admitted (xw-admit (xg-front s) s (string-length guest) true)
+            rt (if (pj-ok admitted) (xw-project-runtime-capture (xw-project-compile-unit admitted L V s 1 0 10) R) admitted)
+            ready (if (and (pj-ok rt) (not (xw-project-runtime-archive-valid? L R 10))) (xg-err rt 7102 0) rt)]
+        (if (not (pj-ok ready)) (xw-public-fail ready src)
+          (let [w (vector-assoc! W 0 (+ 10 (vector-at R 0)))
+                pool (xw-project-load-graph M L V R W graph)
+                count (- (vector-at W 0) 10)
+                linked (if (pj-ok M) (xw-project-trampoline (xw-project-kw-patch M L count) L (vector-at R 0) count (vector-at W 1)) M)
+                e (vector-at M MM-ERR)]
+            (cond (pj-ok linked)
+                    (let [m (xw-project-module (mem-set (pj-reset M) 204 1) L V count (vector-at R 1))]
+                      (if (pj-ok m) (xw-report (-> m (xg-set 3 count) (mem-set 203 0) (xg-set 2 (vector-at V 0))) src out) (xw-public-fail m src)))
+                  (< e 7100) (drv-pj-fail M L pool)
+                  :else (xw-public-fail M src))))))))
+(defn- xw-public-command [] :i64
+  (let [n (io-argc) oi (drv-pj-flag 1 n "--output") out (if (< oi 0) "" (io-arg oi)) src (io-arg 1)]
+    (cond (or (not (xpj-options? 4)) (= (string-length out) 0) (not (string=? (io-arg (drv-pj-flag 1 n "--format")) "public"))) (drv-usage)
+          (= (io-exists src) 0) (drv-fail0 E-READ)
+          (= (io-exists out) 1) (drv-fail0 E-WRITE)
+          (pj-command? (drv-read src))   ; KOTOBA-1073: it would print the exit code and always exit with 0
+            (let [w (io-err "amu: ETARGET a program with (:command main) cannot be compiled to Wasm yet, because its exit code would be lost\n")] 1)
+          (= (string-length (xw-rt-public)) 0) (xw-public-fail (xg-err (mem-new) 7106 0) src)
+          (or (= (drv-pj-has 1 n "--source-lock") 1) (= (drv-pj-has 1 n "--source-path") 1)) (xw-public-project src out)
+          :else (xw-public-single src out))))
 
 ;; compile SRC --target wasm32-browser --output NEW
 ;;   [--source-lock LOCK --source-lock-sha256 DIGEST]

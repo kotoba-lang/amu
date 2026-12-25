@@ -82,7 +82,7 @@
         (.append cases (u/pydict "case" "eight concurrent CAS writers: one success" "passed" true)))
       (let [refused (run-text [probe "R" f] (let [e (python/dict env)] (operator/setitem e "KEXE_ALLOW" "37,38,39") e) 20)]
         (u/chk (and (= 126 (.-returncode refused)) (str/includes? (.-stderr refused) "it asked for :fs/app-data, which is not allowed")) refused)
-        (.append cases (u/pydict "case" "missing wire grant traps" "exit" 120 "passed" true)))
+        (.append cases (u/pydict "case" "missing wire grant traps" "exit" 126 "passed" true)))
       (let [receipt (u/pydict "schema" "amu.native.private-store.gate.v1" "host" (platform/machine)
                               "compilerSha256" (when compiler (u/sha256-hex (.read_bytes compiler)))
                               "crossCompiledProbe" (boolean probe-arg) "probeSha256" (u/sha256-hex (.read_bytes probe))

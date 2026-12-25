@@ -421,6 +421,10 @@
           (pj-is M S k ":export") (if (= (pj-next M (pj-next M k)) 0) (pj-declare M L P S (pj-next M k)) (let [w (pj-err M E-PROJ-NSFORM c)] P))
           (pj-is M S k ":schemas") (pj-own-schemas M L P S (pj-next M k))   ; R6A
           (pj-is M S k ":capabilities") (let [w (if (pj-caps-form? M (pj-next M k)) (pj-r5b-decl M L S (pj-next M k)) (pj-err M E-PROJ-NSFORM c))] P)   ; R5B
+          (pj-is M S k ":command")   ; KOTOBA-1073: (:command main); read from the entry by pj-command?
+            (let [m (pj-next M k)]
+              (if (and (not= m 0) (= (pj-kind M m) ND-SYM) (pj-is M S m "main") (= (pj-next M m) 0)) P
+                (let [w (if (and (not= m 0) (= (pj-kind M m) ND-SYM)) (pj-err M E-NAMES-COMMAND m) (pj-err M E-PROJ-NSFORM c))] P)))
           (pj-is M S k ":refer-clojure") P
           (pj-is M S k ":params") (pj-tpl-params M L P S (pj-next M k) k)   ; R6D: a template whose parameters all have defaults
           (pj-is M S k ":use") (let [w (pj-err M E-PROJ-USE k)] P)
@@ -444,6 +448,86 @@
                   (cond (not (pj-ok M)) P2
                         (and (= (pj-mf L cur pj-mf-entry) 0) (= (pj-mf L cur pj-mf-expk) 0) (= (pj-count-pub M S) 0)) (let [w2 (pj-err M E-PROJ-NOTHING nmn)] P2)
                         :else P2)))))
+
+;; ---- the ns form of a file, before the file is compiled -------------------------------------------------------------------
+;; Read form by form with the skip functions of the lexer: a comment, a string or #_ is never taken for the ns form, any
+;; whitespace may stand anywhere, and #?( ..) is read as the compiler reads it.
+;; the next form of a sequence from p, or -1 at its end
+(defn- pj-sk-item [S :string p :i64] :i64
+  (let [q (lx-sk-ws S p)] (cond (>= q (string-length S)) -1 (lx-closer? (lx-ch S q)) -1 :else q)))
+(defn- pj-sk-ch [S :string p :i64] :i64 (if (< p (string-length S)) (lx-ch S p) 0))
+;; 3 at #?(, 4 at #?@(, else 0
+(defn- pj-sk-cond [S :string p :i64] :i64
+  (cond (not (and (= (lx-ch S p) 35) (= (pj-sk-ch S (+ p 1)) 63))) 0
+        (= (pj-sk-ch S (+ p 2)) 40) 3
+        (and (= (pj-sk-ch S (+ p 2)) 64) (= (pj-sk-ch S (+ p 3)) 40)) 4 :else 0))
+;; what the reader sees at the form p: its start, or -1 for nothing
+(defn- pj-sk-seen [S :string p :i64] :i64
+  (cond (and (= (lx-ch S p) 35) (= (pj-sk-ch S (+ p 1)) 95)) -1
+        (= (pj-sk-cond S p) 3) (let [v (lx-rc-sel S (+ p 3) -1)] (if (< v 0) -1 (pj-sk-seen S v)))
+        (= (lx-ch S p) 94) (let [m (lx-sk-next S (+ p 1)) q (if (< m 0) -1 (pj-sk-item S m))] (if (< q 0) -1 (pj-sk-seen S q)))
+        :else p))
+;; the first thing seen in the sequence from p, or -1
+(defn- pj-sk-first [S :string p :i64] :i64
+  (loop [p p]
+    (let [q (pj-sk-item S p) v (if (< q 0) -1 (pj-sk-seen S q)) e (if (or (< q 0) (>= v 0)) -1 (lx-sk-form S q))]
+      (if (or (>= v 0) (< e 0)) v (recur e)))))
+(defn- pj-sk-word [S :string p :i64] :string (if (< p 0) "" (string-substring S p (lx-sk-atom S p))))
+;; after the word w when it is the head of the list at p, else -1
+(defn- pj-sk-head [S :string p :i64 w :string] :i64
+  (let [h (if (or (< p 0) (not= (lx-ch S p) 40)) -1 (pj-sk-first S (+ p 1)))]
+    (if (and (>= h 0) (string=? (pj-sk-word S h) w)) (+ h (string-length w)) -1)))
+;; after the word ns of the first ns form, or -1
+(defn- pj-ns-at [S :string] :i64
+  (loop [p 0]
+    (let [q (pj-sk-item S p) h (if (< q 0) -1 (pj-sk-head S (pj-sk-seen S q) "ns")) e (if (or (< q 0) (>= h 0)) -1 (lx-sk-form S q))]
+      (if (or (>= h 0) (< e 0)) h (recur e)))))
+;; a plain name at p, or ""
+(defn- pj-sk-name [S :string p :i64] :string
+  (if (or (< p 0) (= (lx-ch S p) 58)) "" (pj-sk-word S p)))
+(defn- pj-ns-name [S :string] :string
+  (let [at (pj-ns-at S)] (if (< at 0) "" (pj-sk-name S (pj-sk-first S at)))))
+;; the namespaces of the vectors [NAME ...] from p, one per line
+(defn- pj-ns-specs [S :string p0 :i64 out0 :string] :string
+  (loop [p p0 out out0]
+    (let [q (pj-sk-item S p)]
+      (if (< q 0) out
+        (let [e (lx-sk-form S q) splice (= (pj-sk-cond S q) 4)
+              v (if splice (lx-rc-sel S (+ q 4) -1) (pj-sk-seen S q))
+              nm (if (and (>= v 0) (not splice) (= (lx-ch S v) 91)) (pj-sk-name S (pj-sk-first S (+ v 1))) "")
+              o (cond (and splice (>= v 0)) (pj-ns-specs S (+ v 1) out)
+                      (= (string-length nm) 0) out
+                      :else (string-concat out (string-concat nm "\n")))]
+          (if (< e 0) o (recur e o)))))))
+;; the namespaces of every (:require ..) clause from p, one per line. Only a list of files to look for: a name that is wrong or
+;; missing here is found by the compiler, which reads the same files again.
+(defn- pj-ns-clauses [S :string p0 :i64 out0 :string] :string
+  (loop [p p0 out out0]
+    (let [q (pj-sk-item S p)]
+      (if (< q 0) out
+        (let [e (lx-sk-form S q) splice (= (pj-sk-cond S q) 4)
+              v (if splice (lx-rc-sel S (+ q 4) -1) (pj-sk-seen S q))
+              h (if splice -1 (pj-sk-head S v ":require"))
+              o (cond (and splice (>= v 0)) (pj-ns-clauses S (+ v 1) out) (>= h 0) (pj-ns-specs S h out) :else out)]
+          (if (< e 0) o (recur e o)))))))
+(defn- pj-ns-requires [S :string] :string
+  (let [at (pj-ns-at S)] (if (< at 0) "" (pj-ns-clauses S at ""))))
+;; where the ns form exports the name w, or -1
+(defn- pj-ns-export [S :string w :string] :i64
+  (loop [p (pj-ns-at S) seen false]
+    (let [q (if (< p 0) (string-length S) (lx-sk-ws S p))]
+      (if (>= q (string-length S)) -1
+        (let [c (lx-ch S q) j (lx-sk-atom S q)]
+          (cond (= c 34) (recur (lx-sk-str S (+ q 1)) seen)
+                (= j q) (recur (+ q 1) seen)
+                (and seen (string=? (string-substring S q j) w)) q
+                :else (recur j (or seen (string=? (string-substring S q j) ":export") (string=? (string-substring S q j) ":kotoba/export")))))))))
+;; the ns form is compiled as a text after the file (n0 on): an exported name that the file does not define is shown in the file
+(defn- pj-export-back [M :vector-i64 S :string n0 :i64] :vector-i64
+  (let [a (vector-at M MM-ERR-A) b (vector-at M MM-ERR-B)]
+    (if (not (and (= (vector-at M MM-ERR) E-NAMES-EXPORT) (>= (vector-at M MM-ERR-POS) n0) (>= a n0) (< a b) (<= b (string-length S)))) M
+      (let [p (pj-ns-export S (string-substring S a b))]
+        (if (< p 0) M (-> M (mem-set MM-ERR-POS p) (mem-set MM-ERR-A p) (mem-set MM-ERR-B (+ p (- b a)))))))))
 
 ;; ---- discovery --------------------------------------------------------------------------------------------------------
 ;; resolve require edge r of module cur (depth d) to a module: an existing one, or a new one from the roots
@@ -1124,8 +1208,9 @@
 ;; R6A: an error inside the trailer's copy of the module's own schema text is moved to the original text
 (defn- pj-back1 [M :vector-i64 i :i64 c0 :i64 c1 :i64 d :i64] :vector-i64
   (let [v (vector-at M i)] (if (and (>= v c0) (<= v c1) (> d 0)) (vector-assoc! M i (- v d)) M)))
-(defn- pj-err-back [M :vector-i64 L :vector-i64 m :i64 n0 :i64] :vector-i64
-  (let [cp (pj-l L pj-k-owncpy)
+(defn- pj-err-back [M0 :vector-i64 L :vector-i64 S :string m :i64 n0 :i64] :vector-i64
+  (let [M (pj-export-back M0 S n0)
+        cp (pj-l L pj-k-owncpy)
         c0 (+ n0 cp)
         c1 (+ c0 (pj-l L pj-k-ownlen))
         d (- c0 (pj-mf L m pj-mf-sche))]
@@ -1153,7 +1238,7 @@
         M4 (if (pj-ok M3) (pj-c3 M3 L S H) M3)
         w9 (if (pj-ok M4) (pj-kw-note M4 L m) L)]   ; R6D
     (cond (ck-hint-again? H M4) (pj-module-h (pj-reset M4) L P m H)   ; R6C: the check asks by failing, so the error is cleared first (KOTOBA-1079)
-          (not (pj-ok M4)) (let [w2 (pj-err-back M4 L m (string-length S1))] P)   ; R6C: the trailer starts after the library
+          (not (pj-ok M4)) (let [w2 (pj-err-back M4 L S m (string-length S1))] P)   ; R6C: the trailer starts after the library
           (>= (pj-n L) (- pj-s-cap 1)) (let [w2 (pj-err M4 E-PROJ-IMAGE 0)] P)
           (not (pj-ok (pj-r5b-after M4 L P S m))) P   ; R5B: namespace :capabilities, stateful library exports
           (> (pj-l L pj-k-img) pj-img-cap) (let [w2 (pj-err M4 E-PROJ-IMAGE 0)] P)   ; LINK
@@ -1202,8 +1287,19 @@
         (cond (= c 0) 0
               (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":export")) (recur (pj-next M c))
               ;; R4B (agent R4B, coordinated in CONTRACT-REQUESTS): 20-names reads one (:schemas {..}) clause too
-              (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":schemas")) (recur (pj-next M c))
+              (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW)
+                   (or (pj-is M S (pj-first M c) ":schemas") (pj-is M S (pj-first M c) ":command"))) (recur (pj-next M c))
               :else 1)))))
+;; KOTOBA-1073: source text S is a command: its ns form has the clause (:command main)
+(defn- pj-command? [S :string] :bool
+  (if (< (string-index-of S ":command") 0) false
+    (let [M0 (lx-run (mem-set (mem-new) MM-SRC-LEN (string-length S)) S) M (if (= (vector-at M0 MM-ERR) 0) (rd-run M0 S) M0)
+          ns (if (= (vector-at M MM-ERR) 0) (pj-first M (vector-at M MM-ROOT)) 0)]
+      (if (or (= ns 0) (not (pj-head? M S ns "ns"))) false
+        (loop [c (pj-next M (pj-next M (pj-first M ns)))]
+          (cond (= c 0) false
+                (and (= (pj-kind M c) ND-LIST) (= (pj-kind M (pj-first M c)) ND-KW) (pj-is M S (pj-first M c) ":command")) true
+                :else (recur (pj-next M c))))))))
 
 ;; ==== separate mode (design 3.3, option C): module objects and `seed link` ================================================
 ;;   seed compile <file> --emit-module [--entry] --object-dir O --output <x.kso>
@@ -1588,7 +1684,7 @@
         (string=? s ":io/write-error") 39 (string=? s ":io/read") 41 (string=? s ":gpu/compute") 42
         (string=? s ":process/spawn") 20 (string=? s ":entropy/draw") 23 (string=? s ":sys/cwd") 40
         (string=? s ":net/listen") 43 (string=? s ":net/accept") 44 (string=? s ":net/dial") 45
-        (string=? s ":net/read") 46 (string=? s ":net/write") 47 :else -1))
+        (string=? s ":net/read") 46 (string=? s ":net/write") 47 (string=? s ":fs/read") 48 (string=? s ":fs/write") 49 :else -1))
 ;; the other names of the capability catalogue (lang/capability-catalog.edn, kotoba-lang/kotoba-lang). This compiler has no
 ;; call for them, so no program can use one; a clause may still list one. Every remaining name is refused (E2185).
 (defn- pj-r5b-catalogue? [s :string] :bool

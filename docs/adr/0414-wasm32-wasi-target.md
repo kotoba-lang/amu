@@ -115,7 +115,8 @@ compiler.
 
 ## Not decided here
 
-- A wasm32 project linker (E7107).
+- A wasm32 project linker (E7107). Since KOTOBA-1089 the public form (`--format public`, `amu compile ENTRY
+  --target wasm32-wasi`) links programs of several files; the form above and `wasm32-browser` still refuse them.
 - WASI preview 2 / the component model.
 - Writable files.
 - Sockets.

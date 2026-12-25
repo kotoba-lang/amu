@@ -1,6 +1,8 @@
 name: differential
 # amu#2002: the pinned Linux compilers must agree with an independent evaluator on random programs and on every case that
 # was once compiled wrongly. selfhost-native proves that the pinned images come from this source.
+# macos-code is the ARM64 code that the compiler writes for macOS (seed/41), run on Linux under qemu. Its compiler is built
+# from the source of the change, so a change is tested before its pins are made.
 # A change runs fixed seeds. Every night runs new seeds on main, and only a failure there opens or updates an issue.
 on:
   workflow_dispatch:
@@ -30,6 +32,7 @@ jobs:
         include:
           - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
           - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
+          - {target: macos-code, runner: ubuntu-24.04, compiler: ./amu-from-source}
     name: fixed-seeds (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -37,10 +40,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Known cases and 500 fixed-seed programs in each of the four modes
+      - name: Build the compiler from this source, and install qemu
+        if: matrix.target == 'macos-code'
+        run: |
+          python3 fuzz/differential/build.py bin/amu-linux-x86_64 ./amu-from-source
+          command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
+      - name: Known cases and 500 fixed-seed programs in each of the five modes
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode general,vector,trap,diamond --seed 0 --count 500 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,fold --seed 0 --count 500 --jobs 4 --fuel
           --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - name: 150 fixed-seed programs with maps and sets of every size (KOTOBA-1086)
         if: matrix.target == 'x86_64-linux'
@@ -56,6 +64,29 @@ jobs:
           name: differential-failed-${{ matrix.target }}
           path: ${{ runner.temp }}/failed
           if-no-files-found: ignore
+  # A compiled program and the compiler start with a large environment, many arguments and small stacks (amu#2025). The compiler
+  # is built from the source of the change, twice, so that the second one starts with the new start code itself.
+  start:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: x86_64-linux, runner: ubuntu-24.04, compiler: bin/amu-linux-x86_64}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, compiler: seed/bootstrap/aarch64-linux-static-root.elf}
+    name: start (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the compiler from this source, twice
+        run: |
+          python3 fuzz/differential/build.py ${{ matrix.compiler }} ./amu-first ${{ matrix.target }}
+          python3 fuzz/differential/build.py ./amu-first ./amu-second ${{ matrix.target }}
+      - name: Large environments, many arguments and small stacks
+        run: python3 scripts/seed/check-start-limits.py --compiler ./amu-second --target ${{ matrix.target }}
   nightly:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
@@ -68,11 +99,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Build the compiler from this source, and install qemu
+        if: matrix.target == 'macos-code'
+        run: |
+          python3 fuzz/differential/build.py bin/amu-linux-x86_64 ./amu-from-source
+          command -v qemu-aarch64-static || { sudo apt-get update -qq; sudo apt-get install -y -qq qemu-user-static; }
       # The run number makes the seeds new every time; the same run repeated by hand uses the same seeds.
-      - name: 8,000 programs with new seeds in each of the four modes
+      - name: 8,000 programs with new seeds in each of the five modes
         run: >-
           python3 fuzz/differential/run.py --compiler ${{ matrix.compiler }} --target ${{ matrix.target }}
-          --mode general,vector,trap,diamond --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
+          --mode general,vector,trap,diamond,fold --seed "$((GITHUB_RUN_NUMBER * 10000))" --count 8000 --jobs 4 --fuel
           --seconds 3000 --cases fuzz/differential/cases --keep "$RUNNER_TEMP/failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()

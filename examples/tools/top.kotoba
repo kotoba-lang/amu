@@ -1,0 +1,36 @@
+;; top: the most frequent words of standard input or of a file
+(ns top (:command main))
+
+(defn upper? [c :i64] :bool (and (>= c 65) (<= c 90)))
+(defn letter? [c :i64] :bool
+  (or (upper? c) (and (>= c 97) (<= c 122)) (and (>= c 48) (<= c 57)) (= c 39) (>= c 128)))
+(defn width [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))
+
+;; A to Z become a to z. string-fold-case does this too, but it stops at a letter outside ASCII.
+(defn lower [word :string] :string
+  (let [from (string-to-utf8 word) n (bytes-count from) to (vector-alloc n)]
+    (doseq [i (range n)]
+      (let [b (bytes-at from i)] (vector-assoc! to i (if (upper? b) (+ b 32) b))))
+    (string-from-utf8 (bytes-from-vector-i64 to))))
+
+(defn count-words [text :string] [:map :string :i64]
+  (loop [i 0 start 0 capitals false counts (typed-map-new [:map :string :i64])]
+    (let [end? (>= i (string-length text)) c (if end? 32 (string-code-point-at text i))]
+      (cond (letter? c) (recur (+ i (width c)) start (or capitals (upper? c)) counts)
+            (> i start) (let [found (string-substring text start i) word (if capitals (lower found) found)]
+                          (recur (+ i 1) (+ i 1) false (assoc counts word (+ 1 (get counts word 0)))))
+            end? counts
+            :else (recur (+ i 1) (+ i 1) false counts)))))
+
+(defn main [] :i64
+  (let [args *command-line-args*
+        n (option-value (parse-long (if (empty? args) "10" (first args))) 0)]
+    (if (< n 1)
+      (do (eprintln "usage: top [HOW-MANY [FILE]]") 2)
+      (let [text (if (> (count args) 1) (slurp (second args)) (slurp *in*))
+            counts (count-words text)]
+        ;; sort knows only text, so the count goes in front of the word: the largest count gives the smallest number
+        (doseq [line (take n (sort (map (fn [w] (str (- 9000000000 (get counts w 0)) " " w)) (keys counts))))]
+          (let [w (nth (string-split line " ") 1)]
+            (println (get counts w 0) w)))
+        0))))
