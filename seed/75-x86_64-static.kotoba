@@ -33,7 +33,93 @@
   (let [k (- f (vector-at M 198))]
     (cond (and (xs-on? M) (> (vector-at M 198) 0) (>= k 0) (< k XS-INTR-N)) k
           (and (xs-on? M) (> (vector-at M 200) 0) (= f (vector-at M 200))) 9
+          (and (xs-on? M) (> (vector-at M 202) 0) (= f (vector-at M 202))) 10
+          (and (xs-on? M) (> (vector-at M 203) 0) (= f (vector-at M 203))) 11
           :else -1)))
+
+;; ---- x86-64 CPUID + SHA-NI helpers (KOTOBA-1083 commit 2) ---------------------
+;; Emits SSE2/SSSE3/SSE4.1/SHA-NI instructions using caller-saved xmm0..xmm9 and
+;; GPRs rax/rcx/rdx/rsi/rdi only (r9 context and all callee-saved GPRs preserved).
+(defn- xs-rex [M :vector-i64 w :i64 r :i64 b :i64] :vector-i64
+  (let [v (bit-or 0x40 (bit-or (i64-shift-left w 3)
+                  (bit-or (i64-shift-left (u64-shift-right r 3) 2) (u64-shift-right b 3))))]
+    (if (= v 0x40) M (xg-byte M v))))
+(defn- xs-modrm [M :vector-i64 mod :i64 reg :i64 rm :i64] :vector-i64
+  (xg-byte M (bit-or (i64-shift-left mod 6) (bit-or (i64-shift-left (bit-and reg 7) 3) (bit-and rm 7)))))
+(defn- xs-mem [M :vector-i64 reg :i64 base :i64 disp :i64] :vector-i64
+  (cond (and (= disp 0) (not= (bit-and base 7) 5)) (xs-modrm M 0 reg base)
+        (and (>= disp -128) (<= disp 127)) (-> M (xs-modrm 1 reg base) (xg-byte (bit-and disp 255)))
+        :else (-> M (xs-modrm 2 reg base) (xg-bytes (bit-and disp 0xffffffff) 4))))
+(defn- xs-movdqu-ld [M :vector-i64 dst :i64 base :i64 disp :i64] :vector-i64
+  (-> M (xg-byte 0xf3) (xs-rex 0 dst base) (xg-bytes 0x6f0f 2) (xs-mem dst base disp)))
+(defn- xs-movdqa-rr [M :vector-i64 dst :i64 src :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 dst src) (xg-bytes 0x6f0f 2) (xs-modrm 3 dst src)))
+(defn- xs-pshufb [M :vector-i64 dst :i64 src :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 dst src) (xg-bytes 0x00380f 3) (xs-modrm 3 dst src)))
+(defn- xs-pshufd [M :vector-i64 dst :i64 src :i64 imm :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 dst src) (xg-bytes 0x700f 2) (xs-modrm 3 dst src) (xg-byte imm)))
+(defn- xs-palignr [M :vector-i64 dst :i64 src :i64 imm :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 dst src) (xg-bytes 0x0f3a0f 3) (xs-modrm 3 dst src) (xg-byte imm)))
+(defn- xs-paddd-rr [M :vector-i64 dst :i64 src :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 dst src) (xg-bytes 0xfe0f 2) (xs-modrm 3 dst src)))
+(defn- xs-punpcklqdq [M :vector-i64 dst :i64 src :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 dst src) (xg-bytes 0x6c0f 2) (xs-modrm 3 dst src)))
+(defn- xs-movq-xr [M :vector-i64 dst :i64 src :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 1 dst src) (xg-bytes 0x6e0f 2) (xs-modrm 3 dst src)))
+(defn- xs-movd-xm [M :vector-i64 dst :i64 base :i64 disp :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 dst base) (xg-bytes 0x6e0f 2) (xs-mem dst base disp)))
+(defn- xs-movd-mx [M :vector-i64 base :i64 disp :i64 src :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 src base) (xg-bytes 0x7e0f 2) (xs-mem src base disp)))
+(defn- xs-pinsrd-m [M :vector-i64 dst :i64 base :i64 disp :i64 imm :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 dst base) (xg-bytes 0x223a0f 3) (xs-modrm 1 dst base) (xg-byte disp) (xg-byte imm)))
+(defn- xs-pextrd-m [M :vector-i64 base :i64 disp :i64 src :i64 imm :i64] :vector-i64
+  (-> M (xg-byte 0x66) (xs-rex 0 src base) (xg-bytes 0x163a0f 3) (xs-modrm 1 src base) (xg-byte disp) (xg-byte imm)))
+(defn- xs-sha-op [M :vector-i64 op3 :i64 dst :i64 src :i64] :vector-i64
+  (-> M (xs-rex 0 dst src) (xg-bytes op3 3) (xs-modrm 3 dst src)))
+(defn- xs-shani-r4 [M :vector-i64 g :i64] :vector-i64
+  (let [cur (+ 3 (bit-and g 3))
+        nxt (+ 3 (bit-and (inc g) 3))
+        prv1 (+ 3 (bit-and (+ g 3) 3))
+        m0 (if (< g 4)
+             (-> M (xs-movdqu-ld cur 6 (* g 16)) (xs-pshufb cur 9))
+             M)
+        m1 (-> m0 (xs-movdqu-ld 0 1 (* g 16)) (xs-paddd-rr 0 cur)
+               (xs-sha-op 0xcb380f 2 1) (xs-pshufd 0 0 0x0e) (xs-sha-op 0xcb380f 1 2))
+        m2 (if (and (>= g 3) (<= g 14))
+             (-> m1 (xs-movdqa-rr 0 cur) (xs-palignr 0 prv1 4)
+                 (xs-paddd-rr nxt 0) (xs-sha-op 0xcd380f nxt cur))
+             m1)]
+    (if (and (>= g 1) (<= g 13))
+      (xs-sha-op m2 0xcc380f prv1 cur)
+      m2)))
+(defn- xs-cpuid-shani [M :vector-i64] :vector-i64
+  ;; Returns 1 if CPUID max leaf >= 7, SSSE3 (leaf1 ecx.9), SSE4.1 (leaf1 ecx.19), SHA-NI (leaf7.0 ebx.29).
+  (-> M (xg-bytes 0xc931c03153 5) (xg-bytes 0x07f883a20f 5) (xg-bytes 0x2f72 2)
+      (xg-bytes 0x00000001b8 5) (xg-bytes 0xa20fc931 4)
+      (xg-bytes 0x00080200e181 6) (xg-bytes 0x00080200f981 6) (xg-bytes 0x1875 2)
+      (xg-bytes 0x00000007b8 5) (xg-bytes 0xa20fc931 4)
+      (xg-bytes 0x20000000c3f7 6) (xg-bytes 0x0774 2)
+      (xg-bytes 0x00000001b8 5) (xg-bytes 0x02eb 2)
+      (xg-bytes 0xc031 2) (xg-byte 0x5b)))
+(defn- xs-shani-blocks [M :vector-i64] :vector-i64
+  ;; rdi=h (8 x u64), rsi=blk (n * 64B), rdx=nblocks, rcx=ktab (64 x u32 LE).
+  (let [m0 (-> M (xg-bytes 0xd28548 3) (xg-bytes 0x8e0f 2))
+        jle (xg-pos m0)
+        m1 (-> m0 (xg-bytes 0 4)
+               (xg-bytes 0xb848 2) (xg-bytes 0x0405060700010203 8) (xs-movq-xr 9 0)
+               (xg-bytes 0xb848 2) (xg-bytes 0x0c0d0e0f08090a0b 8) (xs-movq-xr 0 0) (xs-punpcklqdq 9 0)
+               (xs-movd-xm 1 7 40) (xs-pinsrd-m 1 7 32 1) (xs-pinsrd-m 1 7 8 2) (xs-pinsrd-m 1 7 0 3)
+               (xs-movd-xm 2 7 56) (xs-pinsrd-m 2 7 48 1) (xs-pinsrd-m 2 7 24 2) (xs-pinsrd-m 2 7 16 3))
+        lp (xg-pos m1)
+        m2 (-> m1 (xs-movdqa-rr 7 1) (xs-movdqa-rr 8 2))
+        m3 (loop [cur m2 g 0] (if (= g 16) cur (recur (xs-shani-r4 cur g) (inc g))))
+        m4 (-> m3 (xs-paddd-rr 1 7) (xs-paddd-rr 2 8)
+               (xg-bytes 0x40c68348 4) (xg-bytes 0xcaff48 3) (xg-bytes 0x850f 2))
+        jnz (xg-pos m4)
+        m5 (-> m4 (xg-bytes 0 4) (xg-patch32 jnz lp)
+               (xs-movd-mx 7 40 1) (xs-pextrd-m 7 32 1 1) (xs-pextrd-m 7 8 1 2) (xs-pextrd-m 7 0 1 3)
+               (xs-movd-mx 7 56 2) (xs-pextrd-m 7 48 2 1) (xs-pextrd-m 7 24 2 2) (xs-pextrd-m 7 16 2 3))]
+    (xg-patch32 m5 jle (xg-pos m5))))
 
 
 ;; ---- intrinsics: operands are the call's temps t .. t+n-1 ----------------------
@@ -68,6 +154,10 @@
           (xg-bytes 0x18488b48 4) (xg-bytes 0x20408b4c 4) (xg-bytes 0x28488b4c 4)
           (xg-load t 0x9d8b4c) (xg-bytes 0xc031 2) (xg-bytes 0xd3ff41 3)
           (xg-bytes 0xf84d8b4c 4) (xg-save t))
+    10 (-> M (xs-cpuid-shani) (xg-save t))
+    11 (-> M (xg-load t 0xbd8b48) (xg-load (inc t) 0xb58b48)
+           (xg-load (+ t 2) 0x958b48) (xg-load (+ t 3) 0x8d8b48)
+           (xs-shani-blocks) (xg-bytes 0xc031 2) (xg-bytes 0xf84d8b4c 4) (xg-save t))
     (xg-err M 7101 OP-CALL)))
 ;; mov r10, [rax + 48 + 8k] ; mov [rsp + 8k], r10 for k = 0..7
 (defn- xs-ccall-stack [M :vector-i64 k :i64] :vector-i64
@@ -108,6 +198,10 @@
             (if (= (vector-at M 199) 0) (mem-set M 199 f) (xg-err M 7102 f))
           (string=? (string-substring S a b) "kxrt-ccall")
             (if (and (xs-plat? M) (= (vector-at M 200) 0)) (mem-set M 200 f) (xg-err M 7102 f))
+          (string=? (string-substring S a b) "kxrt-cpuid-shani")
+            (if (= (vector-at M 202) 0) (mem-set M 202 f) (xg-err M 7102 f))
+          (string=? (string-substring S a b) "kxrt-sha256-ni-blocks")
+            (if (= (vector-at M 203) 0) (mem-set M 203 f) (xg-err M 7102 f))
           ;; the platform API (seed/78 checks the program's calls by name)
           (xs-prefix? S a b "kxrt-p-") (if (= (xg-get M 2) 3) M (xg-err M 7102 f))
           ;; route B2's API (seed/98 checks the program's calls by name)

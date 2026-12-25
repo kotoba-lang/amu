@@ -26,6 +26,8 @@
 (defn- kxrt-call-main [ctx :i64] :i64 0)
 (defn- kxrt-trap [code :i64] :i64 0)
 (defn- kxrt-call-at [addr :i64 ctx :i64 argv :i64] :i64 0)
+(defn- kxrt-cpuid-shani [] :i64 0)
+(defn- kxrt-sha256-ni-blocks [h :i64 blk :i64 n :i64 ktab :i64] :i64 0)
 
 ;; ---- globals: G = context + 1024 (inside the image's RW segment) ----
 ;; 0 pairs 8 pair-used 16 validated 24 pool 32 pool-used 40 vectors 48 vector-used
@@ -1690,11 +1692,37 @@
               t2 (kxrt-u32 (+ (bit-xor (kxrt-rotr va 2) (bit-xor (kxrt-rotr va 13) (kxrt-rotr va 22)))
                               (bit-xor (bit-and va vb) (bit-xor (bit-and va vc) (bit-and vb vc)))))]
           (recur (inc i) (kxrt-u32 (+ t1 t2)) va vb vc (kxrt-u32 (+ vd t1)) ve vf vg))))))
+(defn- kxrt-sha-ktab-init [dst :i64] :i64
+  (loop [i 0]
+    (if (= i 64) 0
+      (let [k (kxrt-sha-k i) p (+ dst (* 4 i))
+            z0 (kxrt-store8 p (bit-and k 255))
+            z1 (kxrt-store8 (+ p 1) (bit-and (u64-shift-right k 8) 255))
+            z2 (kxrt-store8 (+ p 2) (bit-and (u64-shift-right k 16) 255))
+            z3 (kxrt-store8 (+ p 3) (bit-and (u64-shift-right k 24) 255))]
+        (recur (inc i))))))
+(defn- kxrt-sha-mode [] :i64
+  (let [m (kxrt-gl 808)]
+    (if (not= m 0) m
+      (let [off (if (= (kxrt-gl 88) 0) 0 (kxrt-env 0x5f4f4e5f4558454b 0x3d494e414853 0 14))
+            forced (and (not= off 0) (= (kxrt-load8 off) 49))
+            use-ni (and (not forced) (= (kxrt-cpuid-shani) 1))
+            z (if use-ni (kxrt-sha-ktab-init (+ (kxrt-gl 200) 14080)) 0)
+            nm (if use-ni 2 1)
+            w (kxrt-gs 808 nm)]
+        nm))))
+(defn- kxrt-sha-blocks [h :i64 w :i64 blk :i64 nb :i64] :i64
+  (if (<= nb 0) 0
+    (if (= (kxrt-sha-mode) 2)
+      (kxrt-sha256-ni-blocks h blk nb (+ (kxrt-gl 200) 14080))
+      (loop [i 0] (if (= i nb) 0 (let [y (kxrt-sha-block h w (+ blk (* 64 i)))] (recur (inc i))))))))
 (defn- kxrt-sha256 [req :i64] :i64
   (let [v (kxrt-valid req) a (kxrt-saddr req) n (kxrt-ps req) s (+ (kxrt-gl 200) 13312)
         h s w (+ s 64) tail (+ s 576) hex (+ s 704)
         z (loop [i 0] (if (= i 8) 0 (let [y (kxrt-store64 (+ h (* 8 i)) (kxrt-sha-h0 i))] (recur (inc i)))))
-        done (loop [d 0] (if (> (+ d 64) n) d (let [y (kxrt-sha-block h w (+ a d))] (recur (+ d 64)))))
+        nb (quot n 64)
+        b0 (kxrt-sha-blocks h w a nb)
+        done (* nb 64)
         rest (- n done)
         c (kxrt-copy tail (+ a done) rest)
         p (kxrt-store8 (+ tail rest) 128)
@@ -1702,8 +1730,7 @@
         zz (loop [i (inc rest)] (if (>= i padded) 0 (let [y (kxrt-store8 (+ tail i) 0)] (recur (inc i)))))
         bits (* n 8)
         lb (loop [i 0] (if (= i 8) 0 (let [y (kxrt-store8 (+ tail (- padded 1 i)) (bit-and (u64-shift-right bits (* 8 i)) 255))] (recur (inc i)))))
-        b1 (kxrt-sha-block h w tail)
-        b2 (if (= padded 128) (kxrt-sha-block h w (+ tail 64)) 0)
+        b1 (kxrt-sha-blocks h w tail (if (= padded 128) 2 1))
         hx (loop [i 0]
              (if (= i 32) 0
                (let [word (kxrt-load64 (+ h (* 8 (quot i 4)))) byte (bit-and (u64-shift-right word (* 8 (- 3 (- i (* 4 (quot i 4)))))) 255)
@@ -2913,7 +2940,7 @@
       (if (>= i n) 0
         (let [cl (kxrt-load64 (+ c 640))]
           (if (and (= cl 0) (>= (- n i) 64))
-            (let [z (kxrt-sha-block c (+ c 64) (+ a i))] (recur (+ i 64)))
+            (let [nb (quot (- n i) 64) z (kxrt-sha-blocks c (+ c 64) (+ a i) nb)] (recur (+ i (* nb 64))))
             (let [k (if (< (- 64 cl) (- n i)) (- 64 cl) (- n i))
                   z (kxrt-copy (+ c 576 cl) (+ a i) k)
                   y (if (= (+ cl k) 64)
@@ -2929,8 +2956,7 @@
         zz (loop [i (inc cl)] (if (>= i padded) 0 (let [y (kxrt-store8 (+ tail i) 0)] (recur (inc i)))))
         bits (* n 8)
         lb (loop [i 0] (if (= i 8) 0 (let [y (kxrt-store8 (+ tail (- padded 1 i)) (bit-and (u64-shift-right bits (* 8 i)) 255))] (recur (inc i)))))
-        b1 (kxrt-sha-block c (+ c 64) tail)
-        b2 (if (= padded 128) (kxrt-sha-block c (+ c 64) (+ tail 64)) 0)]
+        b1 (kxrt-sha-blocks c (+ c 64) tail (if (= padded 128) 2 1))]
     (loop [i 0]
       (if (= i 32) (kxrt-store8 (+ hex 64) 0)
         (let [word (kxrt-load64 (+ c (* 8 (quot i 4)))) byte (bit-and (u64-shift-right word (* 8 (- 3 (- i (* 4 (quot i 4)))))) 255)
@@ -3380,8 +3406,7 @@
   (loop [i 0] (if (= i 8) 0 (let [y (kxrt-store64 (+ st (* 8 i)) (kxrt-sha-h0 i))] (recur (inc i))))))
 (defn- kxrt-p-sha256-blocks [st :i64 a :i64 n :i64] :i64
   (if (or (< n 0) (not= (bit-and n 63) 0)) -22
-    (let [w (+ (kxrt-plat-scratch) 1024)]
-      (loop [d 0] (if (>= d n) n (let [y (kxrt-sha-block st w (+ a d))] (recur (+ d 64))))))))
+    (let [w (+ (kxrt-plat-scratch) 1024) z (kxrt-sha-blocks st w a (quot n 64))] n)))
 (defn- kxrt-p-sha256-finish [st :i64 a :i64 n :i64 total :i64 out :i64] :i64
   (if (or (< n 0) (< total n)) -22
     (let [w (+ (kxrt-plat-scratch) 1024) tail (+ (kxrt-plat-scratch) 1536)
@@ -3394,8 +3419,7 @@
           zz (loop [i (inc rest)] (if (>= i padded) 0 (let [y (kxrt-store8 (+ tail i) 0)] (recur (inc i)))))
           bits (* total 8)
           lb (loop [i 0] (if (= i 8) 0 (let [y (kxrt-store8 (+ tail (- padded 1 i)) (bit-and (u64-shift-right bits (* 8 i)) 255))] (recur (inc i)))))
-          b1 (kxrt-sha-block st w tail)
-          b2 (if (= padded 128) (kxrt-sha-block st w (+ tail 64)) 0)]
+          b1 (kxrt-sha-blocks st w tail (if (= padded 128) 2 1))]
       (loop [i 0]
         (if (= i 32) 32
           (let [word (kxrt-load64 (+ st (* 8 (quot i 4))))
