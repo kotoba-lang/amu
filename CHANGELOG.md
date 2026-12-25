@@ -9,7 +9,7 @@ what changed for a person who uses `amu` and what action, if any, is required.
 Older pre-release notes reconstructed before the first tagged preview stay below
 under "Earlier changes (pre-release)" and "History".
 
-## [v0.1.0-preview.4] — Unreleased
+## [v0.1.0-preview.4] — 2026-12-25
 
 ### What changed for you
 
@@ -19,6 +19,8 @@ under "Earlier changes (pre-release)" and "History".
 - **`..` in paths on macOS (`KOTOBA-1073`).** `amu run app.kotoba --source-path ../lib` works; it was refused with `ELOCK cannot construct a bounded project lock`. `.`, `..` and links to folders are accepted in the file name, `--source-path`, `--source-lock` and `-o` of `check`, `compile` and `run`, as on Linux.
 - **Refusals name the path and the reason, on macOS and Linux.** For example `amu: EPATH --source-path ../none does not exist`, `amu: EINPUT app.kotoba is a link; give the file it points to`, `amu: EOUTPUT cannot create ../x: that name is taken (existing files are preserved)`. A `--source-path` that does not exist is now refused at once, also when no module is searched in it.
 - **`..` after a link to a folder, on Linux.** For a program of one file, `amu run link/../c.kotoba` now reads the file the system means, the one beside the folder that the link leads to. Before, amu read `c.kotoba` beside the link, which can be another file. The same holds for `check`, `compile` and `-o`.
+- **Vectors that grow and change (`KOTOBA-1084`, `KOTOBA-1085`, ADR 0432, `amu#2010`).** `conj` in a loop no longer copies the vector each time on macOS, so a vector, queue, stack or heap can grow to a million items. `vector-assoc!` changes the vector itself, on every system. A different vector never changes: if you made `b` from `a` with `conj`, `drop` or `vector-assoc`, a change to one is not seen in the other. `conj` on a vector that is older than the `arena-scope` around it still copies.
+- **Quicker starts and builds on macOS (`KOTOBA-1064`).** `amu run` starts a small program that it already built in about 5 ms, without building it again. Builds and `amu check` do less work: amu builds itself in 3.3 s instead of 16 s on an Apple M4. Loops that divide are quicker again (`primecount` 8.7 ms, `v0.1.0-preview.3` 12.2 ms in the same run). See `docs/benchmarks/preview4-20261226`.
 - **Reading a text character by character is quicker (`KOTOBA-1096`).** `string-code-point-at` reads an ASCII character of a file, of the input or of a text that the program has built without a call into the runtime, on macOS and on Linux x86-64. Before, this was so only for the texts written in the program, and only on macOS. A loop over 10 MB took 26 ms instead of 420 ms on an Apple M4, and 29 ms instead of 322 ms on a busy Linux machine. Other characters and wrong positions are handled as before.
 - **An output that cannot be written, on Linux.** `amu compile p.kotoba -o no/such/folder/x` now answers with one sentence (`EOUTPUT`), as on macOS. Before, a raw internal line was printed. A name that ends in `/` or `/.` and a name that is too long are refused in the same way, on both systems.
 - **Options in any place.** `amu check`, `compile` and `run` take their options anywhere before `--`, also before the file name. amu on Linux accepts the cache options too; it has no cache, so they change nothing there. `--` always ends the options: an option without its value is refused by name, and so is an empty value or one that starts with `--`. A file whose name is `--` is written `./--`.
@@ -41,11 +43,22 @@ under "Earlier changes (pre-release)" and "History".
 - **`amu definition-cids` works on Linux (`KOTOBA-1094`).** It answered `DSB:SOURCE:2004` for every file, because the command did not let it read the file. It also takes functions whose names are not ASCII; the name does not change the identity.
 - **Long lists on macOS (`KOTOBA-1094`, `KOTOBA-416`).** A `cond` with more than about 8,000 clauses ended amu on macOS without a sentence. 60,000 clauses compile now, as on Linux.
 
-## [v0.1.0-preview.3] — Unreleased
+### Known problems
 
-Drafted from `kotoba-preview-3` (`bd8d3e20a`). `amu#2018` (macOS `conj` in place
-and copies of shared vectors) needs one more repair and moves to
-`v0.1.0-preview.4`; `#2010` and `#2011` stay known problems in this release.
+- **`vector-assoc!` and old names (`amu#2011`).** `vector-assoc!` changes the vector itself, and every name of it sees the change. If you use its answer, go on with the new name and do not use the old one again. The compiler does not check this yet; a later version will refuse such a program. To keep the old vector, write `vector-assoc`, which copies.
+- **Large maps are slow to change (`amu#2039`).** Counting the words of a 10 MB text takes several seconds. In Wasm a run ends earlier with `out of memory` than on macOS and Linux.
+- **Maps written out inside each other.** About eight levels of maps with 31 entries each are refused (`function main frame=…`); six levels work.
+- **Memory** that a program used is given back only when it ends, or where you write `arena-scope`. One run can hold 256 MiB of text. A Wasm program can append to vectors about 2 million times.
+- **An argument that is not UTF-8** ends amu on macOS without a sentence.
+
+### What you must do
+
+- **`amu run` counts processor time.** A program that waits, or a test that relies on the old limit of 5 seconds on the clock, behaves differently. `--time-limit SECONDS` sets another limit.
+- **Write a value that starts with `--` as `./--name` or `--option=--name`.** A word that starts with `--` is no longer the value of an option.
+- **Write `wasm32-wasi`, not `wasm32`,** after `--target` on macOS.
+- **An action that is not allowed ends with exit code 126.**
+
+## [v0.1.0-preview.3] — 2026-12-25
 
 ### What changed for you
 

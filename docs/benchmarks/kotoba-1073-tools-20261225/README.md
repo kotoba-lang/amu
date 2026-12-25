@@ -1,5 +1,10 @@
 # Three small tools in Kotoba, C and Python (KOTOBA-1073), 2026-12-25
 
+> These are the numbers from before two later changes of the same day: vectors that grow in place on macOS
+> ([#2018](https://github.com/kotoba-lang/amu/pull/2018)) and quicker access to the letters of a text (`KOTOBA-1096`).
+> The numbers of `v0.1.0-preview.4` are in [`preview4-20261226`](../preview4-20261226/README.md): `csvsum` reads the whole
+> file on macOS, and `tally` is quicker than the Python version.
+
 `tally`, `csvsum` and `top` ([source](../../../examples/tools)) against the same tools in C (`cc -O2`) and Python, on files of
 10 MB. **Kotoba is the slowest in all three, and `csvsum` cannot read the whole file on macOS.** The reasons are below, each with an issue.
 
