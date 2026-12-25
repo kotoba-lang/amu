@@ -2644,7 +2644,10 @@
 (defn- xg-front-raw [S :string] :vector-i64
   (let [m (xg-front-s S)] (if (= (vector-at m MM-ERR) 0) (lw-run-raw m) m)))
 (defn- xg-source [S :string path :string out :string fuel :i64] :i64
-  (let [text (string-concat S (ck-r6b-lib S)) front (xg-front text)]
+  (let [text (string-concat S (ck-r6b-lib S))
+        front0 (xg-front-s text)
+        front1 (if (= (vector-at front0 MM-ERR) 0) (lw-vu-check front0 text (string-length S)) front0)
+        front (if (= (vector-at front1 MM-ERR) 0) (lw-run front1) front1)]
     (if (= (vector-at front MM-ERR) 0) (xg-report (xg-build front text fuel) path out) (drv-fail front path))))
 (defn- xg-budget [s :string] :i64
   (if (or (= (string-length s) 0) (> (string-length s) 16)) -1
