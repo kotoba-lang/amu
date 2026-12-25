@@ -20281,7 +20281,8 @@
       OP-BIN (< a BOP-F64-ADD)
       OP-CMP (< a CC-F64-EQ)
       OP-UN (or (= a UOP-NOT) (= a UOP-BITNOT))
-      OP-RT (or (and (= a RT-VECTOR-AT) (= c 2)) (and (= a RT-VECTOR-ASSOC-IN-PLACE) (= c 3)) (and (= a RT-VECTOR-COUNT) (= c 1))
+      OP-RT (or (and (= a RT-VECTOR-AT) (= c 2)) (and (= a RT-VECTOR-ASSOC-IN-PLACE) (= c 3))
+                (and (= a RT-VECTOR-ASSOC) (= c 3)) (and (= a RT-VECTOR-COUNT) (= c 1))
                 (and (= a RT-PAIR-SECOND) (= c 1)) (and (= a RT-STRING-CODE-POINT-AT) (= c 2)))
       false)))
 (defn- t2-scan-ok? [M :vector-i64 j :i64 end :i64] :bool
@@ -21390,6 +21391,8 @@
                   M2 (t2-read M1 (t2-tv M (+ x 2)) b)
                   M3 (t2-new M2 t2-vset h i (t2-last M2) b)]
               (t2-defset M3 (t2-tv M x) b h))
+            (= a RT-VECTOR-ASSOC)
+            (t2-ssa-call M (- 0 RT-VECTOR-ASSOC) x 3 b)
             (= a RT-PAIR-SECOND)
             (let [M1 (t2-read M (t2-tv M x) b)] (t2-emit-val M1 t2-slen 0 (t2-last M1) 0 b (t2-tv M x)))
             (or (= a RT-STRING-CODE-POINT-AT) (= a t2-rt-cpz))
@@ -25027,14 +25030,14 @@
 ;; (a call with stack arguments, more than 7, is a plain call followed by the return)
 (defn- t2-tailcall? [M :vector-i64 v :i64 v1 :i64] :bool
   (let [n (loop [w (inc v)] (cond (>= w v1) 0 (or (= (t2-op-of M w) t2-phi) (t2-gone? M w)) (recur (inc w)) :else w))]
-    (and (> n 0) (= (t2-op-of M n) t2-ret) (= (t2-res M (t2-vf M n t2-f-a)) v) (<= (t2-xf M v t2-x-uses) 1)
+    (and (> n 0) (> (t2-vf M v t2-f-a) 0) (= (t2-op-of M n) t2-ret) (= (t2-res M (t2-vf M n t2-f-a)) v) (<= (t2-xf M v t2-x-uses) 1)
          (<= (t2-vf M v t2-f-c) 7))))
 ;; a call ending block b that falls into a block R of only phis and a RET of the phi whose operand from b is the call
 ;; (an if whose call arm falls into the join that returns): a tail call too -- the fall edge is never taken
 (defn- t2-tail-fall? [M :vector-i64 v :i64 b :i64] :bool
   (let [R (t2-bget M t2-a-bf b)]
     (and (= (t2-bget M t2-a-bt b) -1) (>= R 0) (not= R b) (= (t2-bget M t2-a-breach R) 1)
-         (= (t2-lastval M b) v) (= (t2-op-of M v) t2-call)
+         (= (t2-lastval M b) v) (= (t2-op-of M v) t2-call) (> (t2-vf M v t2-f-a) 0)
          (<= (t2-xf M v t2-x-uses) 1) (<= (t2-vf M v t2-f-c) 7)
          (let [t (t2-lastval M R)]
            (and (> t 0) (= (t2-op-of M t) t2-ret)
@@ -25078,7 +25081,7 @@
        (= (gn-fnf M g FF-KIND) FK-PRIV) (= (gn-fnf M g FF-NPARAMS) n)
        (let [m (t2-g M (+ t2-a-pmin (* 4 g)))] (and (> m 0) (< m t2-mlinf)))))
 (defn- t2-hoff-call? [M :vector-i64 w :i64 tail :bool] :bool
-  (and (> (t2-g M t2-s-nslot) 0) (> (t2-handoff-x M w) 0)
+  (and (> (t2-g M t2-s-nslot) 0) (> (t2-vf M w t2-f-a) 0) (> (t2-handoff-x M w) 0)
        (or (and tail (<= (t2-vf M w t2-f-c) 3)) (t2-hent-known? M (t2-vf M w t2-f-a))
            (t2-hent-likely? M (t2-vf M w t2-f-a) (t2-vf M w t2-f-c)))))
 (defn- t2-handoff [M :vector-i64 v :i64] :vector-i64
@@ -25157,10 +25160,14 @@
                      hd (let [m (t2-handoff Mb v)] (t2-s m t2-s-vsize (+ (t2-g m t2-s-vsize) (- (vector-at m MM-CODE-N) at))))
                      :else Mb)
             k (vector-at Ma MM-FIX-N)
-            M1 (-> Ma (gn-fix FX-BL26 g) (gn-emit (enc-bl 0)) (cond-> (and hd (= (t2-g Ma t2-s-hoffk) 1)) (t2-hoff-add k sx))
-                   (cond-> (> ns 0) (gn-emit (enc-add-i 31 31 ns)))
-                   ;; x7 and x8 come back exact from such a callee: no reload through memory
-                   (cond-> (not (t2-x8r? Ma g)) (-> (gn-emit (enc-ldr 7 31 0)) (gn-emit (enc-ldr 8 7 CTX-FUEL)))))
+            M1 (if (< g 0)
+                 (-> Ma (gn-mov 3 2) (gn-mov 2 1) (gn-mov 1 0) (gn-mov 0 7)
+                        (gn-emit (enc-ldr 16 7 (- 0 g))) (gn-emit (enc-blr 16))
+                        (gn-emit (enc-ldr 7 31 0)) (gn-emit (enc-ldr 8 7 CTX-FUEL)))
+                 (-> Ma (gn-fix FX-BL26 g) (gn-emit (enc-bl 0)) (cond-> (and hd (= (t2-g Ma t2-s-hoffk) 1)) (t2-hoff-add k sx))
+                        (cond-> (> ns 0) (gn-emit (enc-add-i 31 31 ns)))
+                        ;; x7 and x8 come back exact from such a callee: no reload through memory
+                        (cond-> (not (t2-x8r? Ma g)) (-> (gn-emit (enc-ldr 7 31 0)) (gn-emit (enc-ldr 8 7 CTX-FUEL))))))
             M2 (if (or (> (t2-g M1 t2-s-nslot) 0) (t2-has-sd? M1))
                  (let [mcd (t2-mcd? M1 g)]
                    (-> M1 (t2-csac v true)
