@@ -155,6 +155,12 @@ $ amu run size.kotoba --allow-read notes.txt -- notes.txt
 
 [All names, limits and refusals](docs/small-tools.md), and [`wc` in 18 lines](seed/tests/small-tools/wc.kotoba).
 
+Three tools to use or to change, about 40 to 55 lines each ([compared with C and Python](docs/benchmarks/kotoba-1073-tools-20261225/README.md)):
+
+- [`tally`](examples/tools/tally.kotoba) counts lines, words and bytes of standard input or of several files.
+- [`csvsum`](examples/tools/csvsum.kotoba) adds up one column of a CSV file: `amu run csvsum.kotoba --allow-read sales.csv -- amount sales.csv`.
+- [`top`](examples/tools/top.kotoba) prints the most frequent words of a text.
+
 ## Performance (published benchmarks, including slower cases)
 
 Measured on an Apple M4 unless the row names another machine, and on earlier snapshots

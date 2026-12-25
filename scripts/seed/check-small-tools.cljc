@@ -6,7 +6,7 @@
 (ns check-small-tools
   (:require [basilisp.string :as str]
             [gate-util :as u])
-  (:import [concurrent.futures :as futures] fcntl operator os pathlib platform re resource shutil subprocess sys tempfile threading time))
+  (:import [concurrent.futures :as futures] atexit fcntl operator os pathlib platform re resource shutil signal subprocess sys tempfile threading time))
 
 (def sources (pathlib/Path u/root "seed/tests/small-tools"))
 (def mac? (= "Darwin" (platform/system)))
@@ -195,6 +195,39 @@
                                       ["compiled, file" [(.joinpath bin "wc") "--allow-read" "." "--" (.-name f)] ""]]]
                    (let [r (run argv :cwd d :in in)] (result (str "wc " name " " how) (= r [0 want ""]) [r want])))))
              (vec counted)))))
+
+;; the tools a person would use, examples/tools: [name tool arguments standard-input expected]; {F} is allowed for reading
+(def example-table
+  (let [csv "a,\"b \"\"x\"\"\",c\r\n1,\"2,5\",-0.5\r\n\r\n\"3\",,\"1.25\"\r\n4,x,\r\n"
+        words "The cat, the DOG; the cat's Éclair éclair\n"]
+    [["tally input" "tally" [] "one two\nthree\n" [0 "2 3 14\n" ""]]
+     ["tally words" "tally" ["-w"] "one two\nthree" [0 "3\n" ""]]
+     ["tally nothing" "tally" [] "" [0 "0 0 0\n" ""]]
+     ["tally files" "tally" ["{F}/a" "{F}/none" "{F}/b"] "" [1 "1 1 2 {F}/a\n0 2 7 {F}/b\n1 3 9 total\n" "tally: {F}/none does not exist\n"]]
+     ["tally lines of a file" "tally" ["-l" "{F}/a"] "" [0 "1 {F}/a\n" ""]]
+     ["csvsum" "csvsum" ["a"] csv [0 "8\n" ""]]
+     ["csvsum decimals" "csvsum" ["c"] csv [0 "0.75\n" ""]]
+     ["csvsum negative" "csvsum" ["n"] "n\n-0.25\n-1\n" [0 "-1.25\n" ""]]
+     ["csvsum quoted name" "csvsum" ["b \"x\""] csv [1 "" "csvsum: line 2: \"2,5\" is not a number\n"]]
+     ["csvsum no column" "csvsum" ["z"] csv [1 "" "csvsum: there is no column z\n"]]
+     ["csvsum nothing" "csvsum" ["z"] "" [1 "" "csvsum: there is no column z\n"]]
+     ["csvsum usage" "csvsum" [] "" [2 "" "usage: csvsum COLUMN [FILE]\n"]]
+     ["csvsum file" "csvsum" ["x" "{F}/c"] "" [0 "3.5\n" ""]]
+     ["top" "top" [] words [0 "3 the\n1 cat\n1 cat's\n1 dog\n1 Éclair\n1 éclair\n" ""]]
+     ["top 1" "top" ["1" "{F}/b"] "" [0 "1 bcd\n" ""]]
+     ["top nothing" "top" ["3"] "" [0 "" ""]]
+     ["top usage" "top" ["none"] "" [2 "" "usage: top [HOW-MANY [FILE]]\n"]]]))
+(defn example-steps [amu bin work]
+  (let [d (.joinpath work "examples") _ (.mkdir d) there (fn [x] (str/replace x "{F}" (str d)))
+        src (fn [t] (pathlib/Path u/root "examples/tools" (str t ".kotoba")))
+        _ (doseq [[f text] {"a" "x\n" "b" "yz\tbcd " "c" "y,x\n1,3\n2,.5\n"}] (.write_text (.joinpath d f) text))
+        built (vec (for [t ["tally" "csvsum" "top"]] (result (str "compile " t) (= 0 (first (run [amu "compile" (src t) "-o" (.joinpath bin t)] :cwd d))) t)))
+        steps (for [step example-table how ["run" "compiled"]] [step how])]
+    (concat built
+            (pmap* (fn [[[name tool args in [code out err]] how]]
+                     (let [got (run (concat (if (= how "run") [amu "run" (src tool)] [(.joinpath bin tool)]) ["--allow-read" d "--"] (map there args)) :cwd d :in (.encode in "utf-8"))]
+                       (result (str name " (" how ")") (= got [code (there out) (there err)]) got)))
+                   steps))))
 
 ;; what is said before a program starts, and by check and compile
 (defn command-steps [amu bin work]
@@ -386,6 +419,9 @@
   (let [amu (.resolve (pathlib/Path (or (u/opt args "--amu") "bin/amu")))
         only (u/opt args "--only")
         work (.resolve (pathlib/Path (tempfile/mkdtemp ** :prefix "amu-small-tools-")))
+        ;; the folder goes away after an abort as well
+        _ (atexit/register (fn [] (shutil/rmtree work ** :ignore_errors true)))
+        _ (signal/signal signal/SIGTERM (fn [_ _] (sys/exit 143)))
         _ (.chmod work 493)
         bin (.joinpath work "bin")
         _ (.mkdir bin)
@@ -400,7 +436,7 @@
             (when-not (.exists (.joinpath bin p))
               (.write_text (.joinpath bin p) "#!/bin/false\n") (.chmod (.joinpath bin p) 448)))
         table (apply concat (pmap* (fn [s] (run-step amu bin work s)) chosen))
-        results (vec (concat made table (when (nil? only) (concat (count-steps amu bin work) (command-steps amu bin work)))))
+        results (vec (concat made table (when (nil? only) (concat (count-steps amu bin work) (command-steps amu bin work) (example-steps amu bin work)))))
         bad (remove :ok results)
         wc-source (.read_text (.joinpath sources "wc.kotoba"))]
     (shutil/rmtree work ** :ignore_errors true)
