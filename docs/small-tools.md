@@ -42,6 +42,10 @@ the exit code (0 to 255; any other value gives 255). Without the clause nothing 
 `amu run` stops a program after 5 seconds of processor time, exit code 124. Waiting for input does not count.
 `--time-limit SECONDS` (1 to 86400) changes the limit. A compiled program has no limit.
 
+When `amu run` gets `TERM`, `INT` or `HUP`, the program gets it too, and amu removes its private folder. `KILL` cannot be
+passed on: on macOS the program then goes on until its time is over, and the folder `/private/tmp/amu-*` stays.
+On macOS `amu run` takes up to 16,000 words; a compiled program and Linux take what the system allows.
+
 ## Files: the person who runs the program decides
 
 A program can read and write no file until the person who runs it names it. One profile is different: a tool that its author
@@ -57,7 +61,7 @@ descriptor 3 when it starts, without a word ([see below](#one-profile-is-differe
   argument that merely looks like an option is not taken for a grant; with no arguments it can be left out.
 - `--allow-read=PATH` means the same as `--allow-read PATH`.
 - `--` always ends the options and is never the value of one. An option without a value, or with an empty one, is refused.
-  A file whose name is `--` is written `./--` or `--allow-read=--`.
+  No word that starts with `--` is a value: a file whose name is `--` is written `./--` or `--allow-read=--`.
 - The shell replaces `*` by file names before `amu` sees them, and a name such as `--allow-write=.` then reads like an
   option. Write `./*`, or put the names after `--`.
 

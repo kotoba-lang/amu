@@ -2769,7 +2769,9 @@
           (= w 1) (if (= (kxrt-cstrlen a) 9) 2 0)
           (or (= w 2) (= (bit-and (kxrt-order-class a) 7) 2) (kxrt-cstr= a 0x2d65686361632d2d 0x726964 11) (kxrt-cstr= a 0x2d65686361632d2d 0x6e69616d6f64 14)) 1
           :else 0)))
-;; every word before -- is looked at, also one that is itself a value: 0, or 4 i + 1 when option i has no value, 4 i + 2 when it is empty
+;; A word that starts with -- is no value either: the cache options and --target are taken out before the others are read, and
+;; -- would then stand behind the option in front of them. Such a file is written ./--name.
+;; every word before -- is looked at, also one that is itself a value: 0, or 4 i + 1 when option i has no value, 4 i + 2 when it is empty, 4 i + 3 when it starts with --
 (defn- kxrt-order-bad [sp :i64 argc :i64 run :bool] :i64
   (loop [i 2]
     (let [a (if (>= i argc) 0 (kxrt-h-arg sp i)) b (if (>= (inc i) argc) 0 (kxrt-h-arg sp (inc i)))]
@@ -2777,13 +2779,19 @@
         (let [v (kxrt-order-valued a run)]
           (cond (= v 2) (+ (* 4 i) 2)
                 (and (= v 1) (or (= b 0) (kxrt-cstr= b 0x2d2d 0 2))) (+ (* 4 i) 1)
+                (and (= v 1) (= (kxrt-load8 b) 45) (= (kxrt-load8 (inc b)) 45)) (+ (* 4 i) 3)
                 (and (= v 1) (= (kxrt-load8 b) 0)) (+ (* 4 i) 2)
                 :else (recur (inc i))))))))
 (defn- kxrt-order-say [sp :i64 bad :i64] :i64
   (let [a (kxrt-h-arg sp (quot bad 4)) n (kxrt-cstrlen a) m (if (= (kxrt-load8 (+ a (dec n))) 61) (dec n) n) b (kxrt-map 4096)]
+    (if (= (bit-and bad 3) 3)
+      (let [q (kxrt-h-arg sp (inc (quot bad 4))) x (kxrt-h-say b (kxrt-w b 0 0x203a756d61 5) 0) y (kxrt-write-all 2 a m)
+            z (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6120736465656e20 8) 0x202c65756c617620 8) 0x2065687420747562 8) 0x726f77207478656e 8) 0x2073692064 5) 0) u (kxrt-write-all 2 q (kxrt-cstrlen q))
+            v (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x206574697257202e 8) 0x2f2e 2) 0) w (kxrt-write-all 2 q (kxrt-cstrlen q))]
+        (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x66206120726f6620 8) 0x7420666f20656c69 8) 0x656d616e20746168 8) 0xa 1) 2))
     (if (= (bit-and bad 3) 1)
       (let [x (kxrt-h-say b (kxrt-w b 0 0x203a756d61 5) 0) y (kxrt-write-all 2 a m)] (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x6120736465656e20 8) 0x612065756c617620 8) 0xa74692072657466 8) 2))
-      (let [x (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x656874203a756d61 8) 0x6f2065756c617620 8) 0x2066 2) 0) y (kxrt-write-all 2 a m)] (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x74706d6520736920 8) 0xa79 2) 2)))))
+      (let [x (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x656874203a756d61 8) 0x6f2065756c617620 8) 0x2066 2) 0) y (kxrt-write-all 2 a m)] (kxrt-h-say b (kxrt-w b (kxrt-w b 0 0x74706d6520736920 8) 0xa79 2) 2))))))
 ;; the number of words to put in order, or 0 when they are in order or are no such command
 (defn- kxrt-order-end [sp :i64] :i64
   (loop [i 2 last 0 files 0 ordered true]
@@ -4150,7 +4158,7 @@
         y (if first ` is not an option. The options are --allow-read PATH and --allow-write PATH, and what follows -- is for the program`
             ` is neither --allow-read nor --allow-write. Write -- before the arguments of the program`)]
     (kxrt-t-start-stop)))
-(defn- kxrt-t-no-path? [a :i64] :bool (or (= (kxrt-load8 a) 0) (= (kxrt-t-kind a) 3)))
+(defn- kxrt-t-no-path? [a :i64] :bool (or (= (kxrt-load8 a) 0) (and (= (kxrt-load8 a) 45) (= (kxrt-load8 (inc a)) 45))))
 ;; take the options off the arguments [av, av + 8 argc): the number of arguments taken
 (defn- kxrt-t-options [argc :i64 av :i64] :i64
   (loop [i 0]
@@ -4159,7 +4167,7 @@
             (= a 0) i
             (= k 0) (cond (kxrt-t-starts? a 3276209765400784173 0 8) (kxrt-t-strange a true) (= i 0) 0 :else (kxrt-t-strange a false))
             (and (> k 4) (not= (kxrt-load8 (+ a k 8)) 0)) (let [z (kxrt-t-allow (- k 4) (+ a k 8))] (recur (inc i)))
-            ;; -- always ends the options and is never the path of one
+            ;; -- always ends the options, and no word that starts with -- is the path of one
             (or (> k 4) (>= (inc i) argc) (kxrt-t-no-path? (kxrt-load64 (+ av (* 8 (inc i)))))) (let [z (+ (kxrt-t-begin) (kxrt-t-option (bit-and k 3)) `needs a path after it`)] (kxrt-t-start-stop))
             :else (let [z (kxrt-t-allow k (kxrt-load64 (+ av (* 8 (inc i)))))] (recur (+ i 2)))))))
 ")
