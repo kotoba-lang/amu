@@ -1623,6 +1623,19 @@
                      (and (= op OP-LGET) (pos? (bit-and dm (i64-shift-left 1 (bit-and (xg-si M a IF-B) 63))))) false   ; an equal read of a D
                      :else (recur (inc p) lset live))))))))
 ;; the compare at i (operands t, t + 1), then per differing slot D: D = cond ? X : D (cmov), flags kept
+(defn- xg-rdia-cmov [M :vector-i64 S :vector-i64 ci :i64 L :i64 jthen :i64] :vector-i64
+  (let [m2 (loop [p 1 cur M]
+             (if (>= p L) cur
+               (let [a (+ ci p) b (+ ci L 2 p)]
+                 (if (and (= (xg-si M a IF-OP) OP-LGET) (not= (xg-si M a IF-B) (xg-si M b IF-B)))
+                   (let [x (xg-si M a IF-B) d (xg-si M b IF-B) dr (xg-lreg S d) xr (xg-lreg S x)
+                         c1 (if (>= xr 0) cur (xg-rbp-op cur 0x8b 10 (xg-local x)))
+                         sr (if (>= xr 0) xr 10)]
+                     (recur (inc p) (if (>= dr 0) (xg-cmov c1 jthen dr sr)
+                                      (-> c1 (xg-rbp-op 0x8b 0 (xg-local d)) (xg-cmov jthen 0 sr) (xg-rbp-op 0x89 0 (xg-local d))))))
+                   (recur (inc p) cur)))))
+        za (xg-clear-all S)]
+    m2))
 (defn- xg-rdia-emit [M :vector-i64 S :vector-i64 i :i64 ci :i64 L :i64] :vector-i64
   (let [cc (xg-si M i IF-A) t (xg-si M i IF-B)
         bo (xg-si M ci IF-OP)
@@ -1635,19 +1648,8 @@
         inv (not= (= bo OP-BRZ) has-not)
         jthen (bit-xor (- (xg-cc eff) 16) (if inv 0 1))
         m1 (xg-emit-cmp-pair m0 S t)
-        z0 (xg-clear-t S t) z1 (xg-clear-t S (inc t))
-        m2 (loop [p 1 cur m1]
-             (if (>= p L) cur
-               (let [a (+ ci p) b (+ ci L 2 p)]
-                 (if (and (= (xg-si M a IF-OP) OP-LGET) (not= (xg-si M a IF-B) (xg-si M b IF-B)))
-                   (let [x (xg-si M a IF-B) d (xg-si M b IF-B) dr (xg-lreg S d) xr (xg-lreg S x)
-                         c1 (if (>= xr 0) cur (xg-rbp-op cur 0x8b 10 (xg-local x)))
-                         sr (if (>= xr 0) xr 10)]
-                     (recur (inc p) (if (>= dr 0) (xg-cmov c1 jthen dr sr)
-                                      (-> c1 (xg-rbp-op 0x8b 0 (xg-local d)) (xg-cmov jthen 0 sr) (xg-rbp-op 0x89 0 (xg-local d))))))
-                   (recur (inc p) cur)))))
-        za (xg-clear-all S)]
-    m2))
+        z0 (xg-clear-t S t) z1 (xg-clear-t S (inc t))]
+    (xg-rdia-cmov m1 S ci L jthen)))
 ;; KOTOBA-1045 (ADR 0426): loop rotation. A back edge (OP-BR to a label already emitted) whose target starts with a loop
 ;; test -- two LGET / CONST, an integer CMP and a BRZ / BRNZ on it -- repeats that test in place of the jump:
 ;; `cmp; jcc body; jmp past-test`, so each iteration takes one branch instead of `jmp` plus the test's `jcc`.
@@ -2158,7 +2160,10 @@
                           (let [m1 (xg-bc-emit M S i b bc-end)
                                 sel-end (xg-bc-sel-end m1 S bc-end b)
                                 nxt (if (< bc-end (vector-at m1 MM-SIR-N)) (xg-si m1 bc-end IF-OP) 0)
-                                fuse-br? (and (= sel-end 0) (or (= nxt OP-BRZ) (= nxt OP-BRNZ))
+                                rdia-L (if (and (= sel-end 0) (or (= nxt OP-BRZ) (= nxt OP-BRNZ))
+                                                (= (xg-si m1 bc-end IF-A) b))
+                                         (xg-rdia-len m1 bc-end) 0)
+                                fuse-br? (and (= sel-end 0) (= rdia-L 0) (or (= nxt OP-BRZ) (= nxt OP-BRNZ))
                                               (= (xg-si m1 bc-end IF-A) b)
                                               (let [final (xg-thread-lbl m1 (xg-si m1 bc-end IF-B) b nxt 8)
                                                     lp (xg-lpos m1 final)]
@@ -2167,6 +2172,9 @@
                                     (let [m2 (xg-bc-sel-emit m1 S bc-end b sel-end)
                                           z (xg-set-t S b 3 0)]
                                       (xg-code-run m2 S sel-end))
+                                  (> rdia-L 0)
+                                    (let [m2 (-> m1 (xg-bytes 0xd28445 3) (xg-rdia-cmov S bc-end rdia-L (if (= nxt OP-BRZ) 5 4)))]
+                                      (xg-code-run m2 S (+ bc-end rdia-L 2)))
                                   fuse-br?
                                     (let [final (xg-thread-lbl m1 (xg-si m1 bc-end IF-B) b nxt 8)
                                           m2 (-> m1 (xg-bytes 0xd28445 3) (xg-rel (if (= nxt OP-BRNZ) 0x850f 0x840f) 2 2 final))]
@@ -2210,7 +2218,18 @@
                     l (xg-thread-lbl m0 a -1 0 8) ci (xg-rot-ci m0 l)]
                 (xg-code-run (if (> ci 0) (xg-rotate m0 S l ci) (xg-rel m0 0xe9 1 2 l)) S (inc i)))
             (or (= op OP-BRZ) (= op OP-BRNZ))
-              (xg-code-run (xg-brz-opt M S i a b (= op OP-BRNZ)) S (inc i))
+              (let [rdia-L (xg-rdia-len M i)]
+                (if (> rdia-L 0)
+                  (let [m0 (-> M (xg-flush-fuel S) (xg-flush-except S a -1))
+                        tk (xg-tkind S a) tv (xg-tval S a)
+                        m1 (cond (= tk 3) (xg-rr-op m0 0x85 0 0)
+                                 (= tk 4) (xg-rr-op m0 0x85 10 10)
+                                 (= tk 2) (let [lr (xg-lreg S tv)] (if (>= lr 0) (xg-rr-op m0 0x85 lr lr) (xg-rbp-imm m0 0x83 7 (xg-local tv) 0 1)))
+                                 (= tk 1) (-> m0 (xg-load-t S a 0) (xg-rr-op 0x85 0 0))
+                                 :else (xg-rbp-imm m0 0x83 7 (xg-temp m0 a) 0 1))
+                        m2 (xg-rdia-cmov m1 S i rdia-L (if (= op OP-BRZ) 5 4))]
+                    (xg-code-run m2 S (+ i rdia-L 2)))
+                  (xg-code-run (xg-brz-opt M S i a b (= op OP-BRNZ)) S (inc i))))
             (= op OP-CALL)
               (let [zfv (vector-assoc! S 192 0)]
                 (cond (>= (xs-intr M a) 0) (xg-code-run (xg-xs-intr-opt M S (xs-intr M a) b) S (inc i))
