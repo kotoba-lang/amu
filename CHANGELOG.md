@@ -46,7 +46,7 @@ under "Earlier changes (pre-release)" and "History".
 ### Known problems
 
 - **`vector-assoc!` and old names (`amu#2011`).** `vector-assoc!` changes the vector itself, and every name of it sees the change. If you use its answer, go on with the new name and do not use the old one again. The compiler does not check this yet; a later version will refuse such a program. To keep the old vector, write `vector-assoc`, which copies.
-- **Large maps are slow to change (`amu#2039`).** Counting the words of a 10 MB text takes several seconds. In Wasm a run ends earlier with `out of memory` than on macOS and Linux.
+- **Large maps are slow to change (`amu#2039`).** Counting the words of a 10 MB text takes 3.1 seconds on an Apple M4 and 1.5 seconds on an AMD Ryzen AI Max+ 395, 9 and 6 times as long as with Python. In Wasm a run ends earlier with `out of memory` than on macOS and Linux.
 - **Maps written out inside each other.** About eight levels of maps with 31 entries each are refused (`function main frame=…`); six levels work.
 - **Memory** that a program used is given back only when it ends, or where you write `arena-scope`. One run can hold 256 MiB of text. A Wasm program can append to vectors about 2 million times.
 - **An argument that is not UTF-8** ends amu on macOS without a sentence.

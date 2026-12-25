@@ -190,7 +190,7 @@ need the cache, which exists on macOS only.
 | `refactor-suite` | 15.1 ms, 48 MiB | 6.3 ms, 1.8 MiB | 6.7 ms, 2.2 MiB |
 
 19 small kernels modelled on Embench take 1.37 times as long as C at `-O2` on the M4 (from 1.01 to 1.96 times), and
-1.70 times on an AMD Ryzen AI Max+ 395 with Linux (from 0.93 to 2.90 times).
+1.57 times on an AMD Ryzen AI Max+ 395 with Linux (from 1.01 to 2.58 times).
 
 Older measurements: [`compile-dev`, a mode that does not optimize, 21 December](docs/benchmarks/native-dev-20261221/) and
 [real projects, 21 December](docs/benchmarks/real-projects-post-20261221/).
