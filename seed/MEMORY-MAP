@@ -20,7 +20,7 @@
  ;; Index 0 of every table is the NULL record: it is never written, fills start at 1, and a field value 0
  ;; means "none" (no child, no symbol, no function, no label ...). `mem-new` sets every *-N fill to 1.
  :constants
- [[:c MM-WORDS 18219008 "words in M; below the native static runtime's 2^25-item vector limit"]
+ [[:c MM-WORDS 19267584 "words in M; below the native static runtime's 2^25-item vector limit"]
   [:c MM-NULL 0 "the null index of every table"]
   [:c MM-LAYOUT-VERSION 1 "value of M[MM-VERSION] after mem-new"]
 
@@ -131,8 +131,12 @@
   [:c MM-EXP-BASE 13304064] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
   ;; OUT growth (2026-10-15): the compiler's own image neared 2 MiB (T2 + certified kernels); MM-OUT-CAP +2097152 bytes,
   ;; MM-HEAP-BASE, MM-HEAP-END and MM-WORDS +2097152 (heap size unchanged; MM-WORDS 16252928 < 16M items).
-  [:c MM-OUT-BASE 13308160] [:c MM-OUT-W 1] [:c MM-OUT-CAP 3145728]
-  [:c MM-HEAP-BASE 16453888] [:c MM-HEAP-END 18219008]
+  ;; OUT growth (2026-12-25, KOTOBA-1080): with the pass that follows vectors (KOTOBA-1084, KOTOBA-1085) the core image needs
+  ;; 3,180,931 bytes and stopped with E5001 at 3145728 in the Mac G1 core generation. MM-OUT-CAP +1048576 bytes, MM-HEAP-BASE,
+  ;; MM-HEAP-END and MM-WORDS +1048576 (heap size unchanged, MM-WORDS 19267584 < 2^25; the static profile overrides
+  ;; MM-OUT-CAP, so 00-ns-static.kotoba is unchanged).
+  [:c MM-OUT-BASE 13308160] [:c MM-OUT-W 1] [:c MM-OUT-CAP 4194304]
+  [:c MM-HEAP-BASE 17502464] [:c MM-HEAP-END 19267584]
 ;; Static profile (2026-10-22, JUN-29 / M2): seed/00-ns-static.kotoba, used by the loaderless static closures, is this
 ;; block with MM-TOK-CAP 786432, MM-CODE-CAP 2097152, MM-FIX-CAP 262144, MM-LITB-CAP 1048576 and MM-OUT-CAP 12582912 (every later base, MM-HEAP-END
 ;; and MM-WORDS shifted by 12845056; MM-WORDS 29491200, heap size unchanged). The stack-machine static

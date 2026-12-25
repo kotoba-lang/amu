@@ -116,12 +116,13 @@
       (u/chk (and (not (zero? (.-returncode r))) (u/has-bytes? (.encode "vector-table-exhausted") (.-stderr r)) (= standard (get fields "vectors"))))
       (.append (u/geti report "mutations") (u/pydict "name" "wrong-profile-selection" "builtSuccessfully" true "executed" true
                                                     "compiler" (u/pin mutant) "image" (u/pin bad)))
-      ;; Real unchanged growth-row limit, including the exact-copy fallback.
+      ;; Real unchanged growth-row limit, including the exact-copy fallback. A copy whose region is not full has room for
+      ;; four more items (kxrt-conj-regular), so each turn needs 1 + 1 + 6 items and the last one 1 + 1 + 2.
       (let [region-source (.read_text (.joinpath root "seed/tests/native-profile-region-bound.kotoba"))
             region (build "region-at-limit-plus-one" region-source :profile "large-vectors-v1")
             [r fields] (observe "region-at-limit-plus-one" region)]
         (u/chk (and (zero? (.-returncode r)) (ok-result? (.-stdout r))))
-        (u/chk (= {"regions" standard "reserved-words" (* standard 2) "vectors" (* (inc standard) 3) "vector-items" (- (* (inc standard) 6) 2)}
+        (u/chk (= {"regions" standard "reserved-words" (* standard 4) "vectors" (* (inc standard) 3) "vector-items" (- (* (inc standard) 8) 4)}
                   (into {} (for [k ["regions" "reserved-words" "vectors" "vector-items"]] [k (get fields k)]))))
         (let [region-marker "(def KXRT-REGIONS 4194304)"
               _ (u/chk (= 2 (.count unity region-marker)))
@@ -129,7 +130,7 @@
               region-bad (build "region-mutant" region-source :profile "large-vectors-v1" :producer region-mutant)
               [r fields] (observe "detect-region-mutant" region-bad)]
           (u/chk (and (zero? (.-returncode r)) (ok-result? (.-stdout r))))
-          (u/chk (and (= (inc standard) (get fields "regions")) (= (* (inc standard) 2) (get fields "reserved-words"))))
+          (u/chk (and (= (inc standard) (get fields "regions")) (= (* (inc standard) 4) (get fields "reserved-words"))))
           (.append (u/geti report "mutations") (u/pydict "name" "region-limit-broadening" "builtSuccessfully" true "executed" true
                                                         "compiler" (u/pin region-mutant) "image" (u/pin region-bad)
                                                         "detectedBy" "native arena accounting differs from fixed region oracle"))))
