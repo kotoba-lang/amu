@@ -943,6 +943,29 @@
                    (xg-vcache-slow S (vector-at S (+ b 1)) (bit-and (vector-at S (+ b 2)) 255)) (xg-byte 0xe9))
             jp (xg-pos m0)]
         (recur (inc k) (-> m0 (xg-bytes 0 4) (xg-patch32 jp (vector-at S (+ b 3)))))))))
+;; ---- Inline string-code-point-at (KOTOBA-1096, xs-on? + profile 1) ----
+;; An ASCII byte of a text that the runtime has found valid (its pair's mark byte is 1) is read in line, in the program's
+;; literals (offset >= 0, from code_base [r9+384]) and in the text pool (offset < 0: the bytes start at [r9+1048] + ~offset).
+;; Everything else -- a text not marked yet, another character, a handle or an index out of range -- goes to the runtime
+;; call with the same arguments, which checks as before and marks the text. rsi = handle, rdx = index -> rax.
+(defn- xg-cpa-short [M :vector-i64 cc :i64 at :i64] :vector-i64
+  (let [rel (- at (+ (xg-pos M) 2))] (-> M (xg-byte cc) (xg-byte rel))))
+(defn- xg-cpa [M :vector-i64 S :vector-i64 t :i64] :vector-i64
+  (let [m0 (-> M (xg-flush-except S t (inc t)) (xg-load-t S t 6) (xg-load-t S (inc t) 2))
+        z0 (-> S (xg-clear-t t) (xg-clear-t (inc t)) (vector-assoc! 192 0))
+        p (xg-pos m0) slow (+ p 79)
+        m1 (-> m0 (xg-bytes 0xff4e8d48 4) (xg-bytes 0x893b49 3) (xg-bytes 1032 4) (xg-cpa-short 0x73 slow)  ; handle - 1 <u pairs
+               (xg-bytes 0x818b49 3) (xg-bytes 1040 4) (xg-bytes 0x00083c80 4) (xg-cpa-short 0x74 slow)     ; marked
+               (xg-bytes 0x04e1c148 4) (xg-bytes 0x890349 3) (xg-bytes 1024 4)                              ; the pair
+               (xg-bytes 0x08513b48 4) (xg-cpa-short 0x73 slow)                                             ; index <u length
+               (xg-bytes 0x018b48 3) (xg-bytes 0x898b49 3) (xg-bytes 384 4)
+               (xg-bytes 0xc08548 3) (xg-bytes 0x0a79 2)                                                    ; offset < 0:
+               (xg-bytes 0xd0f748 3) (xg-bytes 0x898b49 3) (xg-bytes 1048 4)                                ; ~offset, the pool
+               (xg-bytes 0xc80148 3) (xg-bytes 0x1004b60f 4) (xg-bytes 0xc084 2) (xg-bytes 0x0079 2))       ; ASCII: done
+        jp (xg-pos m1)
+        m2 (xr-call m1 RT-STRING-CODE-POINT-AT)
+        z1 (xg-set-t S t 3 0)]
+    (xg-put-byte m2 (dec jp) (- (xg-pos m2) jp))))
 (defn- xg-rt-inline [M :vector-i64 S :vector-i64 slot :i64 t :i64] :vector-i64
   (let [rt (vector-at S 176)
         cp (if (not= (xg-tkind S t) 2) 0
@@ -1923,7 +1946,9 @@
                       (xg-code-run m1 S (inc i)))
                     (let [zf (vector-assoc! S 192 0)]
                       (xg-code-run (xg-rt-inline mf S a b) S (inc i))))
-                  (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i)))))
+                  (if (and (xs-on? mf) (= a RT-STRING-CODE-POINT-AT) (= c 2))
+                    (xg-code-run (xg-cpa mf S b) S (inc i))
+                    (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i))))))
             (= op OP-FUEL)
               (let [zf (if (not (xs-rt? M (xg-get M 0))) (vector-assoc! S 185 (inc (vector-at S 185))) S)]
                 (xg-code-run M S (inc i)))
