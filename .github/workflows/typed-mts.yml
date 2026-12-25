@@ -1,16 +1,13 @@
 name: typed-mts
 on:
   pull_request:
-    paths:
+    paths: &paths
       - "tools/typed-mts/**"
       - ".github/workflows/typed-mts.yml"
-  merge_group:
-    types: [checks_requested]
+  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
   push:
     branches: [main]
-    paths:
-      - "tools/typed-mts/**"
-      - ".github/workflows/typed-mts.yml"
+    paths: *paths
 permissions:
   contents: read
 jobs:

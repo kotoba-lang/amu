@@ -53,7 +53,7 @@ A child can fork, exec and exit between censuses, so the maxima are observed
 lower bounds. A child may be sampled between fork and exec, before it can be
 classified. System services outside the measured process tree and the
 collector itself are outside these sums. The normal samples do not establish
-an instantaneous whole-system peak. [Structured measurement and role peaks](measurement.json) · [Raw censuses and phase transitions](samples.jsonl.gz).
+an instantaneous whole-system peak. [Structured measurement and role peaks](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/darwin-resident-startup-20261129/measurement.json) · [Raw censuses and phase transitions](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/darwin-resident-startup-20261129/samples.jsonl.gz).
 
 ## Pin phases on separately signed launchers
 
@@ -98,7 +98,7 @@ resident's VM_ALLOCATE pages were 32 KiB in both diagnostics. The compiler
 child and launcher together account for the highest normal startup RSS.
 The phase receipt also records source checking, compile, extraction,
 packaging, signing, rebuild verification and resident startup separately.
-[Phase timing and VM snapshots](phases.json) · [Raw marks from both diagnostic modes](phase-events.jsonl.gz).
+[Phase timing and VM snapshots](phases.json) · [Raw marks from both diagnostic modes](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/darwin-resident-startup-20261129/phase-events.jsonl.gz).
 
 ## Identity and native controls
 

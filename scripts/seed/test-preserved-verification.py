@@ -2,6 +2,7 @@
 """Negative controls for the qualification harness; no compiler/guest execution."""
 import importlib.util,pathlib,shutil,subprocess,tempfile,unittest
 ROOT=pathlib.Path(__file__).resolve().parents[2]
+import sys;sys.path.insert(0,str(ROOT/'scripts'));import evidence
 spec=importlib.util.spec_from_file_location('qualification',ROOT/'scripts/seed/verify-preserved-integration.py')
 qualification=importlib.util.module_from_spec(spec);spec.loader.exec_module(qualification)
 class VerificationControls(unittest.TestCase):
@@ -11,6 +12,7 @@ class VerificationControls(unittest.TestCase):
    with self.subTest(stdout=stdout,stderr=stderr),self.assertRaises(AssertionError):qualification.require_smoke_42(stdout,stderr)
  def test_reintegration_archive_corruption_is_rejected(self):
   root=ROOT/'docs/evidence/native-selfhost-paused-20261012'
+  evidence.ensure(root/'evidence.tgz')
   with tempfile.TemporaryDirectory() as name:
    target=pathlib.Path(name)
    for file in ['verify.py','checkpoint.json','inventory.json','evidence.tgz','reintegration.json']:shutil.copyfile(root/file,target/file)

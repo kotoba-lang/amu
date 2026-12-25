@@ -88,6 +88,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: No new large files (scripts/evidence.py, before the gate so that it also sees documentation)
+        run: |
+          python3 scripts/evidence.py check
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_evidence.py
       - id: gate
         uses: ./.github/actions/ci-gate
         with:
@@ -1407,6 +1411,9 @@ jobs:
       - name: Names people write first, on the public Linux command (KOTOBA-1076)
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-first-names.cljc -- --amu bin/x86_64-linux/amu
+      - name: A letter of 2, 3 and 4 bytes at every place of file names, options, names, texts and wrong code (KOTOBA-1094)
+        if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
+        run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-letters-everywhere.cljc -- --amu bin/x86_64-linux/amu --jobs 4
       - name: Small tools read standard input and granted files, by amu run and compiled (KOTOBA-1073)
         if: steps.gate.outputs.skip != 'true' && (matrix.target == 'x86_64')
         run: PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-small-tools.cljc -- --amu bin/x86_64-linux/amu

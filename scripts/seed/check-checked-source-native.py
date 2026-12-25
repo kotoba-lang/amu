@@ -366,7 +366,7 @@ def main(compiler, out):
                                     detectedBy="fresh native schema refusal"))
     mutations = [
         ("operator", 'HD-ADD "+"', 'HD-ADD "-"', "leaf", False),
-        ("literal", '(mem-u2dec (nm-nf M n NF-AUX))', '"0"', "const", False),
+        ("literal", '(= kind ND-INT) (mem-u2dec (nm-nf M n NF-AUX))', '(= kind ND-INT) "0"', "const", False),
         ("type", 'TY-BOOL ":bool"', 'TY-BOOL ":i64"', "bool", False),
         ("slot", '(mem-u2dec slot)', '"1"', "two-params", True),
         ("hygiene", '(dsb-salt M S)', '0', "hygienic-call", True),

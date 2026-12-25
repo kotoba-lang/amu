@@ -54,8 +54,10 @@
                             (when (some? scope-fd) (os/dup2 scope-fd 3 ** :inheritable true))
                             (when inherited (os/dup2 @secret 3) (os/dup2 @secret 91))
                             (when alarm
+                              ;; the limit of a guest is processor time (SIGXCPU), the one of an amu tool the clock (SIGALRM)
                               (signal/signal signal/SIGALRM signal/SIG_IGN)
-                              (signal/pthread_sigmask signal/SIG_BLOCK (python/set [signal/SIGALRM])))
+                              (signal/signal signal/SIGXCPU signal/SIG_IGN)
+                              (signal/pthread_sigmask signal/SIG_BLOCK (python/set [signal/SIGALRM signal/SIGXCPU])))
                             (when (some? file-limit)
                               (signal/signal signal/SIGXFSZ signal/SIG_IGN)
                               (resource/setrlimit resource/RLIMIT_FSIZE (python/tuple [file-limit file-limit]))))

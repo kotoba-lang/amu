@@ -283,7 +283,7 @@
 (defn- lx-str-token [M :vector-i64 S :string i :i64 e :i64] :vector-i64
   (cond (>= e 0) (lx-string M S i e)
         (= e -1) (lx-fail M E-LEX-STRING i i (+ i 1))
-        :else (lx-fail M E-LEX-ESCAPE (- -2 e) (- -2 e) (- 0 e))))
+        :else (lx-fail M E-LEX-ESCAPE (- -2 e) (- -2 e) (+ (- -1 e) (lx-cpw (lx-ch S (- -1 e)))))))   ; KOTOBA-1094: the whole letter
 
 ;; one multi-byte token at i (string, keyword, integer, symbol): the writer for it. Its end is lx-tok-end.
 (defn- lx-token [M :vector-i64 S :string i :i64 j :i64] :vector-i64
@@ -377,41 +377,47 @@
         (= (lx-ch S p) 34) (+ p 1)
         (= (lx-ch S p) 92) (if (>= (+ p 1) (string-length S)) -1 (lx-sk-str S (+ p 1 (lx-cpw (lx-ch S (+ p 1))))))
         :else (lx-sk-str S (+ p (lx-cpw (lx-ch S p))))))
+;; KOTOBA-1094: how many forms may stand inside each other (11-read rd-deep, E1104). d = the forms around p, in the skipping too
+(def RD-DEPTH 3000)
 ;; after the closer of the sequence whose first item may start at p, -1 when unclosed
-(defn- lx-sk-seq [S :string p :i64] :i64
+(defn- lx-sk-seq-d [S :string p :i64 d :i64] :i64
   (let [q (lx-sk-ws S p)]
     (cond (>= q (string-length S)) -1
           (lx-closer? (lx-ch S q)) (+ q 1)
-          :else (let [r (lx-sk-form S q)] (if (< r 0) -1 (lx-sk-seq S r))))))
+          :else (let [r (lx-sk-form-d S q d)] (if (< r 0) -1 (lx-sk-seq-d S r d))))))
 ;; the form after p (whitespace first), -1 when there is none
-(defn- lx-sk-next [S :string p :i64] :i64
+(defn- lx-sk-next-d [S :string p :i64 d :i64] :i64
   (let [q (lx-sk-ws S p)]
-    (if (>= q (string-length S)) -1 (lx-sk-form S q))))
+    (if (>= q (string-length S)) -1 (lx-sk-form-d S q d))))
 ;; '#' at p: dispatch forms
-(defn- lx-sk-hash [S :string p :i64] :i64
+(defn- lx-sk-hash-d [S :string p :i64 dp :i64] :i64
   (if (>= (+ p 1) (string-length S))
     -1
     (let [d (lx-ch S (+ p 1))]
-      (cond (= d 40) (lx-sk-seq S (+ p 2))
-            (= d 123) (lx-sk-seq S (+ p 2))
+      (cond (= d 40) (lx-sk-seq-d S (+ p 2) dp)
+            (= d 123) (lx-sk-seq-d S (+ p 2) dp)
             (= d 34) (lx-sk-str S (+ p 2))
-            (= d 63) (lx-sk-form S (if (and (< (+ p 2) (string-length S)) (= (lx-ch S (+ p 2)) 64)) (+ p 3) (+ p 2)))
-            (= d 95) (lx-sk-next S (+ p 2))
-            (= d 39) (lx-sk-next S (+ p 2))
+            (= d 63) (lx-sk-form-d S (if (and (< (+ p 2) (string-length S)) (= (lx-ch S (+ p 2)) 64)) (+ p 3) (+ p 2)) dp)
+            (= d 95) (lx-sk-next-d S (+ p 2) dp)
+            (= d 39) (lx-sk-next-d S (+ p 2) dp)
             (lx-delim? d) -1
-            :else (lx-sk-next S (lx-sk-atom S (+ p 1)))))))
+            :else (lx-sk-next-d S (lx-sk-atom S (+ p 1)) dp)))))
 ;; after the form that starts at p (p is not whitespace), -1 when malformed or unclosed
-(defn- lx-sk-form [S :string p :i64] :i64
+(defn- lx-sk-form-d [S :string p :i64 d :i64] :i64
   (let [c (lx-ch S p)]
-    (cond (or (= c 40) (= c 91) (= c 123)) (lx-sk-seq S (+ p 1))
+    (cond (> d RD-DEPTH) -1   ; KOTOBA-1094: as rd-deep
+          (or (= c 40) (= c 91) (= c 123)) (lx-sk-seq-d S (+ p 1) (+ d 1))
           (lx-closer? c) -1
           (= c 34) (lx-sk-str S (+ p 1))
           (= c 92) (if (>= (+ p 1) (string-length S)) -1 (lx-sk-atom S (+ p 1 (lx-cpw (lx-ch S (+ p 1))))))
-          (= c 35) (lx-sk-hash S p)
-          (= c 94) (let [m (lx-sk-next S (+ p 1))] (if (< m 0) -1 (lx-sk-next S m)))
-          (and (= c 126) (< (+ p 1) (string-length S)) (= (lx-ch S (+ p 1)) 64)) (lx-sk-next S (+ p 2))
-          (or (= c 39) (= c 96) (= c 126) (= c 64)) (lx-sk-next S (+ p 1))
+          (= c 35) (lx-sk-hash-d S p (+ d 1))
+          (= c 94) (let [m (lx-sk-next-d S (+ p 1) (+ d 1))] (if (< m 0) -1 (lx-sk-next-d S m (+ d 1))))
+          (and (= c 126) (< (+ p 1) (string-length S)) (= (lx-ch S (+ p 1)) 64)) (lx-sk-next-d S (+ p 2) (+ d 1))
+          (or (= c 39) (= c 96) (= c 126) (= c 64)) (lx-sk-next-d S (+ p 1) (+ d 1))
           :else (lx-sk-atom S p))))
+(defn- lx-sk-seq [S :string p :i64] :i64 (lx-sk-seq-d S p 0))
+(defn- lx-sk-next [S :string p :i64] :i64 (lx-sk-next-d S p 0))
+(defn- lx-sk-form [S :string p :i64] :i64 (lx-sk-form-d S p 0))
 ;; KOTOBA-1079: the first keyword of the metadata S[p, e) that speaks of capabilities, -1 without one. Metadata reads as nothing,
 ;; so a limit written there would be ignored without a word: it is refused (E2186).
 (defn- lx-meta-caps [S :string from :i64 e :i64] :i64

@@ -4,7 +4,7 @@
 ;; staged packager, as a packager change requires). It packages seed/tests/macos-fs35.kotoba; every case runs in
 ;; its own process with FD 3 = a fresh scope. This script stages files, launches processes, and plants a symlink
 ;; that points out of the scope; the verdicts come from the native program's exit code or, for the refusals that
-;; must not answer, its trap signal. Ported from check-macos-fs35.py (Basilisp, JUN-974). Apple Silicon macOS only.
+;; must not answer, its trap signal. An amu-program that has no permission ends with 126 and says which one. Ported from check-macos-fs35.py (Basilisp, JUN-974). Apple Silicon macOS only.
 ;; Run: basilisp run -p scripts/seed scripts/seed/check-macos-fs35.cljc -- --output DIR
 (ns check-macos-fs35
   (:require [basilisp.string :as str]
@@ -17,6 +17,7 @@
 (def packager-source (.joinpath u/root "seed/macos-fs2-runtime-packager.kotoba"))
 (def test-source (.joinpath u/root "seed/tests/macos-fs35.kotoba"))
 (def cases ["roundtrip" "durable" "lock" "paths"])
+(def not-allowed "program stopped: it asked for :fs/app-data, which is not allowed")
 (def traps ["trap-read-missing" "trap-read-link" "trap-write-dotdot" "trap-unknown" "trap-trailing"])
 
 (defn scope [base name]
@@ -94,7 +95,7 @@
                          "amuProgramUngrantImage" (u/pin (.joinpath build "fs35-program-ungranted-unsigned.macho"))
                          "calls" (python/list))
         save (fn [] (.write_text (.joinpath out "observations.json") (u/json-dump report)))
-        observe (fn [name img args scope-name & {:keys [expect trap stop-signal expected-stdout]}]
+        observe (fn [name img args scope-name & {:keys [expect trap expected-stdout expected-stderr]}]
                   (let [[s outside] (scope out scope-name)
                         _ (when (and (seq args) (= "paths" (first args)))
                             (.write_text (.joinpath s "d" "a") "a"))
@@ -104,10 +105,12 @@
                              (u/pydict "name" name "exit" (.-returncode p) "stderrSHA256" (u/sha256-hex stderr)))
                     (save)
                     (if trap
-                      (u/chk (= (- (python/int (or stop-signal signal/SIGTRAP))) (.-returncode p)) (str name " " (.-returncode p)))
+                      (u/chk (= (- (python/int signal/SIGTRAP)) (.-returncode p)) (str name " " (.-returncode p)))
                       (u/chk (= expect (.-returncode p)) (str name " " (.-returncode p))))
                     (when-not (nil? expected-stdout)
                       (u/chk (u/deq stdout expected-stdout) (str name " unexpected program result")))
+                    (when-not (nil? expected-stderr)
+                      (u/chk (operator/contains stderr (.encode expected-stderr)) (str name " does not say why it stopped")))
                     (u/chk (= "outside" (.read_text (.joinpath outside "file"))) (str name " outside file changed"))
                     (u/chk (= ["file"] (vec (sort (map #(.-name %) (python/list (.iterdir outside)))))) (str name " write escaped the scope"))
                     (println name (.-returncode p))
@@ -117,7 +120,7 @@
     (doseq [c cases]
       (observe (str "amu-program-" c) program-image ["amu-program" c] (str "amu-program-" c) :expect 0 :expected-stdout (.encode "0\n")))
     (let [ungranted-scope (observe "amu-program-no-wire35-grant" program-ungranted ["amu-program" "roundtrip"] "amu-program-ungranted"
-                                       :trap true :stop-signal signal/SIGILL)]   ; KOTOBA-1079: a permission stop has its own signal
+                                       :expect 126 :expected-stderr not-allowed)]   ; KOTOBA-1080: a permission stop ends with 126 and says which one
       (u/chk (not (.exists (.joinpath ungranted-scope "d" "a"))) "default amu-program performed an ungranted write"))
     (doseq [c traps] (observe c image [c] c :trap true))
     (doseq [c traps] (observe (str "amu-program-" c) program-image ["amu-program" c] (str "amu-program-" c) :trap true))
@@ -143,7 +146,7 @@
     (observe "control-without-fs35" control ["roundtrip"] "control" :trap true)
     (observe "amu-program-fs35-profile-without-helper" program-control ["amu-program" "roundtrip"] "amu-program-control" :trap true)
     ;; Exercise the public Amu CLI path that Itonami's locked project builder will use. The explicit profile must
-    ;; package the scoped wire-35 helper; the default profile must keep refusing the same request.
+    ;; package the scoped wire-35 helper; the default profile must refuse the program.
     (let [cli-dir (.joinpath out "public-cli")
           _ (cli-builder/build cli-dir)
           _ (.write_bytes (.joinpath cli-dir "amu-full-root.macho") (.read_bytes compiler))
@@ -162,11 +165,14 @@
           explicit-build (run-cli [cli "compile" entry "--source-lock" lock "--runtime-profile" "amu-program-fs35" "-o" public-explicit] project 180)
           _ (u/chk (zero? (.-returncode explicit-build)) (.-stderr explicit-build))
           default-build (run-cli [cli "compile" entry "--source-lock" lock "-o" public-default] project 180)
-          _ (u/chk (zero? (.-returncode default-build)) (.-stderr default-build))
+          ;; ADR 0408 D5: what the profile cannot give is refused when compiling, by name, and no program is written.
+          _ (u/chk (and (= 1 (.-returncode default-build)) (not (.exists public-default))
+                        (u/has-bytes? (.encode "this program asks for :fs/app-data, which a compiled program cannot have on macOS (:fs/app-data needs --runtime-profile amu-program-fs35)")
+                                      (.-stderr default-build)))
+                   (.-stderr default-build))
           refused-build (run-cli [cli "compile" entry "--source-lock" lock "--runtime-profile" "unknown-profile" "-o" (.joinpath project "refused.macho")] project 30)
           _ (u/chk (and (= 2 (.-returncode refused-build)) (u/has-bytes? (.encode "usage:") (.-stderr refused-build))))
           _ (mac/verify-macho public-explicit)
-          _ (mac/verify-macho public-default)
           _ (observe "public-cli-fs35-profile-roundtrip" public-explicit ["amu-program" "roundtrip"] "public-cli-fs35"
                      :expect 0 :expected-stdout (.encode "0\n"))
           ;; The command profile keeps native CLI semantics: application stdout is preserved and main's signed result
@@ -201,12 +207,9 @@
           plain-build (run-cli [cli "compile" plain-entry "--source-lock" plain-lock "--runtime-profile" "amu-command" "-o" plain-image] plain-project 180)
           _ (u/chk (zero? (.-returncode plain-build)) (.-stderr plain-build))
           _ (mac/verify-macho plain-image)
-          _ (observe "public-cli-command-no-fs35" plain-image [] "public-cli-command-no-fs35" :expect 7 :expected-stdout (.encode "command-output\n"))
-          default-scope (observe "public-cli-default-no-wire35" public-default ["amu-program" "roundtrip"] "public-cli-default"
-                                 :trap true :stop-signal signal/SIGILL)]
-      (u/chk (not (.exists (.joinpath default-scope "d" "a"))) "default public CLI profile performed an ungranted write")
+          _ (observe "public-cli-command-no-fs35" plain-image [] "public-cli-command-no-fs35" :expect 7 :expected-stdout (.encode "command-output\n"))]
       (doseq [[k v] [["publicCli" (u/pin cli)] ["publicCliSourceLock" (u/pin lock)]
-                     ["publicCliFs35Artifact" (u/pin public-explicit)] ["publicCliDefaultArtifact" (u/pin public-default)]
+                     ["publicCliFs35Artifact" (u/pin public-explicit)] ["publicCliDefaultRefused" (= 1 (.-returncode default-build))]
                      ["publicCliCommandFs35Artifact" (u/pin command-image)] ["publicCliCommandFs35SourceLock" (u/pin command-lock)]
                      ["publicCliCommandRefusal" (.-name command-refusal)] ["publicCliCommandNoFs35Artifact" (u/pin plain-image)]
                      ["unknownRuntimeProfileRefused" (= 2 (.-returncode refused-build))]]]

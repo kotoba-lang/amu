@@ -204,7 +204,9 @@
         (if (< f 0) (if (or (dcp-primitive-op? name) (= name "typed-cap-call")) (dcp-sym name) (dcp-bad A))
           (let [edge (if (= (vector-at A 5) 0) (dgg-add A (vector-at A 4) f)
                        (if (dgg-has? A (vector-at A 4) f) A (dgg-bad A)))]
-            (cond (= (vector-at A 5) 0) (dcp-sym name)
+            ;; the first walk only finds the calls; the name of a function is in no identity, so it may have letters that
+            ;; dc-atom (ASCII) does not write (KOTOBA-1094)
+            (cond (= (vector-at A 5) 0) (let [s (dcp-sym name)] (if (= s "") (dcp-sym "f") s))
               (> (dcp-f A f 3) 0)
                 (dcp-vec (typed-list-new [:list :string] (dc-kw "kotoba.definition/group")
                   (dc-int (mem-u2dec (dec (dcp-f A f 3))))))

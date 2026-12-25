@@ -286,9 +286,11 @@ hello
   proposed. Build scripts of this project use a few more names on macOS
   (`internal-wasm32`, `x86_64-windows`, `arm64-ios` and names with `aiueos`).
   These are internal formats, and amu says so on standard error.
-- The compile cache is used only for the system's own target, on macOS. With
-  `--target` the cache options are also accepted where there is no cache, as the
-  last options of the command, and change nothing.
+- The compile cache is used only for the system's own target, on macOS. The
+  cache options are also accepted where there is no cache, and change nothing.
+- The file has the mode your other new files have (0777 for a native program and
+  0666 for a Wasm file, without the bits of `umask`), so other users can start a
+  program that you copy to a server.
 
 ### Run a Wasm program
 
@@ -317,10 +319,12 @@ What is different from a native program:
 
 - **Deep recursion** ends earlier: about 20,000 calls on wasmtime and 10,000 on
   Node, where a native program makes more than 300,000. The host stops the
-  program itself: you see its message (`wasm trap: call stack exhausted`, exit
-  134, or `RangeError` on Node), and text that the program printed shortly
-  before is lost. `wasmtime -W max-wasm-stack=67108864` and
-  `node --stack-size=60000` allow more.
+  program itself: wasmtime prints `wasm trap: call stack exhausted` and exits
+  with 134, `run.mts` prints `program stopped: recursion too deep` and exits
+  with 120. Everything that the program printed before is there: a program
+  that can recurse writes each text at once, others collect up to 64 KiB
+  first. `wasmtime -W max-wasm-stack=67108864` and `node --stack-size=60000`
+  allow more.
 - **Memory:** the program asks for 443 MB of address space when it starts and
   uses only what it needs (about 15 MB with wasmtime for `hello`). A host that
   limits the memory of a Wasm program to less cannot start it.
@@ -425,6 +429,14 @@ What an fs35 program can do in its folder and in the folders below it:
 It cannot leave the folder: a request outside of it, also through `..` or a
 link, is refused. Give it a folder that holds only files it may change.
 
+A path may be written with `.` and `..`, in the file name, in `--source-path`,
+in `--source-lock` and in `-o`: `amu run app.kotoba --source-path ../lib`. amu
+looks up the real folder, with every link followed, before it builds the lock.
+A `--source-path` that does not exist or is no folder is refused by its name
+(`EPATH`), a program file that cannot be read with the reason (`EINPUT`), and an
+output that cannot be created too (`EOUTPUT`). What `--allow-read` and
+`--allow-write` grant is not changed by this.
+
 A module is searched in every `--source-path` folder. A link to a folder is
 followed; a link in the place of a module file is refused. amu goes on to the
 next folder only when the file does not exist. When it finds something else
@@ -483,7 +495,7 @@ providers remain refused in mandatory native CDCI.
 On macOS, `amu check`, `amu compile`, and `amu run` reuse a compile cache at
 `~/Library/Caches/amu` by default (never inside your project folder). The
 compile cache is used only in a folder that belongs to you alone. A cache folder belongs to one Mac; do not copy it. Pass
-`--no-cache` (after output flags, and before `--` on `run`) to skip it for a
+`--no-cache` (anywhere before `--`) to skip it for a
 single command, or delete `~/Library/Caches/amu` to clear it. Each cache domain
 keeps at most 256 `.kpc` entries (256 MiB) and 512 `.kmod` entries (256 MiB)
 separately (up to 512 MiB per domain, and the same again for `--cache-domain ci-v1`).

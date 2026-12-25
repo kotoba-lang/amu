@@ -33,7 +33,7 @@ The [AIUEOS build receipt](aiueos-build.json) and [private-QMP cold-restart
 receipt](aiueos-qemu.json) record 11 passing save, restore and refusal
 observations with no VNC or NIC. The new one-command debugger also passed
 `--goal 'a b'`, asserting the guest text and actual visible glyph pixels;
-see its [receipt](itonami-debug.json) and [screenshot](itonami-debug.png).
+see its [receipt](itonami-debug.json) and [screenshot](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/docs/evidence/mac-repository-root-main-c9d13f-20261026/itonami-debug.png).
 
 To rerun the root gate, set `OUTPUT` to a fresh private workspace directory:
 

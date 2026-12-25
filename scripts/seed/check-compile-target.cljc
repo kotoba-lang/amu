@@ -46,7 +46,8 @@
 (def wasm "wasm32-wasi")
 (def no-main "amu: EABI no 'main' function found (add (defn main [] :i64 42))\n")
 (def no-require "amu: EABI single-file compile/run does not support :require (use --source-path or --source-lock)\n")
-(def exists "amu: EOUTPUT cannot create output (existing files are preserved)\n")
+(defn exists [o] (str "amu: EOUTPUT cannot create " o ": that name is taken (existing files are preserved)\n"))
+(defn no-folder [o] (str "amu: EOUTPUT cannot create " o ": its folder does not exist or cannot be opened\n"))
 (def fs-line "(defn main [] :i64 (string-length (typed-cap-call :fs/app-data :string :string \"x\")))")
 (def net-line "(defn go [] :i64 (string-length (typed-cap-call :net/dial :string :string \"x\")))")
 
@@ -88,7 +89,7 @@
                (doseq [f ["a" "b"] [end first-one] [["" "p"] [".wasm" "p.wasm"]]]
                  (u/chk (= (bytes-of d (str f end)) (bytes-of d first-one)) (str name ": the same command gave other bytes")))
                (u/chk (= (python/bytes [0 97 115 109]) (python/bytes (take 4 (bytes-of d "p.wasm")))) (str name ": not a Wasm file"))
-               (want (str name " again") (c "--target" wasm) [1 "" exists])
+               (want (str name " again") (c "--target" wasm) [1 "" (exists "p.wasm")])
                (u/chk (os/access (.joinpath d "p") os/X_OK) (str name ": the native program cannot be started"))
                (shutil/copy (.joinpath d "p") (.joinpath kept (str name ".elf")))
                (shutil/copy (.joinpath d "p.wasm") (.joinpath kept (str name ".wasm")))
@@ -133,6 +134,28 @@
       (doseq [[engine command] engines]
         (let [[code out _] (run (concat command [(.joinpath d "p.wasm")]) d (python/dict os/environ))]
           (want (str "stops " engine) [code out] [120 "before\n"]))))
+    ;; amu#2026: a too deep recursion ends the program in the engine; what it printed before is there. The recursion can go
+    ;; through functions that are defined later, and through a function value that another module calls
+    (doseq [[name files] [["deep" {"p.kotoba" (one "(defn- f [n :i64] :i64 (+ 1 (f (+ n 1))))\n(defn main [] :i64 (let [w (say \"before\")] (f 0)))")}]
+                          ["deep-later" {"p.kotoba" (one "(defn main [] :i64 (let [w (say \"before\")] (f 0)))\n(defn- f [n :i64] :i64 (+ 1 (g n)))\n(defn- g [n :i64] :i64 (+ 1 (f n)))")}]
+                          ["deep-value" {"p.kotoba" (str "(ns p (:require [lib :as l]) (:export [main]))\n" say "(defn- f [n :i64] :i64 (+ 1 (l/call (fn [x] (f x)) (+ n 1))))\n"
+                                                         "(defn main [] :i64 (let [w (say \"before\")] (f 0)))\n")
+                                         "lib.kotoba" "(ns lib (:export [call]))\n(defn call [f [:fn [[:i64] :i64]] x :i64] :i64 (+ 1 (f x)))\n"}]]]
+      (let [d (folder name files)]
+        (want name (update (amu-in d "compile" "p.kotoba" "--source-path" "." "--target" wasm) 1 (fn [s] (.replace s (str d "/") ""))) [0 "compiled p.wasm\n" ""])
+        (doseq [[engine command] engines]
+          (let [[code out err] (run (concat command [(.joinpath d "p.wasm")]) d (python/dict os/environ))]
+            (u/chk (and (not= 0 code) (= out "before\n") (or (not (.startswith engine "node")) (= [120 "program stopped: recursion too deep\n"] [code err])))
+                   (str name " " engine " " (pr-str code out err)))))))
+    ;; amu#2025: an environment and arguments of more than a megabyte, for the program and for the compiler (Linux)
+    (when (not mac?)
+      (let [d (.joinpath output "arguments") many (python/dict (map (fn [i] [(str "V" i) (apply str (repeat 90 "x"))]) (range 8000)))
+            args (concat ["a" "b"] (repeat 5 (apply str (repeat 100000 "y"))) (repeat 5000 "z")) answer [0 "5007\nb\n-7\n" "to stderr\n"]]
+        (want "large environment" (run (cons (.joinpath d "p") args) d many) answer)
+        (want "large environment, small stack" (run (cons (.joinpath d "p") args) d (python/dict (assoc (into {} (.items many)) "KEXE_STACK_BYTES" "65536"))) answer)
+        (want "amu run, large environment" (run (concat [amu "run" "p.kotoba" "--"] args) d many) answer)
+        (want "amu compile, large environment" (run [amu "compile" "p.kotoba" "-o" "large"] d many) [0 "compiled large\n" ""])
+        (u/chk (= (bytes-of d "large") (bytes-of d "p")) "a large environment changes the program")))
     ;; what a Wasm program cannot have is refused when compiling, wherever it is; a native program is compiled as before
     (let [fs (folder "fs" {"p.kotoba" (str "(ns p (:export [main]))\n" fs-line "\n")})
           lib (folder "fs-library" {"p.kotoba" "(ns p (:require [lib :as l]) (:export [main]))\n(defn main [] :i64 (l/go))\n" "lib.kotoba" (str "(ns lib (:export [go]))\n" net-line "\n")})
@@ -159,7 +182,7 @@
       (want "an argument of the program" (amu-in d "run" "p.kotoba" "--" "--target" wasm) [0 "42\n" ""])
       ;; no folder for the output
       (doseq [t [[] ["--target" host] ["--target" native] ["--target" wasm]] files [[] ["--source-path" "."]] o ["no/such/folder/x" "p.kotoba/x"]]
-        (want (pr-str t files o) (apply amu-in d "compile" "p.kotoba" (concat files t ["-o" o])) [1 "" exists]))
+        (want (pr-str t files o) (apply amu-in d "compile" "p.kotoba" (concat files t ["-o" o])) [1 "" (no-folder o)]))
       (doseq [t [native wasm]]
         (want "no main" (amu-in d "compile" "nomain.kotoba" "--target" t) [1 "" no-main])
         (want "require" (amu-in d "compile" "requires.kotoba" "--target" t) [1 "" no-require]))
@@ -167,7 +190,8 @@
             [1 "" "amu: ETARGET this runtime profile is for a native program; leave --runtime-profile out with --target wasm32-wasi\n"])
       (doseq [more [["--target"] ["--target="] ["--target" wasm "--target" wasm] [(str "--target=" wasm) (str "--target=" wasm)] ["--target" wasm "--no-such-flag"] ["--target" wasm "-o"]]]
         (let [[code out err] (apply amu-in d "compile" "p.kotoba" more)]
-          (u/chk (and (= 2 code) (= "" out) (.startswith err "amu: usage: ")) (str more code out err))))
+          (u/chk (and (= 2 code) (= "" out) (.startswith err (case (first more) "--target=" "amu: the value of --target is empty\n" (case (last more) ("--target" "-o") (str "amu: " (last more) " needs a value after it\n") "amu: usage: "))))
+                 (str more code out err))))
       (u/chk (= before (count (vec (python/list (.iterdir d))))) "a refused compile wrote a file"))
     (println "OK compile --target on" host)))
 

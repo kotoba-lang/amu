@@ -3,6 +3,7 @@
 A small tool reads standard input or a file, prints, and ends with an exit code. It works the same on macOS (Apple
 silicon) and Linux x86-64, by `amu run` and compiled (KOTOBA-1073). The example is
 [`wc.kotoba`](../seed/tests/small-tools/wc.kotoba): 18 lines that count lines, words and bytes.
+Three larger ones are in [`examples/tools`](../examples/tools).
 
 ```console
 $ cat words.txt | amu run wc.kotoba
@@ -41,6 +42,10 @@ the exit code (0 to 255; any other value gives 255). Without the clause nothing 
 `amu run` stops a program after 5 seconds of processor time, exit code 124. Waiting for input does not count.
 `--time-limit SECONDS` (1 to 86400) changes the limit. A compiled program has no limit.
 
+When `amu run` gets `TERM`, `INT` or `HUP`, the program gets it too, and amu removes its private folder. `KILL` cannot be
+passed on: on macOS the program then goes on until its time is over, and the folder `/private/tmp/amu-*` stays.
+On macOS `amu run` takes up to 16,000 words; a compiled program and Linux take what the system allows.
+
 ## Files: the person who runs the program decides
 
 A program can read and write no file until the person who runs it names it. One profile is different: a tool that its author
@@ -55,6 +60,10 @@ descriptor 3 when it starts, without a word ([see below](#one-profile-is-differe
   it; the profile above is the one exception. `--` is required between an option and the arguments of the program, so an
   argument that merely looks like an option is not taken for a grant; with no arguments it can be left out.
 - `--allow-read=PATH` means the same as `--allow-read PATH`.
+- `--` always ends the options and is never the value of one. An option without a value, or with an empty one, is refused.
+  No word that starts with `--` is a value: a file whose name is `--` is written `./--` or `--allow-read=--`.
+- The shell replaces `*` by file names before `amu` sees them, and a name such as `--allow-write=.` then reads like an
+  option. Write `./*`, or put the names after `--`.
 
 Allow writing to a folder with care: whoever gets `--allow-write` for a folder can change every script and every settings
 file in it, which you or another program may run or read later. Never allow writing to the folder where `amu` keeps its
@@ -129,6 +138,12 @@ pieces: an input of 1 GiB does not fit yet. Automatic release of memory (amu#199
 lines is full, the program stops with `out of memory`. That table also counts other calls that make or take text, so a loop
 that reads or writes a file some 300,000 to 2 million times ends in the same way. On Linux one
 argument can be about 50,000 bytes long.
+
+Go through a long list with `(nth xs i)`: `(recur (rest xs))` copies the list each time, and 20,000 items need 1.5 GB
+([amu#2037](https://github.com/kotoba-lang/amu/issues/2037)). On macOS `conj` and `string-split` copy the list for every item
+as well, so a text of more than about 16,000 lines cannot be split there until
+[amu#2018](https://github.com/kotoba-lang/amu/pull/2018) is in. A program cannot list a folder yet
+([amu#2040](https://github.com/kotoba-lang/amu/issues/2040)).
 
 Text is UTF-8; other bytes are refused. `wc.kotoba` separates words at ASCII white space only, so it can differ from the
 system's `wc` for a text with, for example, no-break spaces.

@@ -1,0 +1,10 @@
+;; expect: 9003
+;; a library reads a vector and lends it to a second library, which gives it an item and changes that
+(ns deep (:export [work]))
+(defn work [v :vector-i64] :i64 (let [w (vector-conj v 4) z (vector-assoc! w 0 9)] (vector-at w 0)))
+(ns lib (:export [f]) (:require [deep :as d]))
+(defn f [v :vector-i64] :i64 (let [a (d/work v)] (+ (* 1000 a) (vector-at v 0))))
+(ns main (:export [main]) (:require [lib :as l]))
+(defn- mk [n :i64] :vector-i64 (vector-conj (vector-conj (vector-conj (vector-alloc 0) n) 2) 3))
+(defn- go [n :i64] :i64 (let [v (mk n)] (l/f v)))
+(defn main [] :i64 (go 3))

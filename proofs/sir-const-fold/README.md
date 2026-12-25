@@ -1,5 +1,9 @@
 # KOTOBA-964 · Lean 4 proof of SIR constant folding and dead-branch elimination
 
+- **Proves:** A small constant folder, written for this proof, keeps results, fuel and traps.
+- **Compiler code:** None. The compiler folds constants in other ways: [`gn-fold`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L2339), [`t2-foldk`](https://github.com/kotoba-lang/amu/blob/2662335496d91cae3b477aa72bcba157e86dd800/seed/41-a64gen.kotoba#L21455).
+- **CI checks that they match:** No. This is not the compiler's folder.
+
 ## Scope
 
 [`ConstFold.lean`](ConstFold.lean) formalizes a structured SIR AST and operational semantics over `i64` (`BitVec 64`) unary, binary, signed comparison, branch, fuel, and trap instructions (`seed/SIR`), together with a constant-folding and dead-branch-elimination pass (`foldExpr` / `foldPass`), in Lean 4 (`v4.21.0`), fully kernel-checked with zero unproven obligations and zero custom axioms:

@@ -1,4 +1,4 @@
-# Preview 4 build & self-compile benchmark (`5855d642f` vs Apple Clang 17 vs Rust 1.98.0) · 2026-12-26
+# Preview 4 build & self-compile benchmark (`5855d642f` vs Apple Clang 17 vs Rust 1.98.0) · 2026-12-25
 
 Reproducible benchmark pack for `kotoba-preview-4` (`5855d642f`, KOTOBA-1064 Round 2: Waves 1–3 T2 compiler optimizations + Round 1 `glx-prepare`/fast-skips/in-place warm `amu run`). All outputs are **100% byte-for-byte identical** to `79219cf4b` (`chain-128..4096`, `FULL-MANIFEST` `51f176512590fdf1`, and the multi-feature stress test `6256489fa545afa3`).
 
@@ -24,7 +24,7 @@ Note: the previous [`real-projects-post-20261221`](../real-projects-post-2026122
 
 ## 1. Real multi-module projects (ms, p50 / p95, `24` runs)
 
-`warm_pins_miss` represents an ordinary leaf edit with the default cache enabled (`pins.kci` already warm). `no_cache` passes `--no-cache` (disables `pins.kci`, forcing full SHA-256 verification of the compiler and packager binaries on every invocation).
+`warm_pins_miss` measures a rebuild **after a leaf file edit** on a machine where `amu` has run before (`pins.kci` is warm, so the compiler/packager binaries are not re-hashed) — it is **not** a cold first build of the project. `no_cache` passes `--no-cache` (disables `pins.kci`, forcing full SHA-256 verification of the compiler and packager binaries on every invocation).
 
 | Project | Mod | Amu `no_cache` | Amu `warm_pins_miss` | Amu `hit` (noop) | Amu `warm_run` | Clang `-O0` | Clang `-O2` | `make` noop | `make` leaf | `rustc -O0` | `rustc -O2` | `cargo` noop | `cargo` leaf |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

@@ -675,7 +675,8 @@ PUBLISHED (derived, not re-measured): the first two cell censuses --
 `docs/evidence/gpu/cuda-cell-census-run1-20261025/census.txt` (72
 cells, 72 verdicts) and `docs/evidence/gpu/cuda-cell-census-run2-
 20261025/census.txt` (72 cells, 72 verdicts; CORROBORATION ONLY, the
-same-day rule). The decided candidate's verdict at the adopted unit
+same-day rule). (Both `census.txt` files now live in the Git history; bring
+one back with `python3 scripts/evidence.py fetch PATH`.) The decided candidate's verdict at the adopted unit
 is now a published verdict, not arithmetic: every (W = 64,
 warp-shuffle/subgroup) cell is REGIME-SCOPED in every (session,
 shape, metric) slice -- the straddle separates BY REGIME (op=sum
