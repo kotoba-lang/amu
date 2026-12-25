@@ -761,7 +761,7 @@
 (defn- xg-demote-rax [M :vector-i64 S :vector-i64] :vector-i64
   (let [rt (vector-at S 176)]
     (cond (< rt 0) M
-          (< (vector-at S 183) 0)
+          (and (< (vector-at S 183) 0) (= (vector-at S 193) 0))
             (let [m1 (xg-mov-rr M 10 0)
                   z (-> S (vector-assoc! 176 -1) (xg-set-t rt 4 0))]
               m1)
@@ -1623,6 +1623,19 @@
                      (and (= op OP-LGET) (pos? (bit-and dm (i64-shift-left 1 (bit-and (xg-si M a IF-B) 63))))) false   ; an equal read of a D
                      :else (recur (inc p) lset live))))))))
 ;; the compare at i (operands t, t + 1), then per differing slot D: D = cond ? X : D (cmov), flags kept
+(defn- xg-rdia-cmov [M :vector-i64 S :vector-i64 ci :i64 L :i64 jthen :i64] :vector-i64
+  (let [m2 (loop [p 1 cur M]
+             (if (>= p L) cur
+               (let [a (+ ci p) b (+ ci L 2 p)]
+                 (if (and (= (xg-si M a IF-OP) OP-LGET) (not= (xg-si M a IF-B) (xg-si M b IF-B)))
+                   (let [x (xg-si M a IF-B) d (xg-si M b IF-B) dr (xg-lreg S d) xr (xg-lreg S x)
+                         c1 (if (>= xr 0) cur (xg-rbp-op cur 0x8b 10 (xg-local x)))
+                         sr (if (>= xr 0) xr 10)]
+                     (recur (inc p) (if (>= dr 0) (xg-cmov c1 jthen dr sr)
+                                      (-> c1 (xg-rbp-op 0x8b 0 (xg-local d)) (xg-cmov jthen 0 sr) (xg-rbp-op 0x89 0 (xg-local d))))))
+                   (recur (inc p) cur)))))
+        za (xg-clear-all S)]
+    m2))
 (defn- xg-rdia-emit [M :vector-i64 S :vector-i64 i :i64 ci :i64 L :i64] :vector-i64
   (let [cc (xg-si M i IF-A) t (xg-si M i IF-B)
         bo (xg-si M ci IF-OP)
@@ -1635,19 +1648,8 @@
         inv (not= (= bo OP-BRZ) has-not)
         jthen (bit-xor (- (xg-cc eff) 16) (if inv 0 1))
         m1 (xg-emit-cmp-pair m0 S t)
-        z0 (xg-clear-t S t) z1 (xg-clear-t S (inc t))
-        m2 (loop [p 1 cur m1]
-             (if (>= p L) cur
-               (let [a (+ ci p) b (+ ci L 2 p)]
-                 (if (and (= (xg-si M a IF-OP) OP-LGET) (not= (xg-si M a IF-B) (xg-si M b IF-B)))
-                   (let [x (xg-si M a IF-B) d (xg-si M b IF-B) dr (xg-lreg S d) xr (xg-lreg S x)
-                         c1 (if (>= xr 0) cur (xg-rbp-op cur 0x8b 10 (xg-local x)))
-                         sr (if (>= xr 0) xr 10)]
-                     (recur (inc p) (if (>= dr 0) (xg-cmov c1 jthen dr sr)
-                                      (-> c1 (xg-rbp-op 0x8b 0 (xg-local d)) (xg-cmov jthen 0 sr) (xg-rbp-op 0x89 0 (xg-local d))))))
-                   (recur (inc p) cur)))))
-        za (xg-clear-all S)]
-    m2))
+        z0 (xg-clear-t S t) z1 (xg-clear-t S (inc t))]
+    (xg-rdia-cmov m1 S ci L jthen)))
 ;; KOTOBA-1045 (ADR 0426): loop rotation. A back edge (OP-BR to a label already emitted) whose target starts with a loop
 ;; test -- two LGET / CONST, an integer CMP and a BRZ / BRNZ on it -- repeats that test in place of the jump:
 ;; `cmp; jcc body; jmp past-test`, so each iteration takes one branch instead of `jmp` plus the test's `jcc`.
@@ -1688,6 +1690,286 @@
              (= (vector-at m1 MM-FIX-N) (inc nfix)) (xg-rot-same? m1 hp start len nfix))
       (let [m2 (xg-byte m1 0xe9) q (xg-pos m2)] (xg-bytes m2 (- (+ hp len) (+ q 4)) 4))
       (-> m1 (mem-set MM-CODE-N (inc start)) (mem-set MM-FIX-N nfix) (xg-rel 0xe9 1 2 l)))))
+;; KOTOBA-1095 (x86-64 step 1): branchless lowering for pure short-circuit (and ...) / (or ...) chains.
+;; Matches chains of 2..6 pure leaves (optional CONST/LGET/non-div BIN at t, CMP cc t, optional UN NOT t)
+;; joined by BRZ (and) or BRNZ (or) to a private exit label (xg-lrefs == branch count), including nested
+;; sub-chains (e.g. (or (and ...) (and ...) ...)). Accumulates 0/1 in r10b (pushing outer levels by shl 8).
+;; While r10b holds the accumulated result (to-r10? false), S[193]=1 forbids xg-demote-rax from touching r10.
+(defn- xg-bc-leaf-end [M :vector-i64 j :i64 t :i64 skip-setup? :bool] :i64
+  (let [n (vector-at M MM-SIR-N)
+        k (if skip-setup? j
+            (loop [p j]
+              (if (or (>= p n) (> (- p j) 8)) -1
+                (let [op (xg-si M p IF-OP) a (xg-si M p IF-A)]
+                  (cond (or (= op OP-CONST) (= op OP-LGET))
+                          (if (and (>= a t) (< a (+ t 4)) (< a 48)) (recur (inc p)) -1)
+                        (and (= op OP-BIN) (>= a 1) (<= a 10) (not= a 4) (= (xg-si M p IF-B) t))
+                          (recur (inc p))
+                        (= op OP-CMP) p
+                        :else -1)))))]
+    (if (or (< k 0) (>= k n) (not= (xg-si M k IF-OP) OP-CMP)
+            (< (xg-si M k IF-A) 1) (> (xg-si M k IF-A) 5) (not= (xg-si M k IF-B) t))
+      0
+      (if (and (< (inc k) n) (= (xg-si M (inc k) IF-OP) OP-UN)
+               (= (xg-si M (inc k) IF-A) UOP-NOT) (= (xg-si M (inc k) IF-B) t))
+        (+ k 2) (inc k)))))
+;; Returns end index (past final LABEL L) of a chain starting right after its first operand at pos, or 0.
+;; First operand may already have ended in a leaf (first-done? true).
+(defn- xg-bc-tail [M :vector-i64 pos :i64 t :i64 lbl :i64 is-or :bool nbr :i64 depth :i64] :i64
+  (let [n (vector-at M MM-SIR-N)
+        bop (if is-or OP-BRNZ OP-BRZ)
+        alt-bop (if is-or OP-BRZ OP-BRNZ)]
+    (if (or (>= pos n) (> nbr 6) (> depth 3)) 0
+      (let [le (xg-bc-leaf-end M pos t false)]
+        (if (or (= le 0) (>= le n)) 0
+          (let [op (xg-si M le IF-OP)]
+            (cond (and (= op OP-LABEL) (= (xg-si M le IF-A) lbl))
+                    (if (= (xg-lrefs M lbl) nbr) (inc le) 0)
+                  (and (= op bop) (= (xg-si M le IF-A) t) (= (xg-si M le IF-B) lbl))
+                    (xg-bc-tail M (inc le) t lbl is-or (inc nbr) depth)
+                  (and (< depth 3) (= op alt-bop) (= (xg-si M le IF-A) t))
+                    (let [sub-lbl (xg-si M le IF-B)
+                          sub-end (xg-bc-tail M (inc le) t sub-lbl (not is-or) 1 (inc depth))]
+                      (if (or (= sub-end 0) (>= sub-end n)) 0
+                        (let [sop (xg-si M sub-end IF-OP)]
+                          (cond (and (= sop OP-LABEL) (= (xg-si M sub-end IF-A) lbl))
+                                  (if (= (xg-lrefs M lbl) nbr) (inc sub-end) 0)
+                                (and (= sop bop) (= (xg-si M sub-end IF-A) t) (= (xg-si M sub-end IF-B) lbl))
+                                  (xg-bc-tail M (inc sub-end) t lbl is-or (inc nbr) depth)
+                                :else 0))))
+                  :else 0)))))))
+;; Match chain starting at OP-CMP i (with temp t = IF-B). Returns end_idx (past outermost LABEL) or 0.
+(defn- xg-bc-match [M :vector-i64 i :i64 t :i64] :i64
+  (let [n (vector-at M MM-SIR-N)
+        le (xg-bc-leaf-end M i t true)]
+    (if (or (= le 0) (>= le n)) 0
+      (let [op (xg-si M le IF-OP)]
+        (if (or (not (or (= op OP-BRZ) (= op OP-BRNZ))) (not= (xg-si M le IF-A) t)) 0
+          (let [lbl (xg-si M le IF-B)
+                is-or (= op OP-BRNZ)
+                e1 (xg-bc-tail M (inc le) t lbl is-or 1 0)]
+            (if (= e1 0) 0
+              ;; Lift e.g. (and ...) immediately feeding BRNZ L_or into an outer (or (and ...) ...).
+              (if (and (< e1 n)
+                       (= (xg-si M e1 IF-OP) (if is-or OP-BRZ OP-BRNZ))
+                       (= (xg-si M e1 IF-A) t))
+                (let [outer-lbl (xg-si M e1 IF-B)
+                      e2 (xg-bc-tail M (inc e1) t outer-lbl (not is-or) 1 0)]
+                  (if (> e2 0) e2 e1))
+                e1))))))))
+;; Emit leaf setup + compare + setcc into al (or r10b if to-r10? true).
+;; Expects S to hold the operands for skip-setup? = true, or to be cleared for skip-setup? = false.
+(defn- xg-bc-emit-leaf-m [M :vector-i64 S :vector-i64 pos :i64 t :i64 skip-setup? :bool to-r10? :bool] :vector-i64
+  (let [prev-pin (vector-at S 193)
+        zpin (vector-assoc! S 193 (if to-r10? prev-pin 1))
+        cur (if skip-setup? M
+              (loop [p pos m M]
+                (let [op (xg-si m p IF-OP) a (xg-si m p IF-A) b (xg-si m p IF-B)]
+                  (cond (= op OP-CONST) (let [z (xg-set-t (xg-clear-t S a) a 1 b)] (recur (inc p) m))
+                        (= op OP-LGET) (let [z (xg-set-t (xg-clear-t S a) a 2 b)] (recur (inc p) m))
+                        (= op OP-BIN) (recur (inc p) (xg-bin-opt m S a b))
+                        :else m))))
+        ci (if skip-setup? pos
+             (loop [p pos] (if (= (xg-si cur p IF-OP) OP-CMP) p (recur (inc p)))))
+        cc (xg-si cur ci IF-A)
+        has-not (and (< (inc ci) (vector-at cur MM-SIR-N)) (= (xg-si cur (inc ci) IF-OP) OP-UN)
+                     (= (xg-si cur (inc ci) IF-A) UOP-NOT) (= (xg-si cur (inc ci) IF-B) t))
+        lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))
+        swap? (and (not (and (= rk 1) (xg-s32? rv)))
+                   (or (and (= lk 1) (xg-s32? lv)) (= rk 3)))
+        eff (if swap? (case cc 1 1 2 3 3 2 4 5 5 4 0) cc)
+        setop (bit-xor (xg-cc eff) (if has-not 1 0))
+        m1 (xg-emit-cmp-pair cur S t)
+        bad (and (not to-r10?) (>= (vector-at S 183) 0))
+        z0 (-> (xg-clear-all S) (vector-assoc! 193 prev-pin))
+        m2 (if bad (xg-err m1 7102 -1) m1)]
+    (if to-r10?
+      (-> m2 (xg-byte 0x41) (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc2))
+      (-> m2 (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc0)))))
+;; KOTOBA-1095 (x86-64 step 2): recognize pure range tests (and (>= s lo) (<= s hi)) (either order, < / > / <= / >=,
+;; lo/hi in [-2^31+1, 2^31-1], lo <= hi, hi - lo <= 2^31-1) and emit lea/sub + cmp + setbe (1 unsigned compare).
+(defn- xg-bc-put-b [cc :i64 k :i64 s :i64 R :vector-i64 off :i64] :bool
+  (let [b (cond (or (= cc 5) (= cc 4)) k (= cc 3) (if (< k 2147483647) (inc k) 9999999999)
+                (= cc 2) (if (> k -2147483648) (dec k) 9999999999) :else 9999999999)]
+    (if (or (= b 9999999999) (< b -2147483647) (> b 2147483647)) false
+      (let [z (-> R (vector-assoc! off s) (vector-assoc! (inc off) (if (or (= cc 2) (= cc 4)) 1 0)) (vector-assoc! (+ off 2) b))] true))))
+(defn- xg-bc-leaf-cmp [M :vector-i64 S :vector-i64 pos :i64 t :i64 skip-setup? :bool R :vector-i64 off :i64] :bool
+  (let [n (vector-at M MM-SIR-N)
+        ci (if skip-setup? pos (+ pos 2))]
+    (cond (or (>= (inc ci) n)
+              (and (not skip-setup?)
+                   (or (not (or (= (xg-si M pos IF-OP) OP-LGET) (= (xg-si M pos IF-OP) OP-CONST)))
+                       (not (or (= (xg-si M (inc pos) IF-OP) OP-LGET) (= (xg-si M (inc pos) IF-OP) OP-CONST)))
+                       (not= (xg-si M ci IF-OP) OP-CMP) (not= (xg-si M ci IF-B) t)))
+              (and (= (xg-si M (inc ci) IF-OP) OP-UN) (= (xg-si M (inc ci) IF-A) UOP-NOT) (= (xg-si M (inc ci) IF-B) t)))
+            false
+          :else
+            (let [cc (xg-si M ci IF-A)]
+              (if (or (< cc 2) (> cc 5)) false
+                (let [o1 (if skip-setup? 0 (xg-si M pos IF-OP)) a1 (if skip-setup? t (xg-si M pos IF-A)) b1 (if skip-setup? 0 (xg-si M pos IF-B))
+                      o2 (if skip-setup? 0 (xg-si M (inc pos) IF-OP)) a2 (if skip-setup? (inc t) (xg-si M (inc pos) IF-A)) b2 (if skip-setup? 0 (xg-si M (inc pos) IF-B))
+                      lk (if skip-setup? (xg-tkind S t) (if (= a1 t) (if (= o1 OP-LGET) 2 1) (if (= o2 OP-LGET) 2 1)))
+                      lv (if skip-setup? (xg-tval S t) (if (= a1 t) b1 b2))
+                      rk (if skip-setup? (xg-tkind S (inc t)) (if (= a1 t) (if (= o2 OP-LGET) 2 1) (if (= o1 OP-LGET) 2 1)))
+                      rv (if skip-setup? (xg-tval S (inc t)) (if (= a1 t) b2 b1))]
+                  (cond (and (not skip-setup?) (not (or (and (= a1 t) (= a2 (inc t))) (and (= a2 t) (= a1 (inc t)))))) false
+                        (and (= lk 2) (> lv 0) (= rk 1) (xg-s32? rv)) (xg-bc-put-b cc rv lv R off)
+                        (and (= rk 2) (> rv 0) (= lk 1) (xg-s32? lv)) (xg-bc-put-b (case cc 2 3 3 2 4 5 5 4 0) lv rv R off)
+                        :else false)))))))
+(defn- xg-bc-range? [M :vector-i64 S :vector-i64 pos :i64 t :i64 skip-setup? :bool R :vector-i64] :bool
+  (let [n (vector-at M MM-SIR-N)
+        le1 (xg-bc-leaf-end M pos t skip-setup?)]
+    (if (or (= le1 0) (>= (inc le1) n)
+            (not= (xg-si M le1 IF-OP) OP-BRZ) (not= (xg-si M le1 IF-A) t))
+      false
+      (let [lbl (xg-si M le1 IF-B)
+            le2 (xg-bc-leaf-end M (inc le1) t false)]
+        (if (or (= le2 0) (>= le2 n)
+                (not= (xg-si M le2 IF-OP) OP-LABEL) (not= (xg-si M le2 IF-A) lbl)
+                (not= (xg-lrefs M lbl) 1)
+                (not (xg-bc-leaf-cmp M S pos t skip-setup? R 0))
+                (not (xg-bc-leaf-cmp M S (inc le1) t false R 3)))
+          false
+          (let [s1 (vector-at R 0) u1 (vector-at R 1) b1 (vector-at R 2)
+                s2 (vector-at R 3) u2 (vector-at R 4) b2 (vector-at R 5)]
+            (if (or (not= s1 s2) (= u1 u2)) false
+              (let [lo (if (= u1 0) b1 b2) hi (if (= u1 0) b2 b1) span (- hi lo)]
+                (if (or (< span 0) (> span 2147483647)) false
+                  (let [z (-> R (vector-assoc! 0 s1) (vector-assoc! 1 lo) (vector-assoc! 2 span))] true))))))))))
+(defn- xg-bc-range-emit [M :vector-i64 S :vector-i64 R :vector-i64 to-r10? :bool] :vector-i64
+  (let [s (vector-at R 0) lo (vector-at R 1) span (vector-at R 2) lr (xg-lreg S s)
+        z0 (xg-clear-all S)
+        setop (if (= span 0) 0x94 0x96)
+        cmpk (if (= span 0) lo span)
+        m1 (cond (= span 0)
+                   (if (>= lr 0) (xg-alu-ri M 7 lr cmpk)
+                     (let [s8 (xg-s8? cmpk)] (xg-rbp-imm M (if s8 0x83 0x81) 7 (xg-local s) cmpk (if s8 1 4))))
+                 (= lo 0)
+                   (if (>= lr 0) (xg-alu-ri M 7 lr span)
+                     (let [s8 (xg-s8? span)] (xg-rbp-imm M (if s8 0x83 0x81) 7 (xg-local s) span (if s8 1 4))))
+                 (>= lr 0)
+                   (-> M (xg-lea 0 lr -1 (- 0 lo)) (xg-alu-ri 7 0 span))
+                 :else
+                   (-> M (xg-rbp-op 0x8b 0 (xg-local s)) (xg-alu-ri 5 0 lo) (xg-alu-ri 7 0 span)))]
+    (if to-r10?
+      (-> m1 (xg-byte 0x41) (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc2))
+      (-> m1 (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc0)))))
+;; Emit chain tail starting at pos (right after first leaf's BRZ/BRNZ). Leaves 0/1 in r10b (or al if depth>0).
+(defn- xg-bc-emit-tail [M :vector-i64 S :vector-i64 pos :i64 t :i64 lbl :i64 is-or :bool depth :i64] :vector-i64
+  (let [bop (if is-or OP-BRNZ OP-BRZ)
+        alt-bop (if is-or OP-BRZ OP-BRNZ)
+        le (xg-bc-leaf-end M pos t false)
+        op (xg-si M le IF-OP)]
+    (cond (and (= op OP-LABEL) (= (xg-si M le IF-A) lbl))
+            (-> (xg-bc-emit-leaf-m M S pos t false false)
+                (xg-bytes (if is-or 0xc20841 0xc22041) 3)
+                (cond-> (> depth 0) (-> (xg-bytes 0xc2b60f41 4) (xg-bytes 0x08eac141 4))))
+          (and (= op bop) (= (xg-si M le IF-A) t) (= (xg-si M le IF-B) lbl))
+            (let [m1 (-> (xg-bc-emit-leaf-m M S pos t false false)
+                         (xg-bytes (if is-or 0xc20841 0xc22041) 3))]
+              (xg-bc-emit-tail m1 S (inc le) t lbl is-or depth))
+          :else
+            ;; Nested sub-chain: fast path for range test (and (>= s lo) (<= s hi)) directly into al without push/pop.
+            (let [sub-lbl (xg-si M le IF-B)
+                  sub-end (xg-bc-tail M (inc le) t sub-lbl (not is-or) 1 (inc depth))
+                  sop (xg-si M sub-end IF-OP)
+                  R (vector-alloc 6)
+                  is-rng (and is-or (xg-bc-range? M S pos t false R))
+                  m1 (if is-rng
+                       (-> M (xg-bc-range-emit S R false)
+                             (xg-bytes 0xc20841 3))
+                       (-> M (xg-bytes 0x08e2c141 4)
+                             (xg-bc-emit-leaf-m S pos t false true)
+                             (xg-bc-emit-tail S (inc le) t sub-lbl (not is-or) (inc depth))
+                             (xg-bytes (if is-or 0xc20841 0xc22041) 3)))]
+              (cond (and (= sop OP-LABEL) (= (xg-si m1 sub-end IF-A) lbl))
+                      (if (> depth 0) (-> m1 (xg-bytes 0xc2b60f41 4) (xg-bytes 0x08eac141 4)) m1)
+                    :else
+                      (xg-bc-emit-tail m1 S (inc sub-end) t lbl is-or depth))))))
+(defn- xg-bc-emit [M :vector-i64 S :vector-i64 i :i64 t :i64 end-i :i64] :vector-i64
+  (let [le (xg-bc-leaf-end M i t true)
+        lbl (xg-si M le IF-B)
+        is-or (= (xg-si M le IF-OP) OP-BRNZ)
+        e1 (xg-bc-tail M (inc le) t lbl is-or 1 0)
+        lifted? (> end-i e1)
+        mf (xg-flush-fuel M S)
+        m0 (xg-flush-except mf S t (inc t))
+        R (vector-alloc 6)
+        m1 (if (and (not is-or) (xg-bc-range? m0 S i t true R))
+             (xg-bc-range-emit m0 S R true)
+             (-> (xg-bc-emit-leaf-m m0 S i t true true)
+                 (xg-bc-emit-tail S (inc le) t lbl is-or 0)))]
+    (if lifted?
+      (let [outer-lbl (xg-si m1 e1 IF-B)
+            outer-or (= (xg-si m1 e1 IF-OP) OP-BRNZ)]
+        (xg-bc-emit-tail m1 S (inc e1) t outer-lbl outer-or 0))
+      m1)))
+;; Emit (if <r10b> k1 k2) or (if <r10b> k1 (if <cmp> k2 k3)) using cmov (zero branches, zero spills).
+;; Expects outer condition 0/1 in r10b and S cleared. Returns [new_M] via end-i helper xg-bc-sel-end.
+(defn- xg-bc-sel-end [M :vector-i64 S :vector-i64 bc-end :i64 t :i64] :i64
+  (let [n (vector-at M MM-SIR-N)]
+    (if (>= (+ bc-end 4) n) 0
+      (let [bo (xg-si M bc-end IF-OP)]
+        (if (or (not (or (= bo OP-BRZ) (= bo OP-BRNZ))) (not= (xg-si M bc-end IF-A) t)) 0
+          (let [l1 (xg-si M bc-end IF-B) lp1 (xg-lpos M l1)]
+            (if (or (not= lp1 (+ bc-end 3)) (not= (xg-lrefs M l1) 1)
+                    (not= (xg-si M (+ bc-end 2) IF-OP) OP-BR)
+                    (not (xg-cmov-val? M (inc bc-end) 1 t))) 0
+              (let [l2 (xg-si M (+ bc-end 2) IF-A) lp2 (xg-lpos M l2)]
+                (if (or (<= lp2 (inc lp1)) (not= (xg-lrefs M l2) 1)) 0
+                  (cond (and (= lp2 (+ lp1 2)) (xg-cmov-val? M (inc lp1) 1 t)) (inc lp2)
+                        ;; Shape 2: (if <cmp> k2 k3) at lp1+1..lp2-1
+                        (and (= lp2 (+ lp1 10))
+                             (or (= (xg-si M (inc lp1) IF-OP) OP-LGET) (= (xg-si M (inc lp1) IF-OP) OP-CONST))
+                             (or (= (xg-si M (+ lp1 2) IF-OP) OP-LGET) (= (xg-si M (+ lp1 2) IF-OP) OP-CONST))
+                             (= (xg-si M (+ lp1 3) IF-OP) OP-CMP)
+                             (>= (xg-si M (+ lp1 3) IF-A) 1) (<= (xg-si M (+ lp1 3) IF-A) 5)
+                             (= (xg-si M (+ lp1 3) IF-B) t)
+                             (or (= (xg-si M (+ lp1 4) IF-OP) OP-BRZ) (= (xg-si M (+ lp1 4) IF-OP) OP-BRNZ))
+                             (= (xg-si M (+ lp1 4) IF-A) t)
+                             (= (xg-lpos M (xg-si M (+ lp1 4) IF-B)) (+ lp1 7))
+                             (= (xg-lrefs M (xg-si M (+ lp1 4) IF-B)) 1)
+                             (xg-cmov-val? M (+ lp1 5) 1 t)
+                             (= (xg-si M (+ lp1 6) IF-OP) OP-BR)
+                             (= (xg-lpos M (xg-si M (+ lp1 6) IF-A)) (+ lp1 9))
+                             (= (xg-lrefs M (xg-si M (+ lp1 6) IF-A)) 1)
+                             (xg-cmov-val? M (+ lp1 8) 1 t)
+                             (let [o1 (xg-si M (inc lp1) IF-OP) a1 (xg-si M (inc lp1) IF-A) b1 (xg-si M (inc lp1) IF-B)
+                                   o2 (xg-si M (+ lp1 2) IF-OP) a2 (xg-si M (+ lp1 2) IF-A) b2 (xg-si M (+ lp1 2) IF-B)
+                                   lk1 (if (= o1 OP-LGET) 2 1) rk1 (if (= o2 OP-LGET) 2 1)
+                                   lk (if (= a1 t) lk1 rk1) lv (if (= a1 t) b1 b2)
+                                   rk (if (= a1 t) rk1 lk1) rv (if (= a1 t) b2 b1)]
+                               (and (or (and (= a1 t) (= a2 (inc t))) (and (= a2 t) (= a1 (inc t))))
+                                    (or (and (= lk 2) (= rk 1) (xg-s32? rv))
+                                        (and (= rk 2) (= lk 1) (xg-s32? lv))
+                                        (and (= lk 2) (= rk 2) (>= (xg-lreg S lv) 0))))))
+                          (inc lp2)
+                        :else 0))))))))))
+(defn- xg-bc-sel-emit [M :vector-i64 S :vector-i64 bc-end :i64 t :i64 end-sel :i64] :vector-i64
+  (let [bo (xg-si M bc-end IF-OP)
+        l1 (xg-si M bc-end IF-B) lp1 (xg-lpos M l1)
+        lp2 (dec end-sel)
+        jouter (if (= bo OP-BRZ) 5 4)] ;; 5=ne (when BRZ jumps to else), 4=e (when BRNZ jumps to else)
+    (if (= lp2 (+ lp1 2))
+      (-> M (xg-cmov-emit S (inc lp1) 1 0)
+            (xg-cmov-emit S (inc bc-end) 1 1)
+            (xg-bytes 0xd28445 3)
+            (xg-cmov jouter 0 1))
+      ;; Shape 2: load k3->rax, k2->rcx, emit cmp (leaves rax/rcx/r10 intact), cmov inner, load k1->rcx, test r10b, cmov outer.
+      (let [z1 (xg-rot-def (xg-rot-def S M (inc lp1)) M (+ lp1 2))
+            lk (xg-tkind S t) lv (xg-tval S t) rk (xg-tkind S (inc t)) rv (xg-tval S (inc t))
+            cc (xg-si M (+ lp1 3) IF-A)
+            swap? (and (not (and (= rk 1) (xg-s32? rv))) (and (= lk 1) (xg-s32? lv)))
+            eff (if swap? (case cc 1 1 2 3 3 2 4 5 5 4 0) cc)
+            jinner (bit-xor (xg-cc eff) (if (= (xg-si M (+ lp1 4) IF-OP) OP-BRZ) 0 1))
+            m1 (-> M (xg-cmov-emit S (+ lp1 8) 1 0)
+                     (xg-cmov-emit S (+ lp1 5) 1 1)
+                     (xg-emit-cmp-pair S t)
+                     (xg-cmov jinner 0 1))
+            z2 (xg-clear-all S)]
+        (-> m1 (xg-cmov-emit S (inc bc-end) 1 1)
+               (xg-bytes 0xd28445 3)
+               (xg-cmov jouter 0 1))))))
 (defn- xg-code-run [M :vector-i64 S :vector-i64 i :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
@@ -1848,7 +2130,8 @@
                                           final (xg-thread-lbl M bl b andor-bo 8)
                                           lp (xg-lpos M final)]
                                       (and (xg-kills M (inc andor-ci) b 16) (> lp 0) (xg-kills M (inc lp) b 16))))
-                      bi (cond (or diaA? andor-ok) 0
+                      bc-end (if diaA? 0 (xg-bc-match M i b))
+                      bi (cond (or diaA? (> bc-end 0) andor-ok) 0
                                (>= (inc i) (vector-at M MM-SIR-N)) 0
                                :else
                                  (let [ci (if (and (= n1 OP-UN) (= (xg-si M (inc i) IF-A) UOP-NOT) (= (xg-si M (inc i) IF-B) b))
@@ -1873,6 +2156,33 @@
                                 m4 (xg-cmov m3 jcc 0 1)
                                 z0 (xg-clear-t S (inc b)) z1 (xg-set-t S b 3 0)]
                             (xg-code-run m4 S (inc dia-lp2)))
+                        (> bc-end 0)
+                          (let [m1 (xg-bc-emit M S i b bc-end)
+                                sel-end (xg-bc-sel-end m1 S bc-end b)
+                                nxt (if (< bc-end (vector-at m1 MM-SIR-N)) (xg-si m1 bc-end IF-OP) 0)
+                                rdia-L (if (and (= sel-end 0) (or (= nxt OP-BRZ) (= nxt OP-BRNZ))
+                                                (= (xg-si m1 bc-end IF-A) b))
+                                         (xg-rdia-len m1 bc-end) 0)
+                                fuse-br? (and (= sel-end 0) (= rdia-L 0) (or (= nxt OP-BRZ) (= nxt OP-BRNZ))
+                                              (= (xg-si m1 bc-end IF-A) b)
+                                              (let [final (xg-thread-lbl m1 (xg-si m1 bc-end IF-B) b nxt 8)
+                                                    lp (xg-lpos m1 final)]
+                                                (and (xg-kills m1 (inc bc-end) b 16) (> lp 0) (xg-kills m1 (inc lp) b 16))))]
+                            (cond (> sel-end 0)
+                                    (let [m2 (xg-bc-sel-emit m1 S bc-end b sel-end)
+                                          z (xg-set-t S b 3 0)]
+                                      (xg-code-run m2 S sel-end))
+                                  (> rdia-L 0)
+                                    (let [m2 (-> m1 (xg-bytes 0xd28445 3) (xg-rdia-cmov S bc-end rdia-L (if (= nxt OP-BRZ) 5 4)))]
+                                      (xg-code-run m2 S (+ bc-end rdia-L 2)))
+                                  fuse-br?
+                                    (let [final (xg-thread-lbl m1 (xg-si m1 bc-end IF-B) b nxt 8)
+                                          m2 (-> m1 (xg-bytes 0xd28445 3) (xg-rel (if (= nxt OP-BRNZ) 0x850f 0x840f) 2 2 final))]
+                                      (xg-code-run m2 S (inc bc-end)))
+                                  :else
+                                    (let [m2 (xg-bytes m1 0xc2b60f41 4)
+                                          z (xg-set-t S b 3 0)]
+                                      (xg-code-run m2 S bc-end))))
                         (and andor-ok (> (xg-rdia-len M andor-ci) 0) (xg-brz-only? M (xg-si M (inc i) IF-A)))
                           (let [L (xg-rdia-len M andor-ci)
                                 m1 (-> (xg-rdia-emit M S i andor-ci L) (xg-label (xg-si M (inc i) IF-A)))]
@@ -1908,7 +2218,18 @@
                     l (xg-thread-lbl m0 a -1 0 8) ci (xg-rot-ci m0 l)]
                 (xg-code-run (if (> ci 0) (xg-rotate m0 S l ci) (xg-rel m0 0xe9 1 2 l)) S (inc i)))
             (or (= op OP-BRZ) (= op OP-BRNZ))
-              (xg-code-run (xg-brz-opt M S i a b (= op OP-BRNZ)) S (inc i))
+              (let [rdia-L (xg-rdia-len M i)]
+                (if (> rdia-L 0)
+                  (let [m0 (-> M (xg-flush-fuel S) (xg-flush-except S a -1))
+                        tk (xg-tkind S a) tv (xg-tval S a)
+                        m1 (cond (= tk 3) (xg-rr-op m0 0x85 0 0)
+                                 (= tk 4) (xg-rr-op m0 0x85 10 10)
+                                 (= tk 2) (let [lr (xg-lreg S tv)] (if (>= lr 0) (xg-rr-op m0 0x85 lr lr) (xg-rbp-imm m0 0x83 7 (xg-local tv) 0 1)))
+                                 (= tk 1) (-> m0 (xg-load-t S a 0) (xg-rr-op 0x85 0 0))
+                                 :else (xg-rbp-imm m0 0x83 7 (xg-temp m0 a) 0 1))
+                        m2 (xg-rdia-cmov m1 S i rdia-L (if (= op OP-BRZ) 5 4))]
+                    (xg-code-run m2 S (+ i rdia-L 2)))
+                  (xg-code-run (xg-brz-opt M S i a b (= op OP-BRNZ)) S (inc i))))
             (= op OP-CALL)
               (let [zfv (vector-assoc! S 192 0)]
                 (cond (>= (xs-intr M a) 0) (xg-code-run (xg-xs-intr-opt M S (xs-intr M a) b) S (inc i))
@@ -2015,12 +2336,12 @@
     (let [kind (xg-f M g FF-KIND) sg (xg-f M g FF-SIR)
           np (xg-f M g FF-NPARAMS) ns (xg-f M g FF-NSLOTS) dp (xg-f M g FF-DEPTH)]
       (if (or (<= sg 0) (not (or (= kind FK-DEFN) (= kind FK-PRIV)))
-              (< np 0) (> np 5) (> ns 16) (> dp 16))
+              (< np 0) (> np 5) (> ns 20) (> dp 16))
         0
         (loop [k (inc sg) cnt 0 nlab 0 back? false]
-          (if (or (>= k (vector-at M MM-SIR-N)) (> cnt 96) (> nlab 32)) 0
+          (if (or (>= k (vector-at M MM-SIR-N)) (> cnt 160) (>= nlab 32)) 0
             (let [op (xg-si M k IF-OP) a (xg-si M k IF-A) b (xg-si M k IF-B)]
-              (cond (= op OP-END) (if (and back? (> cnt 0)) cnt 0)
+              (cond (= op OP-END) (if (and (> cnt 0) (or back? (<= cnt 160))) cnt 0)
                     (or (= op OP-CONST) (= op OP-LGET) (= op OP-LSET) (= op OP-CMP)
                         (= op OP-UN) (= op OP-FUEL) (= op OP-RET) (= op OP-TRAP))
                       (recur (inc k) (inc cnt) nlab back?)
@@ -2045,23 +2366,24 @@
   (let [kind (xg-f M f FF-KIND) sf (xg-f M f FF-SIR)
         np-f (xg-f M f FF-NPARAMS) ns-f (xg-f M f FF-NSLOTS) dp-f (xg-f M f FF-DEPTH)]
     (if (or (<= f 0) (xs-rt? M f) (not (or (= kind FK-DEFN) (= kind FK-PRIV)))
-            (<= sf 0) (> ns-f 24) (> dp-f 24) (xg-fl-frame? M f))
+            (<= sf 0) (> ns-f 48) (> dp-f 24) (xg-fl-frame? M f))
       M
       (let [Vmod-f (vector-alloc 65)
             p1 (loop [j (inc sf) lf 1 nc 0 so 0 ss 0 sl 0 md dp-f seen-lbl? false]
-                 (if (or (>= j (vector-at M MM-SIR-N)) (> lf 192)) 0
+                 (if (or (>= j (vector-at M MM-SIR-N)) (> lf 512)) 0
                    (let [op (xg-si M j IF-OP) a (xg-si M j IF-A) b (xg-si M j IF-B)]
-                     (cond (= op OP-END) (if (or (= nc 0) (> (+ ns-f ss) 48) (> md 32)
+                     (cond (= op OP-END) (if (or (= nc 0) (> (+ ns-f ss) 64) (> md 32)
                                                  (>= (+ (vector-at M MM-SIR-N) lf so 16) MM-SIR-CAP)
                                                  (>= (+ (vector-at M MM-LABEL-N) sl 4) MM-LABEL-CAP))
                                            0 (+ j (* md 1048576)))
                            (= op OP-CALL)
                              (let [gl (xg-il-ok? M f a)]
-                               (cond (and (> gl 0) (< nc 4) (< (inc j) (vector-at M MM-SIR-N))
+                               (cond (and (> gl 0) (< nc 20) (< (inc j) (vector-at M MM-SIR-N))
                                           (not= (xg-si M (inc j) IF-OP) OP-RES2))
-                                       (let [nmd (+ b (xg-f M a FF-DEPTH) 4)]
-                                         (recur (inc j) (inc lf) (inc nc) (+ so gl 16)
-                                                (+ ss 1 (xg-f M a FF-NSLOTS)) (+ sl 33) (if (> nmd md) nmd md) seen-lbl?))
+                                       (let [nmd (+ b (xg-f M a FF-DEPTH) 4)
+                                             gss (inc (xg-f M a FF-NSLOTS))]
+                                         (recur (inc j) (inc lf) (inc nc) (+ so gl 80)
+                                                (if (> gss ss) gss ss) (+ sl 33) (if (> nmd md) nmd md) seen-lbl?))
                                      (not seen-lbl?)
                                        (recur (inc j) (inc lf) nc so ss sl md seen-lbl?)
                                      :else 0))
@@ -2073,19 +2395,19 @@
                            (or (= op OP-CONST) (= op OP-LGET) (= op OP-LSET) (= op OP-BIN) (= op OP-CMP)
                                (= op OP-UN) (= op OP-BR) (= op OP-BRZ) (= op OP-BRNZ)
                                (= op OP-FUEL) (= op OP-RET) (= op OP-TRAP)
-                               (and (= op OP-RT) (or (= a 168) (= a 176) (= a 208))))
+                               (and (= op OP-RT) (or (= a 168) (= a 176) (= a 248))))
                              (recur (inc j) (inc lf) nc so ss sl md seen-lbl?)
                            :else 0))))]
         (if (= p1 0) M
           (let [p1-end (bit-and p1 1048575)
                 new-dp (u64-shift-right p1 20)
                 new-sf (vector-at M MM-SIR-N)
-                Vmod-g (vector-alloc 24)
-                Lmap (vector-alloc 24)
+                Vmod-g (vector-alloc 32)
+                Lmap (vector-alloc 32)
                 Bmap (vector-alloc 64)
                 m-hd (xg-si-put M new-sf (xg-si M sf IF-OP) (xg-si M sf IF-A) (xg-si M sf IF-B) (xg-si M sf IF-C))
                 done-m
-                  (loop [j (inc sf) cur m-hd d (inc new-sf) cur-ns ns-f cur-lbl (vector-at M MM-LABEL-N)
+                  (loop [j (inc sf) cur m-hd d (inc new-sf) max-ns ns-f cur-lbl (vector-at M MM-LABEL-N)
                          seen-lbl? false nc-done 0]
                     (if (= j p1-end)
                       (let [m-e (xg-si-put cur d OP-END f 0 0)
@@ -2095,7 +2417,7 @@
                         (-> m-z (mem-set MM-SIR-N (inc d))
                                 (mem-set MM-LABEL-N cur-lbl)
                                 (mem-set (+ MM-FN-BASE (* f MM-FN-W) FF-SIR) new-sf)
-                                (mem-set (+ MM-FN-BASE (* f MM-FN-W) FF-NSLOTS) cur-ns)
+                                (mem-set (+ MM-FN-BASE (* f MM-FN-W) FF-NSLOTS) max-ns)
                                 (mem-set (+ MM-FN-BASE (* f MM-FN-W) FF-DEPTH) new-dp)))
                       (let [op (xg-si cur j IF-OP) a (xg-si cur j IF-A) cb (xg-si cur j IF-B) cc (xg-si cur j IF-C)
                             skip-lget?
@@ -2108,7 +2430,7 @@
                                                    (= qop OP-LSET) (= qop OP-RT) (= qop OP-END) (= qop OP-CALLI)
                                                    (= qop OP-RET) (= qop OP-TRAP)) false
                                                (= qop OP-CALL)
-                                                 (and (>= a qb) (< a (+ qb qc)) (< nc-done 4)
+                                                 (and (>= a qb) (< a (+ qb qc)) (< nc-done 20)
                                                       (< (inc q) (vector-at cur MM-SIR-N))
                                                       (not= (xg-si cur (inc q) IF-OP) OP-RES2)
                                                       (> (xg-il-ok? cur f qa) 0)
@@ -2122,23 +2444,23 @@
                                                    (and (or (= qop OP-BIN) (= qop OP-CMP)) (or (= qb a) (= (inc qb) a)))
                                                    (and (= qop OP-UN) (= qb a))) false
                                                :else (recur (inc q) lim))))))
-                            inline-call? (and (= op OP-CALL) (< nc-done 4) (< (inc j) (vector-at cur MM-SIR-N))
+                            inline-call? (and (= op OP-CALL) (< nc-done 20) (< (inc j) (vector-at cur MM-SIR-N))
                                               (not= (xg-si cur (inc j) IF-OP) OP-RES2) (> (xg-il-ok? cur f a) 0))]
                         (cond skip-lget?
-                                (recur (inc j) cur d cur-ns cur-lbl seen-lbl? nc-done)
+                                (recur (inc j) cur d max-ns cur-lbl seen-lbl? nc-done)
                               (not inline-call?)
-                                (recur (inc j) (xg-si-put cur d op a cb cc) (inc d) cur-ns cur-lbl
+                                (recur (inc j) (xg-si-put cur d op a cb cc) (inc d) max-ns cur-lbl
                                        (or seen-lbl? (= op OP-LABEL)) nc-done)
                               :else
                                 (let [g a sg (xg-f cur g FF-SIR) nsg (xg-f cur g FF-NSLOTS)
-                                zvg0 (loop [k 0] (if (= k 17) 0 (let [w (vector-assoc! Vmod-g k 0)] (recur (inc k)))))
+                                zvg0 (loop [k 0] (if (= k 21) 0 (let [w (vector-assoc! Vmod-g k 0)] (recur (inc k)))))
                                 zvg1 (loop [k (inc sg)]
                                        (let [gop (xg-si cur k IF-OP)]
                                          (if (= gop OP-END) 0
                                            (let [w (if (= gop OP-LSET) (vector-assoc! Vmod-g (xg-si cur k IF-A) 1) Vmod-g)]
                                              (recur (inc k))))))
                                 arg-st
-                                  (loop [k 0 st cur dd d nns cur-ns]
+                                  (loop [k 0 st cur dd d nns ns-f]
                                     (if (= k cc) (+ dd (* nns 4194304))
                                       (let [cs (loop [p (dec j)]
                                                  (if (<= p sf) 0
@@ -2159,11 +2481,18 @@
                                 ns2 (loop [s (inc cc) nns ns1]
                                       (if (> s nsg) nns
                                         (let [nsn (inc nns) wl (vector-assoc! Lmap s nsn)] (recur (inc s) nsn))))
-                                ret-slot (inc ns2)
+                                single-ret?
+                                  (loop [k (inc sg) nr 0 ok0 false]
+                                    (let [gop (xg-si cur k IF-OP)]
+                                      (cond (= gop OP-END) (and (= nr 1) ok0)
+                                            (= gop OP-RET)
+                                              (recur (inc k) (inc nr) (and (= (xg-si cur k IF-A) 0) (= (xg-si cur (inc k) IF-OP) OP-END)))
+                                            :else (recur (inc k) nr false))))
+                                ret-slot (if single-ret? ns2 (inc ns2))
                                 ns3 ret-slot
                                 ret-lbl cur-lbl
                                 bm-res
-                                  (loop [k (inc sg) nb 0 cl (inc cur-lbl)]
+                                  (loop [k (inc sg) nb 0 cl (if single-ret? cur-lbl (inc cur-lbl))]
                                     (let [gop (xg-si cur k IF-OP)]
                                       (if (= gop OP-END) (+ nb (* cl 256))
                                         (if (= gop OP-LABEL)
@@ -2178,9 +2507,12 @@
                                     (let [gop (xg-si st k IF-OP) ga (xg-si st k IF-A) gb (xg-si st k IF-B) gc (xg-si st k IF-C)]
                                       (cond (= gop OP-END) (+ dd (* (vector-at st MM-ERR) 4194304))
                                             (= gop OP-RET)
-                                              (let [s1 (xg-si-put st dd OP-LSET ret-slot (+ cb ga) 0)
-                                                    s2 (xg-si-put s1 (inc dd) OP-BR ret-lbl 0 0)]
-                                                (recur (inc k) s2 (+ dd 2)))
+                                              (if single-ret?
+                                                (recur (inc k) st dd)
+                                                (let [s1 (xg-si-put st dd OP-LSET ret-slot (+ cb ga) 0)]
+                                                  (if (= (xg-si s1 (inc k) IF-OP) OP-END)
+                                                    (recur (inc k) s1 (inc dd))
+                                                    (recur (inc k) (xg-si-put s1 (inc dd) OP-BR ret-lbl 0 0) (+ dd 2)))))
                                             (or (= gop OP-LABEL) (= gop OP-BR))
                                               (let [nl (loop [q 0] (if (= q nb) ga (if (= (vector-at Bmap (* 2 q)) ga) (vector-at Bmap (inc (* 2 q))) (recur (inc q)))))]
                                                 (recur (inc k) (xg-si-put st dd gop nl 0 0) (inc dd)))
@@ -2198,8 +2530,10 @@
                                             :else
                                               (recur (inc k) (xg-si-put st dd gop ga gb gc) (inc dd)))))
                                 d2 (bit-and body-res 4194303)
-                                s-end (-> cur (xg-si-put d2 OP-LABEL ret-lbl 0 0) (xg-si-put (inc d2) OP-LGET cb ret-slot 0))]
-                            (recur (inc j) s-end (+ d2 2) ns3 clbl seen-lbl? (inc nc-done)))))))]
+                                nmax-ns (if (> ns3 max-ns) ns3 max-ns)
+                                s-end (if single-ret? cur
+                                        (-> cur (xg-si-put d2 OP-LABEL ret-lbl 0 0) (xg-si-put (inc d2) OP-LGET cb ret-slot 0)))]
+                            (recur (inc j) s-end (if single-ret? d2 (+ d2 2)) nmax-ns clbl seen-lbl? (inc nc-done)))))))]
             done-m))))))
 (defn- xg-sir-inline-loops [M :vector-i64] :vector-i64
   (let [nf (vector-at M MM-FN-N)]
