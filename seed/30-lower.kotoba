@@ -2969,3 +2969,189 @@
             (>= (+ n x) MM-SIR-CAP) (lw-fail M1 E-LOWER-FULL -1 0)
             :else (lw-ow-move M1 A Q n x)))))
 ;; ==== END KOTOBA-1085 ================================================================================================
+
+;; ==== BEGIN KOTOBA-1085: minimal intra-function vector-assoc! old-name check (prefix lw-vu-) =========================
+;; Zero new tables or allocations. Walks checked user-source ASTs ([0, ulen)) inside one defn at a time and refuses
+;; only what is certainly wrong: the answer of (vector-assoc! v ...) is bound or passed on (not discarded in do or _),
+;; v is a plain local name (parameter, let, or loop; not _* or compiler-generated), and the exact same binding s is
+;; read again on every path that can follow (or further right in the same strict call or recur). Anything unsure,
+;; from macros, from injected runtime libraries, or from other functions is accepted without a word.
+(defn- lw-vu-strict-hd? [hd :i64] :bool
+  (or (and (>= hd HD-ADD) (<= hd HD-BIT-NOT))
+      (and (>= hd HD-EQ) (<= hd HD-GE))
+      (= hd HD-NOT) (= hd HD-NOT-EQ) (= hd HD-ASSERT)
+      (= hd HD-VECTOR-AT) (= hd HD-VECTOR-ASSOC) (= hd HD-VECTOR-ASSOC-BANG) (= hd HD-VECTOR-CONJ)
+      (= hd HD-ASSOC) (= hd HD-NTH) (= hd HD-CONJ)))
+(defn- lw-vu-strict? [M :vector-i64 n :i64] :bool
+  (let [hd (lw-nf M n NF-RES) h (lw-first M n)]
+    (and (> h 0) (or (= hd HD-RECUR) (= (lw-rcls (lw-nf M h NF-RES)) RES-FN) (lw-vu-strict-hd? hd)))))
+(defn- lw-vu-plain? [M :vector-i64 S :string ulen :i64 v :i64] :bool
+  (if (or (= v 0) (not= (lw-nf M v NF-KIND) ND-SYM) (not= (lw-rcls (lw-nf M v NF-RES)) RES-LOCAL)) false
+    (let [t (+ MM-TOK-BASE (* (lw-nf M v NF-TOK) MM-TOK-W))
+          a (vector-at M (+ t TF-START)) b (vector-at M (+ t TF-END))]
+      (and (>= a 0) (> b a) (<= b ulen)
+           (not= (string-code-point-at S a) 95)
+           (not (string-contains? (string-substring S a b) "/"))))))
+(defn- lw-vu-bang? [M :vector-i64 S :string ulen :i64 n :i64] :bool
+  (if (or (not= (lw-nf M n NF-KIND) ND-LIST) (not= (lw-nf M n NF-RES) HD-VECTOR-ASSOC-BANG)) false
+    (let [h (lw-first M n) hp (if (> h 0) (lw-pos M h) -1) v (if (> h 0) (lw-next M h) 0)]
+      (and (>= hp 0) (<= (+ hp 13) ulen) (mem-at? S hp ulen "vector-assoc!")
+           (> v 0) (> (lw-next M v) 0) (> (lw-next M (lw-next M v)) 0)))))
+(defn- lw-vu-parent [M :vector-i64 cur :i64 x :i64] :i64
+  (let [k (if (> cur 0) (lw-nf M cur NF-KIND) 0)]
+    (if (not (or (= k ND-LIST) (= k ND-VEC))) 0
+      (loop [c (lw-first M cur)]
+        (cond (= c 0) 0
+              (= c x) cur
+              :else (let [hit (lw-vu-parent M c x)]
+                      (if (> hit 0) hit (recur (lw-next M c)))))))))
+(defn- lw-vu-prev [M :vector-i64 p :i64 x :i64] :i64
+  (loop [c (lw-first M p) pr 0]
+    (cond (= c 0) 0 (= c x) pr :else (recur (lw-next M c) c))))
+(defn- lw-vu-idx [M :vector-i64 p :i64 x :i64] :i64
+  (loop [c (lw-first M p) i 0]
+    (cond (= c 0) -1 (= c x) i :else (recur (lw-next M c) (+ i 1)))))
+(defn- lw-vu-wild? [M :vector-i64 S :string ulen :i64 b :i64] :bool
+  (if (or (= b 0) (not= (lw-nf M b NF-KIND) ND-SYM)) false
+    (let [a (vector-at M (+ MM-TOK-BASE (* (lw-nf M b NF-TOK) MM-TOK-W) TF-START))]
+      (and (>= a 0) (< a ulen) (= (string-code-point-at S a) 95)))))
+(defn- lw-vu-any-sym? [M :vector-i64 cur :i64 sym :i64] :bool
+  (if (= cur 0) false
+    (let [k (lw-nf M cur NF-KIND)]
+      (cond (= k ND-SYM) (and (= (lw-rcls (lw-nf M cur NF-RES)) RES-LOCAL) (= (lw-nf M cur NF-SYM) sym))
+            (or (= k ND-LIST) (= k ND-VEC))
+            (loop [c (lw-first M cur)]
+              (cond (= c 0) false (lw-vu-any-sym? M c sym) true :else (recur (lw-next M c))))
+            :else false))))
+(defn- lw-vu-binder-used? [M :vector-i64 b :i64 cur :i64 body :i64] :bool
+  (let [sym (lw-nf M b NF-SYM)]
+    (or (loop [b2 (lw-next M cur)]
+          (let [i2 (if (> b2 0) (lw-next M b2) 0)]
+            (cond (or (= b2 0) (= i2 0)) false
+                  (lw-vu-any-sym? M i2 sym) true
+                  :else (recur (lw-next M i2)))))
+        (lw-vu-any-sym? M body sym))))
+(defn- lw-vu-discarded? [M :vector-i64 S :string ulen :i64 fn :i64 m :i64] :bool
+  (loop [cur m k 0]
+    (let [p (if (>= k 64) 0 (lw-vu-parent M fn cur))]
+      (cond (= p 0) true
+            (= p fn) (> (lw-next M cur) 0)
+            (= (lw-nf M p NF-KIND) ND-VEC)
+            (let [gp (lw-vu-parent M fn p) hd (if (> gp 0) (lw-nf M gp NF-RES) 0)]
+              (if (and (or (= hd HD-LET) (= hd HD-LOOP)) (= (bit-and (lw-vu-idx M p cur) 1) 1))
+                (let [b (lw-vu-prev M p cur)]
+                  (or (lw-vu-wild? M S ulen b)
+                      (not (lw-vu-binder-used? M b cur (lw-next M p)))))
+                false))
+            :else (let [hd (lw-nf M p NF-RES)]
+                    (cond (= hd HD-DO) (if (> (lw-next M cur) 0) true (recur p (+ k 1)))
+                          (or (= hd HD-IF) (= hd HD-IF-NOT))
+                          (if (= cur (lw-next M (lw-first M p))) false (recur p (+ k 1)))
+                          (and (or (= hd HD-LET) (= hd HD-LOOP)) (= cur (lw-next M (lw-next M (lw-first M p)))))
+                          (recur p (+ k 1))
+                          :else false))))))
+(defn- lw-vu-reads-seq [M :vector-i64 c0 :i64 s :i64 ulen :i64] :i64
+  (loop [c c0]
+    (if (= c 0) -1
+      (let [r (lw-vu-reads? M c s ulen)]
+        (if (>= r 0) r (recur (lw-next M c)))))))
+(defn- lw-vu-reads-binds [M :vector-i64 b0 :i64 body :i64 s :i64 ulen :i64] :i64
+  (loop [b b0]
+    (let [init (if (> b 0) (lw-next M b) 0)]
+      (cond (or (= b 0) (= init 0)) (lw-vu-reads? M body s ulen)
+            :else (let [r (lw-vu-reads? M init s ulen)]
+                    (cond (>= r 0) r
+                          (and (= (lw-rcls (lw-nf M b NF-RES)) RES-LOCAL) (= (lw-ridx (lw-nf M b NF-RES)) s)) -1
+                          :else (recur (lw-next M init))))))))
+(defn- lw-vu-reads? [M :vector-i64 n :i64 s :i64 ulen :i64] :i64
+  (if (= n 0) -1
+    (let [k (lw-nf M n NF-KIND) pos (lw-pos M n)]
+      (cond (= k ND-SYM)
+            (let [res (lw-nf M n NF-RES)]
+              (if (and (= (lw-rcls res) RES-LOCAL) (= (lw-ridx res) s) (>= pos 0) (< pos ulen)) pos -1))
+            (= k ND-VEC) (lw-vu-reads-seq M (lw-first M n) s ulen)
+            (= k ND-LIST)
+            (let [h (lw-first M n) hd (lw-nf M n NF-RES) a (if (> h 0) (lw-next M h) 0)]
+              (cond (= h 0) -1
+                    (= hd HD-VECTOR-COUNT) -1
+                    (= hd HD-DO) (lw-vu-reads-seq M a s ulen)
+                    (or (= hd HD-IF) (= hd HD-IF-NOT))
+                    (let [rc (lw-vu-reads? M a s ulen) a2 (if (> a 0) (lw-next M a) 0) a3 (if (> a2 0) (lw-next M a2) 0)]
+                      (cond (>= rc 0) rc
+                            (and (> a2 0) (> a3 0) (>= (lw-vu-reads? M a2 s ulen) 0) (>= (lw-vu-reads? M a3 s ulen) 0))
+                            (lw-vu-reads? M a2 s ulen)
+                            :else -1))
+                    (or (= hd HD-LET) (= hd HD-LOOP))
+                    (if (and (> a 0) (= (lw-nf M a NF-KIND) ND-VEC))
+                      (lw-vu-reads-binds M (lw-first M a) (lw-next M a) s ulen) -1)
+                    (or (= hd HD-AND) (= hd HD-OR) (= hd HD-COND) (= hd HD-CASE) (= hd HD-ASSERT))
+                    (lw-vu-reads? M a s ulen)
+                    (lw-vu-strict? M n) (lw-vu-reads-seq M a s ulen)
+                    :else -1))
+            :else -1))))
+(defn- lw-vu-after [M :vector-i64 fn :i64 m :i64 s :i64 ulen :i64] :i64
+  (loop [cur m k 0]
+    (let [p (if (>= k 64) 0 (lw-vu-parent M fn cur))]
+      (cond (or (= p 0) (= p fn)) -1
+            (= (lw-nf M p NF-KIND) ND-VEC)
+            (let [gp (lw-vu-parent M fn p) ghd (if (> gp 0) (lw-nf M gp NF-RES) 0)]
+              (if (or (= ghd HD-LET) (= ghd HD-LOOP))
+                (let [b (lw-vu-prev M p cur)]
+                  (if (and (> b 0) (= (lw-rcls (lw-nf M b NF-RES)) RES-LOCAL) (= (lw-ridx (lw-nf M b NF-RES)) s)) -1
+                    (let [r (lw-vu-reads-binds M (lw-next M cur) (lw-next M p) s ulen)]
+                      (cond (>= r 0) r
+                            (= ghd HD-LOOP) (recur gp (+ k 1))
+                            :else (recur gp (+ k 1))))))
+                (let [r (lw-vu-reads-seq M (lw-next M cur) s ulen)]
+                  (if (>= r 0) r (recur p (+ k 1))))))
+            (= (lw-nf M p NF-KIND) ND-LIST)
+            (let [hd (lw-nf M p NF-RES) h (lw-first M p)]
+              (cond (= hd HD-RECUR) (lw-vu-reads-seq M (lw-next M cur) s ulen)
+                    (= hd HD-LOOP) -1
+                    (= hd HD-DO) (let [r (lw-vu-reads-seq M (lw-next M cur) s ulen)] (if (>= r 0) r (recur p (+ k 1))))
+                    (or (= hd HD-IF) (= hd HD-IF-NOT))
+                    (let [a (lw-next M h) a2 (if (> a 0) (lw-next M a) 0) a3 (if (> a2 0) (lw-next M a2) 0)]
+                      (if (= cur a)
+                        (if (and (> a2 0) (> a3 0) (>= (lw-vu-reads? M a2 s ulen) 0) (>= (lw-vu-reads? M a3 s ulen) 0))
+                          (lw-vu-reads? M a2 s ulen) (recur p (+ k 1)))
+                        (recur p (+ k 1))))
+                    (= hd HD-LET) (recur p (+ k 1))
+                    (or (= hd HD-AND) (= hd HD-OR) (= hd HD-COND) (= hd HD-CASE))
+                    (if (= cur (lw-next M h)) (recur p (+ k 1)) -1)
+                    (lw-vu-strict? M p) (let [r (lw-vu-reads-seq M (lw-next M cur) s ulen)] (if (>= r 0) r (recur p (+ k 1))))
+                    :else -1))
+            :else -1))))
+(defn- lw-vu-fail [M :vector-i64 v :i64 use-pos :i64 chg-pos :i64] :vector-i64
+  (let [t (+ MM-TOK-BASE (* (lw-nf M v NF-TOK) MM-TOK-W))
+        M1 (lw-fail M E-LOWER-VECTOR-USED use-pos chg-pos)]
+    (-> M1 (lw-put MM-ERR-A (vector-at M1 (+ t TF-START))) (lw-put MM-ERR-B (vector-at M1 (+ t TF-END))))))
+(defn- lw-vu-scan [M :vector-i64 S :string ulen :i64 fn :i64 cur :i64] :vector-i64
+  (if (or (= cur 0) (not= (vector-at M MM-ERR) 0)) M
+    (let [k (lw-nf M cur NF-KIND)
+          M1 (if (and (lw-vu-bang? M S ulen cur) (not (lw-vu-discarded? M S ulen fn cur)))
+               (let [v (lw-next M (lw-first M cur))]
+                 (if (lw-vu-plain? M S ulen v)
+                   (let [u (lw-vu-after M fn cur (lw-ridx (lw-nf M v NF-RES)) ulen)]
+                     (if (>= u 0) (lw-vu-fail M v u (lw-pos M cur)) M))
+                   M))
+               M)]
+      (if (or (not= (vector-at M1 MM-ERR) 0) (not (or (= k ND-LIST) (= k ND-VEC)))) M1
+        (loop [N M1 c (lw-first M1 cur)]
+          (if (or (= c 0) (not= (vector-at N MM-ERR) 0)) N
+            (recur (lw-vu-scan N S ulen fn c) (lw-next N c))))))))
+(defn- lw-vu-body [M :vector-i64 fn :i64] :i64
+  (loop [c (lw-next M (lw-first M fn))]
+    (cond (= c 0) 0 (= (lw-nf M c NF-KIND) ND-VEC) (lw-next M c) :else (recur (lw-next M c)))))
+(defn- lw-vu-check [M :vector-i64 S :string ulen :i64] :vector-i64
+  (if (or (not= (vector-at M MM-ERR) 0) (<= ulen 0)) M
+    (loop [N M f 1]
+      (cond (or (>= f (vector-at N MM-FN-N)) (not= (vector-at N MM-ERR) 0)) N
+            (= (lw-ff N f FF-KIND) FK-DEF) (recur N (+ f 1))
+            :else (let [fn (lw-ff N f FF-NODE) fp (if (> fn 0) (lw-pos N fn) -1)]
+                    (if (or (= fn 0) (not= (lw-nf N fn NF-KIND) ND-LIST) (< fp 0) (>= fp ulen))
+                      (recur N (+ f 1))
+                      (recur (loop [N1 N b (lw-vu-body N fn)]
+                               (if (or (= b 0) (not= (vector-at N1 MM-ERR) 0)) N1
+                                 (recur (lw-vu-scan N1 S ulen fn b) (lw-next N1 b))))
+                             (+ f 1))))))))
+;; ==== END KOTOBA-1085: minimal intra-function vector-assoc! old-name check =========================================

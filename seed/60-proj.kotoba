@@ -1192,17 +1192,18 @@
               (> (+ (pj-l L pj-k-base) (- (vector-at M2 MM-OUT-N) 1)) pj-img-cap) (pj-err M2 E-PROJ-IMAGE 0)
               :else (pj-link M2 L)))
       M1)))
-(defn- pj-c4 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
+(defn- pj-c4 [M :vector-i64 L :vector-i64 S :string H :vector-i64 ulen :i64] :vector-i64
   (let [M0 (ck-run-h M S H)   ; R6C: with the parameter refinements so far
         ;; KOTOBA-1080: --entry-main: the entry module's main, once its types are settled
-        M1 (if (and (pj-ok M0) (= (pj-mf L (pj-l L pj-k-errmod) pj-mf-entry) 1) (not (ck-hint-again? H M0))) (drv-main-argv M0 S) M0)]
-    (if (pj-ok M1)
-      (let [M2 (lw-run M1)] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
-      M1)))
-(defn- pj-c3 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
+        M1 (if (and (pj-ok M0) (= (pj-mf L (pj-l L pj-k-errmod) pj-mf-entry) 1) (not (ck-hint-again? H M0))) (drv-main-argv M0 S) M0)
+        M1v (if (pj-ok M1) (lw-vu-check M1 S ulen) M1)]
+    (if (pj-ok M1v)
+      (let [M2 (lw-run M1v)] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
+      M1v)))
+(defn- pj-c3 [M :vector-i64 L :vector-i64 S :string H :vector-i64 ulen :i64] :vector-i64
   (let [M1 (nm-run M S)]
     (if (pj-ok M1)
-      (let [w (pj-ls L pj-k-stub0 (- (vector-at M1 MM-FN-N) (pj-l L pj-k-nstub)))] (pj-c4 M1 L S H))
+      (let [w (pj-ls L pj-k-stub0 (- (vector-at M1 MM-FN-N) (pj-l L pj-k-nstub)))] (pj-c4 M1 L S H ulen))
       M1)))
 
 ;; R6A: an error inside the trailer's copy of the module's own schema text is moved to the original text
@@ -1235,7 +1236,7 @@
         M1 (if (pj-ok M) (pj-read M S) M)
         M2 (if (pj-ok M1) (pj-refcheck (pj-qscan (pj-norm M1 L S) L P S m) L P m) M1)
         M3 (if (pj-ok M2) (pj-splice M2 L) M2)
-        M4 (if (pj-ok M3) (pj-c3 M3 L S H) M3)
+        M4 (if (pj-ok M3) (pj-c3 M3 L S H (string-length S0)) M3)
         w9 (if (pj-ok M4) (pj-kw-note M4 L m) L)]   ; R6D
     (cond (ck-hint-again? H M4) (pj-module-h (pj-reset M4) L P m H)   ; R6C: the check asks by failing, so the error is cleared first (KOTOBA-1079)
           (not (pj-ok M4)) (let [w2 (pj-err-back M4 L S m (string-length S1))] P)   ; R6C: the trailer starts after the library

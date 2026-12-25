@@ -108,3 +108,23 @@ Wait — double-check exact count:
 
 - Clear on simple `let` bindings (names both vectors, both lines/cols, and suggests `vector-assoc`).
 - Faults: omits the new name when there is no `let` binding; names the inner out-of-scope binder (`x` instead of `w`) when a change is inside a `let` in an `if` arm; prints `<generated-source>` or `''` with no line on embedded runtime helpers.
+
+## 6. Replacement minimal intra-function check (`lw-vu-*` on `kotoba-1085-refuse-2`)
+
+Replaces `de451d5da` with a smaller pure AST check over user-source `[0, ulen)` inside one `defn` at a time (`seed/30-lower.kotoba`, called from `seed/90-drv.kotoba`, `seed/60-proj.kotoba`, and `seed/70-x86_64-linux.kotoba`).
+
+- **Room:** 0 new runtime tables or allocations during checking, 1 new error constant (`E-LOWER-VECTOR-USED 3005`), no table raised (`MM-WORDS` unchanged at `33521664 < 2^25`), `seed/FULL-MANIFEST` unity `5,062,379` bytes (`7.9 MiB` static binary, built cleanly on `gad` without needing `kotoba-1095-inline-loop`).
+- **3,342-file corpus scan (`amu-v2b-fs35`):**
+  - `amu`: 655 OK, **1 E3005**, 573 other errors, 0 timeouts
+  - `kotoba/lib`: 409 OK, **1 E3005**, 1,489 other errors, 0 timeouts
+  - `kotoba/other`: 23 OK, 0 E3005, 162 other errors, 0 timeouts
+  - `site/quickstart`: 9 OK, 0 E3005, 1 error (`qs_10` missing `prices`)
+  - `site/tour`: 18 OK, 0 E3005, 1 error (`tour_04_errors` intentional E2104)
+- **All 23 old `<generated-source>` / empty-name false refusals (`amu-v2c-fs35`):** 0 E3005.
+- **Four tools (`wc`, `tally`, `csvsum`, `top`):** all 4 `ok`.
+- **Test suites (`amu-v2c-fs35`):** `scripts/seed/check-vector-old-names.py` `PASS 22/22`; `scripts/seed/check-e2104-hints.py` `PASS 22/22`; `compile bad.kotoba --target x86_64-linux` refuses with `E3005`.
+- **`cases.py` (53 programs):** every previous false positive is `ok`; the only `VALID`-labelled refusal is `let_count_new_only` (`(let [v [1 2 3] w (vector-assoc! v 0 9)] (+ (vector-at v 0) (vector-count w)))`), where `w` IS bound and used and `v` IS read unconditionally after it.
+- **The 2 remaining corpus refusals (both real violations):**
+  1. `amu/seed/runtime/document-sha256.kotoba:43:54`: `(-> state (vector-assoc! 0 ...) (vector-assoc! 1 (... (vector-at state 1) ...)))` — answer of step 1 passed into step 2 while `state` is read further right in step 2.
+  2. `kotoba/lib/kotoba.hata/src/hata/admission.kotoba:166:111`: `(vector-assoc! (vector-assoc! next start outcome) (+ start 2) (vector-at next 3))` — answer of inner `vector-assoc!` passed into outer `vector-assoc!` while `next` is read further right.
+- **Known non-goals:** recorded one line each in `docs/adr/0432-a-change-stays-in-its-vector.md`.
