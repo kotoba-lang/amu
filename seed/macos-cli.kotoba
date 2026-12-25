@@ -2281,10 +2281,11 @@
             (if (= f nf) (vector-assoc! V nf (vector-at M MM-SIR-N))
               (recur (vector-assoc! V f (gn-fnf M f FF-SIR)) (inc f))))
         H (loop [V M f 1] (if (= f nf) V (recur (lw-set-ff V f FF-SIR 0) (inc f))))
-        A (mem-alloc H (+ gn-a-lp MM-LABEL-CAP 91))]
+        A (mem-alloc H (+ gn-a-lp MM-LABEL-CAP 94))]
     (if (not= (vector-at A MM-ERR) 0) []
       (loop [V (-> A (gn-put gn-cell (vector-at A MM-R0)) (ac-clear)
-                     (gn-gs gn-g-open 1) (gn-gs gn-g-open-n nf))
+                     (gn-gs gn-g-open 1) (gn-gs gn-g-open-n nf)
+                     (gn-gs scfill-lr-n 0) (gn-gs ccf-code-hi 1))
              f 1 hits 0]
         (if (= f nf)
           (let [restored (loop [B V g 1] (if (= g nf) B
