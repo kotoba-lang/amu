@@ -2382,13 +2382,7 @@
                         clean (mc-clean dir)]
                     (cond (= (vector-count L) 0) 1 more (recur (+ i 4) (pj-reset arena) L) :else 0))))))))
 
-;; KOTOBA-1094: an argument that is no UTF-8 text would end amu itself without a sentence, wherever its letters are read
-(defn- mc-args-text? [] :bool
-  (let [n (hc-raw-argc)] (loop [i 0] (cond (>= i n) true (ksl-utf8? (hc-bytes (hc-raw-arg i))) (recur (+ i 1)) :else false))))
 (defn- seed-main [] :i64
-  (if (mc-args-text?) (mc-command)
-    (mc-error "EPATH the name of a file, or another argument, is not UTF-8 text" 1)))
-(defn- mc-command [] :i64
   (let [command (hc-arg 0) source (hc-arg 1) raw-n (hc-argc)
         ctail (mc-cache-tail-start command raw-n)
         ctail-end (mc-cache-tail-end ctail raw-n)
