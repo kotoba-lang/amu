@@ -92,11 +92,24 @@ machine (4,000,000 rounds); it now has 700,000, which still run out of vector re
 
 Random programs that change vectors through other names, compared with the compiler before this change:
 
-@@LONG@@
+| Kind | Linux, programs | macOS, programs | Different result |
+|---|---|---|---|
+| `escape` | 2,000 (19 refused by both) | 1,500 (12 refused by both) | 0 |
+| `carry` | 2,000 | 800 | 0 |
+| `hide` | 2,000 (2 refused by both) | 500 | 0 |
+| `nopair` | 2,000 (19 refused by both) | 400 (3 refused by both) | 0 |
+| `depth` | 2,000 | 400 | 0 |
+
+During the Linux run seven more programs did not compile in time with one of the compilers. Compiled again with a longer limit, both
+compilers refuse the same 21 programs of `escape` and `hide`; the seven were not run again. In 143 programs of `hide` only the fuel
+differs. A fault that both compilers have is not found by this comparison.
+
+The headroom check of the static tables passes with this compiler: 73,827 tokens, 73,088 nodes and 649 functions are free in the
+fullest build (floors 65,536, 65,536 and 256).
 
 ## What each rule is for
 
-For every rule of `lw-ar-run`, a compiler without that rule was built, and the fixed programs were run with it. 32 of the changed
+For 61 rules of the pass, a compiler without that rule was built, and the 137 fixed programs were run with it. 36 of the changed
 compilers gave a wrong result. The others, with the reason:
 
 | Rule taken out | Why no program notices |
@@ -109,9 +122,9 @@ compilers gave a wrong result. The others, with the reason:
 | `label-class` | any choice is right as long as it is the same for all ways to the label |
 | `loop-limit` | the jump back writes the same value |
 | `written-scope-open` | a guard; the limit of the inner instructions says the same |
-| `library-arithmetic` | since the fixed summaries below, no fixed program depends on it |
+| `library-arithmetic` | since the fixed summaries below, no fixed program depends on it, and none of 400 random programs with maps |
 | `import-unknown` | only object files have such calls, and they do not run the pass |
-| `map-*` (the fixed summaries of `lw-ar-sm`) | the code for a small map always stands next to the call and already says that the result holds the map, the key and the value |
+| `map-*` (the fixed summaries of `lw-ar-sm`) | the code for a small map always stands next to the call and already says that the result holds the map, the key and the value. 400 random programs with maps did not notice four of them (`put-value`, `list`, `nth`, `find`) either |
 
 ## Limits
 
