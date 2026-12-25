@@ -117,6 +117,28 @@
         (or (string=? a "--no-cache") (string=? a "--cache-stats")) 41
         (or (string=? a "--cache-dir") (string=? a "--cache-domain")) 42
         :else 0))
+;; -- always ends the options and is never the value of one: seed-main refuses an option without its value (hc-bad-option)
+;; before anything else reads the options. 1 = option a takes the next word, 2 = it ends with = and has no value, 0 = neither.
+;; The three options of run count only there.
+(defn- hc-valued [a :string run? :bool] :i64
+  (let [k (hc-option a)]
+    (cond (and (> k 0) (not run?)) 0
+          (> k 4) (if (= (string-length a) (if (= k 6) 14 13)) 2 0)
+          (string=? a "--target=") 2
+          (or (> k 0) (= (rem (hc-class a) 8) 2)) 1
+          :else 0)))
+;; every word before -- is looked at, also one that is itself a value: 0, or 4 i + 1 when option i has no value, 4 i + 2 when it is empty
+(defn- hc-bad-option [] :i64
+  (let [n (hc-raw-argc) c (if (> n 0) (hc-raw-arg 0) "") run? (string=? c "run")]
+    (if (not (or run? (string=? c "compile") (string=? c "check"))) 0
+      (loop [r 1]
+        (let [a (if (< r n) (hc-raw-arg r) "--")]
+          (if (string=? a "--") 0
+            (let [v (hc-valued a run?) b (cond (not= v 1) "" (< (+ r 1) n) (hc-raw-arg (+ r 1)) :else "--")]
+              (cond (= v 0) (recur (+ r 1))
+                    (string=? b "--") (+ (* 4 r) 1)
+                    (= (string-length b) 0) (+ (* 4 r) 2)
+                    :else (recur (+ r 1))))))))))
 ;; the number of arguments, and argument i of them, without the options of run (hc-place) and without the public --target of
 ;; compile (at: its place, w: its words)
 (defn- hc-argc [] :i64
