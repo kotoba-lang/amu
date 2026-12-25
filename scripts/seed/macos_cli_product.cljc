@@ -241,7 +241,7 @@
                  :expected 1 :diagnostic (b "EPATH module lib.leaf is found under more than one"))
             (run "source-path-with-lock" ["check" sp-app "--source-path" src-root "--source-lock" (.joinpath sp "x.ksl")]
                  :expected 2 :diagnostic (b "usage"))
-            (run "source-path-dangling-flag" ["check" sp-app "--source-path" src-root "--source-path"] :expected 2 :diagnostic (b "usage"))
+            (run "source-path-dangling-flag" ["check" sp-app "--source-path" src-root "--source-path"] :expected 2 :diagnostic (b "--source-path needs a value after it"))
             ;; compile takes the same roots (parity with --source-lock compile). run stays refused: mc-main-abi?
             ;; cannot validate a multi-file project.
             (let [sp-program (.joinpath sp "../source-path-program")
