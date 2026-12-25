@@ -125,6 +125,14 @@
     ["pieces keep characters whole" "tool" [] ["pieces" "3"] 0 "[a\r\n]\n[\né]\n[té]\n[\nla]\n[st]\n5\n" "" {:in text}]
     ["a line, then the rest" "tool" [] ["line-then-all"] 0 "[a]\n\nété\nlast" "" {:in text}]
     ["input that is not UTF-8" "tool" [] ["all"] 1 "" (stop "the input is not UTF-8 text") {:in #b "a\xffb"}]
+    ;; string-code-point-at is read in line for an ASCII byte (KOTOBA-1096): every character, and places that are none
+    ["the character at place 0" "tool" [] ["points" "0"] 0 "769339 866914\n97\n" "" {:in "aé\n日本 🙂z"}]
+    ["the character at place 1" "tool" [] ["points" "1"] 0 "769339 866914\n233\n" "" {:in "aé\n日本 🙂z"}]
+    ["the character at place 3" "tool" [] ["points" "3"] 0 "769339 866914\n10\n" "" {:in "aé\n日本 🙂z"}]
+    ["the character at place 15" "tool" [] ["points" "15"] 0 "769339 866914\n122\n" "" {:in "aé\n日本 🙂z"}]
+    ["the character at place 2" "tool" [] ["points" "2"] 120 "769339 866914\n" nil {:in "aé\n日本 🙂z"}]
+    ["the character at place 16" "tool" [] ["points" "16"] 120 "769339 866914\n" nil {:in "aé\n日本 🙂z"}]
+    ["the character at place -1" "tool" [] ["points" "-1"] 120 "769339 866914\n" nil {:in "aé\n日本 🙂z"}]
     ["a piece of nothing" "tool" [] ["pieces" "0"] 0 "0\n" "" {:in text}]
     ["a piece of less than nothing" "tool" [] ["pieces" "-1"] 1 "" (stop "read-input needs a count of 0 or more") {:in text}]]
    ;; a command
@@ -208,6 +216,10 @@
      ["csvsum" "csvsum" ["a"] csv [0 "8\n" ""]]
      ["csvsum decimals" "csvsum" ["c"] csv [0 "0.75\n" ""]]
      ["csvsum negative" "csvsum" ["n"] "n\n-0.25\n-1\n" [0 "-1.25\n" ""]]
+     ["csvsum large" "csvsum" ["n"] "n\n9000000000000\n9000000000000\n" [1 "" "csvsum: line 3: the sum is too large\n"]]
+     ["csvsum large negative" "csvsum" ["n"] "n\n-9000000000000\n-9000000000000\n" [1 "" "csvsum: line 3: the sum is too large\n"]]
+     ["csvsum sign" "csvsum" ["n"] "n\n1\n-\n" [1 "" "csvsum: line 3: \"-\" is not a number\n"]]
+     ["csvsum point" "csvsum" ["n"] "n\n.5\n.\n" [1 "" "csvsum: line 3: \".\" is not a number\n"]]
      ["csvsum quoted name" "csvsum" ["b \"x\""] csv [1 "" "csvsum: line 2: \"2,5\" is not a number\n"]]
      ["csvsum no column" "csvsum" ["z"] csv [1 "" "csvsum: there is no column z\n"]]
      ["csvsum nothing" "csvsum" ["z"] "" [1 "" "csvsum: there is no column z\n"]]
@@ -344,6 +356,7 @@
        ;; -- always ends the options and is never the value of one: what follows it is for the program, in every command
        #(let [w (.joinpath d "ends") _ (.mkdir w) after ["--allow-write=." "--" "write" "new" "x"] t (src "tool") none (fn [o] [2 "" (str "amu: " o " needs a value after it\n")])
               empty-value (fn [o] [2 "" (str "amu: the value of " o " is empty\n")])
+              dashes (fn [o w] [2 "" (str "amu: " o " needs a value, but the next word is " w ". Write ./" w " for a file of that name\n")])
               run-options ["--allow-read" "--allow-write" "--time-limit" "--source-path" "--source-lock" "--runtime-profile" "--target" "--cache-dir" "--cache-domain"]
               options ["--source-path" "--source-lock" "--runtime-profile" "-o" "--output" "--target" "--cache-dir" "--cache-domain"]
               tests (vec (concat
@@ -352,14 +365,15 @@
                       (mapcat (fn [c] (mapcat (fn [o] [[[c t o "--"] (none o)] [[c t o] (none o)] [[c o "" t] (empty-value o)]]) options)) ["check" "compile"])
                       (for [o ["--allow-read" "--allow-write" "--time-limit"]] [["run" t (str o "=") "--" "exit" "0"] (empty-value o)])
                       [[["compile" t "--target="] (empty-value "--target")]
-                       ;; also a word that is itself a value, and an option after another one
-                       [(concat ["run" t "--source-path" "--allow-write" "--"] after) (none "--allow-write")]
-                       [(concat ["run" t "--time-limit" "9" "--allow-write" "--"] after) (none "--allow-write")]]))
+                       ;; an option is no value of another one: some are taken out before the others are read
+                       [(concat ["run" t "--time-limit" "9" "--allow-write" "--"] after) (none "--allow-write")]]
+                      (for [o run-options between [["--no-cache"] ["--cache-stats"] ["--cache-dir" "c"] ["--target" "x86_64-linux"] ["--allow-write"]] front [true false] more [after ["--allow-write" "." "--" "write" "new" "x"]]]
+                        [(concat ["run"] (when-not front [t]) [o] between (when front [t]) ["--"] more) (dashes o (first between))])))
               got (pmap* (fn [[args expected]] [args (run (cons amu args) :cwd w) expected]) tests)
               wrong (vec (remove (fn [[_ a b]] (= a b)) got))]
           (result "-- always ends the options" (and (empty? wrong) (= [] (vec (os/listdir w)))) [(take 5 wrong) (os/listdir w)]))
        #(let [w (.joinpath d "ends2") _ (.mkdir w) tool (.joinpath bin "tool")
-              got (vec (for [o ["--allow-read" "--allow-write"] v [["--" "--allow-write=."] ["" "--allow-write=."] ["" ] []]]
+              got (vec (for [o ["--allow-read" "--allow-write"] v [["--" "--allow-write=."] ["" "--allow-write=."] ["--allow-write" "."] ["--allow-write=."] ["" ] []]]
                          [(run (concat [tool o] v ["--" "write" "new" "x"]) :cwd w) [2 "" (stop (str o " needs a path after it"))]]))
               ;; without a value the word -- that ends the line is never one either
               got (remove (fn [[a b]] (= a b)) got)]
@@ -386,6 +400,16 @@
           (want "a cache option among them" [amu "run" "--allow-read" "order2.txt" "--no-cache" (src "tool") "--time-limit" "9" "--" "read" "order2.txt"] [0 "hello\n" ""]))
        #(want "all options with =" [amu "run" (src "tool") "--time-limit=9" "--allow-read=." "--" "exit" "7"] [7 "" ""])
        #(want "a plain program keeps its arguments" [amu "run" (src "plain") "--allow-read" "." "--" "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
+       ;; as many arguments as *.txt can give, and a long one
+       #(let [many (fn [n] (map (fn [i] (str "a file with a long name, number " i ".txt")) (range n))) long (apply str (repeat 20000 "é"))
+              got (vec (for [n [61 300 5000 15000]] (run (concat [amu "run" (src "plain") "--"] (many n)) :cwd d)))
+              tool (run (concat [amu "run" (src "tool") "--time-limit" "20" "--" "exit" "7"] (many 5000)) :cwd d)
+              one (run [amu "run" (src "plain") "--" long] :cwd d)]
+          (result "many arguments and a long one" (and (= got (vec (for [n [61 300 5000 15000]] [0 (str n " " (first (many 1)) "\n300\n") ""]))) (= tool [7 "" ""]) (= one [0 (str "1 " long "\n300\n") ""]))
+                  [(map (fn [r] (map (fn [x] (if (string? x) (subs x 0 (min 200 (count x))) x)) r)) (conj got tool one))]))
+       #(if-not mac? (result "too many arguments" true nil)
+          (want "too many arguments" (concat [amu "run" (src "plain") "--"] (repeat 16000 "x"))
+                [2 "" "amu: amu run takes up to 16000 words; this command has 16003. A compiled program takes more\n"]))
        #(want "a plain compiled program keeps its arguments" [(.joinpath bin "plain") "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
        ;; letters of more than one byte at the places where an option name could end
        #(let [n1 "日本語テスト.kotoba" n2 "aaaaaaaaaaaé.kotoba" n3 "aaaaaaaaé.kotoba" text (.read_text (.joinpath sources "plain.kotoba"))]

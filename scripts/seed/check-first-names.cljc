@@ -5,7 +5,7 @@
 (ns check-first-names
   (:require [basilisp.string :as str]
             [gate-util :as u])
-  (:import [concurrent.futures :as futures] pathlib re subprocess sys tempfile))
+  (:import [concurrent.futures :as futures] pathlib re shutil subprocess sys tempfile))
 
 (def cases-file (pathlib/Path u/root "seed/tests/first-names/cases.txt"))
 (def kind-re (re/compile "^--- (out|err|stop)\\n" re/M))
@@ -22,11 +22,18 @@
             :kind (.group k 1)
             :want (.strip (subs body (.end k)) "\n")}))))
 
-(defn whole-program [source]
-  (if (.startswith (.lstrip source) "(ns")
+(defn long-text
+  "<<N TEXT>> stands for TEXT written N times, @ in it for the number of the copy: programs too long to write down."
+  [source]
+  (re/sub "<<(\\d+) (.*?)>>"
+          (fn [m] (str/join (map #(.replace (.group m 2) "@" (str %)) (range (int (.group m 1))))))
+          source))
+
+(defn whole-program [text]
+  (let [source (long-text text)] (if (.startswith (.lstrip source) "(ns")
     source
     (str "(ns t (:export [main]))\n"
-         (if (str/includes? source "(defn main") source (str "(defn main [] :i64\n" (.rstrip source) "\n0)\n")))))
+         (if (str/includes? source "(defn main") source (str "(defn main [] :i64\n" (.rstrip source) "\n0)\n"))))))
 
 (defn run-case [amu dir {:keys [name source kind want]}]
   (let [f (.joinpath dir (str (re/sub "\\W" "_" name) ".kotoba"))
@@ -52,6 +59,7 @@
         pool (futures/ThreadPoolExecutor 6)
         results (vec (.map pool (fn [c] (run-case amu dir c)) (python/list chosen)))
         bad (remove :ok results)]
+    (shutil/rmtree dir)
     (u/chk (seq chosen) "no case has this name")
     (doseq [{:keys [name got]} bad] (println "FAIL" name) (println got))
     (println (count (filter :ok results)) "of" (count results) "cases")

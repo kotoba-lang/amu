@@ -129,7 +129,7 @@
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) g (if (= op OP-FN) a f)]
       (if (and (= op OP-CALL) (not (xs-rt? M g)) (xs-rt? M a))
         (let [n (xp-name M S a)]
-          (cond (not (and (> (string-length n) 7) (string=? (string-substring n 0 7) "kxrt-p-"))) (xg-err M 7101 op)
+          (cond (not (and (> (string-length n) 7) (mem-at? n 0 (string-length n) "kxrt-p-"))) (xg-err M 7101 op)
                 (string=? n "kxrt-p-vkgipa") (xp-check-api (mem-set M 204 1) S (inc i) g)
                 :else (xp-check-api M S (inc i) g)))
         (xp-check-api M S (inc i) g)))))

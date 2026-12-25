@@ -231,8 +231,8 @@
   (let [there (io-fs2-text 68 path "")]
     (cond (string=? there "0") 0
           (not (string=? there "1")) 2
-          :else (let [meta (io-fs2-text 79 path "") n (string-length meta)]
-                  (if (and (> n 1) (string=? (string-substring meta (- n 2) n) " 0")) 1 2)))))
+          :else (let [meta (io-fs2-text 79 path "")]
+                  (if (mem-ends? meta " 0") 1 2)))))
 ;; the file of a module over the --source-path values: "" none, "\n" more than one, "\n" and a path: a path of state 2.
 ;; The search goes on to the next folder only when the file does not exist.
 (defn- xpd-locate [name :string] :string

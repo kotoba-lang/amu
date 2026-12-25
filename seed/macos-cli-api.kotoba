@@ -127,7 +127,9 @@
           (string=? a "--target=") 2
           (or (> k 0) (= (rem (hc-class a) 8) 2)) 1
           :else 0)))
-;; every word before -- is looked at, also one that is itself a value: 0, or 4 i + 1 when option i has no value, 4 i + 2 when it is empty
+;; A word that starts with -- is no value either: other options are taken out before these are read, and -- would then stand
+;; behind the option in front of them. Such a file is written ./--name.
+;; every word before -- is looked at, also one that is itself a value: 0, or 4 i + 1 when option i has no value, 4 i + 2 when it is empty, 4 i + 3 when it starts with --
 (defn- hc-bad-option [] :i64
   (let [n (hc-raw-argc) c (if (> n 0) (hc-raw-arg 0) "") run? (string=? c "run")]
     (if (not (or run? (string=? c "compile") (string=? c "check"))) 0
@@ -137,6 +139,7 @@
             (let [v (hc-valued a run?) b (cond (not= v 1) "" (< (+ r 1) n) (hc-raw-arg (+ r 1)) :else "--")]
               (cond (= v 0) (recur (+ r 1))
                     (string=? b "--") (+ (* 4 r) 1)
+                    (= (string-index-of b "--") 0) (+ (* 4 r) 3)
                     (= (string-length b) 0) (+ (* 4 r) 2)
                     :else (recur (+ r 1))))))))))
 ;; the number of arguments, and argument i of them, without the options of run (hc-place) and without the public --target of
