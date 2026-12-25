@@ -150,7 +150,7 @@
    ;; what is still refused names the path and the reason
    ["up-no-folder" ["run" "../sum.kotoba" "--source-path" "../none"] 1 "" "amu: EPATH --source-path ../none does not exist\n" nil "src"]
    ["file-as-folder" ["run" "sum.kotoba" "--source-path" "one.kotoba"] 1 "" "amu: EPATH --source-path one.kotoba is not a folder\n"]
-   ["empty-path" ["run" "sum.kotoba" "--source-path" ""] 1 "" "amu: EINPUT a path is empty or too long\n"]
+   ["empty-path" ["run" "sum.kotoba" "--source-path" ""] 2 "" "amu: the value of --source-path is empty\n\n"]
    ["up-output-folder" ["compile" "../one.kotoba" "-o" "../none/x"] 1 "" "amu: EOUTPUT cannot create ../none/x: its folder does not exist or cannot be opened\n" nil "src"]
    ["up-output-taken" (concat ["compile" "sum.kotoba"] P ["-o" "lib/../one.kotoba"]) 1 "" "amu: EOUTPUT cannot create lib/../one.kotoba: that name is taken (existing files are preserved)\n"]
    ["not-text" ["run" "not-text.kotoba"] 1 "" "amu: EINPUT not-text.kotoba is not Kotoba source: "]
