@@ -3,6 +3,8 @@ name: experimental-bounded-cache-producer
 # cache admission verdict. Main/full and every native gate remain fresh.
 on:
   pull_request:
+    # a draft that is marked as ready starts everything
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "seed/**"
       - "bin/**"
@@ -33,6 +35,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   qualify:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
