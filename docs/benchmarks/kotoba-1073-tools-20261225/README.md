@@ -6,6 +6,21 @@
 Median processor time (user and system) of 24 rounds, the programs in turn; peak memory of one run. `run.py` first checks that
 the three programs print the same answer. The time to start is included.
 
+## After KOTOBA-1096 (`kotoba-preview-4` at 92e7fd857)
+
+9 rounds. `string-code-point-at` is read in line, and the small maps are in. **`tally` takes about the time of Python; the other
+two are still slower.** Both machines were busy (Linux load 24 to 25 with 32 threads, Apple M4 load 6 to 8 with 10 cores).
+"With #2018" is a local trial merge with the vectors of #2018 (3eb57b744); it was measured on macOS only.
+Raw output: [Linux](raw/linux-x86-64-92e7fd857.txt), [macOS](raw/macos-arm64-92e7fd857.txt).
+
+| Tool | Linux: Kotoba | Python | C | macOS: Kotoba | with #2018 | Python | C |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| `tally` | 0.076 s, 14 MB | 0.089 s | 0.017 s | 0.052 s, 11 MB | 0.056 s, 11 MB | 0.056 s | 0.012 s |
+| `csvsum amount` | 0.680 s, 101 MB | 0.152 s | 0.020 s | **stops: out of memory** | 0.234 s, 100 MB | 0.156 s | 0.019 s |
+| `top 10` | 3.084 s, 791 MB | 0.277 s | 0.041 s | 4.574 s, 1,011 MB | 4.565 s, 776 MB | 0.203 s | 0.026 s |
+
+The tables below are the state before.
+
 ## Linux x86-64
 
 Ryzen AI Max+ 395, gcc 13.3, Python 3.12.3, amu from `kotoba-preview-4` at ded856913. The machine was **busy** (load 73 to 132
