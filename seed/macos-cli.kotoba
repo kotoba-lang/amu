@@ -1,8 +1,15 @@
 ;; Native public Darwin host CLI. Ordinary compilation uses the pinned full root.
 ;; compile-dev uses the same adopted core in this native unity, with open calls.
 ;; Host privileges never become grants in an emitted ordinary program.
+;; TERM, INT or HUP that waits for amu while it holds them back (mc-work-dir), or 0
+(defn- mc-signalled [] :i64 (let [r (hc-call 73 [0])] (if (hc-ok? r) (vector-at r 1) 0)))
+;; a step that failed because amu was told to stop is no error of the program: nothing is printed
 (defn- mc-error [message :string code :i64] :i64
-  (let [w (hc-err (string-concat "amu: " (string-concat message "\n")))] code))
+  (let [signal (mc-signalled)]
+    (if (> signal 0) (+ 128 signal) (let [w (hc-err (string-concat "amu: " (string-concat message "\n")))] code))))
+;; the private folder of one command. From here on TERM, INT and HUP go to the program amu has started, and amu ends after it
+;; has removed the folder.
+(defn- mc-work-dir [dir :string] :vector-i64 (let [hold (hc-call 73 [1])] (hc-path-call 3 dir)))
 (defn- mc-join [a :string b :string] :string (string-concat a (string-concat "/" b)))
 (defn- mc-parent [s :string] :string
   (let [v (hc-bytes s) at (loop [i 0 last 0]
@@ -47,6 +54,8 @@
     (mc-error (str "EINPUT " shown
       (cond (and (hc-ok? st) (= (vector-count st) 24) (= (bit-and (vector-at st 9) 240) 128)) " is too large"
             (or (hc-ok? st) (= e 102)) " is a folder, a pipe or a device; give the name of a .kotoba file"
+            (= e 63) " has a name that is too long"
+            (and (= e 62) (string=? (mc-real (mc-parent path)) "")) " cannot be read: its folder is a link that leads to no folder"
             (= e 62) " is a link; give the file it points to"
             (or (= e 2) (= e 20)) " does not exist"
             (or (= e 1) (= e 13)) " cannot be read: you have no permission"
@@ -60,7 +69,9 @@
 (defn- mc-no-output [path :string shown :string] :i64
   (let [st (hc-path-call 8 path) e (hc-errno st)]
     (mc-error (str "EOUTPUT cannot create " shown
-      (cond (or (hc-ok? st) (= e 62) (= e 102)) ": that name is taken (existing files are preserved)"
+      (cond (or (mc-ends? shown "/") (mc-ends? shown "/.")) ": the name of a file cannot end in / or /."
+            (= e 63) ": the name is too long"
+            (or (hc-ok? st) (= e 62) (= e 102)) ": that name is taken (existing files are preserved)"
             (string=? (mc-real (mc-parent path)) "") ": its folder does not exist or cannot be opened"
             :else ": its folder cannot be written, or the disk is full")) 1)))
 (defn- mc-default-output [source :string] :string
@@ -616,6 +627,8 @@
       (hc-spawn packager-mode dir log packager (if (mo-tool? kind) 7 6)
         (str (mc-argv "amu-packager") (mc-argv "program.macho") (mc-argv "program.raw") (mc-argv (mo-packager-mode profile kind))
              (mc-argv (hc-dec offset)) (mc-argv source) (if (mo-tool? kind) (mc-argv "tool.raw") ""))))))
+;; the words of a command line of amu run; the host keeps 16384 addresses (EXEC-ARGV)
+(def MO-MAX-ARGS 16000)
 ;; the options --allow-read and --allow-write of `amu run`, as the runtime of the program reads them
 (defn- mo-allowed [] :string
   (let [n (hc-raw-argc)]
@@ -625,8 +638,6 @@
               (or (= k 0) (> (+ r (hc-step k)) n)) (recur (+ r 1) out)
               (> k 4) (recur (+ r 1) (if (= k 7) out (str out (mc-argv s))))
               :else (recur (+ r 2) (if (= k 3) out (str out (mc-argv s) (mc-argv (hc-raw-arg (+ r 1)))))))))))
-(defn- mo-fields [s :string] :i64
-  (let [v (hc-bytes s)] (loop [i 0 n 0] (if (= i (vector-count v)) n (recur (+ i 1) (if (= (vector-at v i) 0) (+ n 1) n))))))
 ;; the seconds of the last --time-limit: 5 without one, -1 when it is not a number from 1 to 86400
 (defn- mo-seconds [s :string] :i64
   (let [v (hc-bytes s) n (vector-count v)]
@@ -654,9 +665,9 @@
         options (if (mo-tool? kind) (string-concat (mo-allowed) (mc-argv "--")) "") plain (mc-guest-args start)
         argv (string-concat (mc-argv "amu-program") (string-concat options (string-substring plain 12 (string-length plain))))]
     (if (or (not (hc-ok? set)) (and (mo-tool? kind) (not (hc-ok? info)))) [1 22 0]
-      (hc-spawn 0 place capture image (+ 1 (mo-fields options) (- (hc-argc) start)) argv))))
+      (hc-spawn 0 place capture image 0 argv))))
 ;; what ended the program: 0 itself (it says why, seed/macos-fs2-runtime-packager.kotoba mh-stops), else a signal: 14 and 24
-;; its time, 13 nobody reads on
+;; its time, 13 nobody reads on; 64 more: amu was told to stop and passed it on
 (defn- mo-signal [result :vector-i64] :i64 (if (hc-ok? result) (vector-at result 2) 0))
 (defn- mo-time? [signal :i64] :bool (or (= signal 14) (= signal 24)))
 (defn- mo-time-over [] :i64
@@ -667,7 +678,7 @@
 ;; the exit status of `amu run` after the program ended
 (defn- mo-ended [result :vector-i64] :i64
   (let [signal (mo-signal result) status (mc-exit result)]
-    (cond (mo-time? signal) (mo-time-over) (or (= signal 0) (= signal 13)) status :else (mc-signal status))))
+    (cond (mo-time? signal) (mo-time-over) (or (= signal 0) (= signal 13) (> signal 64)) status :else (mc-signal status))))
 ;; the packager marks an image that holds the runtime of small tools (tool-at); a cached image is known by it
 (defn- mo-image-kind [image :vector-i64] :i64 (if (and (> (vector-count image) 1024) (= (vector-at image 1016) 1)) 4 0))
 (defn- mc-signal [status :i64] :i64
@@ -794,9 +805,12 @@
           (let [packed (mo-pack dir compiler packager compiler-mode packager-mode "" profile kind offset "/source.kotoba")]
             (if (not= (mc-exit packed) 0) (mc-error "EHOST native packaging failed" 70)
               (mc-sign dir (mc-join dir "program.macho") (string=? profile mr-profile)))))))))
+;; in halves, because a text of all of them for each one more would need a lot of memory
+(defn- mc-args-between [from :i64 to :i64] :string
+  (cond (>= from to) "" (= (+ from 1) to) (mc-argv (hc-raw-arg from))
+        :else (let [half (quot (+ from to) 2)] (string-concat (mc-args-between from half) (mc-args-between half to)))))
 (defn- mc-guest-args [start :i64] :string
-  (loop [i start out (mc-argv "amu-program")]
-    (if (>= i (hc-argc)) out (recur (+ i 1) (string-concat out (mc-argv (hc-arg i)))))))
+  (let [n (hc-raw-argc)] (string-concat (mc-argv "amu-program") (mc-args-between (+ start (- n (hc-argc))) n))))
 (defn- mc-json-str [key :string value :string] :string
   (string-concat "\"" (string-concat key (string-concat "\":\"" (string-concat value "\"")))))
 ;; amu run --receipt FILE (JUN-282): stdout is captured, then printed, and the
@@ -1138,7 +1152,7 @@
                           ;; ZERO temp dir, ZERO staging writes, ZERO mc-clean on cache hit!
                           (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
                             (hc-out (hc-text (hc-slice look 1 (- (vector-count look) 1)))))
-                          (if (not (hc-ok? (hc-path-call 3 dir)))
+                          (if (not (hc-ok? (mc-work-dir dir)))
                             (mc-error "EHOST cannot create private work directory" 70)
                             (let [made (hc-path-call 3 (mc-join dir "project"))
                                   staged (if (hc-ok? made) (mc-stage-project-files text parsed dir MC-CHECK-MIB) 1)
@@ -1413,7 +1427,7 @@
                     cached-exec (kpc-ensure-exec cache-dir cache-domain key payload rand-hex)]
                 (if (= (string-length cached-exec) 0) -1
                   (let [pf (mc-pin-flush-if cache-dir cache-domain pins-out rand-hex)]
-                    (if (not (hc-ok? (hc-path-call 3 dir)))
+                    (if (not (hc-ok? (mc-work-dir dir)))
                       (mc-error "EHOST cannot create private work directory" 70)
                       (let [status (mo-ended (mo-run dir "" cached-exec guest-start (mo-image-kind payload)))
                             rm (hc-path-call 5 dir)] status))))))))))))
@@ -1460,7 +1474,7 @@
                     (mc-no-output output (mc-output-name output))))
                 ;; Cache miss / bypass / corrupt-regen: stage ONCE into temp dir & compile.
                 (let [use-obj? (and use-cache? (not= lstat 3))
-                      made-dir (hc-path-call 3 dir)
+                      made-dir (mc-work-dir dir)
                       made-proj (if (hc-ok? made-dir) (hc-path-call 3 (mc-join dir "project")) [1 22 0])
                       made-obj (if (and use-obj? (hc-ok? made-proj)) (hc-path-call 3 (mc-join dir "obj")) [0])]
                 (if (or (not (hc-ok? made-dir))
@@ -1608,7 +1622,7 @@
                                                   eff-cache cache-domain cflags (hc-info-random info) "" pins-out rt-ver)
                                                 -1)]
                                       (if (>= hit 0) hit
-                                        (if (not (hc-ok? (hc-path-call 3 dir)))
+                                        (if (not (hc-ok? (mc-work-dir dir)))
                                           (mc-error "EHOST cannot create private work directory" 70)
                                           (let [pflags (+ (if (string=? mode "run") 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
                                                 status (mc-project-compile dir compiler packager text profile output guest-start
@@ -1820,7 +1834,7 @@
                                         (mc-cache-entry-unit (hc-text bytes)) pins-out rt-ver)
                                       -1)]
                             (if (>= hit 0) hit
-                              (if (not (hc-ok? (hc-path-call 3 dir)))
+                              (if (not (hc-ok? (mc-work-dir dir)))
                                 (mc-error "EHOST cannot create private work directory" 70)
                                 (let [pflags (+ (if (= mode 3) 1 0) (if cache-bypass? 4 0) (if cache-stats? 8 0) (if explicit-dir? 16 0))
                                       status (mc-project-compile dir compiler packager text profile abs-output guest-start
@@ -1875,7 +1889,7 @@
                   (> (vector-count source) (if project-artifact? 10485760 1048576))
                   (and (not artifact) (not (ksl-utf8? source))))
                 (if artifact (mc-error (str "EINPUT " source-path " is not a program made by amu") 1) (mc-no-source source-path))
-          (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
+          (not (hc-ok? (mc-work-dir dir))) (mc-error "EHOST cannot create private work directory" 70)
           :else (let [status (if project-artifact?
                               (mc-project-run-artifact dir compiler packager source input "amu-program" guest-start)
                               (mc-operation command source input artifact dir compiler packager
@@ -1889,7 +1903,7 @@
 ;; check, compile and run: 1 when an argument before -- is empty, 2 when one has a line break, a tab or a similar character
 (defn- mc-odd-arg [command :string n :i64] :i64
   (if (or (string=? command "check") (string=? command "compile") (string=? command "run"))
-    (loop [i 1] (cond (or (>= i n) (string=? (hc-arg i) "--")) 0 (string=? (hc-arg i) "") 1 (not (mc-path? (hc-arg i))) 2 :else (recur (+ i 1)))) 0))
+    (loop [i 1] (cond (or (>= i n) (string=? (hc-arg i) "--")) 0 (or (string=? (hc-arg i) "") (> (string-length (hc-arg i)) 4094)) 1 (not (mc-path? (hc-arg i))) 2 :else (recur (+ i 1)))) 0))
 (defn- mc-usage [] :i64
   (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] (compile also takes --target aarch64-macos|x86_64-linux|wasm32-wasi; cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
 ;; `amu run FILE words.txt`: what stands where an option or -- was expected, most likely the first argument of the program
@@ -1908,7 +1922,8 @@
               :else (mc-error (str "write -- before the arguments of the program: " line " -- " s) 2))))))
 (defn- mo-bad-option [bad :i64] :i64
   (let [a (hc-raw-arg (quot bad 4)) n (string-length a) name (if (= (string-code-point-at a (- n 1)) 61) (string-substring a 0 (- n 1)) a)]
-    (mc-error (if (= (rem bad 4) 1) (str name " needs a value after it") (str "the value of " name " is empty")) 2)))
+    (mc-error (case (rem bad 4) 1 (str name " needs a value after it") 2 (str "the value of " name " is empty")
+                (let [b (hc-raw-arg (+ (quot bad 4) 1))] (str name " needs a value, but the next word is " b ". Write ./" b " for a file of that name"))) 2)))
 (defn- mc-program-profile? [profile :string] :bool
   (or (string=? profile "amu-program") (string=? profile "amu-program-fs35")
       (string=? profile "amu-program-metal")
@@ -1930,7 +1945,7 @@
         (and (mc-sp-tail-profile? at n) (mc-sp-tail-output? (+ at 2) n)) (+ at 2)
         :else -2))
 (defn- mc-sp-run-tail? [at :i64 n :i64] :bool
-  (and (< n 64) (or (= at n) (and (< at n) (string=? (hc-arg at) "--")))))
+  (and (<= n MO-MAX-ARGS) (or (= at n) (and (< at n) (string=? (hc-arg at) "--")))))
 ;; 0 not a source-path form, 1 check, 2 compile, 3 run; 1..16 roots (KOTOBA-1045 AC7).
 ;; All three modes derive a deterministic KSL2 lock over the explicit roots and
 ;; hand it to the pinned compiler root with --source-lock and --source-lock-sha256.
@@ -1965,7 +1980,7 @@
 (defn- mc-compile-has? [flag :string] :bool
   (let [n (hc-argc)]
     (loop [i 2]
-      (cond (>= i n) false
+      (cond (or (>= i n) (string=? (hc-arg i) "--")) false
             (string=? (hc-arg i) flag) true
             (or (string=? (hc-arg i) "--dwarf") (string=? (hc-arg i) "--no-cache")
                 (string=? (hc-arg i) "--cache-stats")) (recur (+ i 1))
@@ -2038,7 +2053,7 @@
                                     (hc-out (mc-cache-compiled-line output cache-stats? "hit" key)))
                                   (mc-no-output abs-out output)))
                               (let [dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
-                                (if (not (hc-ok? (hc-path-call 3 dir)))
+                                (if (not (hc-ok? (mc-work-dir dir)))
                                   (mc-error "EHOST cannot create private work directory" 70)
                                   (let [wrote (hc-write (mc-join dir "source.kotoba") src)
                                         nargs (+ 7 (if (> (string-length art) 0) 2 0) (if dwarf? 1 0))
@@ -2150,7 +2165,7 @@
                   dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
               (cond (and (not one) (= (string-length text) 0)) 1
                     (and (not one) (= (vector-count (mc-ksl2-parse text)) 0)) (mc-error "ELOCK project files must use canonical .kotoba paths" 1)
-                    (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
+                    (not (hc-ok? (mc-work-dir dir))) (mc-error "EHOST cannot create private work directory" 70)
                     :else (let [status (mc-cross-build dir compiler target format source text name output)
                                 clean (mc-clean-n dir (if one 0 (ksl-file-count text)))] status))))))
 (defn- mc-defcid-work [source-path :string groups? :bool info :vector-i64] :i64
@@ -2161,7 +2176,7 @@
           :else (let [src (mc-read-data input-reply) dir (string-concat "/private/tmp/amu-" (hc-info-random info))]
                   (cond (or (= (vector-count src) 0) (> (vector-count src) 1048576) (not (ksl-utf8? src)))
                           (mc-no-source source-path)
-                        (not (hc-ok? (hc-path-call 3 dir))) (mc-error "EHOST cannot create private work directory" 70)
+                        (not (hc-ok? (mc-work-dir dir))) (mc-error "EHOST cannot create private work directory" 70)
                         :else (let [sfile (if (mc-ends? source-path ".cljk") "source.cljk" "source.kotoba")
                                     wrote (hc-write (mc-join dir sfile) src)
                                     nargs (if groups? 4 3)
@@ -2386,7 +2401,7 @@
                         clean (mc-clean dir)]
                     (cond (= (vector-count L) 0) 1 more (recur (+ i 4) (pj-reset arena) L) :else 0))))))))
 
-(defn- seed-main [] :i64
+(defn- mc-command [] :i64
   (let [command (hc-arg 0) source (hc-arg 1) raw-n (hc-argc)
         ctail (mc-cache-tail-start command raw-n)
         ctail-end (mc-cache-tail-end ctail raw-n)
@@ -2410,7 +2425,7 @@
         project-compile-output? (and project-compile?
           (or (and (= n 6) (or (string=? (hc-arg 4) "-o") (string=? (hc-arg 4) "--output")))
               (and (= n 8) (or (string=? (hc-arg 6) "-o") (string=? (hc-arg 6) "--output")))))
-        project-run? (and (string=? command "run") (< n 64) (>= n 4)
+        project-run? (and (string=? command "run") (>= n 4)
           (string=? (hc-arg 2) "--source-lock") (mc-path? (hc-arg 3))
           (or (= n 4) (and (>= n 5) (string=? (hc-arg 4) "--"))))
         project-run-start (cond tail-dash? (+ ctail-end 1) (= n 4) 4 :else 5)
@@ -2439,14 +2454,15 @@
         guest-start (cond tail-dash? (+ ctail-end 1) receipt-flag (if (= n 4) 4 5) (= n 2) 2 :else 3)
         target (hc-target) word (hc-target-word)
         cross? (and (> (string-length target) 0) (not (string=? target "aarch64-macos")))
-        roots? (and cross? (= (mc-sp-mode command n) 2)) bad (hc-bad-option)]
-    (cond (> bad 0) (mo-bad-option bad)
-      (and (string=? command "run") (or (> (hc-option source) 0) (and (> (hc-raw-argc) (hc-argc)) (> (hc-raw-argc) 62))))
+        roots? (and cross? (= (mc-sp-mode command n) 2))]
+    (cond
+      (and (string=? command "run") (> (hc-option source) 0))
             (mc-usage)
       (and (string=? command "run") (< (mo-limit) 0))
             (let [said (hc-err "amu: --time-limit needs a whole number of seconds from 1 to 86400\n")] 2)
       (= (mc-odd-arg command n) 1) (mc-error "EINPUT a path is empty or too long" 1)
       (= (mc-odd-arg command n) 2) (mc-error "EPATH a path of this program has a line break, a tab or a similar character, or is not UTF-8; rename that folder or file" 1)
+      (and (string=? command "compile") (let [o (mc-output-name "")] (or (mc-ends? o "/") (mc-ends? o "/.")))) (mc-no-output "/" (mc-output-name ""))
       (and (or (string=? command "check") (string=? command "run")) (> (hc-target-find) 0))
             (mc-error "ETARGET only compile takes --target; leave it out with check and run" 1)
       (and (> (string-length word) 0) (= (string-length target) 0) (or (not (mc-target-name? word)) (hc-target-form? (hc-raw-arg (hc-target-at)))))
@@ -2554,7 +2570,7 @@
       (or (and (string=? command "check") (= n 2) (or (mc-ends? source ".kotoba") (mc-ends? source ".cljk")))
           (and (string=? command "compile") (or (= n 2) output-flag simple-profile? simple-profile-output?)
                (mc-ends? source ".kotoba") (mc-path? output))
-          (and (string=? command "run") (< n 64)
+          (and (string=? command "run")
                (or (= n 2) (and (>= n 3) (string=? (hc-arg 2) "--"))
                    (and receipt-flag (mc-path? output) (or (= n 4) (and (>= n 5) (string=? (hc-arg 4) "--")))))))
         (let [info (hc-call 0 [])]
@@ -2569,3 +2585,10 @@
         (mc-error (string-concat "EREMOVED " (string-concat command " was removed with the C loader (docs/c-loader-removal.md)")) 2)
       (and (string=? command "run") (= (hc-option source) 0)) (mo-wrong)
       :else (mc-usage))))
+;; the options are checked before anything else reads a word of the command line
+(defn- seed-main [] :i64
+  (let [bad (hc-bad-option)]
+    (cond (> bad 0) (mo-bad-option bad)
+          (and (> (hc-raw-argc) MO-MAX-ARGS) (string=? (hc-raw-arg 0) "run"))
+            (mc-error (str "amu run takes up to " (hc-dec MO-MAX-ARGS) " words; this command has " (hc-dec (hc-raw-argc)) ". A compiled program takes more") 2)
+          :else (mc-command))))

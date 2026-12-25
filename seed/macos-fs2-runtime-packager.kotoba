@@ -62,6 +62,8 @@
 (def RESIDENT-RECOVERY-BUFFER 16624)
 (def RESIDENT-RECOVERY-LENGTH 16632)
 (def RESIDENT-INPUT-BYTES 65536)
+;; where EXEC keeps the addresses of the arguments: the last MiB of the 4 MiB of its scratch
+(def EXEC-ARGV 3145728)
 (def RESIDENT-INPUT-CODE 3072)
 (def RESIDENT-ENVELOPE 44)
 (def HOST-CPU-SECONDS 16472)     ; processor time of the next guest, 0 = 5 seconds
@@ -83,7 +85,7 @@
 ;; Modes 8–97 and AMUH ops 15–16 are used by the separate Hiring QA runner.
 (def RESIDENT-EXEC-MODE 98)
 (def RESIDENT-PROVIDER-MODE 101)
-(def HOST-CODE-BYTES 32768)
+(def HOST-CODE-BYTES 40960)
 (def HOST-SCOPE-RELEASE-OFFSET (- HOST-CODE-BYTES 512))
 (def MAC-PACKAGER-RAW-BYTES 49680)
 (def MAC-PACKAGER-ENTRY-OFFSET 44880)
@@ -1455,17 +1457,17 @@
 ;; only the code below; it is not an assembler dependency or compiler route.
 ;; Labels and branches are resolved by this Amu-built Kotoba packager.
 (defn- mh-new [base :i64] :vector-i64
-  (vector-assoc! (vector-alloc 11264) 2 base))
+  (vector-assoc! (vector-alloc 13824) 2 base))
 (defn- mh-i [s :vector-i64 word :i64] :vector-i64
   (let [n (vector-at s 0)]
-    (if (>= n 8064) (vector-assoc! s 3 1)
+    (if (>= n 10240) (vector-assoc! s 3 1)
       (-> s (vector-assoc! (+ 512 n) word) (vector-assoc! 0 (+ n 1))))))
 (defn- mh-label [s :vector-i64 label :i64] :vector-i64
   (if (or (< label 1) (> label 503) (not= (vector-at s (+ 8 label)) 0))
     (vector-assoc! s 3 1) (vector-assoc! s (+ 8 label) (+ 1 (vector-at s 0)))))
 (defn- mh-b [s :vector-i64 opcode :i64 label :i64] :vector-i64
-  (let [n (vector-at s 0) f (vector-at s 1) at (+ 8576 (* f 3))]
-    (if (or (>= f 896) (< label 1) (> label 503)) (vector-assoc! s 3 1)
+  (let [n (vector-at s 0) f (vector-at s 1) at (+ 10752 (* f 3))]
+    (if (or (>= f 1024) (< label 1) (> label 503)) (vector-assoc! s 3 1)
       (-> s (vector-assoc! at n) (vector-assoc! (+ at 1) opcode)
             (vector-assoc! (+ at 2) label) (vector-assoc! 1 (+ f 1))
             (mh-i opcode)))))
@@ -1540,13 +1542,13 @@
   (let [words (vector-at s 0)
         valid (and (= (vector-at s 3) 0)
           (loop [i 0] (if (= i (vector-at s 1)) true
-            (if (= (vector-at s (+ 8 (vector-at s (+ 8578 (* i 3)))) ) 0) false (recur (+ i 1))))))
+            (if (= (vector-at s (+ 8 (vector-at s (+ 10754 (* i 3)))) ) 0) false (recur (+ i 1))))))
         base (loop [i 0 out (vector-alloc words)]
                (if (= i words) out
                  (recur (+ i 1) (vector-assoc! out i (vector-at s (+ 512 i))))))]
     (if (not valid) [] (loop [i 0 out base]
       (if (= i (vector-at s 1)) out
-        (let [at (+ 8576 (* i 3)) pc (vector-at s at)
+        (let [at (+ 10752 (* i 3)) pc (vector-at s at)
               op (vector-at s (+ at 1))
               delta (- (- (vector-at s (+ 8 (vector-at s (+ at 2)))) 1) pc)
               mask (if (= (bit-and op 0x7c000000) 0x14000000) 0x03ffffff 0x0007ffff)
@@ -2669,7 +2671,7 @@
     (mh-ldr 8 19 288) (mh-ldr 8 8 0) (mh-cmp 27 8) (mh-b 0x54000008 90)
     (mh-ldr 8 19 296) (mh-sub 9 27 1) (mh-ar 8 8 9 4) (mh-ldr 20 8 8) (mh-ldr 26 8 0)
     (mh-cmpi 20 7) (mh-b 0x54000003 90)
-    (mh-imm 8 65536) (mh-cmp 20 8) (mh-b 0x54000008 90)
+    (mh-imm 8 1048576) (mh-cmp 20 8) (mh-b 0x54000008 90)
     (mh-mov 0 19) (mh-mov 1 26) (mh-mov 2 20) (mh-call (+ RUNTIME-START 52))
     (mh-mov 26 0) (mh-imm 9 0)
     (mh-label 9) (mh-cmp 9 20) (mh-b 0x54000002 4)
@@ -2713,7 +2715,7 @@
     (mh-cmpi 8 9) (mh-b 0x54000001 91) (mh-b 0x14000000 60)
     ;; The table of host calls. A new call takes the number below, and the comment then says the next one. Labels are shared by
     ;; the whole host: scripts/seed/check-host-call-numbers.py prints free ones and refuses a number or a label used twice.
-    ;; The next free host call number is 73.
+    ;; The next free host call number is 74.
     (mh-label 7) (mh-cmpi 8 9) (mh-b 0x54000000 91)
     (mh-cmpi 8 0) (mh-b 0x54000000 10)
     (mh-cmpi 8 1) (mh-b 0x54000000 30)
@@ -2731,6 +2733,7 @@
     (mh-cmpi 8 14) (mh-b 0x54000000 145)
     (mh-cmpi 8 63) (mh-b 0x54000000 204)
     (mh-cmpi 8 72) (mh-b 0x54000000 212)
+    (mh-cmpi 8 73) (mh-b 0x54000000 412)
     (mh-cmpi 8 32) (mh-b 0x54000000 234)
     (mh-cmpi 8 33) (mh-b 0x54000000 238)
     (mh-cmpi 8 34) (mh-b 0x54000000 242)
@@ -3202,6 +3205,19 @@
     (mh-label 28) (mh-str 0 23 256) (mh-ldr 0 23 336) (mh-sys 6) (mh-ldr 0 23 288) (mh-sys 10) (mh-mov 0 24) (mh-sys 6) (mh-ldr 0 23 256) (mh-b 0x14000000 84)
     ;; src/hash error after creating dst: close dst, unlink dst, close src, reply [1, EIO, 0]
     (mh-label 35) (mh-ldr 0 23 336) (mh-sys 6) (mh-ldr 0 23 288) (mh-sys 10) (mh-imm 0 5) (mh-b 0x14000000 93)
+    ;; HOLD, one byte: 1 = from now on TERM, INT and HUP wait (sigprocmask), so that amu can pass them on to the program it
+    ;; started and remove its private folder. The answer has the number of the signal that waits, or 0. A program that is
+    ;; started gets them as usual (the child of EXEC).
+    (mh-label 412) (mh-cmpi 20 8) (mh-b 0x54000001 90)
+    (mh-lb 8 21 7) (mh-b (bit-or 0xb4000000 8) 413)
+    (mh-imm 8 16387) (mh-str 8 23 2216) (mh-imm 0 1) (mh-add 1 23 2216) (mh-imm 2 0) (mh-sys 48) (mh-b 0x54000002 92)
+    (mh-label 413) (mh-b 0x94000000 414) (mh-sb 1 22 1) (mh-imm 25 2) (mh-b 0x14000000 95)
+    ;; x1 = the signal that waits (sigpending): 15 before 2 before 1, or 0
+    (mh-label 414) (mh-str 31 23 2216) (mh-add 0 23 2216) (mh-sys 52) (mh-lw 8 23 2216)
+    (mh-imm 1 15) (mh-imm 9 16384) (mh-and 10 8 9) (mh-b (bit-or 0xb5000000 10) 415)
+    (mh-imm 1 2) (mh-imm 9 2) (mh-and 10 8 9) (mh-b (bit-or 0xb5000000 10) 415)
+    (mh-imm 9 1) (mh-and 1 8 9)
+    (mh-label 415) (mh-i 0xd65f03c0)
     ;; KOTOBA-1073: the processor time in seconds (four bytes, 1 or more) of the next program that is started in mode 0
     (mh-label 204) (mh-cmpi 20 11) (mh-b 0x54000001 90)
     (mh-add 10 21 7) (mh-lw 8 10 0) (mh-b (bit-or 0xb4000000 8) 90)
@@ -3223,10 +3239,10 @@
     (mh-imm 1 1) (mh-imm 2 0) (mh-sys 92) (mh-b 0x54000002 92)
     (mh-sb 0 22 1) (mh-imm 25 2) (mh-b 0x14000000 95)
     ;; EXEC: mode (0 guest, 1 compiler, 2 signing, 3..7 broker guest
-    ;; with a one- to five-second deadline), argc (1..64),
+    ;; with a one- to five-second deadline), argc (1..64, or 0: every field that follows, up to 16384),
     ;; cwd, capture-output-or-empty, executable, exactly argc argv fields.
     (mh-label 60) (mh-cmpi 20 10) (mh-b 0x54000003 90)
-    (mh-imm 8 65536) (mh-cmp 20 8) (mh-b 0x54000008 90)
+    (mh-imm 8 1048576) (mh-cmp 20 8) (mh-b 0x54000008 90)
     (mh-str 31 23 504)
     (mh-lb 8 21 7) (mh-cmpi 8 99) (mh-b 0x54000000 424)
     (mh-cmpi 8 100) (mh-b 0x54000000 424)
@@ -3251,19 +3267,24 @@
     (mh-ldr 9 19 RESIDENT-PROVIDER-PID) (mh-b 0xb5000009 91)
     (mh-ldr 9 19 LLM-HOST-DEADLINE) (mh-b 0xb4000009 91)
     (mh-label 126)
-    (mh-lb 8 21 8) (mh-cmpi 8 1) (mh-b 0x54000003 90)
-    (mh-cmpi 8 64) (mh-b 0x54000008 90) (mh-str 8 23 520)
+    (mh-lb 8 21 8) (mh-cmpi 8 64) (mh-b 0x54000008 90) (mh-str 8 23 520)
     (mh-add 26 21 9) (mh-b 0x94000000 23)
     (mh-cmpi 9 0) (mh-b 0x54000000 90) (mh-str 26 23 528)
     (mh-mov 26 27) (mh-b 0x94000000 23) (mh-str 26 23 536)
     (mh-mov 26 27) (mh-b 0x94000000 23)
     (mh-cmpi 9 0) (mh-b 0x54000000 90) (mh-str 26 23 544)
     (mh-imm 25 0) (mh-label 61)
-    (mh-ldr 8 23 520) (mh-cmp 25 8) (mh-b 0x54000002 62)
-    (mh-mov 26 27) (mh-b 0x94000000 23)
-    (mh-add 8 23 1024) (mh-ar 8 8 25 3) (mh-str 26 8 0)
+    (mh-ldr 8 23 520) (mh-b (bit-or 0xb5000000 8) 420)
+    (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000000 62)
+    (mh-imm 8 16384)
+    (mh-label 420) (mh-cmp 25 8) (mh-b 0x54000002 62)
+    ;; an argument may be longer than a path
+    (mh-mov 26 27) (mh-ar 10 21 20 0)
+    (mh-label 417) (mh-cmp 27 10) (mh-b 0x54000002 90)
+    (mh-lb 8 27 0) (mh-add 27 27 1) (mh-b (bit-or 0xb5000000 8) 417)
+    (mh-imm 8 EXEC-ARGV) (mh-ar 8 23 8 0) (mh-ar 8 8 25 3) (mh-str 26 8 0)
     (mh-add 25 25 1) (mh-b 0x14000000 61)
-    (mh-label 62) (mh-add 8 23 1024) (mh-ar 8 8 25 3) (mh-str 31 8 0)
+    (mh-label 62) (mh-imm 8 EXEC-ARGV) (mh-ar 8 23 8 0) (mh-ar 8 8 25 3) (mh-str 31 8 0)
     (mh-ar 8 21 20 0) (mh-cmp 27 8) (mh-b 0x54000001 90)
     ;; Relocate internal descriptors above stdio/FD3 before forking.
     (mh-ldr 0 23 528) (mh-imm 1 17826048) (mh-ldr 8 23 512) (mh-cmpi 8 RESIDENT-EXEC-MODE)
@@ -3315,10 +3336,29 @@
     (mh-lw 8 23 608) (mh-add 8 8 1) (mh-str 8 19 LLM-HOST-FD)
     (mh-lw 0 23 612) (mh-sys 6)
     (mh-imm 8 0) (mh-imm 9 0) (mh-b 0x14000000 69)
-    (mh-label 64) (mh-mov 0 26) (mh-add 1 23 576)
+    ;; Wait for the end of the child, or for a signal that waits for amu (HOLD): the child gets it, and amu goes on waiting.
+    ;; kevent ends at both; only sigpending says which signal it is, so one that came earlier counts too.
+    (mh-label 64) (mh-str 31 23 2200) (mh-str 31 23 2208)
+    (mh-sys 362) (mh-b 0x54000002 396) (mh-str 0 23 2208)
+    ;; four changes of 32 bytes: EVFILT_SIGNAL / EV_ADD for 15, 2 and 1, then EVFILT_PROC / EV_ADD|EV_ONESHOT, NOTE_EXIT
+    (mh-add 1 23 2240) (mh-imm 9 0x0001fffa) (mh-imm 8 15) (mh-str 8 1 0) (mh-str 9 1 8) (mh-str 31 1 16) (mh-str 31 1 24)
+    (mh-imm 8 2) (mh-str 8 1 32) (mh-str 9 1 40) (mh-str 31 1 48) (mh-str 31 1 56)
+    (mh-imm 8 1) (mh-str 8 1 64) (mh-str 9 1 72) (mh-str 31 1 80) (mh-str 31 1 88)
+    (mh-str 26 1 96) (mh-imm 9 0x0011fffb) (mh-sw 9 1 104) (mh-imm 9 0x80000000) (mh-sw 9 1 108) (mh-str 31 1 112) (mh-str 31 1 120)
+    (mh-imm 2 4) (mh-imm 3 0) (mh-imm 4 0) (mh-imm 5 0) (mh-sys 363) (mh-b 0x54000002 396)
+    (mh-label 394) (mh-ldr 8 23 2200) (mh-b (bit-or 0xb5000000 8) 395)
+    (mh-b 0x94000000 414) (mh-b (bit-or 0xb4000000 1) 395)
+    (mh-str 1 23 2200) (mh-mov 0 26) (mh-imm 2 1) (mh-sys 37)
+    (mh-label 395) (mh-ldr 0 23 2208) (mh-imm 1 0) (mh-imm 2 0) (mh-add 3 23 2400) (mh-imm 4 1) (mh-imm 5 0)
+    (mh-sys 363) (mh-b 0x54000003 397) (mh-cmpi 0 4) (mh-b 0x54000000 394) (mh-b 0x14000000 396)
+    (mh-label 397) (mh-lw 8 23 2408) (mh-imm 9 65535) (mh-and 8 8 9) (mh-imm 9 0xfffb) (mh-cmp 8 9) (mh-b 0x54000001 394)
+    (mh-label 396) (mh-ldr 0 23 2208) (mh-b (bit-or 0xb4000000 0) 398) (mh-sys 6)
+    (mh-label 398) (mh-mov 0 26) (mh-add 1 23 576)
     (mh-imm 2 0) (mh-imm 3 0) (mh-sys 7) (mh-b 0x54000003 65)
-    (mh-cmpi 0 4) (mh-b 0x54000000 64) (mh-b 0x14000000 92)
-    (mh-label 65) (mh-ldr 8 23 576) (mh-imm 9 127) (mh-i 0x8a090109)
+    (mh-cmpi 0 4) (mh-b 0x54000000 398) (mh-b 0x14000000 92)
+    ;; after a signal for amu itself the answer is 128 + the signal, and 64 + the signal in the byte that names it
+    (mh-label 65) (mh-ldr 9 23 2200) (mh-b (bit-or 0xb4000000 9) 399) (mh-add 8 9 128) (mh-add 9 9 64) (mh-b 0x14000000 69)
+    (mh-label 399) (mh-ldr 8 23 576) (mh-imm 9 127) (mh-i 0x8a090109)
     (mh-b (bit-or 0xb4000000 9) 66)
     (mh-cmpi 9 14) (mh-b 0x54000000 67) (mh-cmpi 9 24) (mh-b 0x54000000 67) (mh-add 8 9 128) (mh-b 0x14000000 69)
     (mh-label 66) (mh-i 0xd3483d08) (mh-b 0x14000000 69)
@@ -3391,7 +3431,7 @@
     ;; An exec-preserved kernel timer bounds the child even if the CLI dies.
     (mh-str 31 23 640) (mh-str 31 23 648) (mh-str 31 23 656)
     (mh-imm 0 14) (mh-add 1 23 640) (mh-imm 2 0) (mh-sys 46) (mh-b 0x54000002 89)
-    (mh-imm 8 8192) (mh-str 8 23 656)
+    (mh-imm 8 24579) (mh-str 8 23 656)   ; ALRM, and TERM, INT and HUP, which amu may hold back
     (mh-imm 0 2) (mh-add 1 23 656) (mh-imm 2 0) (mh-sys 48) (mh-b 0x54000002 89)
     (mh-str 31 23 672) (mh-str 31 23 680) (mh-str 31 23 696)
     (mh-ldr 8 23 512) (mh-b (bit-or 0xb4000000 8) 77)
@@ -3417,7 +3457,7 @@
     (mh-ldr 0 23 544) (mh-mov 1 23) (mh-sys 338) (mh-b 0x54000002 89)
     (mh-b 0x94000000 418) (mh-b 0xb5000000 89)
     (mh-label 426)
-    (mh-ldr 0 23 544) (mh-add 1 23 1024) (mh-add 2 23 768) (mh-sys 59)
+    (mh-ldr 0 23 544) (mh-imm 1 EXEC-ARGV) (mh-ar 1 23 1 0) (mh-add 2 23 768) (mh-sys 59)
     (mh-label 89) (mh-imm 0 2) (mh-b (bit-or 0x10000000 1) 114)
     (mh-imm 2 (string-length "amu: EHOST child setup/exec failed\n")) (mh-sys 4) (mh-imm 0 127) (mh-sys 1) (mh-i 0xd4200000)
     ;; Error paths keep errno, close any live file, and return a typed reply.

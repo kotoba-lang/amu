@@ -31,6 +31,7 @@
    "pipe/my/note" "x"
    "spin.kotoba" (app "spin" "" "(loop [i (u/f 0)] (if (< i 0) i (recur (+ i 1))))")
    "one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 7)\n"
+   "src/one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 8)\n"
    ;; a stop, a missing permission and a line of output inside a library
    "lib/my/stops.kotoba" (str "(ns my.stops (:export [at half ask say]))\n(defn at [n :i64] :i64 (vector-at [1 2 3] n))\n(defn half [n :i64] :i64 (quot 8 n))\n"
                               "(defn ask [n :i64] :i64 (+ n (perform :clock/now 0)))\n(defn say [n :i64] :i64 (println \"library\" n))\n")
@@ -153,6 +154,16 @@
    ["empty-path" ["run" "sum.kotoba" "--source-path" ""] 2 "" "amu: the value of --source-path is empty\n"]
    ["up-output-folder" ["compile" "../one.kotoba" "-o" "../none/x"] 1 "" "amu: EOUTPUT cannot create ../none/x: its folder does not exist or cannot be opened\n" nil "src"]
    ["up-output-taken" (concat ["compile" "sum.kotoba"] P ["-o" "lib/../one.kotoba"]) 1 "" "amu: EOUTPUT cannot create lib/../one.kotoba: that name is taken (existing files are preserved)\n"]
+   ;; deep-link is a link to src/x86_project, so deep-link/.. is src: src/one.kotoba gives 8, one.kotoba gives 7
+   ["link-run" ["run" "deep-link/../one.kotoba"] 0 "8\n" nil]
+   ["link-check" ["check" "deep-link/../one.kotoba"] 0 "ok\n" nil]
+   ["link-compile" ["compile" "deep-link/../one.kotoba" "-o" "deep-link/../link-one"] 0 :any nil]
+   ["link-output" ["compile" "one.kotoba" "-o" "deep-link/link-two"] 0 :any nil]
+   ["link-missing" ["run" "deep-link/../sum.kotoba"] 1 "" "amu: EINPUT deep-link/../sum.kotoba does not exist\n"]
+   ["output-slash" ["compile" "one.kotoba" "-o" "new/"] 1 "" "amu: EOUTPUT cannot create new/: the name of a file cannot end in / or /.\n"]
+   ["output-slash-dot" (concat ["compile" "sum.kotoba"] P ["-o" "new/."]) 1 "" "amu: EOUTPUT cannot create new/.: the name of a file cannot end in / or /.\n"]
+   ["output-long" ["compile" "one.kotoba" "-o" (str/join "" (repeat 300 "x"))] 1 "" "x: the name is too long\n"]
+   ["output-long-project" (concat ["compile" "sum.kotoba"] P ["-o" (str/join "" (repeat 300 "x"))]) 1 "" "x: the name is too long\n"]
    ["not-text" ["run" "not-text.kotoba"] 1 "" "amu: EINPUT not-text.kotoba is not Kotoba source: "]
    ["not-text-folder" (concat ["check" "not-text.kotoba"] P) 1 "" "amu: EINPUT not-text.kotoba is not Kotoba source: "]
    ["empty-file" ["check" "empty.kotoba"] 1 "" "amu: EINPUT empty.kotoba is not Kotoba source: "]
@@ -223,7 +234,7 @@
 ;; descriptor 3 and a request names it "/", Linux takes it as KEXE_CAP_RESOURCES_35 and a request is a path of
 ;; the host. A program without a folder stops (without a sentence yet, ADR 0430).
 (def programs
-  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["many-out" 0 "240\n"] ["full-out" 0 "42\n"] ["up-out" 0 "42\n"] ["up-one" 0 "7\n"] ["sum-locked" 0 "42\n"]
+  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["many-out" 0 "240\n"] ["full-out" 0 "42\n"] ["up-out" 0 "42\n"] ["up-one" 0 "7\n"] ["src/link-one" 0 "8\n"] ["src/x86_project/link-two" 0 "7\n"] ["sum-locked" 0 "42\n"]
    ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""] ["any-1" 0 "42\n"] ["any-2" 42 ""]
    ["p-fs" 0 "6\n" "" true] ["p-command-fs" 6 "" "" true]
    ["p-fs" {"macos" -5 "linux" 120} "" {"macos" "" "linux" "KEXE_TRAP {:kind :signal :signal :SIGILL}\n"}]])
@@ -307,7 +318,7 @@
     {"name" name "problems" (vec problems) "exit" (.-returncode r) "stdout" (.-stdout r)}))
 
 ;; Ctrl-C while amu compiles (its work folder is there) and while the program runs: nothing stays in TMPDIR.
-;; Only on Linux: macOS keeps its work folder in /private/tmp and leaves it there.
+;; Only on Linux: macOS keeps its work folder in /private/tmp (check-stop).
 (defn check-interrupt [amu d env phase]
   (let [tmp (pathlib/Path d "tmp")
         p (subprocess/Popen (python/list (map str (concat [amu "run" "spin.kotoba"] P))) ** :cwd d :env env :start_new_session true
@@ -323,6 +334,29 @@
         problems (concat (when-not (and reached running) ["the program was not running"]) (when (= code 0) ["exit 0"]) (when (seq left) [(str "left " left)]))]
     (println (if (seq problems) "FAIL" "ok  ") "interrupt" phase (str/join "; " problems))
     {"name" (str "interrupt " phase) "problems" (vec problems)}))
+
+;; macOS: a signal that reaches amu alone goes on to the program or to the compiler it has started. amu ends after it, with
+;; 128 + the signal and without a word, and its private folder is gone.
+(defn check-stop [amu d env phase sig]
+  (let [text (fn [& args] (str/trim (.-stdout (subprocess/run (python/list args) ** :capture_output true :text true))))
+        p (subprocess/Popen (python/list (map str (concat [amu "run" "spin.kotoba" "--no-cache" "--time-limit" "60"] P))) ** :cwd d :env env :start_new_session true
+                            :stdout subprocess/PIPE :stderr subprocess/PIPE)
+        child (fn [] (first (str/split-lines (text "/usr/bin/pgrep" "-P" (str (.-pid p))))))
+        program? (fn [c] (str/starts-with? (text "/bin/ps" "-o" "args=" "-p" c) "amu-program"))
+        place (fn [c] (first (keep (fn [l] (when (str/starts-with? l "n") (subs l 1))) (str/split-lines (text "/usr/sbin/lsof" "-a" "-p" c "-d" "cwd" "-Fn")))))
+        ;; a step of the compilation can end before its folder is read: then the next one is taken
+        [c folder] (loop [n 0]
+                     (let [c (child) f (when (and (seq c) (or (= phase "compile") (program? c))) (place c))]
+                       (cond (and f (str/starts-with? f "/private/tmp/amu-")) [c f] (or (> n 1000) (.poll p)) [nil nil] :else (do (time/sleep 0.01) (recur (inc n))))))
+        _ (when (nil? (.poll p)) (os/kill (.-pid p) sig))
+        [out err] (vec (.communicate p ** :timeout 60))
+        problems (concat (when-not folder ["not running"])
+                         (when (not= [(+ 128 sig) "" ""] [(.-returncode p) (.decode out) (.decode err)]) [(str [(.-returncode p) (.decode out) (.decode err)])])
+                         (when (and c (seq (text "/bin/ps" "-o" "pid=" "-p" c))) ["the program goes on"])
+                         (when (and folder (.exists (pathlib/Path folder))) [(str "left " folder)]))
+        name (str "stop " phase " " sig)]
+    (println (if (seq problems) "FAIL" "ok  ") name (str/join "; " problems))
+    {"name" name "problems" (vec problems)}))
 
 ;; amu is killed (SIGKILL reaches amu alone) while the program runs: the program ends too, because nobody keeps its time limit.
 (defn check-killed [amu d env]
@@ -362,7 +396,7 @@
         _ (write-fixtures d system)
         env (u/pydict "PATH" "/nonexistent" "HOME" (str d) "TMPDIR" (str (pathlib/Path d "tmp")))
         results (mapv (partial check-case amu d system env) cases)
-        interrupts (if (= system "linux") (conj (mapv (partial check-interrupt amu d env) ["compile" "run"]) (check-killed amu d env) (check-cut-off amu d env)) [])
+        interrupts (if (= system "linux") (conj (mapv (partial check-interrupt amu d env) ["compile" "run"]) (check-killed amu d env) (check-cut-off amu d env)) (vec (for [phase ["compile" "run"] sig [15 2 1]] (check-stop amu d env phase sig))))
         programs (into (conj interrupts (check-modes d) (check-umask amu d env)) (mapv (partial run-program d system) programs))
         left (python/sorted (map str (os/listdir (pathlib/Path d "tmp"))))
         failed (filterv #(seq (get % "problems")) (concat results programs))]
