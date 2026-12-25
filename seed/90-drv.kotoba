@@ -839,6 +839,101 @@
         (= c 2124) (if (string=? k "main") "write (defn main [] :i64 ...)" "")
         (= c 2133) "for an empty map write (typed-map-new [:map :string :i64])"
         :else ""))
+;; KOTOBA-1098: clear E2104 hints for option arguments (parse-long, read-line, ...) and empty [] with conj
+(defn- drv-hint-node [M :vector-i64 pos :i64] :i64
+  (let [n (vector-at M MM-NODE-N)]
+    (loop [i 1]
+      (cond (>= i n) 0
+            (and (= (lw-pos M i) pos) (not= (lw-nf M i NF-KIND) 0)) i
+            :else (recur (+ i 1))))))
+(defn- drv-hint-parent [M :vector-i64 x :i64] :i64
+  (let [n (vector-at M MM-NODE-N)]
+    (loop [i 1]
+      (if (>= i n) 0
+        (let [k (lw-nf M i NF-KIND)]
+          (if (and (or (= k ND-LIST) (= k ND-VEC))
+                   (loop [c (lw-first M i)] (cond (= c 0) false (= c x) true :else (recur (lw-next M c)))))
+            i (recur (+ i 1))))))))
+(defn- drv-hint-open [src :string pos :i64] :i64
+  (cond (or (< pos 0) (>= pos (string-length src))) -1
+        (= (string-code-point-at src pos) 40) pos
+        :else (loop [i (- pos 1)]
+                (cond (< i 0) -1
+                      (= (string-code-point-at src i) 40) i
+                      (lx-ws? (string-code-point-at src i)) (recur (- i 1))
+                      :else -1))))
+(defn- drv-hint-expr [src :string M :vector-i64 a :i64] :string
+  (let [ap (lw-pos M a) k (lw-nf M a NF-KIND)]
+    (cond (= k ND-LIST)
+          (let [op (drv-hint-open src ap) cl (if (>= op 0) (drv-hint-close src op) -1)]
+            (if (and (>= op 0) (> cl op) (<= (- cl op) 80)) (string-substring src op cl) ""))
+          (= k ND-SYM) (drv-hint-sym src ap)
+          :else "")))
+(defn- drv-hint-opt-msg [M :vector-i64 src :string a :i64] :string
+  (let [at (lw-nf M a NF-TYPE)]
+    (if (not (and (>= at TY-COMP-BASE) (= (ck-tcon M at) TC-OPTION))) ""
+      (let [ex (drv-hint-expr src M a)
+            it (ck-ta M at)
+            dft (case it 1 "0" 2 "false" 3 "\"\"" "default")
+            op (if (= (lw-nf M a NF-KIND) ND-LIST) (drv-hint-open src (lw-pos M a)) -1)
+            fn (if (>= op 0) (drv-hint-sym src (drv-hint-ws src (+ op 1))) "")]
+        (cond (= (string-length ex) 0) ""
+              (string=? fn "parse-long")
+              (string-concat "parse-long gives an option, because the text may not be a number: write (if-let [n "
+                (string-concat ex (string-concat "] ... ...) or (option-or " (string-concat ex " 0)"))))
+              (> (string-length fn) 0)
+              (string-concat fn (string-concat " gives an option, because there may be no value: write (if-let [x "
+                (string-concat ex (string-concat "] ... ...) or (option-or " (string-concat ex (string-concat " " (string-concat dft ")")))))))
+              :else
+              (string-concat ex (string-concat " has an option type, because there may be no value: write (if-let [x "
+                (string-concat ex (string-concat "] ... ...) or (option-or " (string-concat ex (string-concat " " (string-concat dft ")"))))))))))))
+(defn- drv-hint-opt [M :vector-i64 src :string pos :i64 k :string] :string
+  (if (drv-hint-in? k " option-or option-value option-value-of option-some? option-some?-of option-match if-let if-some when-let when-some nil? some? = not= ") ""
+    (let [h (drv-hint-node M pos) p (if (> h 0) (drv-hint-parent M h) 0)]
+      (cond (= h 0) ""
+            (and (> p 0) (= (lw-first M p) h))
+            (loop [a (lw-next M h)]
+              (if (= a 0) ""
+                (let [m (drv-hint-opt-msg M src a)]
+                  (if (> (string-length m) 0) m (recur (lw-next M a))))))
+            :else (drv-hint-opt-msg M src h)))))
+(defn- drv-hint-empty-bind? [M :vector-i64 src :string p :i64 sym :i64] :bool
+  (loop [cur (drv-hint-parent M p) k 0]
+    (if (or (= cur 0) (>= k 64)) false
+      (let [ch (if (= (lw-nf M cur NF-KIND) ND-LIST) (lw-first M cur) 0)
+            cn (if (and (> ch 0) (= (lw-nf M ch NF-KIND) ND-SYM)) (drv-hint-sym src (lw-pos M ch)) "")
+            hd (if (> cur 0) (lw-nf M cur NF-RES) 0)
+            bv (if (or (= hd HD-LET) (= hd HD-LOOP) (string=? cn "let") (string=? cn "loop")) (lw-next M ch) 0)
+            hit (if (and (> bv 0) (= (lw-nf M bv NF-KIND) ND-VEC))
+                  (loop [b (lw-first M bv)]
+                    (let [init (if (> b 0) (lw-next M b) 0)]
+                      (cond (or (= b 0) (= init 0)) 0
+                            (= (lw-nf M b NF-SYM) sym) (if (and (= (lw-nf M init NF-KIND) ND-VEC) (= (lw-first M init) 0)) 1 -1)
+                            :else (recur (lw-next M init)))))
+                  0)]
+        (cond (= hit 1) true (= hit -1) false :else (recur (drv-hint-parent M cur) (+ k 1)))))))
+(defn- drv-hint-empty-vec [M :vector-i64 src :string pos :i64 t :i64] :string
+  (if (not= t 1) ""
+    (let [v (drv-hint-node M pos) p (if (> v 0) (drv-hint-parent M v) 0)
+          h (if (> p 0) (lw-first M p) 0)
+          hn (if (and (> h 0) (= (lw-nf M h NF-KIND) ND-SYM)) (drv-hint-sym src (lw-pos M h)) "")
+          coll (if (and (> h 0) (or (= (lw-nf M p NF-RES) HD-CONJ) (string=? hn "conj"))) (lw-next M h) 0)
+          empty? (and (> coll 0) (not= coll v) (= (lw-nf M coll NF-TYPE) TY-VEC)
+                      (or (and (= (lw-nf M coll NF-KIND) ND-VEC) (= (lw-first M coll) 0))
+                          (and (= (lw-nf M coll NF-KIND) ND-SYM) (drv-hint-empty-bind? M src p (lw-nf M coll NF-SYM)))))
+          ity (if empty? (lw-nf M v NF-TYPE) 0)]
+      (cond (<= ity 0) ""
+            (= ity TY-STR) "[] holds whole numbers. An empty list of texts is (typed-list-new [:list :string])"
+            :else (let [ts (drv-r5b-ty M src ity 1)]
+                    (string-concat "[] holds whole numbers. An empty list of "
+                      (string-concat ts (string-concat " is (typed-list-new [:list " (string-concat ts "])")))))))))
+(defn- drv-hint-m [M :vector-i64 c :i64 src :string pos :i64 a :i64 b :i64 n :i64] :string
+  (if (and (= c 2104) (> (string-length src) 0))
+    (let [k (if (and (>= a 0) (<= b (string-length src))) (drv-slice-src src a b) "")
+          ev (drv-hint-empty-vec M src pos n)
+          op (if (= (string-length ev) 0) (drv-hint-opt M src pos k) ev)]
+      (if (> (string-length op) 0) (string-concat ": " op) (drv-hint c src pos a b n)))
+    (drv-hint c src pos a b n)))
 (defn- drv-hint [c :i64 src :string pos :i64 a :i64 b :i64 n :i64] :string
   (let [k (if (and (>= a 0) (<= b (string-length src))) (drv-slice-src src a b) "")
         h (if (= (string-length src) 0) "" (drv-hint-text c src pos k n))]
@@ -902,7 +997,7 @@
                   (pos? (string-length (drv-r5b-text c))) (drv-r5b-fill M src (drv-r5b-text c) "")   ; KOTOBA-1094: with the names filled in
                   :else
               (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (if (= c 101) (drv-full-text n) (drv-et2 c)))))))]
-    (string-concat (drv-loc-format path c (string-concat msg (drv-hint c user pos a b n)) pos sfx src) (drv-hint-more c user pos a b))))
+    (string-concat (drv-loc-format path c (string-concat msg (drv-hint-m M c user pos a b n)) pos sfx src) (drv-hint-more c user pos a b))))
 
 ;; ==== KOTOBA-1079: what a program may touch ==============================================================================
 ;; `check FILE` prints ok, then one sentence for every capability `amu run` does not grant; `check FILE --capabilities` prints
@@ -977,7 +1072,7 @@
         msg (if (pos? (string-length (drv-r5b-text c)))
               (drv-r5b-fill M (if (pos? (string-length src)) src (io-read-file [0] path)) (drv-r5b-text c) "")
               (string-concat (drv-et0 c) (string-concat p0 (string-concat (drv-et1 c) (string-concat p1 (if (= c 101) (drv-full-text n) (drv-et2 c)))))))
-        w (io-err (string-concat (drv-loc-format path c (string-concat msg (drv-hint c src pos a b n)) pos sfx src) (drv-hint-more c src pos a b)))]
+        w (io-err (string-concat (drv-loc-format path c (string-concat msg (drv-hint-m M c src pos a b n)) pos sfx src) (drv-hint-more c src pos a b)))]
     1))
 
 ;; an error found by the driver itself (no M yet)
