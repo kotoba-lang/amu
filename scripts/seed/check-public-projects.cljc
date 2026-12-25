@@ -31,6 +31,7 @@
    "pipe/my/note" "x"
    "spin.kotoba" (app "spin" "" "(loop [i (u/f 0)] (if (< i 0) i (recur (+ i 1))))")
    "one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 7)\n"
+   "src/one.kotoba" "(ns one (:export [main]))\n(defn main [] :i64 8)\n"
    ;; a stop, a missing permission and a line of output inside a library
    "lib/my/stops.kotoba" (str "(ns my.stops (:export [at half ask say]))\n(defn at [n :i64] :i64 (vector-at [1 2 3] n))\n(defn half [n :i64] :i64 (quot 8 n))\n"
                               "(defn ask [n :i64] :i64 (+ n (perform :clock/now 0)))\n(defn say [n :i64] :i64 (println \"library\" n))\n")
@@ -153,6 +154,16 @@
    ["empty-path" ["run" "sum.kotoba" "--source-path" ""] 2 "" "amu: the value of --source-path is empty\n"]
    ["up-output-folder" ["compile" "../one.kotoba" "-o" "../none/x"] 1 "" "amu: EOUTPUT cannot create ../none/x: its folder does not exist or cannot be opened\n" nil "src"]
    ["up-output-taken" (concat ["compile" "sum.kotoba"] P ["-o" "lib/../one.kotoba"]) 1 "" "amu: EOUTPUT cannot create lib/../one.kotoba: that name is taken (existing files are preserved)\n"]
+   ;; deep-link is a link to src/x86_project, so deep-link/.. is src: src/one.kotoba gives 8, one.kotoba gives 7
+   ["link-run" ["run" "deep-link/../one.kotoba"] 0 "8\n" nil]
+   ["link-check" ["check" "deep-link/../one.kotoba"] 0 "ok\n" nil]
+   ["link-compile" ["compile" "deep-link/../one.kotoba" "-o" "deep-link/../link-one"] 0 :any nil]
+   ["link-output" ["compile" "one.kotoba" "-o" "deep-link/link-two"] 0 :any nil]
+   ["link-missing" ["run" "deep-link/../sum.kotoba"] 1 "" "amu: EINPUT deep-link/../sum.kotoba does not exist\n"]
+   ["output-slash" ["compile" "one.kotoba" "-o" "new/"] 1 "" "amu: EOUTPUT cannot create new/: the name of a file cannot end in / or /.\n"]
+   ["output-slash-dot" (concat ["compile" "sum.kotoba"] P ["-o" "new/."]) 1 "" "amu: EOUTPUT cannot create new/.: the name of a file cannot end in / or /.\n"]
+   ["output-long" ["compile" "one.kotoba" "-o" (str/join "" (repeat 300 "x"))] 1 "" "x: the name is too long\n"]
+   ["output-long-project" (concat ["compile" "sum.kotoba"] P ["-o" (str/join "" (repeat 300 "x"))]) 1 "" "x: the name is too long\n"]
    ["not-text" ["run" "not-text.kotoba"] 1 "" "amu: EINPUT not-text.kotoba is not Kotoba source: "]
    ["not-text-folder" (concat ["check" "not-text.kotoba"] P) 1 "" "amu: EINPUT not-text.kotoba is not Kotoba source: "]
    ["empty-file" ["check" "empty.kotoba"] 1 "" "amu: EINPUT empty.kotoba is not Kotoba source: "]
@@ -223,7 +234,7 @@
 ;; descriptor 3 and a request names it "/", Linux takes it as KEXE_CAP_RESOURCES_35 and a request is a path of
 ;; the host. A program without a folder stops (without a sentence yet, ADR 0430).
 (def programs
-  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["many-out" 0 "240\n"] ["full-out" 0 "42\n"] ["up-out" 0 "42\n"] ["up-one" 0 "7\n"] ["sum-locked" 0 "42\n"]
+  [["entry" 0 "42\n"] ["sum-out" 0 "42\n"] ["many-out" 0 "240\n"] ["full-out" 0 "42\n"] ["up-out" 0 "42\n"] ["up-one" 0 "7\n"] ["src/link-one" 0 "8\n"] ["src/x86_project/link-two" 0 "7\n"] ["sum-locked" 0 "42\n"]
    ["p-program" 0 "42\n"] ["p-command" 42 ""] ["p-locked" 42 ""] ["p-one" 7 ""] ["any-1" 0 "42\n"] ["any-2" 42 ""]
    ["p-fs" 0 "6\n" "" true] ["p-command-fs" 6 "" "" true]
    ["p-fs" {"macos" -5 "linux" 120} "" {"macos" "" "linux" "KEXE_TRAP {:kind :signal :signal :SIGILL}\n"}]])

@@ -54,6 +54,8 @@
     (mc-error (str "EINPUT " shown
       (cond (and (hc-ok? st) (= (vector-count st) 24) (= (bit-and (vector-at st 9) 240) 128)) " is too large"
             (or (hc-ok? st) (= e 102)) " is a folder, a pipe or a device; give the name of a .kotoba file"
+            (= e 63) " has a name that is too long"
+            (and (= e 62) (string=? (mc-real (mc-parent path)) "")) " cannot be read: its folder is a link that leads to no folder"
             (= e 62) " is a link; give the file it points to"
             (or (= e 2) (= e 20)) " does not exist"
             (or (= e 1) (= e 13)) " cannot be read: you have no permission"
@@ -67,7 +69,9 @@
 (defn- mc-no-output [path :string shown :string] :i64
   (let [st (hc-path-call 8 path) e (hc-errno st)]
     (mc-error (str "EOUTPUT cannot create " shown
-      (cond (or (hc-ok? st) (= e 62) (= e 102)) ": that name is taken (existing files are preserved)"
+      (cond (or (mc-ends? shown "/") (mc-ends? shown "/.")) ": the name of a file cannot end in / or /."
+            (= e 63) ": the name is too long"
+            (or (hc-ok? st) (= e 62) (= e 102)) ": that name is taken (existing files are preserved)"
             (string=? (mc-real (mc-parent path)) "") ": its folder does not exist or cannot be opened"
             :else ": its folder cannot be written, or the disk is full")) 1)))
 (defn- mc-default-output [source :string] :string
@@ -1898,7 +1902,7 @@
 ;; check, compile and run: 1 when an argument before -- is empty, 2 when one has a line break, a tab or a similar character
 (defn- mc-odd-arg [command :string n :i64] :i64
   (if (or (string=? command "check") (string=? command "compile") (string=? command "run"))
-    (loop [i 1] (cond (or (>= i n) (string=? (hc-arg i) "--")) 0 (string=? (hc-arg i) "") 1 (not (mc-path? (hc-arg i))) 2 :else (recur (+ i 1)))) 0))
+    (loop [i 1] (cond (or (>= i n) (string=? (hc-arg i) "--")) 0 (or (string=? (hc-arg i) "") (> (string-length (hc-arg i)) 4094)) 1 (not (mc-path? (hc-arg i))) 2 :else (recur (+ i 1)))) 0))
 (defn- mc-usage [] :i64
   (mc-error "usage: amu check FILE.kotoba|FILE.cljk [--capabilities] | check ENTRY.kotoba --source-lock FILE.ksl [--capabilities] | check ENTRY.kotoba --source-path DIR [--source-path DIR...] (up to 16) [--capabilities] | compile FILE.kotoba [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-lock FILE.ksl [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | compile ENTRY.kotoba --source-path DIR [--source-path DIR...] [--runtime-profile amu-program|amu-program-fs35|amu-program-metal|amu-command|amu-command-fs35] [-o OUTPUT] | run FILE.kotoba|PROGRAM [--receipt FILE] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-lock FILE.ksl [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] | run ENTRY.kotoba --source-path DIR [--source-path DIR...] [--allow-read PATH]... [--allow-write PATH]... [--time-limit SECONDS] [-- ARG...] (compile also takes --target aarch64-macos|x86_64-linux|wasm32-wasi; cache flags before --: [--no-cache | --cache-dir DIR [--cache-domain user-v1|ci-v1] | --cache-stats])" 2))
 ;; `amu run FILE words.txt`: what stands where an option or -- was expected, most likely the first argument of the program
@@ -2457,6 +2461,7 @@
             (let [said (hc-err "amu: --time-limit needs a whole number of seconds from 1 to 86400\n")] 2)
       (= (mc-odd-arg command n) 1) (mc-error "EINPUT a path is empty or too long" 1)
       (= (mc-odd-arg command n) 2) (mc-error "EPATH a path of this program has a line break, a tab or a similar character, or is not UTF-8; rename that folder or file" 1)
+      (and (string=? command "compile") (let [o (mc-output-name "")] (or (mc-ends? o "/") (mc-ends? o "/.")))) (mc-no-output "/" (mc-output-name ""))
       (and (or (string=? command "check") (string=? command "run")) (> (hc-target-find) 0))
             (mc-error "ETARGET only compile takes --target; leave it out with check and run" 1)
       (and (> (string-length word) 0) (= (string-length target) 0) (or (not (mc-target-name? word)) (hc-target-form? (hc-raw-arg (hc-target-at)))))
