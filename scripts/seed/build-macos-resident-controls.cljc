@@ -37,6 +37,7 @@
 
 (defn- digest [image] (u/geti (mac/pin image) "sha256"))
 
+;; A label that a control adds must be free in the packager (1..503): a second label of one number refuses the image (exit 2).
 (def provider-controls
   [["provider-wrong-pid"
     "(mh-lw 8 23 820) (mh-cmp 8 27) (mh-b 0x54000001 464)"
@@ -47,7 +48,7 @@
    ["provider-wrong-fd-type"
     "(mh-imm 0 1) (mh-imm 1 1) (mh-imm 2 0) (mh-add 3 31 16)"
     (str "(mh-imm 0 1) (mh-imm 1 1) (mh-ldr 8 23 512) (mh-cmpi 8 RESIDENT-PROVIDER-MODE) "
-         "(mh-b 0x54000001 478) (mh-imm 1 2) (mh-label 478) (mh-imm 2 0) (mh-add 3 31 16)")]
+         "(mh-b 0x54000001 502) (mh-imm 1 2) (mh-label 502) (mh-imm 2 0) (mh-add 3 31 16)")]
    ["provider-peer-miswire"
     "(mh-label 454) (mh-mov 0 24) (mh-sys 6)\n    (mh-lw 0 23 612)"
     "(mh-label 454) (mh-mov 0 24) (mh-sys 6)\n    (mh-lw 0 23 608)"]
