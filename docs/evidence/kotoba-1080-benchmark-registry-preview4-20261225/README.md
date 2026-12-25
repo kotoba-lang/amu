@@ -50,4 +50,11 @@ word (one word is 4 bytes).
 The new treatment of vectors (`KOTOBA-1084`, `KOTOBA-1085`) changes none of the 19: a compiler from before that change
 (`1289f6f0d`) gives the same code for all of them.
 
-RESULTS
+## The run with the new table
+
+`stage-native-benchmark-corpus` and `check-native-benchmark-host --full-counts` ran on an x86-64 Linux machine. The Linux
+x86-64 compiler with the vectors of this version made the arm64 host, and `qemu-aarch64` 8.2.2 ran it. All 19 programs ended with
+the registered number of iterations, and fuel and memory counters equal the reference in all 19. No expected number was changed.
+
+Limits: this `qemu` has no `seccomp`, so the arm64 runs had `KEXE_SECCOMP=if-available`. Times under `qemu` say nothing about
+speed and are not recorded. The run on a real arm64 machine is the job `qualify-benchmark-arm-host` of the pull request.
