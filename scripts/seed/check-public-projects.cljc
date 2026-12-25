@@ -307,7 +307,7 @@
     {"name" name "problems" (vec problems) "exit" (.-returncode r) "stdout" (.-stdout r)}))
 
 ;; Ctrl-C while amu compiles (its work folder is there) and while the program runs: nothing stays in TMPDIR.
-;; Only on Linux: macOS keeps its work folder in /private/tmp and leaves it there.
+;; Only on Linux: macOS keeps its work folder in /private/tmp (check-stop).
 (defn check-interrupt [amu d env phase]
   (let [tmp (pathlib/Path d "tmp")
         p (subprocess/Popen (python/list (map str (concat [amu "run" "spin.kotoba"] P))) ** :cwd d :env env :start_new_session true
@@ -323,6 +323,26 @@
         problems (concat (when-not (and reached running) ["the program was not running"]) (when (= code 0) ["exit 0"]) (when (seq left) [(str "left " left)]))]
     (println (if (seq problems) "FAIL" "ok  ") "interrupt" phase (str/join "; " problems))
     {"name" (str "interrupt " phase) "problems" (vec problems)}))
+
+;; macOS: a signal that reaches amu alone goes on to the program or to the compiler it has started. amu ends after it, with
+;; 128 + the signal and without a word, and its private folder is gone.
+(defn check-stop [amu d env phase sig]
+  (let [text (fn [& args] (str/trim (.-stdout (subprocess/run (python/list args) ** :capture_output true :text true))))
+        p (subprocess/Popen (python/list (map str (concat [amu "run" "spin.kotoba" "--no-cache" "--time-limit" "60"] P))) ** :cwd d :env env :start_new_session true
+                            :stdout subprocess/PIPE :stderr subprocess/PIPE)
+        child (fn [] (first (str/split-lines (text "/usr/bin/pgrep" "-P" (str (.-pid p))))))
+        program? (fn [c] (str/ends-with? (text "/bin/ps" "-o" "comm=" "-p" c) "program.macho"))
+        c (loop [n 0] (let [c (child)] (cond (and (seq c) (or (= phase "compile") (program? c))) c (or (> n 2000) (.poll p)) nil :else (do (time/sleep 0.01) (recur (inc n))))))
+        folder (when c (first (keep (fn [l] (when (str/starts-with? l "n") (subs l 1))) (str/split-lines (text "/usr/sbin/lsof" "-a" "-p" c "-d" "cwd" "-Fn")))))
+        _ (os/kill (.-pid p) sig)
+        [out err] (vec (.communicate p ** :timeout 60))
+        problems (concat (when-not (and folder (str/starts-with? folder "/private/tmp/amu-")) [(str "not running: " c " " folder)])
+                         (when (not= [(+ 128 sig) "" ""] [(.-returncode p) (.decode out) (.decode err)]) [(str [(.-returncode p) (.decode out) (.decode err)])])
+                         (when (and c (seq (text "/bin/ps" "-o" "pid=" "-p" c))) ["the program goes on"])
+                         (when (and folder (.exists (pathlib/Path folder))) [(str "left " folder)]))
+        name (str "stop " phase " " sig)]
+    (println (if (seq problems) "FAIL" "ok  ") name (str/join "; " problems))
+    {"name" name "problems" (vec problems)}))
 
 ;; amu is killed (SIGKILL reaches amu alone) while the program runs: the program ends too, because nobody keeps its time limit.
 (defn check-killed [amu d env]
@@ -362,7 +382,7 @@
         _ (write-fixtures d system)
         env (u/pydict "PATH" "/nonexistent" "HOME" (str d) "TMPDIR" (str (pathlib/Path d "tmp")))
         results (mapv (partial check-case amu d system env) cases)
-        interrupts (if (= system "linux") (conj (mapv (partial check-interrupt amu d env) ["compile" "run"]) (check-killed amu d env) (check-cut-off amu d env)) [])
+        interrupts (if (= system "linux") (conj (mapv (partial check-interrupt amu d env) ["compile" "run"]) (check-killed amu d env) (check-cut-off amu d env)) (vec (for [phase ["compile" "run"] sig [15 2 1]] (check-stop amu d env phase sig))))
         programs (into (conj interrupts (check-modes d) (check-umask amu d env)) (mapv (partial run-program d system) programs))
         left (python/sorted (map str (os/listdir (pathlib/Path d "tmp"))))
         failed (filterv #(seq (get % "problems")) (concat results programs))]

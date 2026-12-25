@@ -2747,6 +2747,8 @@
           (= w 1) (if (= (kxrt-cstrlen a) 9) 2 0)
           (or (= w 2) (= (bit-and (kxrt-order-class a) 7) 2) (kxrt-cstr= a 0x2d65686361632d2d 0x726964 11) (kxrt-cstr= a 0x2d65686361632d2d 0x6e69616d6f64 14)) 1
           :else 0)))
+;; A word that starts with -- is no value either: the cache options and --target are taken out before the others are read, and
+;; -- would then stand behind the option in front of them. Such a file is written ./--name.
 ;; every word before -- is looked at, also one that is itself a value: 0, or 4 i + 1 when option i has no value, 4 i + 2 when it is empty
 (defn- kxrt-order-bad [sp :i64 argc :i64 run :bool] :i64
   (loop [i 2]
@@ -2754,7 +2756,7 @@
       (if (or (= a 0) (kxrt-cstr= a 0x2d2d 0 2)) 0
         (let [v (kxrt-order-valued a run)]
           (cond (= v 2) (+ (* 4 i) 2)
-                (and (= v 1) (or (= b 0) (kxrt-cstr= b 0x2d2d 0 2))) (+ (* 4 i) 1)
+                (and (= v 1) (or (= b 0) (and (= (kxrt-load8 b) 45) (= (kxrt-load8 (inc b)) 45)))) (+ (* 4 i) 1)
                 (and (= v 1) (= (kxrt-load8 b) 0)) (+ (* 4 i) 2)
                 :else (recur (inc i))))))))
 (defn- kxrt-order-say [sp :i64 bad :i64] :i64

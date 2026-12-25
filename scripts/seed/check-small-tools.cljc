@@ -352,9 +352,10 @@
                       (mapcat (fn [c] (mapcat (fn [o] [[[c t o "--"] (none o)] [[c t o] (none o)] [[c o "" t] (empty-value o)]]) options)) ["check" "compile"])
                       (for [o ["--allow-read" "--allow-write" "--time-limit"]] [["run" t (str o "=") "--" "exit" "0"] (empty-value o)])
                       [[["compile" t "--target="] (empty-value "--target")]
-                       ;; also a word that is itself a value, and an option after another one
-                       [(concat ["run" t "--source-path" "--allow-write" "--"] after) (none "--allow-write")]
-                       [(concat ["run" t "--time-limit" "9" "--allow-write" "--"] after) (none "--allow-write")]]))
+                       ;; an option is no value of another one: some are taken out before the others are read
+                       [(concat ["run" t "--time-limit" "9" "--allow-write" "--"] after) (none "--allow-write")]]
+                      (for [o run-options between [["--no-cache"] ["--cache-stats"] ["--cache-dir" "c"] ["--target" "x86_64-linux"] ["--allow-write"]] front [true false] more [after ["--allow-write" "." "--" "write" "new" "x"]]]
+                        [(concat ["run"] (when-not front [t]) [o] between (when front [t]) ["--"] more) (none o)])))
               got (pmap* (fn [[args expected]] [args (run (cons amu args) :cwd w) expected]) tests)
               wrong (vec (remove (fn [[_ a b]] (= a b)) got))]
           (result "-- always ends the options" (and (empty? wrong) (= [] (vec (os/listdir w)))) [(take 5 wrong) (os/listdir w)]))
@@ -386,6 +387,16 @@
           (want "a cache option among them" [amu "run" "--allow-read" "order2.txt" "--no-cache" (src "tool") "--time-limit" "9" "--" "read" "order2.txt"] [0 "hello\n" ""]))
        #(want "all options with =" [amu "run" (src "tool") "--time-limit=9" "--allow-read=." "--" "exit" "7"] [7 "" ""])
        #(want "a plain program keeps its arguments" [amu "run" (src "plain") "--allow-read" "." "--" "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
+       ;; as many arguments as *.txt can give, and a long one
+       #(let [many (fn [n] (map (fn [i] (str "a file with a long name, number " i ".txt")) (range n))) long (apply str (repeat 20000 "é"))
+              got (vec (for [n [61 300 5000 15000]] (run (concat [amu "run" (src "plain") "--"] (many n)) :cwd d)))
+              tool (run (concat [amu "run" (src "tool") "--time-limit" "20" "--" "exit" "7"] (many 5000)) :cwd d)
+              one (run [amu "run" (src "plain") "--" long] :cwd d)]
+          (result "many arguments and a long one" (and (= got (vec (for [n [61 300 5000 15000]] [0 (str n " " (first (many 1)) "\n300\n") ""]))) (= tool [7 "" ""]) (= one [0 (str "1 " long "\n300\n") ""]))
+                  [(map (fn [r] (map (fn [x] (if (string? x) (subs x 0 (min 200 (count x))) x)) r)) (conj got tool one))]))
+       #(if-not mac? (result "too many arguments" true nil)
+          (want "too many arguments" (concat [amu "run" (src "plain") "--"] (repeat 16000 "x"))
+                [2 "" "amu: amu run takes up to 16000 words; this command has 16003. A compiled program takes more\n"]))
        #(want "a plain compiled program keeps its arguments" [(.joinpath bin "plain") "--allow-read" "x"] [0 "2 --allow-read\n300\n" ""])
        ;; letters of more than one byte at the places where an option name could end
        #(let [n1 "日本語テスト.kotoba" n2 "aaaaaaaaaaaé.kotoba" n3 "aaaaaaaaé.kotoba" text (.read_text (.joinpath sources "plain.kotoba"))]
