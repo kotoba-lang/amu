@@ -1,0 +1,14 @@
+;; expect: 12
+;; unwrap gives a vector that the record still holds: the append in main must not take it for a gift
+(ns lib (:export [add set1 wrap unwrap size]))
+(defrecord R [a :vector-i64 n :i64])
+(defrecord W [r [:ref :lib/R] m :i64])
+(defn add [v :vector-i64 x :i64] :vector-i64 (vector-conj v x))
+(defn set1 [v :vector-i64 x :i64] :vector-i64 (vector-assoc! v 0 x))
+(defn wrap [v :vector-i64] [:ref :lib/W] (->W (->R v 0) 0))
+(defn unwrap [w [:ref :lib/W]] :vector-i64 (:a (:r w)))
+(defn size [w [:ref :lib/W]] :i64 (+ (:m w) (:n (:r w))))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn main [] :i64
+  (let [w (l/wrap (l/add (vector-i64) 1)) c (l/set1 (vector-conj (l/unwrap w) 5) 2)]
+    (+ (* 10 (vector-at (l/unwrap w) 0)) (vector-at c 0) (l/size w))))

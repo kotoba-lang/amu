@@ -78,7 +78,7 @@
              ["divide" "(defn- p [] :i64 0)\n(defn main [] :i64 (quot 5 (p)))" "division by zero"]
              ["recursion" "(defn- deep [n :i64] :i64 (+ 1 (deep (+ n 1))))\n(defn main [] :i64 (deep 0))" "recursion too deep"]
              ["key-twice" "(defn- p [] :i64 1)\n(defn main [] :i64 (count (typed-map-new [:map :i64 :i64] 1 1 (p) 2)))" "the same key twice in a map"]
-             ["memory" "(defn main [] :i64 (vector-count (loop [v [0] n 0] (if (> n 40000) v (recur (conj v n) (+ n 1))))))" "out of memory"]
+             ["memory" "(defn main [] :i64 (loop [i 0 s 0] (if (= i 10000) s (recur (+ i 1) (+ s (vector-at (vector-alloc 1000000) 0))))))" "out of memory"]
              ["document" "(defn main [] :i64 (document-count (document-edn-read \"[1 2\")))" "document-edn-read: the text ends too early"]]]
       (let [file (source (str "stop-" name) body) said (b (str "program stopped: " sentence "\n"))]
         (run-ok (str "stop-" name "-check") ["check" (.-name file)] (b "ok\n"))

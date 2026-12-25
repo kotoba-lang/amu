@@ -1,0 +1,6 @@
+;; expect: 1
+;; a loop value gets an item directly before the change while its old name goes to the next round
+(ns p (:export [main]))
+(defn- h [v :vector-i64] :i64 (loop [i 0] (vector-at v i)))
+(defn- m0 [] :i64 (let [v12 (loop [i8 0 v9 [38 1 2] v10 [35 1 2]] (if (= i8 2) v10 (recur (+ i8 1) (vector-assoc! (vector-conj v10 0) 1 (vector-at (vector-assoc! v9 1 0) 1)) (let [v11 0] v10)))) v19 (loop [v15 (let [v17 v12] v17) v16 (let [v18 v12] v18)] (vector-assoc! v15 0 (vector-at v16 1)))] (h v19)))
+(defn main [] :i64 (m0))
