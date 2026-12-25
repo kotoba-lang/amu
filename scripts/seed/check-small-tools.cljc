@@ -125,6 +125,14 @@
     ["pieces keep characters whole" "tool" [] ["pieces" "3"] 0 "[a\r\n]\n[\né]\n[té]\n[\nla]\n[st]\n5\n" "" {:in text}]
     ["a line, then the rest" "tool" [] ["line-then-all"] 0 "[a]\n\nété\nlast" "" {:in text}]
     ["input that is not UTF-8" "tool" [] ["all"] 1 "" (stop "the input is not UTF-8 text") {:in #b "a\xffb"}]
+    ;; string-code-point-at is read in line for an ASCII byte (KOTOBA-1096): every character, and places that are none
+    ["the character at place 0" "tool" [] ["points" "0"] 0 "769339 866914\n97\n" "" {:in "aé\n日本 🙂z"}]
+    ["the character at place 1" "tool" [] ["points" "1"] 0 "769339 866914\n233\n" "" {:in "aé\n日本 🙂z"}]
+    ["the character at place 3" "tool" [] ["points" "3"] 0 "769339 866914\n10\n" "" {:in "aé\n日本 🙂z"}]
+    ["the character at place 15" "tool" [] ["points" "15"] 0 "769339 866914\n122\n" "" {:in "aé\n日本 🙂z"}]
+    ["the character at place 2" "tool" [] ["points" "2"] 120 "769339 866914\n" nil {:in "aé\n日本 🙂z"}]
+    ["the character at place 16" "tool" [] ["points" "16"] 120 "769339 866914\n" nil {:in "aé\n日本 🙂z"}]
+    ["the character at place -1" "tool" [] ["points" "-1"] 120 "769339 866914\n" nil {:in "aé\n日本 🙂z"}]
     ["a piece of nothing" "tool" [] ["pieces" "0"] 0 "0\n" "" {:in text}]
     ["a piece of less than nothing" "tool" [] ["pieces" "-1"] 1 "" (stop "read-input needs a count of 0 or more") {:in text}]]
    ;; a command
