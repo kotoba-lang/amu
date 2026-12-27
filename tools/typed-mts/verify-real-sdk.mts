@@ -509,7 +509,7 @@ async function main(): Promise<void> {
         realSdkObservedCodes: e1Codes,
         matchesNormativeExactly: JSON.stringify(e1Codes) === JSON.stringify(["TS2353", "TS2551"]),
         e1DeltaNote:
-          "Real @osdk/client@2.107.0 + @osdk/generator@2.107.0 + tsc@5.8.3 emits TS2353 x2 for both 'titl' and 'statsu' (verified identically via both osdkRead and direct client(Task).where(...)). WhereClause<Task> is a union (Or|And|Not|Special|PropertyWhereClause), so excess-property checking reports TS2353 without TS2551 spelling suggestions; TS2561 x2 on the legacy stub came from intersecting WhereClause<T> & Record<string, unknown>.",
+          "Real @osdk/client@2.107.0 + @osdk/generator@2.107.0 + tsc@5.8.3 emits TS2353 x2 for both 'titl' and 'statsu' (verified identically via both osdkRead and direct client(Task).where(...)). WhereClause<Task> is a 5-member union (Or|And|Not|Special|PropertyWhereClause), so excess-property checking reports TS2353 without TS2551 spelling suggestions; TS2561 x2 on the legacy stub occurred because osdkRead took clause: WhereClause<T> defined as a single non-union mapped object type ({ [K in keyof TaskProps]?: ... }), where TypeScript emits TS2561 spelling suggestions.",
         ...fixtureResults["e1-property-typo.kotoba"]!,
       },
       E2: {

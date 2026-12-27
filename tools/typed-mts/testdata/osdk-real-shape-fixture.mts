@@ -10,9 +10,12 @@
 //   (http://www.apache.org/licenses/LICENSE-2.0).
 //
 // Difference from osdk-client-stub.mts:
-//   The legacy stub intersected WhereClause<T> & Record<string, unknown>,
-//   which caused tsc to emit TS2561 x2 on E1. Real @osdk/client@2.107.0 uses
-//   the union WhereClause<T> below, so tsc@5.8.3 emits TS2353 x2 on E1.
+//   osdkRead in the legacy stub takes clause: WhereClause<T> where WhereClause<T>
+//   is a single non-union mapped object type, so tsc emits TS2561 spelling
+//   suggestions ("Did you mean ...?") on E1. Real @osdk/api@2.107.0 defines
+//   WhereClause<T> as a 5-member union (Or|And|Not|Special|PropertyWhereClause),
+//   so excess-property checking in tsc@5.8.3 emits TS2353 x2 without spelling
+//   suggestions.
 
 export type Just<Z extends keyof V, V> = { [k in Z]: V[k] } & {
   [k in keyof V as k extends Z ? never : k]?: never;
