@@ -1,0 +1,208 @@
+{
+  "schema": "amu.typed-mts-real-sdk-evidence.v1",
+  "issue": "KOTOBA-1102",
+  "relatedIssue": "KOTOBA-1034",
+  "recordedAt": "2026-12-27T11:57:10.302Z",
+  "versions": {
+    "@osdk/maker": "0.103.0",
+    "@osdk/generator": "2.107.0",
+    "@osdk/client": "2.107.0",
+    "@osdk/api": "2.107.0",
+    "@osdk/generator-converters.ontologyir": "2.107.0",
+    "typescript": "5.8.3",
+    "node": "v26.0.0"
+  },
+  "ontology": {
+    "ontologyMtsSha256": "68df8996090ea307a0e3855de4f4ff69a3ef2a6f14ad9cc2c5d38fefc2581cf5",
+    "ontologyIrJsonSha256": "b9eb91b1b097b1bd2ba7a4808966d45735fea05b739099c83f56bec75213a264",
+    "generatedObjectFiles": [
+      "Task.ts"
+    ],
+    "generatedActionFiles": [
+      "createTask.ts"
+    ],
+    "sdkArtifactSha256": {
+      "sdk/index.ts": "8e48313e54b2fbe3b5065fe926c1117a7dca99b7ce40abb804d3d01225e2996f",
+      "sdk/ontology/objects/Task.ts": "6a9529756de904b88a22dd5f7da9ef89b5a91894ab240fc25e1ff922a0704382",
+      "sdk/ontology/actions/createTask.ts": "f81b071f73b4df45ab7f98f1b66d9a48ed9339abd5362b19d4a29e5a7f2b6118",
+      "sdk/dist/index.d.ts": "8e48313e54b2fbe3b5065fe926c1117a7dca99b7ce40abb804d3d01225e2996f",
+      "sdk/dist/ontology/objects/Task.d.ts": "3339ea0c0638688542f3c9216a621d3e9b311c68102de2c4ff809038c8b8bf47",
+      "sdk/dist/ontology/actions/createTask.d.ts": "1c6199a905f7fa14f9777d598598e78b941b5123878c87266a93afc40a6cb7e1"
+    }
+  },
+  "scenarios": {
+    "positiveParity": {
+      "fixture": "parity.kotoba",
+      "inputSha256": "6d311d8e5a84962c2ddc578dbd73c570974bc427440dbdddd6a404826143bb6d",
+      "sourceBlockCid": "cidv1-sha256-3e7dcd8a70b68a73ebecb1b890330f9a65f2d17d325ed6499318e2da59158303",
+      "loweredMtsSha256": "a1286a159c4fbd846e4c97c5b6cf29f79274dee223c1b1e1731504e37ba8ceaa",
+      "loweredMapSha256": "a2a4f0794e4d12144e08d76e4f388bd433c272663d9c9573aaa23cb376758cfc",
+      "loweredMtsBytes": 1508,
+      "loweredMapBytes": 1097,
+      "tscExitCode": 0,
+      "diagnostics": [],
+      "rawTscOutput": "",
+      "tscErrorCount": 0,
+      "runtimeParity": {
+        "executed": true,
+        "taskObjectApiName": "Task",
+        "createTaskActionApiName": "createTask",
+        "appliedCount": 1,
+        "readsCount": 2,
+        "createdPageDataLength": 1,
+        "listedPageDataLength": 1,
+        "createdRow": {
+          "taskId": "t-1",
+          "title": "Ship SDK proof",
+          "status": "open",
+          "priority": 2
+        },
+        "passed": true
+      }
+    },
+    "E1": {
+      "fixture": "e1-property-typo.kotoba",
+      "normativeExpectedCodes": [
+        "TS2353",
+        "TS2551"
+      ],
+      "stubObservedCodes": [
+        "TS2561",
+        "TS2561"
+      ],
+      "realSdkObservedCodes": [
+        "TS2353",
+        "TS2353"
+      ],
+      "matchesNormativeExactly": false,
+      "e1DeltaNote": "Real @osdk/client@2.107.0 + @osdk/generator@2.107.0 + tsc@5.8.3 emits TS2353 x2 for both 'titl' and 'statsu' (verified identically via both osdkRead and direct client(Task).where(...)). WhereClause<Task> is a union (Or|And|Not|Special|PropertyWhereClause), so excess-property checking reports TS2353 without TS2551 spelling suggestions; TS2561 x2 on the legacy stub came from intersecting WhereClause<T> & Record<string, unknown>.",
+      "inputSha256": "640d12accc60981d9199d826c2e0d010d74299b456bd98c62f963a418cefa831",
+      "sourceBlockCid": "cidv1-sha256-6bda61cef5143ec968df910c078c245546fcfe82cbbedc74c904acc4df582f33",
+      "loweredMtsSha256": "e39fd6aafdc2008ee5e185e66b6de48165b127f4563bf58f29ea91409493339d",
+      "loweredMapSha256": "4f4bd0da848196fa0ee9088cc2d2990e27701498ba6b75226d8c8b1d7f09377f",
+      "loweredMtsBytes": 1284,
+      "loweredMapBytes": 781,
+      "tscExitCode": 2,
+      "diagnostics": [
+        {
+          "code": "TS2353",
+          "generatedLine": 29,
+          "generatedColumn": 57,
+          "originalFile": "e1-property-typo.kotoba",
+          "originalLine": 11,
+          "originalColumn": 55,
+          "diagnosticClass": "user-source-error",
+          "message": "Object literal may only specify known properties, and 'titl' does not exist in type 'WhereClause<Task>'."
+        },
+        {
+          "code": "TS2353",
+          "generatedLine": 30,
+          "generatedColumn": 39,
+          "originalFile": "e1-property-typo.kotoba",
+          "originalLine": 12,
+          "originalColumn": 33,
+          "diagnosticClass": "user-source-error",
+          "message": "Object literal may only specify known properties, and 'statsu' does not exist in type 'WhereClause<Task>'."
+        }
+      ],
+      "rawTscOutput": "probe/e1-property-typo.mts(29,57): error TS2353: Object literal may only specify known properties, and 'titl' does not exist in type 'WhereClause<Task>'.\nprobe/e1-property-typo.mts(30,39): error TS2353: Object literal may only specify known properties, and 'statsu' does not exist in type 'WhereClause<Task>'."
+    },
+    "E2": {
+      "fixture": "e2-filter-type.kotoba",
+      "normativeExpectedCodes": [
+        "TS2322"
+      ],
+      "inputSha256": "bc791ff06552f8b414b933c329ef4f161da540fbfa6370bf1be6d3c8bdc1d603",
+      "sourceBlockCid": "cidv1-sha256-f2c8f93472d65950f4aeaabfd6e02974a91186c734e5b803d37ee8863f1b72e2",
+      "loweredMtsSha256": "cb497ab52e0b1a33672dd1e04ee4233c2b315eaa494919d3aea38b28237f0a79",
+      "loweredMapSha256": "f0c58d17019113e0c7e32c3791ea0414716f98ac813da0384cbbf83c3d877bcd",
+      "loweredMtsBytes": 1204,
+      "loweredMapBytes": 628,
+      "tscExitCode": 2,
+      "diagnostics": [
+        {
+          "code": "TS2322",
+          "generatedLine": 29,
+          "generatedColumn": 51,
+          "originalFile": "e2-filter-type.kotoba",
+          "originalLine": 10,
+          "originalColumn": 42,
+          "diagnosticClass": "user-source-error",
+          "message": "Type 'string' is not assignable to type 'number'."
+        }
+      ],
+      "rawTscOutput": "probe/e2-filter-type.mts(29,51): error TS2322: Type 'string' is not assignable to type 'number'."
+    },
+    "E3": {
+      "fixture": "e3-action-arg-type.kotoba",
+      "normativeExpectedCodes": [
+        "TS2322",
+        "TS2322"
+      ],
+      "inputSha256": "c631ddc76ca22f9717b027f87d1023cb7a0042fd833135938c04e209dfd023fc",
+      "sourceBlockCid": "cidv1-sha256-057a9b208eea6c21de749d987de1e683885334a42d452f3e8dd985e1d425fff8",
+      "loweredMtsSha256": "c97e43d03d6b6d2e3da0657a3005e592aaafa86fa866f63baa2a7eb226a1eedc",
+      "loweredMapSha256": "18a2042097350b62d53974e19e767308ad0656357da979e713c297b5907339e8",
+      "loweredMtsBytes": 1278,
+      "loweredMapBytes": 781,
+      "tscExitCode": 2,
+      "diagnostics": [
+        {
+          "code": "TS2322",
+          "generatedLine": 29,
+          "generatedColumn": 33,
+          "originalFile": "e3-action-arg-type.kotoba",
+          "originalLine": 11,
+          "originalColumn": 40,
+          "diagnosticClass": "user-source-error",
+          "message": "Type 'number' is not assignable to type 'string'."
+        },
+        {
+          "code": "TS2322",
+          "generatedLine": 29,
+          "generatedColumn": 45,
+          "originalFile": "e3-action-arg-type.kotoba",
+          "originalLine": 11,
+          "originalColumn": 51,
+          "diagnosticClass": "user-source-error",
+          "message": "Type 'string' is not assignable to type 'number'."
+        }
+      ],
+      "rawTscOutput": "probe/e3-action-arg-type.mts(29,33): error TS2322: Type 'number' is not assignable to type 'string'.\nprobe/e3-action-arg-type.mts(29,45): error TS2322: Type 'string' is not assignable to type 'number'."
+    },
+    "negativeControl": {
+      "rawDiagnostic": "parity.mts(1,1): error TS9999: synthetic unmapped wrapper diagnostic",
+      "result": [
+        {
+          "code": "TS9999",
+          "generatedLine": 1,
+          "generatedColumn": 1,
+          "originalFile": null,
+          "originalLine": null,
+          "originalColumn": null,
+          "diagnosticClass": "generated-wrapper-error",
+          "message": "synthetic unmapped wrapper diagnostic"
+        }
+      ],
+      "passed": true
+    }
+  },
+  "directClientProbe": {
+    "description": "Cross-check direct client(Task).where(...) and client(createTask).applyAction(...) diagnostics on real @osdk/client",
+    "tscExitCode": 2,
+    "rawTscOutput": "direct-client-probe.mts(10,55): error TS2353: Object literal may only specify known properties, and 'titl' does not exist in type 'WhereClause<Task>'.\ndirect-client-probe.mts(11,37): error TS2353: Object literal may only specify known properties, and 'statsu' does not exist in type 'WhereClause<Task>'.\ndirect-client-probe.mts(15,49): error TS2322: Type 'string' is not assignable to type 'number'.\ndirect-client-probe.mts(19,42): error TS2322: Type 'number' is not assignable to type 'string'.\ndirect-client-probe.mts(19,54): error TS2322: Type 'string' is not assignable to type 'number'."
+  },
+  "offlineRealShapeFixture": {
+    "path": "tools/typed-mts/testdata/osdk-real-shape-fixture.mts",
+    "license": "Apache-2.0 (Palantir @osdk/api@2.107.0 & @osdk/generator@2.107.0 type shapes)",
+    "sha256": "be3e79d62cd57603011e8801a270ca3647831cb61bc5243c072184190c429902",
+    "exactDiagnosticParityWithRealSdk": true,
+    "byFixture": {
+      "parity.kotoba": true,
+      "e1-property-typo.kotoba": true,
+      "e2-filter-type.kotoba": true,
+      "e3-action-arg-type.kotoba": true
+    }
+  },
+  "reproductionCommand": "SCRATCH=$(mktemp -d) && <write exact-pinned package.json> && pnpm --dir \"$SCRATCH\" install && node tools/typed-mts/verify-real-sdk.mts --sdk-dir \"$SCRATCH\" --out tools/typed-mts/testdata/real-sdk-evidence.json"
+}
