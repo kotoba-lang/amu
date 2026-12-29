@@ -9,6 +9,32 @@ what changed for a person who uses `amu` and what action, if any, is required.
 Older pre-release notes reconstructed before the first tagged preview stay below
 under "Earlier changes (pre-release)" and "History".
 
+## [v0.1.0-preview.5] — 2026-12-25
+
+### What changed for you
+
+- **Faster large maps and `top` (`KOTOBA-1086`, `amu#2039`).** When a map is updated in place without keeping an earlier version, it now modifies a single-vector B+tree with a direct-mapped string key cache instead of copying the tree on every insert. String equality and comparison use fast 8-byte comparisons on macOS, Linux x86-64, and Linux ARM64. On a 10 MB text (`docs/benchmarks/kotoba-1073-tools-20261225/data.py 10000000`, 24 alternating rounds), `examples/tools/top.kotoba` takes 240.5 ms and 76.45 MB RSS on an Apple M4 (Python 3.9: 218.0 ms, 104.38 MB; `v0.1.0-preview.4` on a separate 10 MB text took 3,132.3 ms) and 281.8 ms and 82.41 MB RSS on an AMD Ryzen AI Max+ 395 (Python 3.12: 172.4 ms, 102.17 MB; `v0.1.0-preview.4`: 1,478.3 ms). Persistent maps that keep an older version continue to leave the old map unchanged.
+- **Faster loops and small helpers (`KOTOBA-1095`).**
+  - On Apple M4 and Linux x86-64, small loop-free (and single-loop call-free on ARM64) helpers called inside loops are inlined while keeping fuel accounting and stop behavior unchanged.
+  - Pure `and`/`or` chains, bounded range tests, and `if` expressions feeding `recur` lower to branchless select instructions (`csel`/`ccmp` on ARM64, `setcc`/`cmov` on x86-64).
+  - On Linux x86-64, inlined callee local slots are pooled, single-exit callees skip the return-slot store, mutating callers preserve the vector descriptor cache, and inline-call SIR headroom is tightened to `(+ so gl 80)`.
+  - Across the 19 Embench kernels (24 alternating rounds vs Clang `-O2`), geometric mean improved from 1.3655× to **1.2935×** on Apple M4 (`min 1.2913×`) and from 1.5729× to **1.5460×** on Linux x86-64 (`min 1.5841×`, SMT sibling idle `>= 95%`). See `docs/benchmarks/preview5-20261225`.
+- **Static profile capacity headroom.** The static profile keeps `MM-TOK-CAP 1064960` (from `preview.4`) and raises `MM-NODE-CAP` from `851968` to `860160` by lowering `MM-OUT-CAP` from 12 MiB (`12582912`) to 11 MiB (`11534336`, leaving > 3 MiB free above the ~8.3 MiB Linux `host-entry` ELF). Total static words are `32,538,624` (`1,015,808` words below the `2^25` vector limit).
+- **Verified unchanged behavior.** All 1,897 files in `kotoba-lang/kotoba/lib/` matched `v0.1.0-preview.4` (`405` ok, `1,492` refused, `0` new refusals). Cross-compilation of `hello.kotoba` produces identical bytes on macOS ARM64 and Linux x86-64 for both `x86_64-linux` and `wasm32-wasi`.
+
+### Known problems
+
+- **`vector-assoc!` and old names (`amu#2011`).** `vector-assoc!` changes the vector itself, and every name of it sees the change. The compiler does not reject reuse of an old name after `vector-assoc!` yet: the draft checker (`kotoba-1085-refuse-2-on-1095`) was held out of `v0.1.0-preview.5` after independent review found that it exceeded the Linux `host-entry` node table, hit genuine self-build cases in `seed/`, and was bypassed by macOS single-file `amu check`.
+- **Benchmarks slower than Clang `-O2` or `preview.4`.** All 19 Embench kernels remain slower than Clang `-O2` (`1.010×`–`1.812×` on M4, `1.013×`–`2.584×` on x86-64). On x86-64, several kernels (`sha256-mix`, `shellsort`, `md5-mix`, `qrduino-gf`, `picojpeg-dct`, `ud-modinv`, `bitcount`, `matmult-int`, `primecount`, `crc32`) had higher ratios to Clang `-O2` than in `preview.4`; on M4, `matmult-int`, `sha256-mix`, `bitcount`, `md5-mix`, and `aes-mix` did. `csvsum` on 10 MB takes 220.4 ms / 93.02 MB on M4 (`1.564×` Python) and 339.6 ms / 96.75 MB on Linux (`3.139×` Python). `refactor-suite` runtime is `12.15 ms` on M4 (`2.806×` Clang `-O2`) and `51.95 ms` on Linux (`16.336×` Clang `-O2`).
+- **Linux x86-64** has no compile cache yet.
+- **Maps written out inside each other.** About eight levels of maps with 31 entries each are refused; six levels work.
+- **Memory** that a program used is given back only when it ends, or where you write `arena-scope`. One run can hold 256 MiB of text. A Wasm program can append to vectors about 2 million times.
+- **An argument that is not UTF-8** ends amu on macOS without a sentence.
+
+### What you must do
+
+- Nothing breaks from `v0.1.0-preview.4`. Upgrading brings faster in-place large maps and loop optimizations.
+
 ## [v0.1.0-preview.4] — 2026-12-25
 
 ### What changed for you

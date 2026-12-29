@@ -183,17 +183,22 @@
 ;; 61,676 TOK entries, under the 65,536 floor of scripts/seed/check-token-headroom-native.cljc. The static profile raises TOK by
 ;; 16384 entries (+65536 words); every later base, MM-HEAP-END and MM-WORDS shift equally (heap size unchanged, MM-WORDS
 ;; 33521664 < 2^25, 32768 words left). Capacity only.
+;; NODE growth (2026-12-25, KOTOBA-1095): after trimming ~363 duplicate/single-use nodes in seed/41 and seed/70, the Linux
+;; command (--format host-entry) still exceeded MM-NODE-CAP 851968 (af3288f2f had 128..191 NODE records free, ~99.98% full; this branch adds
+;; ~6,349 NODE records). Raising NODE by 8192 records (+65536 words) alongside TOK 1064960 would put MM-WORDS 32768 words past 2^25.
+;; Static OUT headroom (2026-12-25, preview.5): the largest static ELF (host-entry) is ~8.3 MiB against MM-OUT-CAP 12582912 (12 MiB).
+;; Lowering static MM-OUT-CAP by 1 MiB to 11534336 (11 MiB) frees 1048576 words (MM-WORDS 32538624 < 2^25, 1015808 words free; heap size unchanged).
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1064960]
-;; [:s MM-NODE-CAP 851968]
+;; [:s MM-NODE-CAP 860160]
 ;; [:s MM-FN-CAP 10240]
 ;; [:s MM-SIR-CAP 688128]
 ;; [:s MM-CODE-CAP 2097152]
 ;; [:s MM-FIX-CAP 262144]
 ;; [:s MM-LITB-CAP 1048576]
-;; [:s MM-OUT-CAP 12582912]
+;; [:s MM-OUT-CAP 11534336]
 ;; END STATIC OVERRIDES
 ;; Historical LITB growth (2026-10-23, JUN-353): the combined compiler (seed/FULL-MANIFEST) reached 523 KiB of literal bytes and
 ;; vector-literal tables (lowering adds the tables to the same region); MM-LITB-CAP 1048576 (+524288), every later base,

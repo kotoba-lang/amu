@@ -282,10 +282,29 @@
       (let [z (kxrt-copy (+ (kxrt-gl 24) u) a n) w (kxrt-gs 32 (+ u n))] (kxrt-pair-new (- -1 u) n)))))
 (defn- kxrt-intern-dec [v :i64] :i64 (let [b (kxrt-gl 200)] (kxrt-intern b (kxrt-dec b v))))
 (defn- kxrt-equal [a :i64 b :i64] :i64
-  (let [oa (kxrt-pf a) la (kxrt-ps a) ob (kxrt-pf b) lb (kxrt-ps b)]
-    (if (not= la lb) 0
-      (let [x (kxrt-span oa la) y (kxrt-span ob lb)]
-        (cond (or (< x 0) (< y 0)) (kxrt-fail) (kxrt-same x y la) 1 :else 0)))))
+  (let [g (kxrt-g) pu (kxrt-load64 (+ g 8))]
+    (if (or (<= a 0) (> a pu) (<= b 0) (> b pu)) (kxrt-stop 1)
+      (let [base (kxrt-load64 g)
+            pa (+ base (* (dec a) 16)) pb (+ base (* (dec b) 16))
+            la (kxrt-load64 (+ pa 8)) lb (kxrt-load64 (+ pb 8))]
+        (if (not= la lb) 0
+          (let [oa (kxrt-load64 pa) ob (kxrt-load64 pb)
+                lit (kxrt-load64 (+ (kxrt-ctx) 384)) litl (kxrt-load64 (+ (kxrt-ctx) 392))
+                pool (kxrt-load64 (+ g 24)) pooll (kxrt-load64 (+ g 32))
+                x (cond (< la 0) -1
+                        (>= oa 0) (if (or (> la litl) (> oa (- litl la))) -1 (+ lit oa))
+                        :else (let [p (- -1 oa)] (if (or (> la pooll) (> p (- pooll la))) -1 (+ pool p))))
+                y (cond (>= ob 0) (if (or (> la litl) (> ob (- litl la))) -1 (+ lit ob))
+                        :else (let [p (- -1 ob)] (if (or (> la pooll) (> p (- pooll la))) -1 (+ pool p))))]
+            (cond (or (< x 0) (< y 0)) (kxrt-fail)
+                  (= x y) 1
+                  :else
+                  (let [e (+ x la) d (- y x)
+                        w (loop [p x] (if (> (+ p 8) e) p (if (= (kxrt-load64 p) (kxrt-load64 (+ p d))) (recur (+ p 8)) p)))]
+                    (loop [p w]
+                      (cond (= p e) 1
+                            (not= (kxrt-load8 p) (kxrt-load8 (+ p d))) 0
+                            :else (recur (inc p))))))))))))
 (defn- kxrt-concat [a :i64 b :i64] :i64
   (let [oa (kxrt-pf a) la (kxrt-ps a) ob (kxrt-pf b) lb (kxrt-ps b)]
     (if (or (< la 0) (< lb 0) (> la (- 9223372036854775807 lb))) (kxrt-fail)
@@ -323,13 +342,36 @@
         (if (> nm nh) -1
           (loop [i 0] (cond (> (+ i nm) nh) -1 (kxrt-same (+ a i) b nm) i :else (recur (inc i)))))))))
 (defn- kxrt-compare [x :i64 y :i64] :i64
-  (let [nx (kxrt-ps x) ny (kxrt-ps y)]
-    (if (or (< nx 0) (< ny 0)) (kxrt-fail)
-      (let [a (kxrt-saddr x) b (kxrt-saddr y) v1 (kxrt-valid x) v2 (kxrt-valid y) n (if (< nx ny) nx ny)]
-        (loop [i 0]
-          (if (= i n) (cond (< nx ny) -1 (> nx ny) 1 :else 0)
-            (let [c (kxrt-load8 (+ a i)) d (kxrt-load8 (+ b i))]
-              (cond (< c d) -1 (> c d) 1 :else (recur (inc i))))))))))
+  ;; inline pair/span/mark checks; check byte 0 first, then 8 bytes at a time, then bytes
+  (let [g (kxrt-g) pu (kxrt-load64 (+ g 8))]
+    (if (or (<= x 0) (> x pu) (<= y 0) (> y pu)) (kxrt-stop 1)
+      (let [base (kxrt-load64 g)
+            px (+ base (* (dec x) 16)) py (+ base (* (dec y) 16))
+            nx (kxrt-load64 (+ px 8)) ny (kxrt-load64 (+ py 8))
+            ox (kxrt-load64 px) oy (kxrt-load64 py)
+            ctx (kxrt-ctx) lit (kxrt-load64 (+ ctx 384)) litl (kxrt-load64 (+ ctx 392))
+            pool (kxrt-load64 (+ g 24)) pooll (kxrt-load64 (+ g 32))
+            a (cond (< nx 0) -1
+                    (>= ox 0) (if (or (> nx litl) (> ox (- litl nx))) -1 (+ lit ox))
+                    :else (let [p (- -1 ox)] (if (or (> nx pooll) (> p (- pooll nx))) -1 (+ pool p))))
+            b (cond (< ny 0) -1
+                    (>= oy 0) (if (or (> ny litl) (> oy (- litl ny))) -1 (+ lit oy))
+                    :else (let [p (- -1 oy)] (if (or (> ny pooll) (> p (- pooll ny))) -1 (+ pool p))))]
+        (if (or (< a 0) (< b 0)) (kxrt-fail)
+          (let [marks (kxrt-load64 (+ g 16))
+                v1 (if (= (kxrt-load8 (+ marks (dec x))) 1) 0 (kxrt-valid x))
+                v2 (if (= (kxrt-load8 (+ marks (dec y))) 1) 0 (kxrt-valid y))]
+            (if (= a b) (cond (< nx ny) -1 (> nx ny) 1 :else 0)
+              (let [n (if (< nx ny) nx ny)]
+                (if (= n 0) (cond (< nx ny) -1 (> nx ny) 1 :else 0)
+                  (let [c0 (kxrt-load8 a) d0 (kxrt-load8 b)]
+                    (if (not= c0 d0) (if (< c0 d0) -1 1)
+                      (let [e (+ a n) d (- b a)
+                            w (loop [p a] (if (> (+ p 8) e) p (if (= (kxrt-load64 p) (kxrt-load64 (+ p d))) (recur (+ p 8)) p)))]
+                        (loop [p w]
+                          (if (= p e) (cond (< nx ny) -1 (> nx ny) 1 :else 0)
+                            (let [c (kxrt-load8 p) f (kxrt-load8 (+ p d))]
+                              (if (= c f) (recur (inc p)) (if (< c f) -1 1)))))))))))))))))
 
 ;; ---- bounded append-only keyword graph, context v11 slots 80/88 ----
 ;; Matches owning native/linux_static_graph.kotoba: 4096 datoms, backwards

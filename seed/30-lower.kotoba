@@ -902,8 +902,94 @@
         (lw-emit OP-LABEL l) (lw-emit OP-LGET t cs) (lw-emit OP-LGET (inc t) (inc cs)) (lw-emit OP-RT RT-VECTOR-AT t 2)
         (lw-emit OP-LABEL (inc l))))))
 
+;; KOTOBA-1086: conservative single-owner check for local maps updated via __mt-put (bit 2048 in md).
+(defn- lw-mto-ok [M :vector-i64 s :i64 e :i64 ip :i64 sa :i64 c :i64 sc :i64] :bool
+  (let [ffind (lw-mt-fn M lw-mt-find) flist (lw-mt-fn M lw-mt-list) feq (lw-mt-fn M lw-mt-eq) fnth (lw-mt-fn M lw-mt-nth)]
+    (loop [j s]
+      (if (>= j e) true
+        (let [op (lw-sir M j IF-OP) a (lw-sir M j IF-A) b (lw-sir M j IF-B) p (dec j)]
+          (cond (or (= op OP-FADDR) (and (= op OP-RT) (or (= a 224) (= a 232)))) false
+                (and (> j ip) (< j sc) (or (and (= op OP-LGET) (= b c)) (and (= op OP-LSET) (= a c)))) false
+                (and (= op OP-LSET) (= a c))
+                  (if (or (and (= (lw-sir M p IF-OP) OP-VEC) (= (lw-sir M p IF-A) b))
+                          (let [q (loop [k p] (if (and (> k s) (= (lw-sir M k IF-OP) OP-LSET) (not= (lw-sir M k IF-A) c) (not= (lw-sir M k IF-A) sa) (not= (lw-sir M k IF-B) b)) (recur (dec k)) k))]
+                            (and (= (lw-sir M q IF-OP) OP-LGET) (= (lw-sir M q IF-A) b)
+                                 (let [src (lw-sir M q IF-B)]
+                                   (or (= src c) (and (= src sa) (= j sc))
+                                       (loop [k s hit? false]
+                                         (cond (>= k e) hit?
+                                               (and (= (lw-sir M k IF-OP) OP-LSET) (= (lw-sir M k IF-A) src))
+                                                 (if (and (= (lw-sir M (dec k) IF-OP) OP-VEC) (= (lw-sir M (dec k) IF-A) (lw-sir M k IF-B))) (recur (inc k) true) false)
+                                               :else (recur (inc k) hit?))))))))
+                    (recur (inc j)) false)
+                (and (= op OP-LSET) (= a sa))
+                  (if (or (= j (inc ip))
+                          (and (= (lw-sir M p IF-OP) OP-LGET) (= (lw-sir M p IF-A) b) (or (= (lw-sir M p IF-B) c) (= (lw-sir M p IF-B) (+ sa 5))))
+                          (and (= (lw-sir M p IF-OP) OP-RT) (= (lw-sir M p IF-A) RT-VECTOR-ASSOC) (= (lw-sir M p IF-B) b)))
+                    (recur (inc j)) false)
+                (and (= op OP-LGET) (= b c))
+                  (let [nx (inc j) no (lw-sir M nx IF-OP) na (lw-sir M nx IF-A) nb (lw-sir M nx IF-B)
+                        fq (loop [k nx] (if (and (< k e) (= (lw-sir M k IF-OP) OP-LSET) (not= (lw-sir M k IF-A) c) (not= (lw-sir M k IF-A) sa) (not= (lw-sir M k IF-B) a)) (recur (inc k)) k))
+                        fo (lw-sir M fq IF-OP) fa (lw-sir M fq IF-A) fb (lw-sir M fq IF-B)]
+                    (if (or (and (= fo OP-LSET) (= fb a)
+                                 (or (= fa c) (= fa sa)
+                                     (and (= fq nx)
+                                          (loop [k s]
+                                            (cond (>= k e) true
+                                                  (and (= (lw-sir M k IF-OP) OP-LSET) (= (lw-sir M k IF-A) fa))
+                                                    (let [po (lw-sir M (dec k) IF-OP)]
+                                                      (if (or (and (= po OP-LGET) (= (lw-sir M (dec k) IF-A) (lw-sir M k IF-B)) (= (lw-sir M (dec k) IF-B) c))
+                                                              (and (= po OP-BIN) (= (lw-sir M (dec k) IF-A) BOP-USHR)))
+                                                        (recur (inc k)) false))
+                                                  (and (= (lw-sir M k IF-OP) OP-LGET) (= (lw-sir M k IF-B) fa))
+                                                    (let [kt (lw-sir M k IF-A)
+                                                          m (loop [q (inc k)] (let [qo (lw-sir M q IF-OP)] (cond (or (= qo OP-LGET) (= qo OP-CONST) (= qo OP-BIN)) (recur (inc q)) :else q)))
+                                                          mo (lw-sir M m IF-OP) ma (lw-sir M m IF-A)]
+                                                      (if (and (< k ip)
+                                                               (or (and (= mo OP-RT) (or (= ma RT-VECTOR-COUNT) (= ma RT-VECTOR-AT)) (<= (lw-sir M m IF-B) kt) (< kt (+ (lw-sir M m IF-B) (lw-sir M m IF-C))))
+                                                                   (and (= mo OP-CALL) (or (= ma ffind) (= ma flist) (= ma feq) (= ma fnth)) (<= (lw-sir M m IF-B) kt) (< kt (+ (lw-sir M m IF-B) (lw-sir M m IF-C))))))
+                                                        (recur (inc k)) false))
+                                                  :else (recur (inc k)))))))
+                            (and (= no OP-RET) (= na a))
+                            (and (= no OP-BR)
+                                 (loop [k s]
+                                   (cond (>= k e) false
+                                         (and (= (lw-sir M k IF-OP) OP-LABEL) (= (lw-sir M k IF-A) na))
+                                           (and (< (inc k) e) (= (lw-sir M (inc k) IF-OP) OP-RET) (= (lw-sir M (inc k) IF-A) a))
+                                         :else (recur (inc k)))))
+                            (and (= no OP-RT) (or (= na RT-VECTOR-COUNT) (= na RT-VECTOR-AT)) (= nb a))
+                            (and (= no OP-CALL) (or (= na ffind) (= na flist) (= na feq) (= na fnth)) (<= nb a) (< a (+ nb (lw-sir M nx IF-C)))))
+                      (recur (inc j)) false))
+                :else (recur (inc j))))))))
+(defn- lw-mt-own [M :vector-i64] :vector-i64
+  (let [fput (lw-mt-fn M lw-mt-put)]
+    (if (or (zero? fput) (not= (vector-at M MM-ERR) 0)) M
+      (loop [i 1 s 0 f 0 np 0 M1 M]
+        (if (>= i (vector-at M1 MM-SIR-N)) M1
+          (let [op (lw-sir M1 i IF-OP)]
+            (cond (= op OP-FN) (recur (inc i) i (lw-sir M1 i IF-A) (lw-sir M1 i IF-B) M1)
+                  (and (= op OP-CALL) (= (lw-sir M1 i IF-A) fput) (not (lw-mt? M1 f))
+                       (= (lw-sir M1 (dec i) IF-OP) OP-CONST) (zero? (bit-and (lw-sir M1 (dec i) IF-B) 3072))
+                       (= (lw-sir M1 (inc i) IF-OP) OP-LSET) (= (lw-sir M1 (inc i) IF-B) (lw-sir M1 i IF-B))
+                       (= (lw-sir M1 (- i 4) IF-OP) OP-LGET))
+                    (let [e (lw-ow-fend M1 i) sa (lw-sir M1 (- i 4) IF-B)
+                          j (if (not= (lw-sir M1 (+ i 2) IF-OP) OP-BR) -1
+                              (let [lbl (lw-sir M1 (+ i 2) IF-A)]
+                                (loop [k (+ i 3)] (cond (>= k e) -1 (and (= (lw-sir M1 k IF-OP) OP-LABEL) (= (lw-sir M1 k IF-A) lbl)) (if (and (< (inc k) e) (= (lw-sir M1 (inc k) IF-OP) OP-LGET) (= (lw-sir M1 (inc k) IF-B) sa)) (inc k) -1) :else (recur (inc k))))))
+                          sc (if (< j 0) -1
+                               (loop [k (inc j)]
+                                 (cond (>= k e) -1
+                                       (and (= (lw-sir M1 k IF-OP) OP-LSET) (= (lw-sir M1 k IF-B) (lw-sir M1 j IF-A))) k
+                                       (and (= (lw-sir M1 k IF-OP) OP-LSET) (not= (lw-sir M1 k IF-B) (lw-sir M1 j IF-A))) (recur (inc k))
+                                       :else -1)))
+                          c (if (< sc 0) -1 (lw-sir M1 sc IF-A))]
+                      (if (and (>= c np) (lw-mto-ok M1 s e i sa c sc))
+                        (recur (inc i) s f np (lw-put M1 (+ MM-SIR-BASE (* (dec i) 4) IF-B) (bit-or (lw-sir M1 (dec i) IF-B) 2048)))
+                        (recur (inc i) s f np M1)))
+                  :else (recur (inc i) s f np M1))))))))
+
 (defn- lw-run-raw [M :vector-i64] :vector-i64
-  (let [M1 (lw-ow-run (lw-mt-fns (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1)))   ; SEEDFIX: late exports of the KIR route
+  (let [M1 (lw-ow-run (lw-mt-own (lw-mt-fns (lw-fns (lw-sx-exports (lw-mt-mark M) 1) 1))))   ; SEEDFIX: late exports of the KIR route
         nl (vector-at M1 MM-LABEL-N)
         ns (vector-at M1 MM-SIR-N)]
     (-> M1
