@@ -987,14 +987,22 @@
                     (if (or (>= i (xo-sn M)) (= op OP-END) (= op OP-FN)) M
                       (let [w (if (= op OP-LABEL)
                                 (mem-set M (+ MM-LABEL-BASE (xg-si M i IF-A)) i) M)]
-                        (recur (inc i))))))]
-    (loop [i start]
-      (let [op (xg-si M i IF-OP)
-            branch (or (= op OP-BR) (= op OP-BRZ) (= op OP-BRNZ))
-            target (if branch (vector-at M (+ MM-LABEL-BASE (xg-si M i (if (= op OP-BR) IF-A IF-B)))) 0)]
-        (cond (or (>= i (xo-sn M)) (= op OP-END) (= op OP-FN)) true
-              (and (or (<= i assigned) (>= i read)) branch (> target assigned) (< target read)) false
-              :else (recur (inc i)))))))
+                        (recur (inc i))))))
+        res (loop [i start]
+              (let [op (xg-si M i IF-OP)
+                    branch (or (= op OP-BR) (= op OP-BRZ) (= op OP-BRNZ))
+                    target (if branch (vector-at M (+ MM-LABEL-BASE (xg-si M i (if (= op OP-BR) IF-A IF-B)))) 0)]
+                (cond (or (>= i (xo-sn M)) (= op OP-END) (= op OP-FN)) true
+                      (and (or (<= i assigned) (>= i read)) branch (> target assigned) (< target read)) false
+                      :else (recur (inc i)))))]
+    (if (xk-project-proof? M) res
+      (let [cleared (loop [i start]
+                      (let [op (xg-si M i IF-OP)]
+                        (if (or (>= i (xo-sn M)) (= op OP-END) (= op OP-FN)) M
+                          (let [w (if (= op OP-LABEL)
+                                    (mem-set M (+ MM-LABEL-BASE (xg-si M i IF-A)) 0) M)]
+                            (recur (inc i))))))]
+        res))))
 (defn- xk-local-set [M :vector-i64 read :i64 slot :i64] :i64
   (if (not (xk-project-proof? M))
     (if (= (xk-lsets M (inc (xk-fn-start M read)) slot 0) 1)
@@ -1028,7 +1036,7 @@
       (let [op (xg-si M j IF-OP) a (xg-si M j IF-A) b (xg-si M j IF-B) c (xg-si M j IF-C)]
         (cond (or (= op OP-FN) (= op OP-END)) -1
               (or (= op OP-LABEL) (= op OP-BR) (= op OP-BRZ) (= op OP-BRNZ))
-                (if (xk-project-proof? M) (recur (dec j) true) -1)
+                (if (or (xk-project-proof? M) (= (xg-get M 4) 0)) (recur (dec j) true) -1)
               (or (and (or (= op OP-CONST) (= op OP-LGET) (= op OP-STR)) (= a t))
                   (and (or (= op OP-BIN) (= op OP-CMP) (= op OP-UN) (= op OP-CALL)) (= b t)))
                 (if crossed (if (xk-local-dominates? M j i) j -1) j)
@@ -1052,7 +1060,7 @@
                           (let [k (xk-local-set M j b)]
                             (if (> k 0)
                               (let [s (xk-src M k (xg-si M k IF-B) (inc depth))]
-                                (if (and (= s 0) (= (vector-at M XU-UEFI-FLAG) 1)) (+ XK-SSA-BASE k) s))
+                                (if (= s 0) (+ XK-SSA-BASE k) s))
                               0))
                         :else 0)
                 (and (= op OP-CALL) (= (vector-at M XU-UEFI-FLAG) 1) (= (xk-intr M a) 67))
@@ -1138,23 +1146,56 @@
                                    (= (vector-at M (+ (vector-at M 202) at)) r)))
                           :else false))
                   (xk-same-extent? M i ln r0)))))
+(defn- xk-init-pmask [M :vector-i64 f :i64 b :i64 np :i64] :i64
+  (let [st (inc (xg-f M f FF-SIR))]
+    (loop [p 1 mask 0]
+      (if (> p np) mask
+        (recur (inc p)
+               (if (and (not= p b) (= (xk-lsets M st p 0) 0))
+                 (bit-or mask (i64-shift-left 1 (dec p)))
+                 mask))))))
+(defn- xk-filter-pmask [M :vector-i64 c :i64 np :i64 r :i64 pmask :i64] :i64
+  (loop [p 1 out pmask]
+    (if (> p np) out
+      (let [bit (i64-shift-left 1 (dec p))]
+        (if (= (bit-and out bit) 0) (recur (inc p) out)
+          (let [ln (xk-src M c (+ (xg-si M c IF-B) (dec p)) 0)]
+            (recur (inc p)
+                   (if (and (not= ln 0) (xk-extent-ok? M c ln r false))
+                     out
+                     (bit-xor out bit)))))))))
+(defn- xk-pick-pmask [pmask :i64 np :i64 b :i64] :i64
+  (let [hi (loop [p (inc b)]
+             (cond (> p np) 0
+                   (not= (bit-and pmask (i64-shift-left 1 (dec p))) 0) p
+                   :else (recur (inc p))))]
+    (if (> hi 0) hi
+      (loop [p 1]
+        (cond (>= p b) 0
+              (not= (bit-and pmask (i64-shift-left 1 (dec p))) 0) p
+              :else (recur (inc p)))))))
 (defn- xk-object-param-walk [M :vector-i64 f :i64 b :i64 depth :i64] :i64
   (let [np (xg-f M f FF-NPARAMS)]
-    (loop [c 1 pairok 1 anyro 0 constant -2]
+    (loop [c 1 pmask (xk-init-pmask M f b np) anyro 0 constant -2 called 0]
       (if (>= c (xo-sn M))
-        (cond (and (= pairok 1) (<= (inc b) np)) (+ (if (= anyro 1) XK-UEFI-RO 0) 8589934592 (inc b))
-              (>= constant 4294967296) constant :else -1)
+        (let [ro-off (if (= anyro 1) XK-UEFI-RO 0)
+              adj? (and (<= (inc b) np) (not= (bit-and pmask (i64-shift-left 1 b)) 0))
+              picked (if (and (= called 1) (> pmask 0)) (xk-pick-pmask pmask np b) 0)]
+          (cond adj? (+ ro-off 8589934592 (inc b))
+                (> picked 0) (+ ro-off 8589934592 picked)
+                (>= constant 4294967296) constant
+                :else -1))
         (if (and (= (xg-si M c IF-OP) OP-CALL) (= (xg-si M c IF-A) f))
           (let [r (xk-region M c (+ (xg-si M c IF-B) (dec b)) (inc depth))]
             (if (< r 0) -1
-              (let [ln (if (<= (inc b) np) (xk-src M c (+ (xg-si M c IF-B) b) 0) 0)
+              (let [pm2 (xk-filter-pmask M c np r pmask)
                     ro (if (or (= anyro 1) (>= r XK-UEFI-RO)) 1 0)
-                    pok (and (= pairok 1) (not= ln 0) (xk-extent-ok? M c ln r false))
                     literal (and (>= r 4294967296) (< r 8589934592))]
-                (recur (inc c) (if pok 1 0) ro
+                (recur (inc c) pm2 ro
                   (cond (= constant -2) (if literal r -1)
-                        (= constant r) constant :else -1)))))
-          (recur (inc c) pairok anyro constant))))))
+                        (= constant r) constant :else -1)
+                  1))))
+          (recur (inc c) pmask anyro constant called))))))
 ;; The REGION of a base: -1 when the base is not rooted, else the source its length must have. A rooted base is
 ;;   - a parameter slot p never assigned: of the exported function (the ABI boundary hands in a region as the pair (base, length),
 ;;     the length being parameter p + 1), or of a private helper when EVERY call of it passes a rooted base at p whose length
@@ -1260,6 +1301,15 @@
         (>= k XK-W4K-FIRST) (+ 8 (- k XK-W4K-FIRST))
         :else (let [j (mod (- k XK-WIDTH-FIRST) 6) w (case (quot j 2) 0 0 1 1 3)]
                 (+ (+ (bit-and j 1) (* 2 w)) (if (>= k XK-WIDTH16-FIRST) 16 0)))))
+(defn- xk-pure-leaf? [M :vector-i64 f :i64] :bool
+  (let [s (xg-f M f FF-SIR)]
+    (if (or (<= s 0) (>= s (xo-sn M)) (not= (xg-si M s IF-OP) OP-FN)) false
+      (loop [j (inc s)]
+        (if (>= j (xo-sn M)) false
+          (let [op (xg-si M j IF-OP)]
+            (cond (= op OP-END) true
+                  (or (= op OP-CALL) (= op OP-RT) (= op OP-FN)) false
+                  :else (recur (inc j)))))))))
 (defn- xk-check-at [M :vector-i64 i :i64] :vector-i64
   (if (or (xo-e? M) (>= i (xo-sn M))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B)
@@ -1281,7 +1331,7 @@
                   (or (and (xk-window-k? k) (not (xk-pair-ok-w? M i b (xk-store-k? k))))
                       (and (xk-simd-k? k) (or (not (xk-pair-ok? M i b)) (not (xk-pair-ok? M i (+ b 2)))))
                       (and (>= k XK-RECORD) (< k XK-CELL-ADDR) (not (xk-record-ok? M i)))
-                      (and (> fe 0) (< fe FF-EXTERN-MARK))))
+                      (and (> fe 0) (< fe FF-EXTERN-MARK) (not (and (= (xg-get M 4) 0) (= fe 1) (xk-pure-leaf? M a))))))
           size (if (and (not e7107) (not e7106) (xk-raw-ok? k)) (xk-extent-constant M i (xk-src M i (inc b) 0)) -1)]
       (cond e7107 (xg-err M 7107 i)
             e7106 (xg-err M 7106 i)
@@ -3028,7 +3078,7 @@
           m (if (= op OP-CALL) (xg-f M a FF-EXPORT) 0)]
       (cond (and (= op OP-CALL) (>= m FF-CELL-NAME-MARK) (< m (+ FF-CELL-NAME-MARK XO-MAX-CELLS))) (xg-err M 7102 a)
             (and (= op OP-CALL) (ao-window? k) (not (xk-pair-ok? M i b))) (xg-err M 7106 i)
-            (and (= op OP-CALL) (> m 0) (< m FF-EXTERN-MARK)) (xg-err M 7106 i)
+            (and (= op OP-CALL) (> m 0) (< m FF-EXTERN-MARK) (not (and (= (xg-get M 4) 0) (= m 1) (xk-pure-leaf? M a)))) (xg-err M 7106 i)
             ;; ADR 0416: the register is a literal in its direction's closed list
             (and (= k 32) (not (ao-sysreg-read? (xk-lit M i b)))) (xg-err M 7113 i)
             (and (= k 33) (not (ao-sysreg-write? (xk-lit M i b)))) (xg-err M 7113 i)

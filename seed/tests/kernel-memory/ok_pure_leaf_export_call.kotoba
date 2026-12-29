@@ -1,0 +1,4 @@
+(ns t (:export [g cls]))
+(defn cls [x :i64] :i64 (if (< x 10) (+ x 1) (- x 1)))
+(defn- h [b :i64 n :i64] :i64 (+ (kernel-load-u32 b n 0) (cls 5)))
+(defn g [b :i64 n :i64] :i64 (h b n))

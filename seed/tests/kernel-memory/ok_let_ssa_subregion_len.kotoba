@@ -1,0 +1,5 @@
+(ns t (:export [f]))
+(defn- h [reg :i64 len :i64] :i64 (kernel-load-u8 (kernel-subregion reg len 0 1) 1 0))
+(defn f [b :i64 n :i64] :i64
+  (let [len (kernel-load-u32 b n 0)]
+    (h (kernel-subregion b n 4 len) len)))
