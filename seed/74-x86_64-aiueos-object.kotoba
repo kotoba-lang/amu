@@ -333,6 +333,16 @@
         13 "(defn- kernel-mfence [] :i64 0)\n"
         14 "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n"
         "(defn- kernel-lidt [b :i64 l :i64] :i64 0)\n(defn- kernel-lgdt [b :i64 l :i64] :i64 0)\n(defn- kernel-write-cr3 [p :i64] :i64 p)\n(defn- kernel-cr0-set-bits [m :i64] :i64 0)\n(defn- kernel-cr0-clear-bits [m :i64] :i64 0)\n"))))
+(defn- xk-uefi-arity [k :i64] :i64
+  (cond (or (= k 22) (= k 23) (= k 26) (= k 27) (= k 28) (= k 29) (and (>= k 43) (<= k 46)) (= k 56) (= k 62)) 0
+        (or (= k 24) (= k 25) (= k 32) (= k 34) (= k 47) (and (>= k 53) (<= k 55)) (and (>= k 64) (<= k 68))) 1
+        (or (= k 4) (= k 5) (and (>= k 18) (<= k 21)) (= k 33) (= k 48) (= k 49) (= k 51) (= k 52) (= k 57) (= k 61)) 2
+        (or (= k 0) (= k 3) (= k 6) (= k 8) (= k 10) (= k 12) (= k 14) (= k 16) (= k 35) (= k 37) (= k 39) (= k 41) (= k 50)) 3
+        (or (= k 1) (= k 2) (= k 7) (= k 9) (= k 11) (= k 13) (= k 15) (= k 17) (= k 36) (= k 38) (= k 40) (= k 42) (= k 58)) 4
+        (or (= k 30) (= k 31)) 5
+        (or (= k 59) (= k 63)) 6
+        (= k 60) 8
+        :else 0))
 (defn- xk-uefi-lib [] :string
   (string-concat (xk-lib-tier 15)
     "(defn- kernel-system-table [] :i64 0)\n(defn- kernel-load-ptr [p :i64 o :i64] :i64 0)\n(defn- kernel-uefi-call2 [f :i64 o :i64 a :i64 b :i64] :i64 0)\n(defn- kernel-uefi-call4 [f :i64 o :i64 a :i64 b :i64 c :i64 d :i64] :i64 0)\n(defn- kernel-uefi-call6 [f :i64 o :i64 a :i64 b :i64 c :i64 d :i64 e :i64 g :i64] :i64 0)\n(defn- kernel-jump-to [entry :i64 arg :i64] :i64 0)\n(defn- kernel-scratch-region [] :i64 0)\n(defn- kernel-uefi-alloc-region [bs :i64 off :i64 t :i64 mt :i64 pages :i64 hint :i64] :i64 0)\n(defn- ucs2 [s :string] :i64 0)\n(defn- guid [s :string] :i64 0)\n(defn- bytes-literal [s :string] :i64 0)\n(defn- bytes-literal-length [s :string] :i64 0)\n(defn- kernel-function-address [f :i64] :i64 0)\n"))
@@ -379,7 +389,7 @@
           (and (>= ex FF-CELL-ADDR-MARK) (< ex (+ FF-CELL-ADDR-MARK XO-MAX-CELLS))) (+ XK-CELL-ADDR f)
           (and (>= ex FF-ARRAY-MARK) (< ex (+ FF-ARRAY-MARK XO-ARRAY-SPAN))) (+ XK-ARRAY-ADDR f)
           (and (>= ex FF-REC-MARK) (< ex (+ FF-REC-MARK XO-REC-SPAN))) (+ XK-RECORD f)
-          (and (> first 0) (>= k 0) (< k (if (> (vector-at M 201) 0) XK-WINDOW-N XK-INTR-UEFI))) k
+          (and (> first 0) (>= k 0) (< k (if (and (> (vector-at M 201) 0) (not= (vector-at M XU-UEFI-FLAG) 1)) XK-WINDOW-N XK-INTR-UEFI))) k
           :else -1)))
 ;; JUN-556 E (ADR 0383): arguments of an extern call follow the System V order, not the object route's
 ;; own five-register convention: rdi rsi rdx rcx r8, then r9, then the stack. The stack arguments are
@@ -1053,8 +1063,9 @@
           (let [f (xg-si M (xk-fn-start M i) IF-A) p (- source 8589934592)
                 at (+ (* f 16) (- p 2))]
             (if (and (<= p (xg-f M f FF-NPARAMS))
-                     (= (vector-at M (+ (vector-at M 203) at)) 1))
-              (let [v (vector-at M (+ (vector-at M 202) at))] (if (> v 0) v -1)) -1))
+                     (> (vector-at M (+ (vector-at M 203) at)) 0))
+              (let [v (vector-at M (+ (vector-at M 202) at))]
+                (if (and (>= v 4294967296) (< v 8589934592)) v -1)) -1))
         :else -1))
 (defn- xk-same-extent? [M :vector-i64 i :i64 a :i64 b :i64] :bool
   (if (= a b) true
@@ -1112,7 +1123,15 @@
         :else (let [r0 (if (>= r XK-UEFI-RO) (- r XK-UEFI-RO) r)]
                 (if (>= r0 XK-UEFI-RW)
                   (let [lc (xk-extent-constant M i ln)]
-                    (and (>= lc 4294967296) (< lc 8589934592) (<= (- lc 4294967296) (- r0 XK-UEFI-RW))))
+                    (cond (and (>= lc 4294967296) (< lc 8589934592)) (<= (- lc 4294967296) (- r0 XK-UEFI-RW))
+                          (and (= (xg-get M 4) 2) (= (vector-at M 197) 0) (> (vector-at M 202) 0)
+                               (> ln 8589934593) (< ln 8589934609))
+                            (let [f (xg-si M (xk-fn-start M i) IF-A) p (- ln 8589934592)
+                                  at (+ (* f 16) (- p 2))]
+                              (and (<= p (xg-f M f FF-NPARAMS))
+                                   (> (vector-at M (+ (vector-at M 203) at)) 0)
+                                   (= (vector-at M (+ (vector-at M 202) at)) r)))
+                          :else false))
                   (xk-same-extent? M i ln r0)))))
 (defn- xk-object-param-walk [M :vector-i64 f :i64 b :i64 depth :i64] :i64
   (let [np (xg-f M f FF-NPARAMS)]
@@ -1161,8 +1180,8 @@
                                 :else (let [fx (xk-fixed-param-region M f b depth)]
                                         (cond (>= fx 0) fx
                                               (> (vector-at M 202) 0)
-                                                (if (> (vector-at M (+ (vector-at M 203) (* f 16) (dec b))) 0)
-                                                  (+ 8589934592 (inc b)) -1)
+                                                (let [pv (vector-at M (+ (vector-at M 203) (* f 16) (dec b)))]
+                                                  (if (> pv 0) (+ (if (= pv 2) XK-UEFI-RO 0) 8589934592 (inc b)) -1))
                                               (> (inc b) np) -1
                                               :else (loop [c 1]
                                                       (if (>= c (xo-sn M)) (+ 8589934592 (inc b))
@@ -1180,7 +1199,7 @@
                             (= ki 2)
                               (let [p (xk-region M j b (inc depth)) l0 (xk-src M j (inc b) 0) n (xk-src M j (+ b 3) 0)]
                                 (if (and (>= p 0) (not= l0 0) (xk-extent-ok? M j l0 p false) (not= n 0))
-                                  (if (>= p XK-UEFI-RW)
+                                  (if (or u? (>= p XK-UEFI-RW))
                                     (let [ro (if (>= p XK-UEFI-RO) XK-UEFI-RO 0) nc (xk-extent-constant M j n)]
                                       (+ ro (if (and (>= nc 4294967296) (< nc 8589934592)) (+ XK-UEFI-RW (- nc 4294967296)) n)))
                                     n)
@@ -1191,7 +1210,10 @@
                                 (if (>= pg 1) (+ XK-UEFI-RW (* pg 4096)) -1))
                             (and u? (>= ki 64) (<= ki 66))
                               (let [w (xk-str-w M j b)]
-                                (if (>= w 0) (+ XK-UEFI-RO XK-UEFI-RW (vector-at M (+ MM-LIT-BASE (* (xg-si M w IF-B) MM-LIT-W) LF-TOK))) -1))
+                                (if (>= w 0)
+                                  (+ XK-UEFI-RO XK-UEFI-RW
+                                     (if pp? (xg-si M w IF-C)
+                                       (vector-at M (+ MM-LIT-BASE (* (xg-si M w IF-B) MM-LIT-W) LF-TOK)))) -1))
                             :else (km-owned-region M a j b)))
                   :else -1)))))))
 ;; the window pair whose base is the temp b of the call at i: the base is rooted and the length is its region's own
@@ -1298,7 +1320,7 @@
 ;; take and return :f64 (xo-shim). :string never crosses an export.
 (defn- xo-type-k [M :vector-i64 t :i64 cls :i64] :bool
   (case cls
-    1 (or (xo-type M t true) (and (= (xg-get M 4) 0) (= t TY-STR)))
+    1 (or (xo-type M t true) (and (or (= (xg-get M 4) 0) (= (vector-at M XU-UEFI-FLAG) 1)) (= t TY-STR)))
     2 (or (xg-type M t) (and (= (xg-get M 4) 0) (= t TY-F64)))
     3 (or (xg-type M t) (and (= (xg-get M 4) 0) (= t TY-F64)))
     (xo-type M t false)))
@@ -1320,8 +1342,9 @@
   (if (or (xo-e? M) (= i (xo-sn M))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) c (xg-si M i IF-C)]
       (cond (and (= (xg-get M 4) 0) (xo-float-sir? op a)) (xo-check-sir-o M (inc i))
-            ;; KOTOBA-1045 (ADR 0421): a string literal and string-length (RT slot 72, one argument)
-            (and (= (xg-get M 4) 0) (or (= op OP-STR) (and (= op OP-RT) (= a RT-STRING-LENGTH-VIA) (= c 1))))
+            ;; KOTOBA-1045 (ADR 0421 / Part C): string literal on object route or UEFI project; string-length on object only
+            (and (or (= (xg-get M 4) 0) (= (vector-at M XU-UEFI-FLAG) 1))
+                 (or (= op OP-STR) (and (= (xg-get M 4) 0) (= op OP-RT) (= a RT-STRING-LENGTH-VIA) (= c 1))))
               (xo-check-sir-o M (inc i))
             :else (let [one (xg-check-sir-at M i)]
                     (if (xo-e? one) one (xo-check-sir-o M (inc i))))))))
@@ -1396,6 +1419,7 @@
                 (<= (xg-f M f FF-SIR) 0) (> (xg-frame M f) 4096)) (xg-refuse-fn M S f a b)
             (= (xg-f M f FF-EXPORT) 1)
               (if (= (xg-get M 4) 2)
+                (if (= (vector-at M XU-UEFI-FLAG) 1) (xo-check-fns-n M S (inc f) multi)
                 (let [name (string-substring S a b) v (iv-vector name) live (lv-id name)]
                   (cond (string=? name "main")
                           (if (or (not= (xg-get M 1) 0) (not= n 0)) (xg-err M 7102 f)
@@ -1404,7 +1428,7 @@
                         (and (>= v 0) (= n 4) (= (xg-f M f FF-RTYPE) TY-I64)
                              (= (ck-pt M f 0) TY-I64) (= (ck-pt M f 1) TY-I64)
                              (= (ck-pt M f 2) TY-I64) (= (ck-pt M f 3) TY-I64)) (xo-check-fns-n M S (inc f) multi)
-                        :else (xg-err M 7102 f)))
+                        :else (xg-err M 7102 f))))
                 (cond (= (xg-get M 1) 0) (xo-check-fns-n (xg-set M 1 f) S (inc f) multi)
                       multi (xo-check-fns-n M S (inc f) multi)
                       :else (xg-err M 7102 f)))
@@ -2371,21 +2395,12 @@
   (cond (> i cnt) 0
         (string=? (string-substring S (vector-at NS (- (* 2 i) 1)) (vector-at NS (* 2 i))) "efi-main") i
         :else (xo-efi-main S NS (inc i) cnt)))
-(defn- xo-efi [M :vector-i64 ei :i64 cnt :i64 SH :vector-i64 fuel :i64] :vector-i64
-  (let [stub (xg-pos M)
-        m-code (-> M (iv-hex "4c8d0d00000000498949404989514857564889cf4889d64883ec08e8") (xo-b4 (bit-and (- (vector-at SH (- (* 2 ei) 1)) (+ stub 32)) 4294967295))
-                   (iv-hex "4883c4085e5fc3"))
-        tlen (xg-pos m-code)
-        L (if (xo-uses-arrays? m-code) 2 0) ncells (xo-ncells m-code 1 0) dsize (+ 96 16384)
-        bss-rsz (if (= L 2) (xo-section-size m-code 0) 0) hsz (if (= L 2) (xo-section-size m-code 1) 0)
-        text-rva 0x1000 text-raw (xo-al tlen 512)
+(defn- xo-efi-pack [m0 :vector-i64 stub :i64 tlen :i64 ncells :i64 data-vsz :i64 fuel :i64] :vector-i64
+  (let [dsize (+ 96 16384) text-rva 0x1000 text-raw (xo-al tlen 512)
         data-rva (+ text-rva (xo-al tlen 4096)) data-off (+ 512 text-raw)
-        bss-rva (xo-al (+ data-rva dsize) 16) high-rva (xo-al (+ bss-rva bss-rsz) 16)
-        data-vsz (if (= L 2) (- (+ high-rva hsz) data-rva) dsize) data-raw (xo-al dsize 512)
+        data-raw (xo-al dsize 512)
         reloc-rva (+ data-rva (xo-al data-vsz 4096)) reloc-off (+ data-off data-raw)
-        img-sz (+ reloc-rva 4096)
-        m0 (-> (xo-patch-code m-code 62 text-rva data-rva bss-rva high-rva 0 0 SH cnt (vector-alloc 2))
-               (xg-patch (+ stub 3) (bit-and (- data-rva (+ text-rva stub 7)) 4294967295) 4))]
+        img-sz (+ reloc-rva 4096)]
     (-> m0 (mem-set MM-OUT-N 1)
         (xo-o2 0x5A4D) (xg-pad 60) (xo-o4 128) (xg-pad 128)
         (xo-out-hex "5045000064860300000000000000000000000000f00022000b020100") (xo-u4 text-raw (+ data-raw 512)) (xo-u4 0 (+ text-rva stub)) (xo-o4 text-rva) (xo-out-hex "0000400000000000001000000002000002000000000000000200000000000000")
@@ -2397,6 +2412,23 @@
         (xg-pad 512) (xg-out-code 1)
         (xg-pad data-off) (xo-u8 0 fuel) (xo-zero-words 8) (xo-zero-words ncells)
         (xg-pad reloc-off) (xo-out-hex "000000000c00000000000000") (xg-pad (+ reloc-off 512)))))
+(defn- xo-efi [M :vector-i64 ei :i64 cnt :i64 SH :vector-i64 fuel :i64] :vector-i64
+  (let [stub (xg-pos M)
+        m-code (-> M (iv-hex "4c8d0d00000000498949404989514857564889cf4889d64883ec08e8") (xo-b4 (bit-and (- (vector-at SH (- (* 2 ei) 1)) (+ stub 32)) 4294967295))
+                   (iv-hex "4883c4085e5fc3"))
+        tlen (xg-pos m-code)
+        L (if (xo-uses-arrays? m-code) 2 0) ncells (xo-ncells m-code 1 0) dsize (+ 96 16384)
+        data-rva (+ 0x1000 (xo-al tlen 4096))
+        bss-rva (xo-al (+ data-rva dsize) 16) high-rva (xo-al (+ bss-rva (if (= L 2) (xo-section-size m-code 0) 0)) 16)
+        data-vsz (if (= L 2) (- (+ high-rva (xo-section-size m-code 1)) data-rva) dsize)
+        m0 (-> (xo-patch-code m-code 62 0x1000 data-rva bss-rva high-rva 0 0 SH cnt (vector-alloc 2))
+               (xg-patch (+ stub 3) (bit-and (- data-rva (+ 0x1000 stub 7)) 4294967295) 4))]
+    (xo-efi-pack m0 stub tlen ncells data-vsz fuel)))
+(defn- xo-efi-project [M :vector-i64 entry-off :i64 fuel :i64] :vector-i64
+  (let [tlen (xg-pos M) data-rva (+ 0x1000 (xo-al tlen 4096))
+        m0 (-> M (xg-patch 3 (bit-and (- data-rva (+ 0x1000 7)) 4294967295) 4)
+                 (xg-patch 28 (bit-and (- (dec entry-off) 32) 4294967295) 4))]
+    (xo-efi-pack m0 0 tlen 0 (+ 96 16384) fuel)))
 ;; mode: 0=relocatable ELF, 1=ET_DYN shared ELF, 2=Win64 PE32+ DLL, 3=PE32+ EFI application (ADR 0427)
 (defn- xo-build-m [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
   (let [obj? (= mode 0) allow-ext (or obj? (= mode 1))

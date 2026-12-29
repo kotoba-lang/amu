@@ -13,6 +13,7 @@
 ;; v1 and v2 keep their byte-for-byte layouts.
 (defn- kp-v2? [] :bool (string=? (io-arg 3) "x86_64-aiueos-kernel-v2"))
 (defn- kp-v3? [] :bool (string=? (io-arg 3) "x86_64-aiueos-kernel-v3"))
+(defn- kp-uefi? [] :bool (string=? (io-arg 3) "x86_64-aiueos-uefi-v1"))
 ;; v1 1 MiB, v2 2 MiB. v3 3 MiB less a 64 KiB reserve (3080192): its data starts at 0x400000, so the text may grow into the 1 MiB below it; the reserve holds the user shim, the ISR table and alignment that are appended after the capped text and still must end at or before the data offset (JUN-854, was 2.5 MiB in JUN-811).
 (defn- kp-text-cap [] :i64 (if (kp-v3?) 3080192 (if (kp-v2?) 2097152 1048576)))
 (defn- kp-data-offset [] :i64 (if (kp-v3?) 3145728 (kp-text-cap)))
@@ -55,17 +56,28 @@
     M))
 
 (defn- kp-emit-module [M :vector-i64 L :vector-i64 G :vector-i64 S :string m :i64] :vector-i64
-  (let [admitted (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 4 2) (mem-set 197 0)
-                    (mem-set 200 0) (mem-set 201 0) (mem-set 202 0) (mem-set 203 0)
-                    (mem-set 205 0) (mem-set 206 0) (xo-check-fns S 1) (xg-check-sir 1)
-                    (xk-scan-count S XK-WINDOW-N false) (km-scan S))
+  (let [u? (kp-uefi?)
+        base0 (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 4 2) (mem-set XU-UEFI-FLAG (if u? 1 0))
+                    (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set 202 0)
+                    (mem-set 203 0) (mem-set 205 0) (mem-set 206 0))
+        prep0 (if (and u? (= m 0)) (xo-efi-prepare base0 S) base0)
+        admitted (if u?
+                   (-> prep0 (xo-check-fns-n S 1 true) (xo-refuse-externs S 1) (xo-check-sir-o 1)
+                       (xk-scan-count S XK-INTR-UEFI false) (xk-uefi-prep))
+                   (-> prep0 (xo-check-fns S 1) (xg-check-sir 1)
+                       (xk-scan-count S XK-WINDOW-N false) (km-scan S)))
         entry (xg-get admitted 1)]
     (cond (not (pj-ok admitted)) admitted
           (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
-          (and (= m 0) (or (= entry 0) (not= (xg-f admitted entry FF-NPARAMS) 0))) (xg-err admitted 7102 entry)
+          (and (= m 0) (or (= entry 0) (not= (xg-f admitted entry FF-NPARAMS) (if u? 2 0)))) (xg-err admitted 7102 entry)
           :else
-          (let [code (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
-                         (xg-index-labels 1) (xg-code 1) (xg-fix 1))
+          (let [lowered (if u? (xk-uefi-kfa-lower admitted) admitted)
+                code (-> lowered (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
+                         (xg-index-labels 1)
+                         (cond-> u? (xg-set 4 0))
+                         (xg-code 1)
+                         (cond-> u? (xg-set 4 2))
+                         (cond-> u? (xo-kpool)) (xg-fix 1))
                 size (xg-pos code)]
             (cond (not (pj-ok code)) code
                   ;; Report the required cumulative text extent, not this
@@ -80,10 +92,10 @@
 ;; after the canonical import trailer. Account for both suffixes when
 ;; finding import stubs. The canonical checker owns parameter refinement.
 (defn- kp-module-h [M :vector-i64 L :vector-i64 P :string G :vector-i64 m :i64 H :vector-i64] :string
-  (let [context (pj-ls L pj-k-errmod m)
+  (let [context (pj-ls L pj-k-errmod m) u? (kp-uefi?)
         S0 (pj-src M L P m) trailer (pj-trailer L P m)
         S1 (if (pj-ok M) (string-concat S0 (ck-r6b-lib-t S0 "")) S0)
-        S (string-concat S1 (string-concat trailer (string-concat (km-lib) (xk-memory-lib))))
+        S (string-concat S1 (string-concat trailer (if u? (xk-uefi-lib) (string-concat (km-lib) (xk-memory-lib)))))
         base (bit-and (+ (pj-l L pj-k-img) 15) -16)
         w (-> L (pj-ls pj-k-errmod m) (pj-ls pj-k-trail (string-length S1))
               (pj-ls pj-k-base base) (pj-mset m pj-mf-base base))
@@ -91,13 +103,17 @@
         M2 (if (pj-ok M1) (pj-refcheck (pj-qscan (pj-norm M1 L S) L P S m) L P m) M1)
         M3 (if (pj-ok M2) (pj-splice M2 L) M2)
         M4 (if (pj-ok M3) (nm-run M3 S) M3)
-        stubs (if (pj-ok M4) (pj-ls L pj-k-stub0 (- (vector-at M4 MM-FN-N) (pj-l L pj-k-nstub) XK-WINDOW-N (km-count))) L)
-        M5 (if (pj-ok M4) (ck-run-h M4 S H) M4)]
+        stubs (if (pj-ok M4) (pj-ls L pj-k-stub0 (- (vector-at M4 MM-FN-N) (pj-l L pj-k-nstub) (if u? XK-INTR-UEFI (+ XK-WINDOW-N (km-count))))) L)
+        M4k (if (and u? (pj-ok M4)) (xo-kfa-walk M4 S (vector-alloc (max 1 (vector-at M4 MM-SYM-N))) 1 (pj-l L pj-k-stub0)) M4)
+        M5 (if (pj-ok M4k) (ck-run-h M4k S H) M4k)]
     (cond (ck-hint-again? H M5) (kp-module-h (pj-reset M5) L P G m H)
           (not (pj-ok M5)) (let [w2 (pj-err-back M5 L S m (string-length S1))] P)
           :else
-          (let [scanned (-> M5 (mem-set 197 0) (mem-set 200 0) (mem-set 201 0)
-                            (xk-scan-count S XK-WINDOW-N false) (km-scan S))
+          (let [scanned (if u?
+                          (-> M5 (mem-set XU-UEFI-FLAG 1) (mem-set 197 0) (mem-set 200 0) (mem-set 201 0)
+                              (xk-scan-count S XK-INTR-UEFI false))
+                          (-> M5 (mem-set 197 0) (mem-set 200 0) (mem-set 201 0)
+                              (xk-scan-count S XK-WINDOW-N false) (km-scan S)))
                 lowered (if (pj-ok scanned) (lw-run-raw scanned) scanned)
                 emitted (if (pj-ok lowered) (kp-emit-module lowered L G S m) lowered)]
             (cond (not (pj-ok emitted)) P
@@ -194,7 +210,18 @@
                    (if (>= i (* IV-STRIDE IV-VECTORS)) 0
                      (let [w (pj-ibset L (+ at i) (xg-code-byte fixed i))] (recur (inc i))))) 0)]
     fixed))
+(defn- kp-efi-image [M :vector-i64 L :vector-i64 fuel :i64] :vector-i64
+  (let [entry (xg-get M 1) user-main (pj-l L KP-ENTRY) size (pj-l L pj-k-img)]
+    (if (or (<= entry 0) (<= user-main 77)
+            (>= (+ 512 (xo-al size 512) (xo-al (+ 96 16384) 512) 512 1) MM-OUT-CAP))
+      (xg-err M 7104 size)
+      (let [stub (-> (mem-set M MM-CODE-N 1)
+                     (iv-hex "4c8d0d00000000498949404989514857564889cf4889d64883ec08e8000000004883c4085e5fc3"))
+            padded (loop [i 39 cur stub] (if (>= i 77) cur (recur (inc i) (xg-byte cur 204))))
+            copied (loop [i 77] (if (>= i size) 0 (let [w (xg-put-byte padded i (pj-ib L i))] (recur (inc i)))))]
+        (xo-efi-project (mem-set padded MM-CODE-N (inc size)) user-main fuel)))))
 (defn- kp-image [M :vector-i64 L :vector-i64 G :vector-i64 fuel :i64] :vector-i64
+  (if (kp-uefi?) (kp-efi-image M L fuel)
   (let [entry (xg-get M 1) user-main (pj-l L KP-ENTRY) raw-program (pj-l L pj-k-img)
         pci (or (kp-pci? M) (lv-used? M)) owned (or (kp-needs-owned? M) (lv-used? M)) init-at (bit-and (+ raw-program 15) -16)
         initialized (if owned (kp-owned-init M L init-at user-main pci) M)
@@ -233,27 +260,31 @@
                          (if (>= i size) 0
                            (let [w (xg-put-byte M i (pj-ib L i))] (recur (inc i)))))]
             (if (pj-ok prefix)
-              (xi-elf (mem-set M MM-CODE-N (inc size)) data fuel (if has-isr (+ 0x101000 table) 0) pci) prefix)))))
+              (xi-elf (mem-set M MM-CODE-N (inc size)) data fuel (if has-isr (+ 0x101000 table) 0) pci) prefix))))))
 
 (defn- kp-options? [i :i64] :bool
   (if (>= i (io-argc)) true
     (let [flag (io-arg i)]
       (and (< (inc i) (io-argc))
            (or (string=? flag "--artifact") (string=? flag "--output") (string=? flag "--fuel")
-               (string=? flag "--source-path") (string=? flag "--source-lock") (string=? flag "--source-lock-sha256"))
+               (string=? flag "--source-path") (string=? flag "--source-lock") (string=? flag "--source-lock-sha256")
+               (string=? flag "--shown-cwd") (string=? flag "--shown-paths"))
            (kp-options? (+ i 2))))))
 (defn- kp-command [] :i64
-  (let [n (io-argc) path (io-arg 1)
+  (let [n (io-argc) path (io-arg 1) u? (kp-uefi?)
         output-index (drv-pj-flag 1 n "--output") artifact-index (drv-pj-flag 1 n "--artifact")
+        raw-art (if (< artifact-index 0) (if u? "application" "") (io-arg artifact-index))
         fuel-index (drv-pj-flag 1 n "--fuel") out (if (< output-index 0) "" (io-arg output-index))
         fuel (if (< fuel-index 0) 1000000 (xg-budget (io-arg fuel-index)))]
     (cond (or (< (drv-pj-lock-arg 1 n -1) 0) (= (drv-pj-has 1 n "--unpinned") 1)) (drv-fail0 E-PROJ-UNPINNED)
-          (or (not (kp-options? 4)) (< artifact-index 0) (not (string=? (io-arg artifact-index) "image"))
+          (and u? (not (string=? raw-art "application")))
+            (let [w (io-err "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-uefi-v1 [--artifact application] --source-lock LOCK --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
+          (or (not (kp-options? 4)) (not (string=? raw-art (if u? "application" "image")))
               (= (string-length out) 0) (< fuel 1)
               (= (drv-pj-has 1 n "--format") 1) (= (drv-pj-has 1 n "--payload") 1)) (drv-usage)
           (= (io-exists out) 1) (drv-fail0 E-WRITE)
           :else
-          (let [M (mem-new) L (pj-new-l) G (kg-new)
+          (let [M (mem-new) L (pj-new-l) G (kg-new-u u?)
                 P0 (drv-pj-roots L (pj-new-p L) 1 n)
                 locked (drv-pj-lock M L P0 path)
                 P (if (pj-ok M) (kp-project M L (pj-padd L locked path) G (dec (pj-n L))) locked)
