@@ -1,0 +1,148 @@
+;; boot-scratch-firmware: Part B acceptance BOOTX64.EFI built by native
+;; --target x86_64-aiueos-uefi-v1 (ADR 0427 / Part B, KOTOBA-1045).
+;;
+;; ADR 0400 output ports 0xe9 / 0xf4 remain untouched (refused with E7107), so this
+;; module reports through ConOut->OutputString using (ucs2 "...") literals and exits
+;; via RuntimeServices->ResetSystem(EfiResetShutdown) inside the kernel-jump-to target.
+;;
+;; Markers printed on serial after "BdsDxe: starting":
+;;   AIUEOS  (ucs2 "AIUEOS\r\n") directly via ConOut->OutputString
+;;   U       ConOut->OutputString returned EFI_SUCCESS
+;;   G       (guid "5B1B31A1-9562-11D2-8E3F-00A0C969723B") mixed-endian head matches
+;;   L       (bytes-literal "0102030405060708") and (bytes-literal-length ...) agree
+;;   W       BS->SetWatchdogTimer(0, 0, 0, 0) via kernel-uefi-call4 returned 0
+;;   O       BS->OpenProtocol(..., EFI_OPEN_PROTOCOL_TEST_PROTOCOL) via call6 returned 0
+;;   Z       kernel-system-table still matches after firmware calls
+;;   R       kernel-scratch-region store/load u64-16k round trip
+;;   A       BS->AllocatePages wrote a nonzero 4 KiB-aligned page pointer into scratch
+;;   P       BS->HandleProtocol returned LoadedImage whose ImageBase starts with "MZ"
+;;   M       BS->GetMemoryMap(0, ...) reported nonzero size, descsize >= 48 dividing size
+;;   F       kernel-uefi-alloc-region (alloc-type=0, 32 pages) is writable via u64-4k
+;;   D       BS->GetMemoryMap filled the allocated region with a valid descriptor 0
+;;   H       kernel-uefi-alloc-region (alloc-type=2, hint) honours non-zero hint when free
+;;   J       kernel-jump-to (kernel-function-address finish) arrived and shut down QEMU
+
+(defn- mark-when [system-table flag msg]
+  (if (= flag 1)
+    (let [con-out (kernel-load-ptr system-table 64)]
+      (kernel-uefi-call2 con-out 8 con-out msg))
+    1))
+
+(defn- present [word]
+  (if (= word 0) 0 1))
+
+(defn- equal [a b]
+  (if (= a b) 1 0))
+
+(defn- at-least [value floor]
+  (if (< value floor) 0 1))
+
+(defn- both [a b]
+  (if (= a 1) (if (= b 1) 1 0) 0))
+
+(defn- below [value ceiling]
+  (if (< value ceiling) 1 0))
+
+(defn finish [system-table]
+  (let [con-out (kernel-load-ptr system-table 64)
+        j (kernel-uefi-call2 con-out 8 con-out (ucs2 "J\r\n"))
+        runtime (kernel-load-ptr system-table 88)]
+    (kernel-uefi-call4 runtime 104 2 0 0 0)))
+
+(defn efi-main [image-handle system-table]
+  (let [con-out (kernel-load-ptr system-table 64)
+        printed (kernel-uefi-call2 con-out 8 con-out (ucs2 "AIUEOS\r\n"))
+        mU (mark-when system-table (equal printed 0) (ucs2 "U"))
+        guid-head (kernel-load-ptr
+                    (guid "5B1B31A1-9562-11D2-8E3F-00A0C969723B") 0)
+        mG (mark-when system-table (equal guid-head 1284253093421855137) (ucs2 "G"))
+        byte-head (kernel-load-ptr (bytes-literal "0102030405060708") 0)
+        mL (mark-when system-table
+             (if (= byte-head 578437695752307201)
+               (equal (bytes-literal-length "0102030405060708") 8)
+               0)
+             (ucs2 "L"))
+        boot-services (kernel-load-ptr system-table 96)
+        watchdog (kernel-uefi-call4 boot-services 256 0 0 0 0)
+        mW (mark-when system-table (equal watchdog 0) (ucs2 "W"))
+        opened (kernel-uefi-call6
+                 boot-services 280
+                 image-handle
+                 (guid "5B1B31A1-9562-11D2-8E3F-00A0C969723B")
+                 0 image-handle 0 4)
+        mO (mark-when system-table (equal opened 0) (ucs2 "O"))
+        parked (kernel-system-table)
+        mZ (mark-when system-table (equal parked system-table) (ucs2 "Z"))
+        scratch (kernel-scratch-region)
+        wrote (kernel-store-u64-16k scratch 16384 0 8241)
+        mR (mark-when system-table
+             (equal (kernel-load-u64-16k scratch 16384 0) 8241) (ucs2 "R"))
+        cleared (kernel-store-u64-16k scratch 16384 64 0)
+        allocated (kernel-uefi-call4 boot-services 40 0 2 1
+                    (kernel-subregion scratch 16384 64 8))
+        page (kernel-load-u64-16k scratch 16384 64)
+        mA (mark-when system-table
+             (both (equal allocated 0)
+                   (both (present page) (equal (bit-and page 4095) 0)))
+             (ucs2 "A"))
+        cleared-iface (kernel-store-u64-16k scratch 16384 128 0)
+        handled (kernel-uefi-call4 boot-services 152
+                  image-handle
+                  (guid "5B1B31A1-9562-11D2-8E3F-00A0C969723B")
+                  (kernel-subregion scratch 16384 128 8)
+                  0)
+        loaded-image (kernel-load-u64-16k scratch 16384 128)
+        image-base (kernel-load-ptr loaded-image 64)
+        mP (mark-when system-table
+             (both (equal handled 0)
+                   (both (present loaded-image)
+                         (equal (bit-and (kernel-load-ptr image-base 0) 65535) 23117)))
+             (ucs2 "P"))
+        zeroed (kernel-store-u64-16k scratch 16384 192 0)
+        mapped (kernel-uefi-call6 boot-services 56
+                 (kernel-subregion scratch 16384 192 8)
+                 (kernel-subregion scratch 16384 256 8)
+                 (kernel-subregion scratch 16384 200 8)
+                 (kernel-subregion scratch 16384 208 8)
+                 (kernel-subregion scratch 16384 216 8)
+                 0)
+        map-size (kernel-load-u64-16k scratch 16384 192)
+        descriptor-size (kernel-load-u64-16k scratch 16384 208)
+        mM (mark-when system-table
+             (both (present map-size)
+                   (both (at-least descriptor-size 48)
+                         (equal (- map-size (* descriptor-size (quot map-size descriptor-size))) 0)))
+             (ucs2 "M"))
+        owned (kernel-uefi-alloc-region boot-services 40 0 2 32 0)
+        sentinel (kernel-store-u64-4k owned 4096 24 81985529216486895)
+        mF (mark-when system-table
+             (both (present owned)
+                   (equal (kernel-load-u64-4k owned 4096 24) 81985529216486895))
+             (ucs2 "F"))
+        offered (kernel-store-u64-16k scratch 16384 320 131072)
+        filled (kernel-uefi-call6 boot-services 56
+                 (kernel-subregion scratch 16384 320 8)
+                 owned
+                 (kernel-subregion scratch 16384 328 8)
+                 (kernel-subregion scratch 16384 336 8)
+                 (kernel-subregion scratch 16384 344 8)
+                 0)
+        filled-descriptor (kernel-load-u64-16k scratch 16384 336)
+        first-type (kernel-load-u32-4k owned 4096 0)
+        first-start (kernel-load-u64-4k owned 4096 8)
+        first-pages (kernel-load-u64-4k owned 4096 24)
+        mD (mark-when system-table
+             (both (both (equal filled 0) (at-least filled-descriptor 48))
+                   (both (both (present first-pages)
+                               (equal (equal first-pages 81985529216486895) 0))
+                         (both (equal (bit-and first-start 4095) 0)
+                               (below first-type 16))))
+             (ucs2 "D"))
+        freed (kernel-uefi-call2 boot-services 48 page 1)
+        hinted (kernel-uefi-alloc-region boot-services 40 2 2 1 page)
+        mH (mark-when system-table
+             (if (= freed 0) (equal hinted page) 0)
+             (ucs2 "H"))]
+    (kernel-jump-to (kernel-function-address finish) system-table)))
+
+(defn main [] 0)
