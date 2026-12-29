@@ -25,7 +25,7 @@
 ;; the three probes of selfhost-bootstrap.py WASM_PROBES that this gate compiles
 (def wasm-probes
   [["spin" "(defn main [] :i64 (loop [i 0] (if (< i 0) i (recur (inc i)))))"]
-   ["deep" "(defn- f [n :i64] :i64 (if (= n 0) 0 (+ 1 (f (dec n)))))\n(defn main [] :i64 (f 100000000))"]
+   ["deep" "(defn- f [n :i64] :i64 (if (= n 0) 0 (+ 1 (f (dec n)))))\n(defn main [] :i64 (let [w (typed-cap-call :io/write :string :string \"before\\n\")] (f 100000000)))"]
    ["entry" (str "(defn main [] :i64 (let [p (typed-cap-call :cli/args :string :string \"0\")\n"
                  "  s (typed-cap-call :fs/app-data :string :string p) w (typed-cap-call :io/write :string :string s)]\n"
                  "  (string-length s)))")]])
@@ -135,8 +135,8 @@
                     o (w/observe line)]
                 (when-not (every? (fn [[k v]] (= (operator/getitem o k) v)) expect)
                   (fail (str "probe " name ": " o " expected " expect " (" line ")")))
-                (when (and (= name "deep") (not (.get line "wasmTrap")))
-                  (fail (str "probe deep ended without an engine trap: " line)))
+                (when (and (= name "deep") (or (not (.get line "wasmTrap")) (not= (.get line "output") "before\n")))
+                  (fail (str "probe deep ended without an engine trap, or its text is lost: " line)))
                 (when (and (= name "entry") (not= (.get line "output") w/entry-text))
                   (fail (str "probe entry: " line)))
                 (when (and (= name "entry-denied") (not (operator/contains (or (.get line "stderr") "") ":wire 38 :refused")))

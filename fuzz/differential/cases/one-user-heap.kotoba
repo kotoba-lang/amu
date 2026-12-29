@@ -1,0 +1,26 @@
+;; expect: 5506223971
+;; a binary heap in functions: item 0 is the number of entries, the entries follow; 100,000 pushes, then 100,000 pops
+(ns u (:export [main]))
+(defn- swap [h :vector-i64 i :i64 j :i64] :vector-i64
+  (let [a (vector-at h i) b (vector-at h j)] (vector-assoc! (vector-assoc! h i b) j a)))
+(defn- up [h :vector-i64 i :i64] :vector-i64
+  (if (= i 1) h (let [p (quot i 2)] (if (< (vector-at h i) (vector-at h p)) (up (swap h i p) p) h))))
+(defn- least [h :vector-i64 i :i64 n :i64] :i64
+  (let [l (* 2 i) r (+ l 1)
+        m (if (and (<= l n) (< (vector-at h l) (vector-at h i))) l i)]
+    (if (and (<= r n) (< (vector-at h r) (vector-at h m))) r m)))
+(defn- down [h :vector-i64 i :i64 n :i64] :vector-i64
+  (let [m (least h i n)] (if (= m i) h (down (swap h i m) m n))))
+(defn- push [h :vector-i64 x :i64] :vector-i64
+  (let [n (+ (vector-at h 0) 1)
+        g (if (< n (vector-count h)) (vector-assoc! h n x) (vector-conj h x))]
+    (up (vector-assoc! g 0 n) n)))
+(defn- top [h :vector-i64] :i64 (vector-at h 1))
+(defn- pop1 [h :vector-i64] :vector-i64
+  (let [n (vector-at h 0) g (vector-assoc! (swap h 1 n) 0 (- n 1))] (down g 1 (- n 1))))
+(defn- fill [h :vector-i64 i :i64 n :i64 x :i64] :vector-i64
+  (if (= i n) h (recur (push h (rem x 1000003)) (+ i 1) n (rem (+ (* x 1103515245) 12345) 2147483648))))
+(defn main [] :i64
+  (loop [h (fill (vector-conj (vector-i64) 0) 0 100000 42) i 0 last 0 s 0]
+    (if (= i 100000) (+ (* s 10) (if (= (vector-at h 0) 0) 1 0))
+      (let [t (top h)] (recur (pop1 h) (+ i 1) t (if (< t last) -1000000 (rem (+ (* s 31) t) 1000000007)))))))

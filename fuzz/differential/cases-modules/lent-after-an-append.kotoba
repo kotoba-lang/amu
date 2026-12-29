@@ -1,0 +1,8 @@
+;; expect: 199
+;; w has the items of v; the library then changes v itself, and w must not see that. The second v is used after both calls
+(ns lib (:export [poke]))
+(defn poke [v :vector-i64] :i64 (let [_ (vector-assoc! v 0 9)] (vector-at v 0)))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn- once [v :vector-i64] :i64 (let [w (vector-conj v 5) r (l/poke v)] (+ (* 10 (vector-at w 0)) r)))
+(defn- twice [v :vector-i64] :i64 (let [w (vector-conj v 5) r (l/poke v) s (l/poke v)] (+ (* 10 (vector-at w 0)) (- (+ r s) 18))))
+(defn main [] :i64 (+ (* 10 (once (vector-conj (vector-i64) 1))) (- (twice (vector-conj (vector-i64) 1)) 1)))

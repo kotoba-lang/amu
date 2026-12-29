@@ -15,11 +15,12 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { lowerPureForm, TypedMtsLoweringError } from "./lowering.mts";
 import { parsePureForms, PureFormParseError } from "./pure-form.mts";
@@ -304,5 +305,150 @@ describe("S-B restricted-mts refusals", () => {
     const { map } = lowerFixture("e1-property-typo.kotoba");
     const pos = lookupOriginalPosition(map, 29, 57);
     assert.deepEqual(pos, { source: "e1-property-typo.kotoba", line: 11, column: 55 });
+  });
+});
+
+function sha256Text(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function lowerWithRealShapeFixture(fixtureName: string) {
+  const sourceText = readFixture(fixtureName);
+  const result = lowerPureForm({
+    sourceText,
+    sourcePath: fixtureName,
+    profile: "restricted-mts",
+  });
+  const dir = mkdtempSync(path.join(tmpdir(), "amu-typed-mts-realshape-"));
+  const rewritten = result.mtsSource.replaceAll("@osdk/client", "./osdk-real-shape-fixture.mts");
+  writeFileSync(path.join(dir, "osdk-real-shape-fixture.mts"), readFixture("osdk-real-shape-fixture.mts"), "utf8");
+  const base = fixtureName.replace(/\.kotoba$/, "");
+  const mtsPath = path.join(dir, `${base}.mts`);
+  writeFileSync(mtsPath, rewritten, "utf8");
+  return { dir, mtsPath, map: result.map, result };
+}
+
+describe("KOTOBA-1102 real @osdk/client@2.107.0 offline regression & cost-performance evidence", () => {
+  const evidencePath = path.join(testdata, "real-sdk-evidence.json");
+  const benchPath = path.join(here, "benchmarks", "cost-performance-20261227.json");
+
+  it("real-sdk-evidence.json has exact pins, matching SHA-256 hashes, and all 5 scenarios", () => {
+    const evidence = JSON.parse(readFileSync(evidencePath, "utf8"));
+    assert.equal(evidence.schema, "amu.typed-mts-real-sdk-evidence.v1");
+    assert.equal(evidence.issue, "KOTOBA-1102");
+    assert.equal(evidence.versions["@osdk/maker"], "0.103.0");
+    assert.equal(evidence.versions["@osdk/generator"], "2.107.0");
+    assert.equal(evidence.versions["@osdk/client"], "2.107.0");
+    assert.equal(evidence.versions["@osdk/api"], "2.107.0");
+    assert.equal(evidence.versions["@osdk/generator-converters.ontologyir"], "2.107.0");
+    assert.equal(evidence.versions.typescript, "5.8.3");
+    for (const v of Object.values(evidence.versions)) {
+      assert.equal(typeof v, "string");
+      assert.ok(!/[\^~]/.test(v as string), `expected exact pin without ^ or ~, got ${v}`);
+    }
+    assert.equal(evidence.offlineRealShapeFixture.exactDiagnosticParityWithRealSdk, true);
+    assert.equal(
+      evidence.offlineRealShapeFixture.sha256,
+      sha256Text(readFixture("osdk-real-shape-fixture.mts")),
+    );
+    for (const scenario of [evidence.scenarios.positiveParity, evidence.scenarios.E1, evidence.scenarios.E2, evidence.scenarios.E3]) {
+      assert.equal(scenario.inputSha256, sha256Text(readFixture(scenario.fixture)));
+      const lowered = lowerPureForm({
+        sourceText: readFixture(scenario.fixture),
+        sourcePath: scenario.fixture,
+        profile: "restricted-mts",
+      });
+      assert.equal(scenario.loweredMtsSha256, sha256Text(lowered.mtsSource));
+      assert.equal(scenario.loweredMapSha256, sha256Text(lowered.mapJson));
+    }
+    assert.equal(evidence.scenarios.positiveParity.tscErrorCount, 0);
+    assert.equal(evidence.scenarios.positiveParity.runtimeParity.passed, true);
+    assert.deepEqual(evidence.scenarios.E1.realSdkObservedCodes, ["TS2353", "TS2353"]);
+    assert.equal(evidence.scenarios.E1.matchesNormativeExactly, false);
+    assert.equal(evidence.scenarios.negativeControl.passed, true);
+  });
+
+  it(
+    "offline real-shape fixture reproduces exact @osdk/client@2.107.0 diagnostics for parity, E1, E2, and E3",
+    { skip: !TSC_AVAILABLE && "tsc binary unavailable; run with AMU_TSC_BIN set" },
+    () => {
+      const evidence = JSON.parse(readFileSync(evidencePath, "utf8"));
+      const stripMsg = (list: Array<Record<string, unknown>>) =>
+        list.map((d) => ({
+          code: d.code,
+          generatedLine: d.generatedLine,
+          generatedColumn: d.generatedColumn,
+          originalFile: d.originalFile,
+          originalLine: d.originalLine,
+          originalColumn: d.originalColumn,
+          diagnosticClass: d.diagnosticClass,
+        }));
+      for (const scenario of [evidence.scenarios.positiveParity, evidence.scenarios.E1, evidence.scenarios.E2, evidence.scenarios.E3]) {
+        const { dir, mtsPath, map } = lowerWithRealShapeFixture(scenario.fixture);
+        try {
+          const { diagnostics } = runTsc(mtsPath, dir, map);
+          assert.deepEqual(
+            stripMsg(diagnostics as unknown as Array<Record<string, unknown>>),
+            stripMsg(scenario.diagnostics),
+            `mismatch on ${scenario.fixture}`,
+          );
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  it("offline runtime parity executes exported parity.kotoba functions against real-shape fixture", async () => {
+    const { dir, mtsPath } = lowerWithRealShapeFixture("parity.kotoba");
+    try {
+      const fixtureMod = await import(pathToFileURL(path.join(dir, "osdk-real-shape-fixture.mts")).href);
+      fixtureMod.__resetFixtureStore();
+      const parityMod = await import(pathToFileURL(mtsPath).href);
+      const dummyClient = (() => {
+        throw new Error("adapter handles offline mock store");
+      }) as unknown;
+      const created = await parityMod.createTaskAndList(dummyClient, "t-1", "Offline proof", 2);
+      const listed = await parityMod.listOpenTasks(dummyClient);
+      assert.equal(fixtureMod.TaskObject.apiName, "Task");
+      assert.equal(fixtureMod.createTask.apiName, "createTask");
+      assert.equal(fixtureMod.__fixtureStore.applied.length, 1);
+      assert.equal(fixtureMod.__fixtureStore.reads.length, 2);
+      assert.equal(created.data.length, 1);
+      assert.equal(listed.data.length, 1);
+      assert.equal(created.data[0].taskId, "t-1");
+      assert.equal(created.data[0].priority, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("cost-performance-20261227.json is measured, bounded, and matches fixture/output hashes", () => {
+    const bench = JSON.parse(readFileSync(benchPath, "utf8"));
+    assert.equal(bench.schema, "amu.typed-mts-cost-performance.v1");
+    assert.equal(bench.designPolicy, "design-default@2026-12-18.2");
+    assert.equal(bench.measurementStatus, "measured");
+    assert.equal(bench.proposalOnly, true);
+    assert.equal(bench.grantsAuthority, false);
+    assert.ok(bench.measuredRuns >= 5);
+    assert.ok(bench.warmupRuns >= 1);
+    assert.equal(bench.offlineFixtureSha256, sha256Text(readFixture("osdk-real-shape-fixture.mts")));
+    assert.ok(bench.processPeakRssBytes.loweringAllFourFixtures > 0);
+    assert.ok(bench.processPeakRssBytes.tscOfflineMaxAcrossFixtures > 0);
+    for (const [fixtureName, rec] of Object.entries(bench.fixtures) as Array<[string, any]>) {
+      const src = readFixture(fixtureName);
+      const lowered = lowerPureForm({ sourceText: src, sourcePath: fixtureName, profile: "restricted-mts" });
+      assert.equal(rec.inputSha256, sha256Text(src));
+      assert.equal(rec.generatedMtsSha256, sha256Text(lowered.mtsSource));
+      assert.equal(rec.generatedMapSha256, sha256Text(lowered.mapJson));
+      for (const stats of [rec.loweringWallMs, rec.tscOfflineStrictWallMs]) {
+        assert.ok(Number.isFinite(stats.min) && stats.min > 0);
+        assert.ok(Number.isFinite(stats.median) && stats.median >= stats.min && stats.median <= stats.max);
+        assert.ok(Number.isFinite(stats.max) && stats.max >= stats.median);
+        assert.equal(stats.samplesMs.length, bench.measuredRuns);
+      }
+      assert.ok(Number.isFinite(rec.sourceMapReverseMapWallMs.min) && rec.sourceMapReverseMapWallMs.min >= 0);
+      assert.ok(rec.tscOfflinePeakRssBytes > 0);
+    }
   });
 });

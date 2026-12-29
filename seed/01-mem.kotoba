@@ -176,6 +176,24 @@
 
 ;; bytes a .. b-1 of S into M[dst ...], one byte per word. delta = dst - a.
 (defn- mem-cpw [cp :i64] :i64 (cond (< cp 128) 1 (< cp 2048) 2 (< cp 65536) 3 :else 4))
+;; KOTOBA-1094: text of the user is never cut at a counted byte (string-substring S a (+ a 7)): the cut can fall inside a letter,
+;; which ends the program. These compare letter by letter instead, and an answer is found before the first cut could be wrong.
+;; the text w stands at byte a of S and ends at b or before. a is the start of a letter
+(defn- mem-at? [S :string a :i64 b :i64 w :string] :bool
+  (let [n (string-length w)]
+    (if (< (- b a) n) false
+      (loop [i 0]
+        (if (>= i n) true
+          (let [c (string-code-point-at w i)]
+            (if (= (string-code-point-at S (+ a i)) c) (recur (+ i (mem-cpw c))) false)))))))
+;; the byte p of S (from the start of a letter a on) is the start of a letter, or the end of S
+(defn- mem-edge? [S :string a :i64 p :i64] :bool
+  (loop [i a] (if (>= i p) (= i p) (recur (+ i (mem-cpw (string-code-point-at S i)))))))
+(defn- mem-ends? [S :string w :string] :bool
+  (let [n (string-length S) p (- n (string-length w))]
+    (and (>= p 0) (mem-edge? S 0 p) (mem-at? S p n w))))
+;; the letter at S[i] as a text
+(defn- mem-letter [S :string i :i64] :string (string-substring S i (+ i (mem-cpw (string-code-point-at S i)))))
 (defn- mem-cp-byte [cp :i64 at :i64] :i64
   (let [n (mem-cpw cp)]
     (if (= n 1) cp

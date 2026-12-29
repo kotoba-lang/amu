@@ -114,7 +114,7 @@
                                           ** :cwd out :env env :capture_output true :timeout 600))
                       _ (.unlink img ** :missing_ok true)
                       text (operator/add (operator/add (.-stdout p) (.-stderr p)) (b "\n"))
-                      filled (vec (filter #(u/has-bytes? (operator/add full-marker (b (str % "\n"))) text) (range 1 10)))
+                      filled (vec (filter (fn [n] (some #(u/has-bytes? (operator/add full-marker (b (str n %))) text) ["\n" ". "])) (range 1 10)))
                       region (table-region table)
                       hit (or (some #{region} filled) (and (= table "NODE") (some #{1} filled)))
                       ;; Anything else (a crash, an unrelated table, no stray-form refusal) is not a measurement of this table.

@@ -31,6 +31,7 @@
 (def XW-POOL 65536)
 (def XW-NIMPORT 5)
 (defn- xw-nimport [M :vector-i64] :i64 (if (= (vector-at M 204) 1) 10 XW-NIMPORT))
+(def pj-k-wrec 48)   ; L header: 1 when a module linked so far can recurse (xw-recursive?)
 (def pj-k-wtab 47)   ; L header: function values (table slots) of the modules linked so far
 ;; --target wasm32-wasi (ADR 0414): M cell 204 = 1 (free in this phase; xs-clear zeroes it), the imports are the 10
 ;; wasi_snapshot_preview1 functions of seed/82's xw-rt-head (kxrt-wasi-*), kotoba:host is Kotoba code over them,
@@ -333,7 +334,13 @@
 ;; runtime slot call: (context, operands t .. t+n-1)
 (defn- xw-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
   (let [f (xw-slot-fn M slot n)]
-    (if (= f 0) (xg-err M 7101 slot)
+    (cond (= f 0) (xg-err M 7101 slot)
+      ;; KOTOBA-1085: slot 248 only while the mark "items shared" of the handle is set (as xr-own, seed/71)
+      (= slot RT-VECTOR-OWN)
+      (-> M (xw-i32 XW-CTX) (xw-mem 0x28 2 1712) (xw-addr t) (xw-i32 3) (xg-byte 0x74) (xg-byte 0x6a) (xw-i32 4)
+          (xg-byte 0x6b) (xw-mem 0x2d 0 0) (xw-i32 1) (xg-byte 0x71) (xg-byte 0x04) (xg-byte 0x40)
+          (xw-i64 XW-CTX) (xw-args t 0 n) (xw-op 0x10 (xw-idx M f)) (xw-put t) (xg-byte 0x0b))
+      :else
       (-> M (xw-i64 XW-CTX) (xw-args t 0 n) (xw-op 0x10 (xw-idx M f)) (xw-put t)))))
 (defn- xw-rtc [M :vector-i64 slot :i64 n :i64] :vector-i64
   (let [f (xw-slot-fn M slot n)] (if (= f 0) (xg-err M 7101 slot) (xw-op M 0x10 (xw-idx M f)))))
@@ -400,6 +407,29 @@
         (and (= (xg-si M i IF-OP) OP-FN) (let [f (xg-si M i IF-A)] (or (> (xw-inline M f) 0) (< (xw-idx M f) (if (= (vector-at M 204) 1) 10 XW-NIMPORT)))))
           (xw-code M (xw-skip M i))
         :else (xw-code (xw-one M i) (inc i))))
+;; amu#2026: can the program's calls go deeper and deeper? The engine ends a too deep recursion without a word to the
+;; module, so what is still in the output buffer would be lost; such a program writes its text at once (context word 400,
+;; seed/82 kxrt-typed-cap-call), every other one keeps the buffer. depth[f] = the longest chain of calls from f, where a
+;; tail call adds nothing; depth[0] stands for every function that is used as a value, and for the functions of other
+;; modules (FIRST, COUNT), which can call such a value. In a cycle with a call that is not a tail call the depth grows
+;; without end: more than all functions together, or still growing after 64 rounds. Run it after the code: the labels are set.
+(defn- xw-recursive? [M :vector-i64 first :i64 count :i64] :bool
+  (let [n (vector-at M MM-FN-N) end (vector-at M MM-SIR-N) depth (vector-alloc n)]
+    (loop [i 1 f 0 round 0 more false]
+      (if (>= i end)
+        (cond (not more) false (> round 62) true :else (recur 1 0 (inc round) false))
+        (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
+          (cond (= op OP-FN) (recur (inc i) (if (or (xs-rt? M a) (and (>= a first) (< a (+ first count)))) 0 a) round more)
+                (= f 0) (recur (inc i) 0 round more)
+                (not (or (= op OP-CALL) (= op OP-CALLI) (= op OP-FADDR))) (recur (inc i) f round more)
+                (and (= op OP-CALL) (xs-rt? M a)) (recur (inc i) f round more)
+                :else
+                  (let [to (if (= op OP-FADDR) 0 f)
+                        from (cond (= op OP-FADDR) b (= op OP-CALLI) 0 (and (>= a first) (< a (+ first count))) 0 :else a)
+                        d (+ (vector-at depth from) (if (or (= op OP-FADDR) (and (<= c 5) (xg-tail? M (inc i) b 64))) 0 1))]
+                    (cond (<= d (vector-at depth to)) (recur (inc i) f round more)
+                          (> d n) true
+                          :else (let [w (vector-assoc! depth to d)] (recur (inc i) f round true))))))))))
 ;; Imported stubs refer to already-defined functions and have no body in the
 ;; combined module. Runtime imports and inline intrinsics are likewise skipped.
 (defn- xw-project-code [M :vector-i64 i :i64 first :i64 count :i64] :vector-i64
@@ -546,6 +576,7 @@
                  (xw-project-pool-append V) (xw-project-assign L S first count start)
                  (mem-set 203 slot0) (xw-tables 1) (xw-project-code 1 first count))
         slots (vector-at code 203)
+        rec (if (and (pj-ok code) (= (pj-l L pj-k-wrec) 0) (xw-recursive? code first count)) (pj-ls L pj-k-wrec 1) L)
         ready (cond (not (pj-ok code)) code
                     (> slots 65000) (xg-err code 7104 slots)
                     :else (let [t (xw-thunks code 1 (vector-at code MM-FIX-N))] (xg-set t 3 (+ (xg-get t 3) (- slots slot0)))))
@@ -575,7 +606,7 @@
         checked (if (and (pj-ok typed) main? (not (ck-hint-again? H typed))) (drv-main-gate typed S true) typed)]
     (if (and (pj-ok checked) (ck-hint-again? H checked))
       (xw-project-front-h (pj-reset checked) L P S module main? H)
-      (let [placed (if (pj-ok checked) checked (pj-err-back checked L module (pj-l L pj-k-trail)))
+      (let [placed (if (pj-ok checked) checked (pj-err-back checked L S module (pj-l L pj-k-trail)))
             lowered (if (pj-ok placed) (lw-run placed) placed)
             policy (if (pj-ok lowered) (pj-r5b-after lowered L P S module) lowered)]
         (if (pj-ok policy)
@@ -834,7 +865,8 @@
         a11 (xg-pos m10)
         pool (-> m10 (xw-uleb 2) (xg-byte 0) (xw-i32 XW-POOL) (xg-byte 0x0b) (xw-uleb plen))
         m11 (-> (if p (xw-project-pool-emit pool V) (xw-copy pool 0 plen))
-                (xg-byte 0) (xw-i32 (+ XW-CTX 384)) (xg-byte 0x0b) (xw-uleb 16) (xg-bytes XW-POOL 8) (xg-bytes plen 8))]
+                (xg-byte 0) (xw-i32 (+ XW-CTX 384)) (xg-byte 0x0b) (xw-uleb 24) (xg-bytes XW-POOL 8) (xg-bytes plen 8)
+                (xg-bytes (if p (pj-l L pj-k-wrec) (if (xw-recursive? M 0 0) 1 0)) 8))]
     (xw-section m11 11 a11)))
 
 ;; ---- output: magic, version, then every recorded section ----

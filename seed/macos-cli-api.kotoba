@@ -76,9 +76,9 @@
 ;; the place of argument `want` among all arguments; -1 - (the arguments that options take) when want is -1
 (defn- hc-place [want :i64] :i64
   (let [n (hc-raw-argc) run? (and (> n 2) (string=? (hc-raw-arg 0) "run"))]
-    (loop [r 2 v 2]
+    (loop [r 1 v 1]
       (let [s (if (and run? (< r n)) (hc-raw-arg r) "--")]
-        (cond (and (>= want 0) (< want 2)) want
+        (cond (= want 0) 0
               (string=? s "--") (if (< want 0) (- -1 (- r v)) (+ r (- want v)))
               (and (> (hc-option s) 0) (<= (+ r (hc-step (hc-option s))) n)) (recur (+ r (hc-step (hc-option s))) v)
               (= v want) r
@@ -104,13 +104,72 @@
   (let [t (hc-target-word)] (if (hc-public-target? t) t "")))
 (defn- hc-target-width [] :i64
   (cond (= (string-length (hc-target)) 0) 0 (hc-target-form? (hc-raw-arg (hc-target-at))) 1 :else 2))
-;; the place of argument i, and the number of arguments, as the forms of run and compile know them: without those options of
-;; run, and without that option of compile
-(defn- hc-arg [i :i64] :string
-  (let [w (if (< i 1) 0 (hc-target-width))]
-    (hc-raw-arg (cond (= w 0) (hc-place i) (>= i (hc-target-at)) (+ i w) :else i))))
+;; The forms of check, compile and run know one order: the file, --source-path or --source-lock or --receipt, --runtime-profile,
+;; the output, --capabilities, the cache options. A person may write the options in any place before --: the words are read in
+;; that order here. class * 8 + words of an option; 1 for another word (the file); 0 for an option that is not known.
+(defn- hc-class [a :string] :i64
+  (cond (or (= (string-length a) 0) (not= (string-code-point-at a 0) 45)) 1
+        (or (string=? a "--source-path") (string=? a "--source-lock") (string=? a "--receipt")) 10
+        (string=? a "--runtime-profile") 18
+        (or (string=? a "-o") (string=? a "--output") (string=? a "--target") (string=? a "--artifact")) 26
+        (string=? a "--dwarf") 25
+        (string=? a "--capabilities") 33
+        (or (string=? a "--no-cache") (string=? a "--cache-stats")) 41
+        (or (string=? a "--cache-dir") (string=? a "--cache-domain")) 42
+        :else 0))
+;; -- always ends the options and is never the value of one: seed-main refuses an option without its value (hc-bad-option)
+;; before anything else reads the options. 1 = option a takes the next word, 2 = it ends with = and has no value, 0 = neither.
+;; The three options of run count only there.
+(defn- hc-valued [a :string run? :bool] :i64
+  (let [k (hc-option a)]
+    (cond (and (> k 0) (not run?)) 0
+          (> k 4) (if (= (string-length a) (if (= k 6) 14 13)) 2 0)
+          (string=? a "--target=") 2
+          (or (> k 0) (= (rem (hc-class a) 8) 2)) 1
+          :else 0)))
+;; A word that starts with -- is no value either: other options are taken out before these are read, and -- would then stand
+;; behind the option in front of them. Such a file is written ./--name.
+;; every word before -- is looked at, also one that is itself a value: 0, or 4 i + 1 when option i has no value, 4 i + 2 when it is empty, 4 i + 3 when it starts with --
+(defn- hc-bad-option [] :i64
+  (let [n (hc-raw-argc) c (if (> n 0) (hc-raw-arg 0) "") run? (string=? c "run")]
+    (if (not (or run? (string=? c "compile") (string=? c "check"))) 0
+      (loop [r 1]
+        (let [a (if (< r n) (hc-raw-arg r) "--")]
+          (if (string=? a "--") 0
+            (let [v (hc-valued a run?) b (cond (not= v 1) "" (< (+ r 1) n) (hc-raw-arg (+ r 1)) :else "--")]
+              (cond (= v 0) (recur (+ r 1))
+                    (string=? b "--") (+ (* 4 r) 1)
+                    (= (string-index-of b "--") 0) (+ (* 4 r) 3)
+                    (= (string-length b) 0) (+ (* 4 r) 2)
+                    :else (recur (+ r 1))))))))))
+;; the number of arguments, and argument i of them, without the options of run (hc-place) and without the public --target of
+;; compile (at: its place, w: its words)
 (defn- hc-argc [] :i64
   (let [w (hc-target-width)] (- (hc-raw-argc) (if (= w 0) (- -1 (hc-place -1)) w))))
+(defn- hc-word [i :i64 at :i64 w :i64] :string (hc-raw-arg (cond (= w 0) (hc-place i) (>= i at) (+ i w) :else i)))
+;; the number of words to put in order, or 0 when they are in order or are no such command. r: the place among all arguments
+(defn- hc-unordered [at :i64 w :i64] :i64
+  (let [c (hc-raw-arg 0) n (hc-raw-argc) run? (string=? c "run")]
+    (if (not (or run? (string=? c "compile") (string=? c "check"))) 0
+      (loop [r 1 i 1 last 0 files 0 ordered true]
+        (let [a (if (< r n) (hc-raw-arg r) "--") p (if run? (hc-option a) 0)]
+          (cond (string=? a "--") (if (or ordered (not= files 1)) 0 i)
+                (and (> w 0) (= r at)) (recur (+ r w) i last files ordered)
+                (and (> p 0) (<= (+ r (hc-step p)) n)) (recur (+ r (hc-step p)) i last files ordered)
+                :else
+                  (let [o (hc-class a) k (quot o 8) m (rem o 8)]
+                    (if (or (= o 0) (> (+ r m) n)) 0
+                      (recur (+ r m) (+ i m) k (if (= k 0) (+ files 1) files) (and ordered (>= k last)))))))))))
+(defn- hc-arg [i :i64] :string
+  (let [w (if (< i 1) 0 (hc-target-width)) at (if (= w 0) 0 (hc-target-at)) e (if (< i 1) 0 (hc-unordered at w))]
+    (if (>= i e) (hc-word i at w)
+      (loop [k 0 j 1 p 1]
+        (cond (> k 5) (hc-word i at w)
+              (>= j e) (recur (+ k 1) 1 p)
+              :else (let [o (hc-class (hc-word j at w)) m (rem o 8)]
+                      (cond (not= (quot o 8) k) (recur k (+ j m) p)
+                            (< i (+ p m)) (hc-word (+ j (- i p)) at w)
+                            :else (recur k (+ j m) (+ p m)))))))))
 (defn- hc-end [v :vector-i64 start :i64] :i64
   (loop [i start]
     (if (or (>= i (vector-count v)) (= (vector-at v i) 0)) i (recur (+ i 1)))))

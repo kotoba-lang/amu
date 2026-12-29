@@ -1,0 +1,8 @@
+;; expect: 207106
+;; the address of the items is known in the loop when the first change moves them
+(ns u (:export [main]))
+(defn- run [v :vector-i64 n :i64] :i64
+  (loop [i 0 s 0]
+    (if (= i n) s
+      (let [a (vector-at v 0) b (vector-at v 1) _ (vector-assoc! v 0 (+ a 1)) c (vector-at v 0)] (recur (+ i 1) (+ (* s 2) a b c))))))
+(defn main [] :i64 (let [v [1 2 3] w (conj v 4) s (run w 5)] (+ (* 1000 s) (* 100 (vector-at v 0)) (vector-at w 0))))

@@ -45,6 +45,24 @@
   (io-fs2-text 65 path ""))
 
 
+;; KOTOBA-1094: 0 when the file is UTF-8 text, else the place of the first byte that is not: line * 2^24 + column. It reads the
+;; bytes, because a file that is not text stops the program when it is read as text.
+(defn- io-not-text [path :string] :i64
+  (arena-scope
+    (let [b (typed-cap-call :fs/app-data :string :bytes (io-fs2-header 65 path)) n (bytes-count b)]
+      (loop [i 5 ln 1 col 1]
+        (if (>= i n) 0
+          (let [c (bytes-at b i)
+                w (cond (< c 128) 1 (< c 194) 0 (< c 224) 2 (< c 240) 3 (< c 245) 4 :else 0)
+                d (if (and (> w 1) (<= (+ i w) n)) (bytes-at b (+ i 1)) 0)]
+            (if (and (> w 0) (<= (+ i w) n)
+                     (or (= w 1)
+                         (and (= (bit-and d 192) 128)
+                              (not (or (and (= c 224) (< d 160)) (and (= c 237) (>= d 160)) (and (= c 240) (< d 144)) (and (= c 244) (>= d 144))))
+                              (or (< w 3) (= (bit-and (bytes-at b (+ i 2)) 192) 128))
+                              (or (< w 4) (= (bit-and (bytes-at b (+ i 3)) 192) 128)))))
+              (if (= c 10) (recur (+ i 1) (+ ln 1) 1) (recur (+ i w) ln (+ col 1)))
+              (+ (* ln 16777216) col))))))))
 (defn- io-write-text [path :string s :string] :i64
   (let [r (io-fs2-text 66 path s)]
     (string-length r)))
@@ -165,6 +183,7 @@
     11 "range with a start and an end too far apart"
     12 "it asked for "
     13 ", which is not allowed"
+    14 "the page gave no text for :io/read"
     18 "the same key twice in a map"
     19 "no branch matches the value"
     20 "pop of an empty vector"

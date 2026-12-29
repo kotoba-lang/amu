@@ -1,0 +1,10 @@
+;; expect: 12
+;; mid uses its parameter only once, but its caller reads it again
+(ns lib (:export [add first1 set1 same]))
+(defn add [v :vector-i64 x :i64] :vector-i64 (vector-conj v x))
+(defn first1 [v :vector-i64] :i64 (vector-at v 0))
+(defn set1 [v :vector-i64 x :i64] :vector-i64 (vector-assoc! v 0 x))
+(defn same [v :vector-i64] :vector-i64 v)
+(ns main (:require [lib :as l]) (:export [main]))
+(defn- mid [v :vector-i64] :i64 (l/first1 (l/set1 (l/add v 5) 2)))
+(defn main [] :i64 (let [a (l/add (vector-i64) 1) r (mid a)] (+ (* 10 (l/first1 a)) r)))

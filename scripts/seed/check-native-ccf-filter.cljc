@@ -47,8 +47,8 @@
         image (build "oracle" text)]
     (run "original-evaluator-equivalence" [image])
     (run "wrong-mode" [image "fail"] :expected 1)
-    (doseq [[name old new] [["word-bound" "(and (>= w 0) (<= w 4294967295)" "(and true true"]
-                            ["adrp" "(not= page 2415919104)" "true"]
+    (doseq [[name old new] [["word-bound" "(if (or (< w 0) (> w 4294967295)) false" "(if false false"]
+                            ["adrp" "(if (= page 2415919104) false" "(if false false"]
                             ["class-adr-bit" "67835469688274944" "67835469688209408"]
                             ["class-literal-bit" "67835469688274944" "67835469671497728"]]]
       (u/chk (= 1 (.count fragment old)) name)

@@ -1,0 +1,8 @@
+;; expect: 3009
+;; a library takes a vector out of an option that is still used
+(ns lib (:export [back]))
+(defn back [o [:option :vector-i64]] :vector-i64 (option-or o (vector-alloc 1)))
+(ns main (:export [main]) (:require [lib :as l]))
+(defn- mk [n :i64] :vector-i64 (vector-conj (vector-conj (vector-conj (vector-alloc 0) n) 2) 3))
+(defn- go [n :i64] :i64 (let [v (mk n)] (let [o (option-some-of [:option :vector-i64] v) w (l/back o) u (vector-conj w 4) z (vector-assoc! u 0 9)] (+ (* 1000 (vector-at (option-or o (vector-alloc 1)) 0)) (vector-at u 0)))))
+(defn main [] :i64 (go 3))

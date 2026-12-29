@@ -1,0 +1,8 @@
+;; expect: 140279999
+;; a loop with an arena-scope must not copy the older vector in every round (memory)
+(ns u (:export [main]))
+(defn main [] :i64
+  (let [a (vector-alloc 1000)]
+    (loop [i 0 s 0]
+      (if (= i 140000) (+ s (vector-at a 0))
+        (let [n (arena-scope (vector-count (conj a i))) _ (vector-assoc! a 0 i)] (recur (+ i 1) (+ s n)))))))

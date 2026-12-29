@@ -1,8 +1,8 @@
 """Maps and sets that cross module borders (KOTOBA-1086): the result of each project against the expected one.
 projects.py COMPILER RUNNER: x86-64 Linux; RUNNER is seed/x86_64-kx64-runner.kotoba
 projects.py bin/amu - macos: the public command line on macOS"""
-import hashlib,os,re,subprocess,sys,tempfile
-C=os.path.abspath(sys.argv[1]); D=os.path.realpath(tempfile.mkdtemp()); 
+import atexit,hashlib,os,re,shutil,subprocess,sys,tempfile
+C=os.path.abspath(sys.argv[1]); D=os.path.realpath(tempfile.mkdtemp()); atexit.register(shutil.rmtree,D,True); 
 F0={"a":"""(ns a (:export [mk look mks]))
 (defn mk [n :i64] [:map :i64 :i64] (loop [i 0 m (typed-map-new [:map :i64 :i64])] (if (= i n) m (recur (+ i 1) (assoc m i (* 2 i))))))
 (defn mks [n :i64] [:set :string] (loop [i 0 m (typed-set-new [:set :string])] (if (= i n) m (recur (+ i 1) (conj m (string-from-i64 i))))))

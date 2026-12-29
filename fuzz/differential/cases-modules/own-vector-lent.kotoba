@@ -1,0 +1,6 @@
+;; expect: 12
+;; main made v and reads it after the call, so v is not given: the append in the library must not change v
+(ns lib (:export [next1]))
+(defn next1 [v :vector-i64] :i64 (let [c (vector-assoc! (vector-conj v 5) 0 2)] (vector-at c 0)))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn main [] :i64 (let [v (vector-conj (vector-i64) 1) r (l/next1 v)] (+ (* 10 (vector-at v 0)) r)))

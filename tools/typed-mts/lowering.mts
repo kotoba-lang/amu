@@ -619,7 +619,8 @@ export function lowerPureForm(input: LoweringInput): LoweringResult {
       const pType = asKw(paramsVec.items[i + 1], "lam parameter type", filePath, paramsVec.items[i + 1]!.span);
       paramsOut.push(`${toCamel(pSym)}: ${mapKotobaType(pType)}`);
     }
-    const exp = exportedNames.has(rawName) ? "export " : "";
+    const isExported = exportedNames.has(rawName) || exportedNames.has(toCamel(rawName));
+    const exp = isExported ? "export " : "";
     const needsAsync = declaredCaps.has("osdk/read") || declaredCaps.has("osdk/write");
     em.writeLine(`${exp}${needsAsync ? "async " : ""}function ${toCamel(rawName)}(${paramsOut.join(", ")}): ${mapKotobaType(resultRaw)} {`, lamForm.span);
     for (let i = 0; i < body.length; i++) {
@@ -646,12 +647,13 @@ export function lowerPureForm(input: LoweringInput): LoweringResult {
       // Plain value def: (def NAME :type VALUE). When the type element is
       // absent (two-element def), fall back to an unannotated const.
       const maybeType = form.items[2];
+      const isExported = exportedNames.has(rawName) || exportedNames.has(toCamel(rawName));
       if (maybeType && maybeType.kind === "kw") {
         const typeRaw = maybeType.value;
-        em.write(`${exportedNames.has(rawName) ? "export " : ""}const ${toCamel(rawName)}: ${mapKotobaType(typeRaw)} = `, form.span);
+        em.write(`${isExported ? "export " : ""}const ${toCamel(rawName)}: ${mapKotobaType(typeRaw)} = `, form.span);
         emitExpr(form.items[3]!);
       } else {
-        em.write(`${exportedNames.has(rawName) ? "export " : ""}const ${toCamel(rawName)} = `, form.span);
+        em.write(`${isExported ? "export " : ""}const ${toCamel(rawName)} = `, form.span);
         emitExpr(value!);
       }
       em.writeLine(";");

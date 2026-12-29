@@ -1,0 +1,9 @@
+;; expect: 12
+;; main still reads a after the library made b from it, so the change of b must not show in a
+(ns lib (:export [add first1 set1 same]))
+(defn add [v :vector-i64 x :i64] :vector-i64 (vector-conj v x))
+(defn first1 [v :vector-i64] :i64 (vector-at v 0))
+(defn set1 [v :vector-i64 x :i64] :vector-i64 (vector-assoc! v 0 x))
+(defn same [v :vector-i64] :vector-i64 v)
+(ns main (:require [lib :as l]) (:export [main]))
+(defn main [] :i64 (let [a (l/add (vector-i64) 1) b (l/add a 5) c (l/set1 b 2)] (+ (* 10 (l/first1 a)) (l/first1 c))))

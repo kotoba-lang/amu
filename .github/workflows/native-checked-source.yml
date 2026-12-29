@@ -3,6 +3,8 @@ name: native-checked-source
 on:
   workflow_dispatch:
   pull_request:
+    # a draft that is marked as ready starts everything
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: &paths
       - "seed/**"
       - "bin/amu-linux-x86_64"
@@ -35,6 +37,7 @@ env:
   KOTOBA_NATIVE_SLOT_CAPACITY: "2"
 jobs:
   source:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     strategy:
       fail-fast: false
       matrix:

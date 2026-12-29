@@ -1,0 +1,4 @@
+;; expect: 12392341235
+;; two vectors made from the same one, one is changed
+(ns u (:export [main]))
+(defn main [] :i64 (let [v [1 2 3] a (conj v 4) b (conj v 5) _ (vector-assoc! a 0 9)] (+ (* 100000000 (reduce (fn [h x] (+ (* h 10) x)) 0 v)) (* 10000 (reduce (fn [h x] (+ (* h 10) x)) 0 a)) (reduce (fn [h x] (+ (* h 10) x)) 0 b))))

@@ -1,0 +1,13 @@
+;; expect: 96889692
+;; a stack in a record; one of its functions is in the main module
+(ns lib (:export [push peek1 mk]))
+(defrecord Stack [items :vector-i64 n :i64])
+(defn mk [] [:ref :lib/Stack] (->Stack (vector-i64) 0))
+(defn push [s [:ref :lib/Stack] x :i64] [:ref :lib/Stack]
+  (let [v (:items s) n (:n s)] (->Stack (if (< n (vector-count v)) (vector-assoc! v n x) (vector-conj v x)) (+ n 1))))
+(defn peek1 [s [:ref :lib/Stack]] :i64 (vector-at (:items s) (- (:n s) 1)))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn- pop1 [s [:ref :lib/Stack]] [:ref :lib/Stack] (assoc s :n (- (:n s) 1)))
+(defn main [] :i64
+  (let [s (loop [s (l/mk) i 0] (if (= i 40000) s (recur (pop1 (l/push (l/push s i) (* 2 i))) (+ i 1))))]
+    (loop [s s a 0] (if (= (:n s) 0) a (recur (pop1 s) (rem (+ (* a 7) (l/peek1 s)) 1000000007))))))

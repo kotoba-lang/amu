@@ -43,6 +43,9 @@
 // and stderr are also streamed as {localOutput:{fd,bytes}}. These messages
 // do not reach a service or grant network authority. Wire 41 cannot at the
 // same time be bound to a broker operation. Without JSPI reads fail closed.
+// A granted read that brings no text (ok is not true, too long, not valid
+// Unicode) answers -2: the program stops with exit 120 and "the page gave no
+// text for :io/read"; -3 is a request that is not a length. Neither is a refusal.
 // For localStdio, only the last 64 KiB of each stream is retained in the final
 // result; stdoutTruncated/stderrTruncated indicate earlier streamed data.
 // localOutputAck opts into JSPI backpressure: at most one 64 KiB output
@@ -51,7 +54,7 @@
 //
 // Imports (module "kotoba:host"), all i64:
 //   write(fd, ptr, len) -> len   fd 1 = stdout, 2 = stderr; other fds -> -9 (EBADF)
-//   cap(wire, ptr, len) -> length or -1
+//   cap(wire, ptr, len) -> length or -1 (a local read also -2 and -3, above)
 //                                an unbound wire -> -1. A bound wire's request
 //                                (UTF-8 "METHOD TARGET", then optionally "\n"
 //                                and the body; TARGET is resolved against the
@@ -181,23 +184,23 @@ function kotobaWasm32BrowserStaticHost() {
             request = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(memory.buffer, Number(ptr), Number(len)).slice());
           } catch (e) { capLog.push({ wire: w, outcome: "refused", error: "request is not UTF-8" }); return -1n; }
           if (w === 41 && localStdio && allow.has(41)) {
-            if (!/^(?:|0|[1-9][0-9]{0,6})$/.test(request) || Number(request || 0) > 1048576) return -1n;
+            if (!/^(?:|0|[1-9][0-9]{0,6})$/.test(request) || Number(request || 0) > 1048576) return -3n;
             if (request === "0") { capAnswer = new Uint8Array(); return 0n; }
             const reply = await self.kotobaLocalRead(request);
-            if (!reply || reply.ok !== true || typeof reply.content !== "string") return -1n;
+            if (!reply || reply.ok !== true || typeof reply.content !== "string") return -2n;
             const content = reply.content;
-            if (content.length > 1048576) return -1n;
+            if (content.length > 1048576) return -2n;
             for (let i = 0; i < content.length; i++) {
               const c = content.charCodeAt(i);
               if (c >= 0xd800 && c <= 0xdbff) {
-                if (++i >= content.length || content.charCodeAt(i) < 0xdc00 || content.charCodeAt(i) > 0xdfff) return -1n;
-              } else if (c >= 0xdc00 && c <= 0xdfff) return -1n;
+                if (++i >= content.length || content.charCodeAt(i) < 0xdc00 || content.charCodeAt(i) > 0xdfff) return -2n;
+              } else if (c >= 0xdc00 && c <= 0xdfff) return -2n;
             }
             const bytes = new TextEncoder().encode(content);
             const limit = request === "" ? 1048576 : Number(request);
-            if (bytes.length > limit + (request === "" ? 0 : 3)) return -1n;
+            if (bytes.length > limit + (request === "" ? 0 : 3)) return -2n;
             if (request !== "" && bytes.length > limit) {
-              try { new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, limit)); return -1n; }
+              try { new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, limit)); return -2n; }
               catch (_) { /* a read may finish the final split code point */ }
             }
             capAnswer = bytes;

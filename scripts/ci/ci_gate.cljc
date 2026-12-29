@@ -9,8 +9,12 @@
 ;; * key / restore_keys: the cache key for a marker or a derived-artifact cache,
 ;;   made of a content hash of the job's inputs (every tracked file except the
 ;;   inert ones) plus the runner arch and the tier. Pushes to main, the schedule
-;;   and manual dispatch never skip: they run the full suite as the safety net and
+;;   and manual dispatch never skip on a key: they run the full suite as the safety net and
 ;;   only write markers/caches. The caller saves a marker only after a job passed.
+;; * tested: did the merge group already pass these jobs for this same commit? Only a push to
+;;   main asks, and only for jobs that do the same work in both runs (the caller names them).
+;;   The jobs that do more on main (G2/G3, the x86-64 suites, the x86-dupes shard) never ask.
+;;   Any doubt (no answer, no run, a job missing or not green) means: not tested, run it.
 ;;
 ;; Two kinds:
 ;;   marker  key over the whole tree (minus inert files); a hit means this exact
@@ -179,6 +183,59 @@
        (let [names (changed-files (get env "GITHUB_REPOSITORY") base head (get env "GITHUB_TOKEN") opener)]
          (boolean (and (seq names) (every? inert? names))))))))
 
+(defn- api-get [path token opener]
+  (let [request (urllib.request/Request (str "https://api.github.com/repos/" path)
+                                        ** :headers {"Accept" "application/vnd.github+json"
+                                                     "Authorization" (str "Bearer " token)
+                                                     "X-GitHub-Api-Version" "2022-11-28"})]
+    (with-open [response (opener request 30)]
+      (json/load response))))
+
+(defn- workflow-path
+  "owner/repo/.github/workflows/x.yml@refs/heads/main -> .github/workflows/x.yml"
+  [env repo]
+  (let [ref (get env "GITHUB_WORKFLOW_REF" "")
+        path (first (.split ref "@" 1))]
+    (when (str/starts-with? path (str repo "/"))
+      (subs path (inc (count repo))))))
+
+(defn merge-group-passed?
+  "True when one merge-group run of this workflow for exactly this commit has every named job green."
+  ([names env] (merge-group-passed? names env default-opener))
+  ([names env opener]
+   (let [repo (get env "GITHUB_REPOSITORY" "") sha (get env "GITHUB_SHA" "") token (get env "GITHUB_TOKEN" "")
+         workflow (workflow-path env repo)]
+     (if-not (and (seq names) (seq repo) (seq token) (seq workflow) (= 40 (count sha))
+                  (= "push" (get env "GITHUB_EVENT_NAME")) (= "refs/heads/main" (get env "GITHUB_REF")))
+       false
+       (try
+         (let [listing (api-get (str repo "/actions/runs?event=merge_group&head_sha=" sha "&per_page=100") token opener)
+               ours (vec (for [run (or (get listing "workflow_runs") [])
+                               :when (and (= "merge_group" (get run "event"))
+                                          (= sha (get run "head_sha"))
+                                          (= workflow (get run "path"))
+                                          (str/starts-with? (or (get run "head_branch") "") "gh-readonly-queue/main/"))]
+                           (get run "id")))]
+           (boolean
+            (some (fn [id]
+                    (let [jobs (or (get (api-get (str repo "/actions/runs/" id "/jobs?per_page=100") token opener) "jobs") [])
+                          results (fn [name] (vec (for [job jobs :when (= name (get job "name"))] (get job "conclusion"))))]
+                      (every? #(= ["success"] (results %)) names)))
+                  ours)))
+         (catch python/Exception error ; an unknown answer never skips
+           (.write sys/stderr (str "merge group look-up unavailable: " error "\n"))
+           false))))))
+
+(defn tested?
+  "MG_JOBS: job names separated by |. TESTED_BY: \"true\" when a job this one takes files from was skipped as tested; that job
+  asked for this one's name too, so the answer is handed down and the two can not disagree."
+  ([kind env] (tested? kind env default-opener))
+  ([kind env opener]
+   (cond
+     (or (not= kind "marker") (not= "push" (get env "GITHUB_EVENT_NAME"))) false
+     (= "true" (get env "TESTED_BY")) true
+     :else (merge-group-passed? (vec (filter seq (map str/trim (.split (get env "MG_JOBS" "") "|")))) env opener))))
+
 (defn emit [values path]
   (let [lines (apply str (for [[k v] values] (str (name k) "=" v "\n")))]
     (.write sys/stdout lines)
@@ -212,6 +269,7 @@
          always (not= tier "pr")
          path (get env "GITHUB_OUTPUT")]
      (emit [[:docs_only (if inert-only "true" "false")] [:always_run (if always "true" "false")] [:tier tier]
+            [:tested (if (tested? kind env) "true" "false")]
             [:inputs n] [:digest digest] [:key exact]
             [:restore (if (or inert-only always) "false" "true")]]
            path)

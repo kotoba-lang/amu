@@ -1,0 +1,8 @@
+;; expect: 9003
+;; a library changes one argument; the other one is the vector the first was made from
+(ns lib (:export [change-first]))
+(defn change-first [v :vector-i64 w :vector-i64] :i64 (let [z (vector-assoc! v 0 9)] (+ (* 1000 (vector-at v 0)) (vector-at w 0))))
+(ns main (:export [main]) (:require [lib :as l]))
+(defn- mk [n :i64] :vector-i64 (vector-conj (vector-conj (vector-conj (vector-alloc 0) n) 2) 3))
+(defn- go [n :i64] :i64 (let [v (mk n)] (let [w (vector-conj v 4)] (l/change-first w v))))
+(defn main [] :i64 (go 3))

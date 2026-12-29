@@ -135,7 +135,7 @@ actual guest receipts; full scheduling and shared Browser remain separate.
 - The complete candidate uses `seed/FULL-MANIFEST` (48 modules), retaining
   every adopted core module. Static OUT is 12MiB because the complete
   TCP/spawn image exceeded the old 8MiB bound. The complete static profile
-  also uses LitB1MiB, TOK1048576, NODE851968, FN10240, SIR655360 and MM-WORDS33,325,056 (<2^25).
+  also uses LitB1MiB, TOK1064960, NODE851968, FN10240, SIR688128 and MM-WORDS33,521,664 (<2^25).
   TOK is not fixed: it was raised from 786432 by owner decision (2026-11-01, JUN-737), and
   `scripts/seed/check-token-headroom-native.cljc` (native-definition-graph `headroom` job) reports
   the TOK/NODE/FN table headroom of the largest static builds and fails below its floors. Change any capacity through the `seed/MEMORY-MAP` static
@@ -313,7 +313,10 @@ Every job of `selfhost-native` and of the other native workflows starts with `./
   jobs (`bootstrap-arm64-root`, `one-compiler-arm64`, `x86-native-qualification`, `x86-complete`) restore the exact
   derived compiler files when their inputs (tree minus gate-only `check-*`/`test_*` scripts they do not reference)
   are unchanged. Markers/caches are saved only after a job passed.
-- push to main, the schedule and workflow_dispatch never skip and never restore: they run the full suite and only save.
+- The schedule and workflow_dispatch never skip and never restore: they run the full suite and only save. A push to main
+  does the same with one exception: a `selfhost-native` job that does the same work in the merge group names itself in
+  `merge-group-jobs`, and skips when the merge group passed it for the same commit (compared by commit, not by tree; a
+  failed look-up runs the job). A job that does more on main than in the merge group must never name itself there.
 - A new gate-only script that a derivation starts to call must be reachable by name from the derivation's roots in
   the workflow (`roots:`), or its edits will not bust that derivation's key.
 

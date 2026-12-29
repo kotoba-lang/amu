@@ -1,0 +1,5 @@
+;; expect: 19
+;; one vector given for two parameters: one is appended to and changed, the other is read
+(ns p (:export [main]))
+(defn- g [a :vector-i64 b :vector-i64 n :i64] :i64 (if (> n 0) (+ 0 (g a b (- n 1))) (let [w (vector-conj a 7) _ (vector-assoc! w 0 9)] (+ (* 10 (vector-at b 0)) (vector-at w 0)))))
+(defn main [] :i64 (let [v (vector-conj [1 2] 3)] (g v v 2)))

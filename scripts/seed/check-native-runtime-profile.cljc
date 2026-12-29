@@ -116,12 +116,13 @@
       (u/chk (and (not (zero? (.-returncode r))) (u/has-bytes? (.encode "vector-table-exhausted") (.-stderr r)) (= standard (get fields "vectors"))))
       (.append (u/geti report "mutations") (u/pydict "name" "wrong-profile-selection" "builtSuccessfully" true "executed" true
                                                     "compiler" (u/pin mutant) "image" (u/pin bad)))
-      ;; Real unchanged growth-row limit, including the exact-copy fallback.
+      ;; Real unchanged growth-row limit, including the exact-copy fallback. A copy whose region is not full has room for
+      ;; four more items (kxrt-conj-regular), so each turn needs 1 + 1 + 6 items and the last one 1 + 1 + 2.
       (let [region-source (.read_text (.joinpath root "seed/tests/native-profile-region-bound.kotoba"))
             region (build "region-at-limit-plus-one" region-source :profile "large-vectors-v1")
             [r fields] (observe "region-at-limit-plus-one" region)]
         (u/chk (and (zero? (.-returncode r)) (ok-result? (.-stdout r))))
-        (u/chk (= {"regions" standard "reserved-words" (* standard 2) "vectors" (* (inc standard) 3) "vector-items" (- (* (inc standard) 6) 2)}
+        (u/chk (= {"regions" standard "reserved-words" (* standard 4) "vectors" (* (inc standard) 3) "vector-items" (- (* (inc standard) 8) 4)}
                   (into {} (for [k ["regions" "reserved-words" "vectors" "vector-items"]] [k (get fields k)]))))
         (let [region-marker "(def KXRT-REGIONS 4194304)"
               _ (u/chk (= 2 (.count unity region-marker)))
@@ -129,7 +130,7 @@
               region-bad (build "region-mutant" region-source :profile "large-vectors-v1" :producer region-mutant)
               [r fields] (observe "detect-region-mutant" region-bad)]
           (u/chk (and (zero? (.-returncode r)) (ok-result? (.-stdout r))))
-          (u/chk (and (= (inc standard) (get fields "regions")) (= (* (inc standard) 2) (get fields "reserved-words"))))
+          (u/chk (and (= (inc standard) (get fields "regions")) (= (* (inc standard) 4) (get fields "reserved-words"))))
           (.append (u/geti report "mutations") (u/pydict "name" "region-limit-broadening" "builtSuccessfully" true "executed" true
                                                         "compiler" (u/pin region-mutant) "image" (u/pin region-bad)
                                                         "detectedBy" "native arena accounting differs from fixed region oracle"))))
@@ -142,11 +143,11 @@
         (.append (u/geti report "mutations") (u/pydict "name" "off-by-one-vector-bound" "builtSuccessfully" true "executed" true
                                                       "compiler" (u/pin bound-mutant) "image" (u/pin bound-bad)
                                                       "detectedBy" "missing named vector-table refusal")))
-      (let [highwater "r (kxrt-store64 (+ (kxrt-gl 688) (* u 8)) 0) high (if (> (+ off n) (kxrt-gl 760)) (kxrt-gs 760 (+ off n)) 0) w (kxrt-gs 48 (inc u))"
-            without "r (kxrt-store64 (+ (kxrt-gl 688) (* u 8)) 0) w (kxrt-gs 48 (inc u))"]
+      (let [highwater "high (if (> e (kxrt-load64 (+ g 760))) (kxrt-store64 (+ g 760) e) 0) w (kxrt-store64 (+ g 48) (inc u))"
+            without "w (kxrt-store64 (+ g 48) (inc u))"]
         (u/chk (= 2 (.count unity highwater)))
         (doseq [[name changed] [["missing-watermark" (.replace unity highwater without)]
-                                ["relative-watermark" (.replace unity "(kxrt-gs 760 (+ off n))" "(kxrt-gs 760 n)")]
+                                ["relative-watermark" (.replace unity "(kxrt-store64 (+ g 760) e)" "(kxrt-store64 (+ g 760) n)")]
                                 ["last-word" (.replace unity "byte-end (+ base (* 8 count))" "byte-end (+ base (* 8 (if (> count 0) (dec count) 0)))")]]]
           (let [mutated (build (str name "-compiler") changed)
                 bad (build (str name "-oracle") zero-source :profile "large-vectors-v1" :producer mutated)

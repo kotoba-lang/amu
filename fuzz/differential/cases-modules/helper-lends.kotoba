@@ -1,0 +1,10 @@
+;; expect: 1212
+;; helper does not use v after the call, but its own caller does; the second time v comes from the library
+(ns lib (:export [next1 make]))
+(defn next1 [v :vector-i64] :i64 (let [c (vector-assoc! (vector-conj v 5) 0 2)] (vector-at c 0)))
+(defn make [x :i64] :vector-i64 (vector-conj (vector-i64) x))
+(ns main (:require [lib :as l]) (:export [main]))
+(defn- helper [v :vector-i64] :i64 (l/next1 v))
+(defn- twice [v :vector-i64] :i64 (let [r (helper v)] (+ (* 10 (vector-at v 0)) r)))
+(defn- made [] :i64 (let [v (l/make 1) r (l/next1 v)] (+ (* 10 (vector-at v 0)) r)))
+(defn main [] :i64 (+ (* 100 (twice (vector-conj (vector-i64) 1))) (made)))

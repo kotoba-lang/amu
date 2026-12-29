@@ -185,6 +185,36 @@
         (u/chk (and (not= 0 code) (not (str/includes? err "asked for"))) (str name code out err))))
     (println "limits, names, inference, faults")
 
+    ;; run and compile must not share a cache entry (compile checks ungranted caps that run stops at runtime)
+    (when dev?
+      (let [cdir (str (.joinpath output "run-compile-cache"))]
+        (doseq [[name body] [["clock" "(defn main [] :i64 (let [x (typed-cap-call 7 :string :string \"wall\")] 0))"]
+                             ["dial" (str "(defn main [] :i64 " call ")")]
+                             ["plain" "(defn main [] :i64 42)"]]]
+          (let [d (folder (str "rc-order-" name) {"p.kotoba" (single "" body)})
+                out (.joinpath d "out")
+                rm-out (fn [] (when (.exists out) (.unlink out)))
+                cache ["--cache-dir" cdir]
+                nc-r (amu-in d "run" "p.kotoba" "--no-cache")
+                _ (rm-out)
+                nc-c (amu-in d "compile" "p.kotoba" "-o" "out" "--no-cache")
+                nc-ex (.exists out)
+                _ (rm-out)
+                r1 (apply amu-in d "run" "p.kotoba" cache)
+                c1 (apply amu-in d "compile" "p.kotoba" "-o" "out" cache)
+                c1-ex (.exists out)
+                _ (rm-out)
+                c2 (apply amu-in d "compile" "p.kotoba" "-o" "out" cache)
+                c2-ex (.exists out)
+                r2 (apply amu-in d "run" "p.kotoba" cache)]
+            (want (str "run-then-compile run " name) r1 nc-r)
+            (want (str "run-then-compile compile " name) c1 nc-c)
+            (want (str "run-then-compile compile-exists " name) c1-ex nc-ex)
+            (want (str "compile-then-run compile " name) c2 nc-c)
+            (want (str "compile-then-run run " name) r2 nc-r)
+            (want (str "compile-then-run compile-exists " name) c2-ex nc-ex)))
+        (println "run-compile cache isolation")))
+
     (when projects?
       (let [app (fn [clause] (str "(ns app (:require [lib :as l]) (:export [main])" clause ")\n(defn main [] :i64 (l/go 1))\n"))
             lib (str "(ns lib (:require [deep :as d]) (:export [go]))\n(defn go [x :i64] :i64 (d/deep x))\n")

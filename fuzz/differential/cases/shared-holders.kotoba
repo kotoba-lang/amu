@@ -1,0 +1,10 @@
+;; expect: 4956936
+;; a shared vector passed to a function, kept in a map, in a record and in a list, and changed there
+(ns u (:export [main]))
+(defrecord Rd [a :vector-i64 b :vector-i64])
+(defn- put [v :vector-i64 i :i64 x :i64] :i64 (let [_ (vector-assoc! v i x)] 0))
+(defn- f [k :i64] :i64
+  (let [v [1 2 3] w (conj v 4) r (->Rd v w) m {1 v 2 w} l (typed-list-new [:list :vector-i64] v w)
+        _ (cond (= k 0) (put w 0 9) (= k 1) (put (:b r) 0 9) (= k 2) (put (get m 2 v) 0 9) :else (put (nth l 1) 0 9))]
+    (+ (* 10000 (reduce (fn [h x] (+ (* h 10) x)) 0 v)) (reduce (fn [h x] (+ (* h 10) x)) 0 w))))
+(defn main [] :i64 (+ (f 0) (f 1) (f 2) (f 3)))

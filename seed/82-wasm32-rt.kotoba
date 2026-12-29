@@ -266,12 +266,14 @@
 (defn- kxrt-typed-cap-call [id :i64 rk :i64 sk :i64 req :i64] :i64
   (cond (not (kxrt-admitted? id)) (kxrt-not-granted id)
         (not= rk sk) (kxrt-fail)
-        (and (= rk 1) (= id 37)) (kxrt-valid (kxrt-io-write req))
+        ;; context word 400: the program can recurse, so its text must be out before the next call (seed/81 xw-recursive?)
+        (and (= rk 1) (= id 37)) (let [r (kxrt-valid (kxrt-io-write req))] (if (or (= (kxrt-load64 (+ (kxrt-ctx) 400)) 0) (= (kxrt-flush) 1)) r (kxrt-fail)))
         (and (= rk 1) (= id 39)) (kxrt-valid (kxrt-io-error req))
         (and (= rk 1) (= id 38)) (kxrt-valid (kxrt-in-args req))
         (and (= rk 1) (= id 35)) (kxrt-valid (kxrt-in-fs req))
         (= rk 1) (let [v (kxrt-valid req) r (kxrt-host-cap id (kxrt-saddr req) (kxrt-ps req))]
-                   (if (< r 0) (kxrt-not-granted id) (kxrt-valid (kxrt-cap-answer r))))
+                   ;; -1 = refused; -2 = the page allowed :io/read but gave no text; -3 = the request itself is wrong
+                   (case r -1 (kxrt-not-granted id) -2 (kxrt-stop 14) -3 (kxrt-fail) (kxrt-valid (kxrt-cap-answer r))))
         :else (kxrt-cap-refused id)))
 
 ")

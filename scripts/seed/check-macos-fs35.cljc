@@ -146,7 +146,7 @@
     (observe "control-without-fs35" control ["roundtrip"] "control" :trap true)
     (observe "amu-program-fs35-profile-without-helper" program-control ["amu-program" "roundtrip"] "amu-program-control" :trap true)
     ;; Exercise the public Amu CLI path that Itonami's locked project builder will use. The explicit profile must
-    ;; package the scoped wire-35 helper; the default profile must keep refusing the same request.
+    ;; package the scoped wire-35 helper; the default profile must refuse the program.
     (let [cli-dir (.joinpath out "public-cli")
           _ (cli-builder/build cli-dir)
           _ (.write_bytes (.joinpath cli-dir "amu-full-root.macho") (.read_bytes compiler))
@@ -165,11 +165,14 @@
           explicit-build (run-cli [cli "compile" entry "--source-lock" lock "--runtime-profile" "amu-program-fs35" "-o" public-explicit] project 180)
           _ (u/chk (zero? (.-returncode explicit-build)) (.-stderr explicit-build))
           default-build (run-cli [cli "compile" entry "--source-lock" lock "-o" public-default] project 180)
-          _ (u/chk (zero? (.-returncode default-build)) (.-stderr default-build))
+          ;; ADR 0408 D5: what the profile cannot give is refused when compiling, by name, and no program is written.
+          _ (u/chk (and (= 1 (.-returncode default-build)) (not (.exists public-default))
+                        (u/has-bytes? (.encode "this program asks for :fs/app-data, which a compiled program cannot have on macOS (:fs/app-data needs --runtime-profile amu-program-fs35)")
+                                      (.-stderr default-build)))
+                   (.-stderr default-build))
           refused-build (run-cli [cli "compile" entry "--source-lock" lock "--runtime-profile" "unknown-profile" "-o" (.joinpath project "refused.macho")] project 30)
           _ (u/chk (and (= 2 (.-returncode refused-build)) (u/has-bytes? (.encode "usage:") (.-stderr refused-build))))
           _ (mac/verify-macho public-explicit)
-          _ (mac/verify-macho public-default)
           _ (observe "public-cli-fs35-profile-roundtrip" public-explicit ["amu-program" "roundtrip"] "public-cli-fs35"
                      :expect 0 :expected-stdout (.encode "0\n"))
           ;; The command profile keeps native CLI semantics: application stdout is preserved and main's signed result
@@ -204,12 +207,9 @@
           plain-build (run-cli [cli "compile" plain-entry "--source-lock" plain-lock "--runtime-profile" "amu-command" "-o" plain-image] plain-project 180)
           _ (u/chk (zero? (.-returncode plain-build)) (.-stderr plain-build))
           _ (mac/verify-macho plain-image)
-          _ (observe "public-cli-command-no-fs35" plain-image [] "public-cli-command-no-fs35" :expect 7 :expected-stdout (.encode "command-output\n"))
-          default-scope (observe "public-cli-default-no-wire35" public-default ["amu-program" "roundtrip"] "public-cli-default"
-                                 :expect 126 :expected-stderr not-allowed)]
-      (u/chk (not (.exists (.joinpath default-scope "d" "a"))) "default public CLI profile performed an ungranted write")
+          _ (observe "public-cli-command-no-fs35" plain-image [] "public-cli-command-no-fs35" :expect 7 :expected-stdout (.encode "command-output\n"))]
       (doseq [[k v] [["publicCli" (u/pin cli)] ["publicCliSourceLock" (u/pin lock)]
-                     ["publicCliFs35Artifact" (u/pin public-explicit)] ["publicCliDefaultArtifact" (u/pin public-default)]
+                     ["publicCliFs35Artifact" (u/pin public-explicit)] ["publicCliDefaultRefused" (= 1 (.-returncode default-build))]
                      ["publicCliCommandFs35Artifact" (u/pin command-image)] ["publicCliCommandFs35SourceLock" (u/pin command-lock)]
                      ["publicCliCommandRefusal" (.-name command-refusal)] ["publicCliCommandNoFs35Artifact" (u/pin plain-image)]
                      ["unknownRuntimeProfileRefused" (= 2 (.-returncode refused-build))]]]

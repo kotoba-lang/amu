@@ -1,0 +1,37 @@
+{
+  "machine": "Apple M4 (10 cores, 16 GiB RAM, macOS)",
+  "baseline_commit": "07231151a58abe7f7906f22516b5e879d6fc0871",
+  "note": "Identical seed/macos-fs2-runtime-packager.kotoba diff later applied to main 3cf320598102adc9dc063e59472ee78e81cce3dc; final rerun after KOTOBA-1079 pin regeneration pending.",
+  "issue_2010_checks": [
+    {"case": "vec_i64_20k", "rc": 0, "stdout": "20000", "rss_mb": 1.85, "time_ms": 13.63},
+    {"case": "vec_i64_100k", "rc": 0, "stdout": "100000", "rss_mb": 3.75, "time_ms": 11.76},
+    {"case": "vec_i64_1m", "rc": 0, "stdout": "1000000", "rss_mb": 25.38, "time_ms": 27.13},
+    {"case": "list_str_20k", "rc": 0, "stdout": "20000", "rss_mb": 2.23, "time_ms": 14.48},
+    {"case": "list_str_100k", "rc": 0, "stdout": "100000", "rss_mb": 5.51, "time_ms": 14.34},
+    {"case": "list_str_1m", "rc": 0, "stdout": "1000000", "rss_mb": 42.40, "time_ms": 20.06},
+    {"case": "list_str_fresh_20k", "rc": 0, "stdout": "20000", "rss_mb": 2.93, "time_ms": 14.19},
+    {"case": "list_str_fresh_100k", "rc": 0, "stdout": "100000", "rss_mb": 9.11, "time_ms": 16.42},
+    {"case": "list_str_fresh_1m", "rc": 0, "stdout": "1000000", "rss_mb": 78.43, "time_ms": 24.63},
+    {"case": "list_rec_20k", "rc": 0, "stdout": "20000", "rss_mb": 2.56, "time_ms": 13.46},
+    {"case": "list_rec_100k", "rc": 0, "stdout": "100000", "rss_mb": 7.19, "time_ms": 13.33},
+    {"case": "list_rec_1m", "rc": 0, "stdout": "1000000", "rss_mb": 59.42, "time_ms": 21.78}
+  ],
+  "branching_and_scope_checks": [
+    {"case": "fork2_basic", "rc": 0, "stdout": "123", "rss_mb": 1.43},
+    {"case": "fork_after_alloc", "rc": 0, "stdout": "34567", "rss_mb": 1.44},
+    {"case": "fork_region_edges", "rc": 0, "stdout": "42", "rss_mb": 1.44},
+    {"case": "fork_in_fn_and_loop", "rc": 0, "stdout": "65700", "rss_mb": 2.39},
+    {"case": "fork_lists", "rc": 0, "stdout": "1", "rss_mb": 1.47},
+    {"case": "scope_and_conj", "rc": 0, "stdout": "1", "rss_mb": 1.44},
+    {"case": "scope_nested_reuse", "rc": 0, "stdout": "15750", "rss_mb": 1.44},
+    {"case": "scope_top_arena_conj", "rc": 0, "stdout": "1", "rss_mb": 1.44},
+    {"case": "fork_after_assoc", "rc": 0, "stdout": "9956", "rss_mb": 1.41},
+    {"case": "empty_vec_conj", "rc": 0, "stdout": "123", "rss_mb": 1.41}
+  ],
+  "differential_fuzz": {
+    "seeds": "1084..6083",
+    "count_per_target": 5000,
+    "macos_arm64_pass": 5000,
+    "linux_x86_64_pass": 5000
+  }
+}

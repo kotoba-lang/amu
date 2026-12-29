@@ -1,0 +1,42 @@
+;; tally: lines, words and bytes of standard input or of files, like wc
+(ns tally (:command main))
+
+(defn space? [c :i64] :bool (or (= c 32) (and (>= c 9) (<= c 13))))
+(defn width [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))
+
+(defn measure [text :string] :vector-i64
+  (let [size (string-length text)]
+    (loop [i 0 lines 0 words 0 inside false]
+      (if (>= i size)
+        [lines (if inside (+ words 1) words) size]
+        (let [c (string-code-point-at text i)]
+          (recur (+ i (width c))
+                 (if (= c 10) (+ lines 1) lines)
+                 (if (and inside (space? c)) (+ words 1) words)
+                 (not (space? c))))))))
+
+(defn show [n :vector-i64 option :string name :string] :i64
+  (println (str (cond (= option "-l") (str (nth n 0))
+                      (= option "-w") (str (nth n 1))
+                      (= option "-c") (str (nth n 2))
+                      :else (string-join " " n))
+                name)))
+
+(defn main [] :i64
+  (let [args *command-line-args*
+        option (if (empty? args) "" (first args))
+        option? (or (= option "-l") (= option "-w") (= option "-c"))
+        files (if option? (rest args) args)
+        many (> (count files) 1)]
+    (if (empty? files)
+      (do (show (measure (slurp *in*)) option "") 0)
+      (loop [files files total [0 0 0] code 0]
+        (if (empty? files)
+          (do (when many (show total option " total")) code)
+          (let [name (first files) text (try-slurp name)]
+            (if (result-ok?-of [:result :string :string] text)
+              (let [n (measure (result-value-of [:result :string :string] text ""))]
+                (show n option (str " " name))
+                (recur (rest files) (mapv (fn [i] (+ (nth total i) (nth n i))) [0 1 2]) code))
+              (do (eprintln (str "tally: " (result-error-of [:result :string :string] text "")))
+                  (recur (rest files) total 1)))))))))

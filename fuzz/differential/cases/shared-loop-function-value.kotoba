@@ -1,0 +1,10 @@
+;; expect: 321106
+;; the same when a function value makes the first change
+(ns u (:export [main]))
+(defn- ap [f [:fn [[:vector-i64 :i64] :i64]] v :vector-i64 x :i64] :i64 (f v x))
+(defn- put [v :vector-i64 x :i64] :i64 (let [_ (vector-assoc! v 0 x)] 0))
+(defn- run [v :vector-i64 n :i64 f [:fn [[:vector-i64 :i64] :i64]]] :i64
+  (loop [i 0 s 0]
+    (if (= i n) s
+      (let [a (vector-at v 0) z (f v (+ a 1)) c (vector-at v 0)] (recur (+ i 1) (+ (* s 2) a (* 3 c) z))))))
+(defn main [] :i64 (let [v [1 2 3] w (conj v 4) s (run w 5 (fn [q x] (put q x)))] (+ (* 1000 s) (* 100 (vector-at v 0)) (vector-at w 0))))

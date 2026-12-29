@@ -1,0 +1,9 @@
+;; expect: 12392336924
+;; the answer of a function, and of an if, is changed directly
+(ns u (:export [main]))
+(defn- same [v :vector-i64] :vector-i64 v)
+(defn- n [v :vector-i64] :i64 (reduce (fn [h x] (+ (* h 10) x)) 0 v))
+(defn main [] :i64
+  (let [v [1 2 3] w (conj v 4) a (vector-assoc! (same w) 0 9)
+        b (conj v 4) c (vector-assoc! (if (> (vector-count v) 2) b v) 0 9)]
+    (+ (* 100000000 (n v)) (* 10000 (- (n w) 1)) (- (n c) 0) (- 0 (- (n a) (n b))) (- 0 2310) )))

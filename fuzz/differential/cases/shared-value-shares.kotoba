@@ -1,0 +1,4 @@
+;; expect: 19307934
+;; the new value makes a vector that shares with the changed one
+(ns u (:export [main]))
+(defn main [] :i64 (let [v [1 2 3] _ (vector-assoc! v (if (> (vector-count v) 2) 1 0) (let [t (conj v 5)] (+ (vector-at t 3) (vector-count t)))) w (conj v 4) _ (vector-assoc! w 0 (let [q (conj w 7)] (vector-at q 4)))] (+ (* 100000 (reduce (fn [h x] (+ (* h 10) x)) 0 v)) (reduce (fn [h x] (+ (* h 10) x)) 0 w))))

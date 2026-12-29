@@ -4,6 +4,8 @@ name: native-definition-build
 on:
   workflow_dispatch:
   pull_request:
+    # a draft that is marked as ready starts everything
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: &paths
       - "seed/**"
       - "bin/amu-linux-x86_64"
@@ -31,6 +33,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   objects:
+    if: ${{ !github.event.pull_request.draft }}  # not on a draft
     strategy:
       fail-fast: false
       matrix:

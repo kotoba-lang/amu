@@ -9,21 +9,82 @@ what changed for a person who uses `amu` and what action, if any, is required.
 Older pre-release notes reconstructed before the first tagged preview stay below
 under "Earlier changes (pre-release)" and "History".
 
-## [v0.1.0-preview.4] — Unreleased
+## [v0.1.0-preview.5] — 2026-12-25
+
+### What changed for you
+
+- **Faster large maps and `top` (`KOTOBA-1086`, `amu#2039`).** When a map is updated in place without keeping an earlier version, it now modifies a single-vector B+tree with a direct-mapped string key cache instead of copying the tree on every insert. String equality and comparison use fast 8-byte comparisons on macOS, Linux x86-64, and Linux ARM64. On a 10 MB text (`docs/benchmarks/kotoba-1073-tools-20261225/data.py 10000000`, 24 alternating rounds), `examples/tools/top.kotoba` takes 240.5 ms and 76.45 MB RSS on an Apple M4 (Python 3.9: 218.0 ms, 104.38 MB; `v0.1.0-preview.4` on a separate 10 MB text took 3,132.3 ms) and 281.8 ms and 82.41 MB RSS on an AMD Ryzen AI Max+ 395 (Python 3.12: 172.4 ms, 102.17 MB; `v0.1.0-preview.4`: 1,478.3 ms). Persistent maps that keep an older version continue to leave the old map unchanged.
+- **Faster loops and small helpers (`KOTOBA-1095`).**
+  - On Apple M4 and Linux x86-64, small loop-free (and single-loop call-free on ARM64) helpers called inside loops are inlined while keeping fuel accounting and stop behavior unchanged.
+  - Pure `and`/`or` chains, bounded range tests, and `if` expressions feeding `recur` lower to branchless select instructions (`csel`/`ccmp` on ARM64, `setcc`/`cmov` on x86-64).
+  - On Linux x86-64, inlined callee local slots are pooled, single-exit callees skip the return-slot store, mutating callers preserve the vector descriptor cache, and inline-call SIR headroom is tightened to `(+ so gl 80)`.
+  - Across the 19 Embench kernels (24 alternating rounds vs Clang `-O2`), geometric mean improved from 1.3655× to **1.2935×** on Apple M4 (`min 1.2913×`) and from 1.5729× to **1.5460×** on Linux x86-64 (`min 1.5841×`, SMT sibling idle `>= 95%`). See `docs/benchmarks/preview5-20261225`.
+- **Static profile capacity headroom.** The static profile keeps `MM-TOK-CAP 1064960` (from `preview.4`) and raises `MM-NODE-CAP` from `851968` to `860160` by lowering `MM-OUT-CAP` from 12 MiB (`12582912`) to 11 MiB (`11534336`, leaving > 3 MiB free above the ~8.3 MiB Linux `host-entry` ELF). Total static words are `32,538,624` (`1,015,808` words below the `2^25` vector limit).
+- **Verified unchanged behavior.** All 1,897 files in `kotoba-lang/kotoba/lib/` matched `v0.1.0-preview.4` (`405` ok, `1,492` refused, `0` new refusals). Cross-compilation of `hello.kotoba` produces identical bytes on macOS ARM64 and Linux x86-64 for both `x86_64-linux` and `wasm32-wasi`.
+
+### Known problems
+
+- **`vector-assoc!` and old names (`amu#2011`).** `vector-assoc!` changes the vector itself, and every name of it sees the change. The compiler does not reject reuse of an old name after `vector-assoc!` yet: the draft checker (`kotoba-1085-refuse-2-on-1095`) was held out of `v0.1.0-preview.5` after independent review found that it exceeded the Linux `host-entry` node table, hit genuine self-build cases in `seed/`, and was bypassed by macOS single-file `amu check`.
+- **Benchmarks slower than Clang `-O2` or `preview.4`.** All 19 Embench kernels remain slower than Clang `-O2` (`1.010×`–`1.812×` on M4, `1.013×`–`2.584×` on x86-64). On x86-64, several kernels (`sha256-mix`, `shellsort`, `md5-mix`, `qrduino-gf`, `picojpeg-dct`, `ud-modinv`, `bitcount`, `matmult-int`, `primecount`, `crc32`) had higher ratios to Clang `-O2` than in `preview.4`; on M4, `matmult-int`, `sha256-mix`, `bitcount`, `md5-mix`, and `aes-mix` did. `csvsum` on 10 MB takes 220.4 ms / 93.02 MB on M4 (`1.564×` Python) and 339.6 ms / 96.75 MB on Linux (`3.139×` Python). `refactor-suite` runtime is `12.15 ms` on M4 (`2.806×` Clang `-O2`) and `51.95 ms` on Linux (`16.336×` Clang `-O2`).
+- **Linux x86-64** has no compile cache yet.
+- **Maps written out inside each other.** About eight levels of maps with 31 entries each are refused; six levels work.
+- **Memory** that a program used is given back only when it ends, or where you write `arena-scope`. One run can hold 256 MiB of text. A Wasm program can append to vectors about 2 million times.
+- **An argument that is not UTF-8** ends amu on macOS without a sentence.
+
+### What you must do
+
+- Nothing breaks from `v0.1.0-preview.4`. Upgrading brings faster in-place large maps and loop optimizations.
+
+## [v0.1.0-preview.4] — 2026-12-25
 
 ### What changed for you
 
 - **Small tools that read input and files (`KOTOBA-1073`).** `(slurp *in*)`, `(read-line)`, `(slurp path)`, `(spit path text)`, `(eprintln ..)` and `*command-line-args*` work without `require`, on macOS and on Linux x86-64. With `(:command main)` in the `ns` form, the value of `main` is the exit code. The person who runs the program decides which files it may use: `amu run wc.kotoba --allow-read notes.txt -- notes.txt`, and in the same way for a compiled program. Without an option it may use none, and a refusal is one sentence that says how to allow it. `amu run` stops a program after 5 seconds of processor time, no longer after 5 seconds on the clock; `--time-limit SECONDS` allows more. An action that is not allowed ends with exit code 126. One run can hold 256 MiB of text. See `docs/small-tools.md`.
 - **`amu compile --target` (`KOTOBA-1089`).** `amu compile hello.kotoba --target wasm32-wasi -o hello.wasm` writes a Wasm program for wasmtime and Node; `--target x86_64-linux` writes a Linux program, also on macOS. amu on macOS compiles for `aarch64-macos`, `x86_64-linux` and `wasm32-wasi`, amu on Linux for `x86_64-linux` and `wasm32-wasi`. Both systems write the same bytes, and programs of several files work. A permission that a Wasm program cannot have is refused when compiling (`E2176`). Node 22 needs `--no-turbo-fast-api-calls`. See `docs/native-public-entry.md`.
 - **Larger projects on macOS (`KOTOBA-1081`).** amu on macOS accepts projects of 256 files and library files of 1 MiB, as amu on Linux does. All files of one program together may have 4 MiB; above that amu says so (`ELIMIT`).
-- **An output that cannot be written, on Linux.** `amu compile p.kotoba -o no/such/folder/x` now answers with one sentence (`EOUTPUT`), as on macOS. Before, a raw internal line was printed.
+- **`..` in paths on macOS (`KOTOBA-1073`).** `amu run app.kotoba --source-path ../lib` works; it was refused with `ELOCK cannot construct a bounded project lock`. `.`, `..` and links to folders are accepted in the file name, `--source-path`, `--source-lock` and `-o` of `check`, `compile` and `run`, as on Linux.
+- **Refusals name the path and the reason, on macOS and Linux.** For example `amu: EPATH --source-path ../none does not exist`, `amu: EINPUT app.kotoba is a link; give the file it points to`, `amu: EOUTPUT cannot create ../x: that name is taken (existing files are preserved)`. A `--source-path` that does not exist is now refused at once, also when no module is searched in it.
+- **`..` after a link to a folder, on Linux.** For a program of one file, `amu run link/../c.kotoba` now reads the file the system means, the one beside the folder that the link leads to. Before, amu read `c.kotoba` beside the link, which can be another file. The same holds for `check`, `compile` and `-o`.
+- **Vectors that grow and change (`KOTOBA-1084`, `KOTOBA-1085`, ADR 0432, `amu#2010`).** `conj` in a loop no longer copies the vector each time on macOS, so a vector, queue, stack or heap can grow to a million items. `vector-assoc!` changes the vector itself, on every system. A different vector never changes: if you made `b` from `a` with `conj`, `drop` or `vector-assoc`, a change to one is not seen in the other. `conj` on a vector that is older than the `arena-scope` around it still copies.
+- **Quicker starts and builds on macOS (`KOTOBA-1064`).** `amu run` starts a small program that it already built in about 5 ms, without building it again. Builds and `amu check` do less work: amu builds itself in 3.3 s instead of 16 s on an Apple M4. Loops that divide are quicker again (`primecount` 8.7 ms, `v0.1.0-preview.3` 12.2 ms in the same run). See `docs/benchmarks/preview4-20261226`.
+- **Reading a text character by character is quicker (`KOTOBA-1096`).** `string-code-point-at` reads an ASCII character of a file, of the input or of a text that the program has built without a call into the runtime, on macOS and on Linux x86-64. Before, this was so only for the texts written in the program, and only on macOS. A loop over 10 MB took 26 ms instead of 420 ms on an Apple M4, and 29 ms instead of 322 ms on a busy Linux machine. Other characters and wrong positions are handled as before.
+- **An output that cannot be written, on Linux.** `amu compile p.kotoba -o no/such/folder/x` now answers with one sentence (`EOUTPUT`), as on macOS. Before, a raw internal line was printed. A name that ends in `/` or `/.` and a name that is too long are refused in the same way, on both systems.
+- **Options in any place.** `amu check`, `compile` and `run` take their options anywhere before `--`, also before the file name. amu on Linux accepts the cache options too; it has no cache, so they change nothing there. `--` always ends the options: an option without its value is refused by name, and so is an empty value or one that starts with `--`. A file whose name is `--` is written `./--`.
+- **The `ns` form is read, not searched.** A comment or a docstring with `(ns ...` or `(:require ...`, a second `(:require ...)` clause, and a line break or tab after `(ns` no longer make amu say that a module is missing.
+- **A missing `main`** in a program of several files is named with its place, and the line to add is shown. Before, the name was empty.
+- **Files made by `amu compile`** have the mode of any other new file (755 or 644 with the usual `umask`). On macOS they had 700 or 600, so other users could not start them; on Linux they had 755 or 644 whatever `umask` said.
+- **Large environments and many arguments on Linux (`amu#2025`).** A compiled program and amu itself start with as much environment and arguments as Linux allows (usually 2 MB). Before, about 60 KB ended them with a signal, and `amu run` with more than about 1,000 environment variables did too.
+- **A full disk, on Linux.** When amu cannot write the whole program, it says so in one sentence (`EOUTPUT`) and leaves no cut-off file. Before, a raw internal line was printed and the first part of the file stayed.
+- **`amu run` on Linux** ends the program also when amu itself is killed. Before, the program went on without its time limit.
+- **Ending `amu` on macOS.** `TERM`, `INT` and `HUP` go on to the program that amu started, and amu removes its private folder. Before, the program went on and the folder stayed.
+- **Many arguments on macOS.** `amu run tally.kotoba -- *.txt` works with up to about 16,000 files, and one argument may be long. The limit was 60, and amu answered with the usage text.
+- **Text before a too deep recursion on Wasm (`amu#2026`)** is no longer lost, on wasmtime, Node and in the browser. The example `run.mts` for Node also prints `program stopped: recursion too deep` and exits with `120`.
+- **A failed read in the browser host.** When the page allows `:io/read` but gives no text (it aborts the read, or the answer is too long or not valid text), the program stops with `program stopped: the page gave no text for :io/read` and exit `120`. It said that `:io/read` is not allowed, with `126`.
 - **`--target wasm32` on macOS** is refused and `wasm32-wasi` proposed. It wrote an internal format before; build scripts that need that format write `internal-wasm32`.
+- **Text in every language is fast (`KOTOBA-1094`, `KOTOBA-181`).** amu on macOS reads a letter that is not ASCII in constant time: a source with 32 KB of Japanese compiles in 0.04 s (before: 4 s). `string-split` and `string-replace-all` read a text once on both systems and no longer run out of memory on large texts.
+- **Your own functions as values (`KOTOBA-1094`).** `(let [f square] (f 3))` and `(twice square 3)` work with the name of a `defn`, typed or not. A parameter that takes a function has the type `[:fn [[:i64] :i64]]`.
+- **More for sets and small maps (`KOTOBA-1094`).** `#{1 2}` and `#{"a" "b"}` work in every place a set of keywords did. `count`, `contains?` with a written key, `keys` and `vals` (when all values have one type) work on `{:a 1 :b 2}`.
+- **Wrong input gets a sentence with its place (`KOTOBA-1094`).** This holds for a file that is not UTF-8, a text without its closing quote (`E1001`), `"\é"` and `1é`, more than 3,000 forms inside each other (`E1104`), more than 255 names in one `let` (`E2120`) and a program that is too large (`E101` names the limit). On macOS an exported function with more than 5 parameters is refused with its name (`E4106`). "Did you mean" also knows names that are not ASCII.
+- **Letters that are not ASCII never stop amu (`KOTOBA-1094`).** File names, folders, options, namespaces, functions, texts, comments and wrong code are tested with a letter of 2, 3 and 4 bytes at every place from 0 to 40.
+- **`amu definition-cids` works on Linux (`KOTOBA-1094`).** It answered `DSB:SOURCE:2004` for every file, because the command did not let it read the file. It also takes functions whose names are not ASCII; the name does not change the identity.
+- **Long lists on macOS (`KOTOBA-1094`, `KOTOBA-416`).** A `cond` with more than about 8,000 clauses ended amu on macOS without a sentence. 60,000 clauses compile now, as on Linux.
 
-## [v0.1.0-preview.3] — Unreleased
+### Known problems
 
-Drafted from `kotoba-preview-3` (`bd8d3e20a`). `amu#2018` (macOS `conj` in place
-and copies of shared vectors) needs one more repair and moves to
-`v0.1.0-preview.4`; `#2010` and `#2011` stay known problems in this release.
+- **`vector-assoc!` and old names (`amu#2011`).** `vector-assoc!` changes the vector itself, and every name of it sees the change. If you use its answer, go on with the new name and do not use the old one again. The compiler does not check this yet; a later version will refuse such a program. To keep the old vector, write `vector-assoc`, which copies.
+- **Large maps are slow to change (`amu#2039`).** Counting the words of a 10 MB text takes 3.1 seconds on an Apple M4 and 1.5 seconds on an AMD Ryzen AI Max+ 395, 9 and 6 times as long as with Python. In Wasm a run ends earlier with `out of memory` than on macOS and Linux.
+- **Maps written out inside each other.** About eight levels of maps with 31 entries each are refused (`function main frame=…`); six levels work.
+- **Memory** that a program used is given back only when it ends, or where you write `arena-scope`. One run can hold 256 MiB of text. A Wasm program can append to vectors about 2 million times.
+- **An argument that is not UTF-8** ends amu on macOS without a sentence.
+
+### What you must do
+
+- **`amu run` counts processor time.** A program that waits, or a test that relies on the old limit of 5 seconds on the clock, behaves differently. `--time-limit SECONDS` sets another limit.
+- **Write a value that starts with `--` as `./--name` or `--option=--name`.** A word that starts with `--` is no longer the value of an option.
+- **Write `wasm32-wasi`, not `wasm32`,** after `--target` on macOS.
+- **An action that is not allowed ends with exit code 126.**
+
+## [v0.1.0-preview.3] — 2026-12-25
 
 ### What changed for you
 

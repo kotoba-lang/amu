@@ -39,7 +39,7 @@
 (defn- dco-text [D :vector-i64 V :vector-i64 n :i64] :string
   (if (dc-tag? D V n "str") (dc-text D V (dc-child D n 1)) ""))
 (defn- dco-binding? [text :string] :bool
-  (and (>= (string-length text) 61) (<= (string-length text) 65)
+  (and (>= (string-length text) 61) (<= (string-length text) 65) (nm-ascii-span? text 0 (string-length text))
     (dc-cid? (string-substring text 0 59)) (= (string-code-point-at text 59) 35)
     (let [ordinal (string-substring text 60 (string-length text))]
       (and (dc-decimal? ordinal) (>= (string-code-point-at ordinal 0) 48)
@@ -109,6 +109,7 @@
 (defn- dco-unrecord [record :string key :string] :string
   (if (or (not (dco-digest? key)) (< (string-length record) 137)
           (> (string-length record) (+ 135 (* dc-limit 2)))
+          (not (nm-ascii-span? record 0 (string-length record)))
           (not= (string-substring record 0 5) "KDO1\n")
           (not= (string-substring record 5 69) key)
           (not= (string-code-point-at record 69) 10)

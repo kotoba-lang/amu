@@ -28,6 +28,13 @@
         (do (println (str "[" text "]")) (recur (+ k 1)))))))
 (defn forever [] :i64 (loop [i 0] (if (< i 0) 1 (recur (bit-and (+ i 1) 255)))))
 
+;; the character at every place of the input, first of the input itself and then of a text that the program has built from it
+(defn width [c :i64] :i64 (cond (< c 128) 1 (< c 2048) 2 (< c 65536) 3 :else 4))
+(defn points [text :string] :i64
+  (loop [i 0 sum 7]
+    (if (>= i (string-length text)) sum
+      (let [c (string-code-point-at text i)] (recur (+ i (width c)) (rem (+ (* sum 31) c) 1000003))))))
+
 (defn main [] :i64
   (let [args *command-line-args* what (first args) a (nth args 1 "") b (nth args 2 "")]
     (cond (= what "read") (do (print (slurp a)) 0)
@@ -44,5 +51,6 @@
           (= what "errors") (do (eprintln "to stderr" 1) (println "to stdout") 5)
           (= what "exit") (number a)
           (= what "args") (do (println (count args)) (println (str "[" a "][" b "]")) 0)
+          (= what "points") (let [text (slurp *in*)] (println (points text) (points (str "é" text))) (println (string-code-point-at text (number a))) 0)
           (= what "forever") (forever)
           :else 9)))

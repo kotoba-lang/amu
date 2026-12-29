@@ -99,6 +99,8 @@ function verLine(cmd: string, a: string[]): string {
   return (r.stdout || r.stderr).trim().split('\n')[0] ?? ''
 }
 
+const AMU_COMMIT = args['amu-commit'] ?? 'HEAD'
+const AMU_BASE_COMMIT = args['amu-base-commit'] ?? '79219cf4b'
 const loadStart = os.loadavg().map((x) => Number(x.toFixed(2)))
 const environment = {
   schema: 'amu.preview4-benchmark-env.v1',
@@ -115,8 +117,8 @@ const environment = {
   clangSha256: sha256File(CLANG),
   rustcVersion: verLine(RUSTC, ['--version']),
   cargoVersion: verLine(CARGO, ['--version']),
-  amuCommit: '5855d642f',
-  amuBaseCommit: '79219cf4b',
+  amuCommit: AMU_COMMIT,
+  amuBaseCommit: AMU_BASE_COMMIT,
   amuCliSha256: sha256File(AMU),
   amuFullRootSha256: sha256File(path.join(CLI_DIR, 'amu-full-root.macho')),
   amuPackagerSha256: sha256File(path.join(CLI_DIR, 'kotoba-packager-root.macho')),
@@ -182,6 +184,7 @@ for (const p of PROJECTS) {
   assert.equal(runChk.status, expected.exit, `${p.name} exit mismatch`)
   assert.equal(runChk.stdout, expected.stdout.base, `${p.name} stdout mismatch`)
   const amuNoCache: number[] = []
+  const amuColdFirst: number[] = []
   const amuWarmPinsMiss: number[] = []
   const amuWarmHit: number[] = []
   const amuWarmRun: number[] = []
@@ -251,6 +254,14 @@ for (const p of PROJECTS) {
     assert.equal(r.status, 0, r.stderr)
     if (keep) amuCheckWarm.push(r.ms)
 
+    // amu cold_first (completely empty cache, no pins.kci)
+    const coldHome = makeIsolatedHome(`${p.name}-cold-${i}`)
+    fs.rmSync(binOut, {force: true})
+    r = runAmu(['compile', entryAbs, '--source-path', srcAbs, '-o', binOut], coldHome)
+    assert.equal(r.status, 0, r.stderr)
+    if (keep) amuColdFirst.push(r.ms)
+    fs.rmSync(coldHome, {recursive: true, force: true})
+
     // amu warm_pins_miss (leaf edit with pins.kci already warm)
     fs.writeFileSync(leafAbs, `${leafOrig}\n;; bench-edit-${i}\n`)
     fs.rmSync(binOut, {force: true})
@@ -303,6 +314,7 @@ for (const p of PROJECTS) {
     modules: p.modules,
     topology: p.topology,
     amuNoCache: statsMs(amuNoCache),
+    amuColdFirst: statsMs(amuColdFirst),
     amuWarmPinsMiss: statsMs(amuWarmPinsMiss),
     amuWarmHit: statsMs(amuWarmHit),
     amuWarmRun: statsMs(amuWarmRun),
@@ -316,10 +328,10 @@ for (const p of PROJECTS) {
     rustcO2: statsMs(rO2),
     cargoNoop: hasCargo ? statsMs(cargoNoop) : null,
     cargoLeaf: hasCargo ? statsMs(cargoLeaf) : null,
-    samples: {amuNoCache, amuWarmPinsMiss, amuWarmHit, amuWarmRun, amuCheckNoCache, amuCheckWarm, cO0, cO2, cMakeNoop, cMakeLeaf, rO0, rO2, cargoNoop, cargoLeaf},
+    samples: {amuNoCache, amuColdFirst, amuWarmPinsMiss, amuWarmHit, amuWarmRun, amuCheckNoCache, amuCheckWarm, cO0, cO2, cMakeNoop, cMakeLeaf, rO0, rO2, cargoNoop, cargoLeaf},
   }
   realRows.push(row)
-  console.log(`  amu no_cache=${row.amuNoCache.p50Ms}ms  warm_pins_miss=${row.amuWarmPinsMiss.p50Ms}ms  hit=${row.amuWarmHit.p50Ms}ms  warm_run=${row.amuWarmRun.p50Ms}ms | C -O0=${row.clangO0.p50Ms}ms  -O2=${row.clangO2.p50Ms}ms  make-leaf=${row.clangMakeLeaf.p50Ms}ms  make-noop=${row.clangMakeNoop.p50Ms}ms | rustc -O0=${row.rustcO0.p50Ms}ms  -O2=${row.rustcO2.p50Ms}ms`)
+  console.log(`  amu no_cache=${row.amuNoCache.p50Ms}ms  cold_first=${row.amuColdFirst.p50Ms}ms  warm_pins_miss=${row.amuWarmPinsMiss.p50Ms}ms  hit=${row.amuWarmHit.p50Ms}ms  warm_run=${row.amuWarmRun.p50Ms}ms | C -O0=${row.clangO0.p50Ms}ms  -O2=${row.clangO2.p50Ms}ms  make-leaf=${row.clangMakeLeaf.p50Ms}ms  make-noop=${row.clangMakeNoop.p50Ms}ms | rustc -O0=${row.rustcO0.p50Ms}ms  -O2=${row.rustcO2.p50Ms}ms`)
   fs.rmSync(wd, {recursive: true, force: true})
 }
 
@@ -389,6 +401,7 @@ for (const kind of ['chain', 'fanout'] as const) {
     const amuOut = path.join(wd, 'out-amu')
 
     const amuNoCache: number[] = []
+    const amuColdFirst: number[] = []
     const amuWarmPinsMiss: number[] = []
     const amuWarmHit: number[] = []
     const cO0: number[] = []
@@ -413,6 +426,12 @@ for (const kind of ['chain', 'fanout'] as const) {
         r = runAmu(['compile', kSrc, '-o', amuOut], cfHome)
         assert.equal(r.status, 0, r.stderr)
         if (keep) amuWarmHit.push(r.ms)
+        const cfColdHome = makeIsolatedHome(`${label}-cold-${i}`)
+        fs.rmSync(amuOut, {force: true})
+        r = runAmu(['compile', kSrc, '-o', amuOut], cfColdHome)
+        assert.equal(r.status, 0, r.stderr)
+        if (keep) amuColdFirst.push(r.ms)
+        fs.rmSync(cfColdHome, {recursive: true, force: true})
         fs.writeFileSync(kSrc, `${kText};; e${i}\n`)
         fs.rmSync(amuOut, {force: true})
         r = runAmu(['compile', kSrc, '-o', amuOut], cfHome)
@@ -439,16 +458,17 @@ for (const kind of ['chain', 'fanout'] as const) {
       n,
       reps: repsHere,
       amuNoCache: amuOk ? statsMs(amuNoCache) : null,
+      amuColdFirst: amuOk ? statsMs(amuColdFirst) : null,
       amuWarmPinsMiss: amuOk ? statsMs(amuWarmPinsMiss) : null,
       amuWarmHit: amuOk ? statsMs(amuWarmHit) : null,
       clangO0: statsMs(cO0),
       clangO2: statsMs(cO2),
       rustcO0: statsMs(rO0),
       rustcO2: statsMs(rO2),
-      samples: {amuNoCache, amuWarmPinsMiss, amuWarmHit, cO0, cO2, rO0, rO2},
+      samples: {amuNoCache, amuColdFirst, amuWarmPinsMiss, amuWarmHit, cO0, cO2, rO0, rO2},
     }
     cfRows.push(row)
-    console.log(`  amu no_cache=${row.amuNoCache?.p50Ms ?? 'ERR'}ms  warm_pins_miss=${row.amuWarmPinsMiss?.p50Ms ?? 'ERR'}ms  hit=${row.amuWarmHit?.p50Ms ?? 'ERR'}ms | C -O0=${row.clangO0.p50Ms}ms  -O2=${row.clangO2.p50Ms}ms | rustc -O0=${row.rustcO0.p50Ms}ms  -O2=${row.rustcO2.p50Ms}ms`)
+    console.log(`  amu no_cache=${row.amuNoCache?.p50Ms ?? 'ERR'}ms  cold_first=${row.amuColdFirst?.p50Ms ?? 'ERR'}ms  warm_pins_miss=${row.amuWarmPinsMiss?.p50Ms ?? 'ERR'}ms  hit=${row.amuWarmHit?.p50Ms ?? 'ERR'}ms | C -O0=${row.clangO0.p50Ms}ms  -O2=${row.clangO2.p50Ms}ms | rustc -O0=${row.rustcO0.p50Ms}ms  -O2=${row.rustcO2.p50Ms}ms`)
     fs.rmSync(wd, {recursive: true, force: true})
   }
 }
@@ -468,16 +488,19 @@ def run(exe):
     p = subprocess.run([exe, 'compile', 'full.kotoba', '--target', 'aarch64-macos', '--output', 'fb_bench.kseed'], cwd='${fullDir}', pass_fds=(3,), capture_output=True, timeout=180)
     dt = (time.perf_counter() - t0) * 1000.0
     assert p.returncode == 0, p.stderr
-    return dt
+    with open('${fullDir}/fb_bench.kseed', 'rb') as fh:
+      h = hashlib.sha256(fh.read()).hexdigest()[:16]
+    return dt, h
   finally:
     if fd != 3:
       if s is not None: os.dup2(s, 3); os.close(s)
       else: os.close(3)
     os.close(fd)
-base = [round(run('${BASE_ROOT}'), 2) for _ in range(5)]
-w3 = [round(run('${W3_ROOT}'), 2) for _ in range(5)]
-print(base)
-print(w3)
+base_res = [run('${BASE_ROOT}') for _ in range(5)]
+w3_res = [run('${W3_ROOT}') for _ in range(5)]
+print([round(x[0], 2) for x in base_res])
+print([round(x[0], 2) for x in w3_res])
+print(base_res[0][1], w3_res[0][1])
 `
 const fm = runTimed('/usr/bin/python3', ['-c', fullPy], WORK, baseEnv, 300_000)
 let fullData: unknown = {error: fm.stderr}
@@ -485,13 +508,16 @@ if (fm.status === 0) {
   const lines = fm.stdout.trim().split('\n')
   const baseMs: number[] = JSON.parse(lines[0])
   const w3Ms: number[] = JSON.parse(lines[1])
+  const [baseSha = '', w3Sha = ''] = (lines[2] ?? '').trim().split(' ')
   fullData = {
-    sha256: '51f176512590fdf1',
+    baseSha256: baseSha,
+    w3Sha256: w3Sha,
+    byteIdentical: baseSha === w3Sha,
     base: statsMs(baseMs),
     w3: statsMs(w3Ms),
     samples: {baseMs, w3Ms},
   }
-  console.log(`=== FULL-MANIFEST: base=${(fullData as any).base.p50Ms}ms  w3=${(fullData as any).w3.p50Ms}ms ===`)
+  console.log(`=== FULL-MANIFEST: base=${(fullData as any).base.p50Ms}ms (${baseSha})  w3=${(fullData as any).w3.p50Ms}ms (${w3Sha})  eq=${baseSha === w3Sha} ===`)
 }
 
 const loadEnd = os.loadavg().map((x) => Number(x.toFixed(2)))

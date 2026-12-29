@@ -1,0 +1,22 @@
+{
+  "experiment": "scope_conj_outer_loop_300k root-cause diagnostic",
+  "host": "Apple M1 Max (arm64, macOS)",
+  "rounds": 300000,
+  "base_vector_len": 1000,
+  "reps": 12,
+  "results_ms_median": {
+    "pre_root": {
+      "one_conj_per_scope": 287.00,
+      "two_conj_per_scope": 671.91
+    },
+    "p4_with_2x_reserve": {
+      "one_conj_per_scope": 446.44,
+      "two_conj_per_scope": 490.93
+    },
+    "p4_without_2x_reserve_mutant": {
+      "one_conj_per_scope": 302.35,
+      "two_conj_per_scope": 328.49
+    }
+  },
+  "root_cause": "conj slow path reserves cap = max(4, 2*need) = 2002 words (advancing items_used by 2002) even though only 1001 words are written. On arena-scope exit, scope-words (seed/macos-fs2-runtime-packager.kotoba line 344) zeroes every word in [saved_iu .. items_used) with str xzr, [x10], #8, including the 1001 never-written reserved tail words [fill .. end) on every round (300.3M extra zero-stores)."
+}

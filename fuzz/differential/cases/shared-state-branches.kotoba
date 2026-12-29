@@ -1,0 +1,14 @@
+;; expect: 1020997
+;; both ways of an if end with a function that uses state: the vector it returns must still be known as shared
+(ns u (:export [main]))
+(defhandler st [:state :i64] (get [s] (resume s s)) (put [s v] (resume v v)))
+(defn- same [v :vector-i64] :vector-i64 (do (perform :state/put (+ 1 (perform :state/get))) v))
+(defn- fresh [n :i64] :vector-i64 (do (perform :state/put (+ 2 (perform :state/get))) (vector-alloc n)))
+(defn main [] :i64
+  (handle
+    (let [a (vector-conj (vector-conj (vector-i64) 1) 2)
+          b (vector-conj a 7)
+          p (if (> (vector-count b) 2) (same a) (fresh 3))
+          q (vector-assoc! p 1 99)]
+      (+ (* 1000000 (vector-at b 0)) (+ (* 10000 (vector-at b 1)) (+ (* 10 (vector-at q 1)) (vector-at b 2)))))
+    (with st 0)))

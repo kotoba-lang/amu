@@ -1364,11 +1364,11 @@
 
 ;; JUN-556 D1: extern declarations. Marking, collection and the relocations they produce.
 (defn- xo-ext-name? [S :string a :i64 b :i64] :bool
-  (and (> (- b a) 7) (string=? (string-substring S a (+ a 7)) "extern-")))
+  (and (> (- b a) 7) (mem-at? S a b "extern-")))
 ;; the symbol after the prefix: [a-z_][a-z0-9_]* (a closed set the verifier can rely on)
 (defn- xo-ident-ok? [S :string i :i64 b :i64 first :bool] :bool
   (or (>= i b)
-      (and (>= (string-index-of "0123456789abcdefghijklmnopqrstuvwxyz_" (string-substring S i (inc i))) (if first 10 0))
+      (and (>= (string-index-of "0123456789abcdefghijklmnopqrstuvwxyz_" (mem-letter S i)) (if first 10 0))
            (xo-ident-ok? S (inc i) b false))))
 ;; a declaration's body is the placeholder 0: only function, end, label, fuel, return (bits of 786950:
 ;; ops 1, 2, 9, 18, 19) and a zero constant
@@ -1382,7 +1382,7 @@
                  (if (< (inc f) (vector-at M MM-FN-N)) (xg-f M (inc f) FF-SIR) (vector-at M MM-SIR-N))))
 (defn- xo-digits-ok? [S :string i :i64 b :i64] :bool
   (or (>= i b)
-      (and (>= (string-index-of "0123456789" (string-substring S i (inc i))) 0) (xo-digits-ok? S (inc i) b))))
+      (and (>= (string-index-of "0123456789" (mem-letter S i)) 0) (xo-digits-ok? S (inc i) b))))
 ;; the cell number in cell-load-<k> / cell-store-<k>: canonical decimal below XO-MAX-CELLS, else -1
 (defn- xo-cell-number [S :string i :i64 b :i64] :i64
   (if (and (< i b) (<= (- b i) 2) (xo-digits-ok? S i b))
@@ -1390,11 +1390,11 @@
       (if (and (>= k 0) (< k XO-MAX-CELLS) (string=? (string-substring S i b) (mem-u2dec k))) k -1))
     -1))
 (defn- xo-cell-mark [M :vector-i64 S :string f :i64 a :i64 b :i64] :i64
-  (cond (and (> (- b a) 10) (string=? (string-substring S a (+ a 10)) "cell-load-") (= (xg-f M f FF-NPARAMS) 0))
+  (cond (and (> (- b a) 10) (mem-at? S a b "cell-load-") (= (xg-f M f FF-NPARAMS) 0))
           (let [k (xo-cell-number S (+ a 10) b)] (if (< k 0) -1 (+ FF-CELL-LOAD-MARK k)))
-        (and (> (- b a) 11) (string=? (string-substring S a (+ a 11)) "cell-store-") (= (xg-f M f FF-NPARAMS) 1))
+        (and (> (- b a) 11) (mem-at? S a b "cell-store-") (= (xg-f M f FF-NPARAMS) 1))
           (let [k (xo-cell-number S (+ a 11) b)] (if (< k 0) -1 (+ FF-CELL-STORE-MARK k)))
-        (and (> (- b a) 10) (string=? (string-substring S a (+ a 10)) "cell-addr-") (= (xg-f M f FF-NPARAMS) 0))
+        (and (> (- b a) 10) (mem-at? S a b "cell-addr-") (= (xg-f M f FF-NPARAMS) 0))
           (let [k (xo-cell-number S (+ a 10) b)] (if (< k 0) -1 (+ FF-CELL-ADDR-MARK k)))
         :else -1))
 (defn- xo-mmio-index [S :string i :i64 b :i64] :i64
@@ -1403,9 +1403,9 @@
       (cond (string=? s "fee00020") 0 (string=? s "fee000f0") 1 (string=? s "fee00320") 2
             (string=? s "fee00380") 3 (string=? s "fee003e0") 4 :else -1))))
 (defn- xo-mmio-mark [M :vector-i64 S :string f :i64 a :i64 b :i64] :i64
-  (cond (and (> (- b a) 12) (string=? (string-substring S a (+ a 12)) "mmio-load32-") (= (xg-f M f FF-NPARAMS) 0))
+  (cond (and (> (- b a) 12) (mem-at? S a b "mmio-load32-") (= (xg-f M f FF-NPARAMS) 0))
           (let [k (xo-mmio-index S (+ a 12) b)] (if (< k 0) -1 (+ FF-MMIO-LOAD-MARK k)))
-        (and (> (- b a) 13) (string=? (string-substring S a (+ a 13)) "mmio-store32-") (= (xg-f M f FF-NPARAMS) 1))
+        (and (> (- b a) 13) (mem-at? S a b "mmio-store32-") (= (xg-f M f FF-NPARAMS) 1))
           (let [k (xo-mmio-index S (+ a 13) b)] (if (< k 0) -1 (+ FF-MMIO-STORE-MARK k)))
         :else -1))
 ;; JUN-556 D5 names: record-load-<w>-<off>-<N> [b] / record-store-<w>-<off>-<N> [b v]
@@ -1428,14 +1428,14 @@
               (+ FF-REC-MARK (* (+ (* (+ (* dir 4) wi) 256) off) 64) (- (quot n 4) 2))
               -1)))))))
 (defn- xo-record-mark [M :vector-i64 S :string f :i64 a :i64 b :i64] :i64
-  (cond (and (> (- b a) 12) (string=? (string-substring S a (+ a 12)) "record-load-") (= (xg-f M f FF-NPARAMS) 1))
+  (cond (and (> (- b a) 12) (mem-at? S a b "record-load-") (= (xg-f M f FF-NPARAMS) 1))
           (xo-record-mark-rest 0 (string-substring S (+ a 12) b))
-        (and (> (- b a) 13) (string=? (string-substring S a (+ a 13)) "record-store-") (= (xg-f M f FF-NPARAMS) 2))
+        (and (> (- b a) 13) (mem-at? S a b "record-store-") (= (xg-f M f FF-NPARAMS) 2))
           (xo-record-mark-rest 1 (string-substring S (+ a 13) b))
         :else -1))
 ;; JUN-556 C: bss-addr-<k>-<N> / highbss-addr-<k>-<N>, k one digit 0..7, N canonical, a multiple of 8 in 8..65536
 (defn- xo-array-rest [sect :i64 S :string i :i64 b :i64] :i64
-  (if (or (< (- b i) 3) (not= (string-substring S (inc i) (+ i 2)) "-")) -1
+  (if (or (< (- b i) 3) (> (string-code-point-at S i) 127) (not (mem-at? S (inc i) b "-"))) -1
     (let [k (xo-cell-number S i (inc i))
           n (if (and (<= (- b (+ i 2)) 5) (xo-digits-ok? S (+ i 2) b)) (mem-parse-dec S (+ i 2) b) -1)]
       (if (and (>= k 0) (< k 8) (>= n 8) (<= n 65536) (= (bit-and n 7) 0)
@@ -1443,8 +1443,8 @@
         (+ FF-ARRAY-MARK (* (+ (* sect 8) k) 8192) (dec (quot n 8))) -1))))
 (defn- xo-array-mark [M :vector-i64 S :string f :i64 a :i64 b :i64] :i64
   (cond (not= (xg-f M f FF-NPARAMS) 0) -1
-        (and (> (- b a) 9) (string=? (string-substring S a (+ a 9)) "bss-addr-")) (xo-array-rest 0 S (+ a 9) b)
-        (and (> (- b a) 13) (string=? (string-substring S a (+ a 13)) "highbss-addr-")) (xo-array-rest 1 S (+ a 13) b)
+        (and (> (- b a) 9) (mem-at? S a b "bss-addr-")) (xo-array-rest 0 S (+ a 9) b)
+        (and (> (- b a) 13) (mem-at? S a b "highbss-addr-")) (xo-array-rest 1 S (+ a 13) b)
         :else -1))
 (defn- xo-array-mark? [m :i64] :bool (and (>= m FF-ARRAY-MARK) (< m (+ FF-ARRAY-MARK XO-ARRAY-SPAN))))
 (defn- xo-array-slot [m :i64] :i64 (quot (- m FF-ARRAY-MARK) 8192))     ; section * 8 + k
@@ -1475,16 +1475,16 @@
         k (if (or (= d 1) (= d 2)) (xo-cell-number S (+ a 10) (+ a 10 d)) -1)]
     (if (and (>= k 0) (xo-ident-ok? S (+ a 11 d) b true)) (+ FF-CELL-NAME-MARK k) -1)))
 (defn- xo-cell-name? [S :string a :i64 b :i64] :bool
-  (or (and (> (- b a) 10) (string=? (string-substring S a (+ a 10)) "cell-name-"))
-      (and (> (- b a) 10) (string=? (string-substring S a (+ a 10)) "cell-load-"))
-      (and (> (- b a) 10) (string=? (string-substring S a (+ a 10)) "cell-addr-"))
-      (and (> (- b a) 11) (string=? (string-substring S a (+ a 11)) "cell-store-"))
-      (and (> (- b a) 12) (string=? (string-substring S a (+ a 12)) "mmio-load32-"))
-      (and (> (- b a) 13) (string=? (string-substring S a (+ a 13)) "mmio-store32-"))
-      (and (> (- b a) 12) (string=? (string-substring S a (+ a 12)) "record-load-"))
-      (and (> (- b a) 13) (string=? (string-substring S a (+ a 13)) "record-store-"))
-      (and (> (- b a) 9) (string=? (string-substring S a (+ a 9)) "bss-addr-"))
-      (and (> (- b a) 13) (string=? (string-substring S a (+ a 13)) "highbss-addr-"))))
+  (or (and (> (- b a) 10) (mem-at? S a b "cell-name-"))
+      (and (> (- b a) 10) (mem-at? S a b "cell-load-"))
+      (and (> (- b a) 10) (mem-at? S a b "cell-addr-"))
+      (and (> (- b a) 11) (mem-at? S a b "cell-store-"))
+      (and (> (- b a) 12) (mem-at? S a b "mmio-load32-"))
+      (and (> (- b a) 13) (mem-at? S a b "mmio-store32-"))
+      (and (> (- b a) 12) (mem-at? S a b "record-load-"))
+      (and (> (- b a) 13) (mem-at? S a b "record-store-"))
+      (and (> (- b a) 9) (mem-at? S a b "bss-addr-"))
+      (and (> (- b a) 13) (mem-at? S a b "highbss-addr-"))))
 (defn- xo-tls-name? [S :string a :i64 b :i64] :bool
   (or (string=? (string-substring S a b) "tls-load-u64") (string=? (string-substring S a b) "tls-add-u64")))
 (defn- xo-tls-mark [M :vector-i64 S :string f :i64 a :i64 b :i64] :i64
@@ -1532,7 +1532,7 @@
             (and plain (xo-cell-name? S a b))
               (let [m (let [c (xo-cell-mark M S f a b)]
                         (cond (>= c 0) c
-                              (and (> (- b a) 10) (string=? (string-substring S a (+ a 10)) "cell-name-") (= (xg-f M f FF-NPARAMS) 0)) (xo-dname-mark S a b)
+                              (and (> (- b a) 10) (mem-at? S a b "cell-name-") (= (xg-f M f FF-NPARAMS) 0)) (xo-dname-mark S a b)
                               :else (let [mm (xo-mmio-mark M S f a b)]
                                       (cond (>= mm 0) mm
                                             (>= (xo-record-mark M S f a b) 0) (xo-record-mark M S f a b)
@@ -1797,7 +1797,7 @@
 ;; KOTOBA-1045 amu-s3: a --soname / --needed value is 1..64 bytes of [a-z0-9_.+-], and only the shared artifact takes one
 (defn- xo-libname-ok? [s :string i :i64] :bool
   (or (>= i (string-length s))
-      (and (>= (string-index-of "0123456789abcdefghijklmnopqrstuvwxyz_.+-" (string-substring s i (inc i))) 0)
+      (and (>= (string-index-of "0123456789abcdefghijklmnopqrstuvwxyz_.+-" (mem-letter s i)) 0)
            (xo-libname-ok? s (inc i)))))
 (defn- xo-libname-arg-ok? [s :string shared? :bool] :bool
   (or (= (string-length s) 0) (and shared? (<= (string-length s) 64) (xo-libname-ok? s 0))))

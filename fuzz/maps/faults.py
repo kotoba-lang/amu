@@ -1,5 +1,5 @@
 """faults.py TREE COMPILER [NAME..]: put one wrong change in each part of the large-map code, build that compiler, and see whether
-model.py, a fixed case (fuzz/differential/cases/large-map-*) or projects.py notices it. TREE is a copy of this repository; COMPILER is an x86-64 Linux compiler built from it."""
+model.py, a fixed case (fuzz/differential/cases/large-map-*), projects.py or literals.py notices it. TREE is a copy of this repository; COMPILER is an x86-64 Linux compiler built from it."""
 import os,re,shutil,subprocess,sys,concurrent.futures as cf
 T,C=sys.argv[1:3]; ONLY=sys.argv[3:]; N=os.environ.get('N','60'); K="seed/21-check.kotoba"; L="seed/30-lower.kotoba"
 F=[("split-leaf-size",K,"g (- m l) b (+ p 1 (* l wd))","g (- 8 l) b (+ p 1 (* l wd))"),
@@ -30,7 +30,14 @@ F=[("split-leaf-size",K,"g (- m l) b (+ p 1 (* l wd))","g (- 8 l) b (+ p 1 (* l 
 ("order-map-keys-count",K,"(cond (< i j) -1 (> i j) 1 (= a0 b0) 0","(cond (= a0 b0) 0"),
 ("project-closed-module",K,"(ck-r6b-lib-n S T (bit-or ck-mt-open-g","(ck-r6b-lib-n S T (bit-or 0"),
 ("lower-flags-lost",L,"FN2-FLAGS) 1024)) M1 (lw-fn M1 f)","FN2-FLAGS) 1024)) (lw-set-ff M1 f FF-KIND FK-DEF) (lw-fn M1 f)"),
-("lower-merge-with",L,"(lw-emit OP-LGET (inc t) (+ s 6)) (lw-emit OP-LSET s (inc t))","(lw-emit OP-LGET (inc t) (+ s 6))")]
+("lower-merge-with",L,"(lw-emit OP-LGET (inc t) (+ s 6)) (lw-emit OP-LSET s (inc t))","(lw-emit OP-LGET (inc t) (+ s 6))"),
+("small-insert-shift",L,"(lw-blit s j n nv w t)","(lw-blit s j n nv 0 t)"),
+("small-delete-shift",L,"(lw-blit c i n nv (- 0 w) t)","(lw-blit c i n nv 0 t)"),
+("small-values",L,"(lw-emit OP-CONST (+ t 4) off)","(lw-emit OP-CONST (+ t 4) 0)"),
+("literal-order",L,"(lw-item s e (inc t)) (lw-ltm md t) (lw-emit OP-BRZ t (+ l 2))","(lw-item s e (inc t)) (lw-ltm md t) (lw-emit OP-BRNZ t (+ l 2))"),
+("literal-same-item",L,"(= w 1) (lw-emit OP-BR (+ l 4))","(= w 3) (lw-emit OP-BR (+ l 4))"),
+("literal-same-key",L,"(cond-> (= w 2) (lw-emit OP-TRAP 18)","(cond-> (= w 3) (lw-emit OP-TRAP 18)"),
+("literal-length",L,"(cond-> (= w 1) (lw-trim","(cond-> (= w 3) (lw-trim")]
 H=os.path.dirname(os.path.abspath(__file__))
 def build(d):
     os.makedirs(d+"/new"); names=[l for l in open(d+"/tree/seed/FULL-MANIFEST").read().split("\n") if l and l[0]!="#"]
@@ -45,7 +52,8 @@ def cases(c,d):
         if n.startswith("large-map"): shutil.copy(X+"/cases/"+n,d+"/cases")
     r=subprocess.run(["python3",X+"/run.py","--compiler",c,"--target","x86_64-linux","--mode","general","--count","0","--jobs","1","--cases",d+"/cases"],capture_output=True,text=True)
     q=subprocess.run(["python3",H+"/projects.py",c,H+"/../../seed/x86_64-kx64-runner.kotoba"],capture_output=True,text=True)
-    return re.findall(r"case (large-map[a-z-]*)",r.stdout)+(["projects"] if q.returncode else []),r.returncode or q.returncode
+    w=subprocess.run(["python3",H+"/literals.py",c,"linux","-","40"],cwd=d,capture_output=True,text=True)
+    return re.findall(r"case (large-map[a-z-]*)",r.stdout)+(["projects"] if q.returncode else [])+(["literals"] if w.returncode else []),r.returncode or q.returncode or w.returncode
 def one(f):
     name,p,a,b=f; d=f"faults/{name}"; shutil.rmtree(d,ignore_errors=True); shutil.copytree(T+"/seed",d+"/tree/seed",ignore=shutil.ignore_patterns("bootstrap","tests","bench")); q=f"{d}/tree/{p}"; s=open(q).read()
     if s.count(a)<1: return name,"NO SUCH TEXT"

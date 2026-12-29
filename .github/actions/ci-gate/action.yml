@@ -2,7 +2,8 @@ name: ci-gate
 description: >-
   JUN-759 input-hash gate for the native CI jobs. Computes the job's input hash, reports docs-only
   changes, and looks up a marker (kind marker) or restores derived artifacts (kind derive).
-  Pushes to main, the schedule and manual dispatch never skip and never restore.
+  Pushes to main, the schedule and manual dispatch never skip on a hash and never restore. A push to main skips a job
+  that names itself in merge-group-jobs when the merge group already passed it for the same commit.
 inputs:
   job:
     description: Stable job identity for the cache key (include the shard).
@@ -16,7 +17,18 @@ inputs:
   path:
     description: derive only, the files restored on a hit and saved after a successful derivation.
     default: ""
+  merge-group-jobs:
+    description: >-
+      Only for a job that does the same work in the merge group and on main. Its own name, and the names of the jobs that
+      take files from it, separated by |. On a push the job skips when all of them passed for the same commit.
+    default: ""
+  tested-by:
+    description: The tested output of the job this one takes files from.
+    default: ""
 outputs:
+  tested:
+    description: true when the merge group already passed this job for the same commit (push to main only).
+    value: ${{ steps.calc.outputs.tested }}
   skip:
     description: true when the job's heavy steps must not run (docs-only change, or a marker hit).
     value: ${{ steps.final.outputs.skip }}
@@ -43,6 +55,8 @@ runs:
         MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         GITHUB_TOKEN: ${{ github.token }}
+        MG_JOBS: ${{ inputs.merge-group-jobs }}
+        TESTED_BY: ${{ inputs.tested-by }}
       run: basilisp run scripts/ci/ci_gate.cljc -- --job "${{ inputs.job }}" --kind "${{ inputs.kind }}" --roots "${{ inputs.roots }}"
     - id: cache
       if: steps.calc.outputs.restore == 'true'
@@ -59,9 +73,11 @@ runs:
         DOCS_ONLY: ${{ steps.calc.outputs.docs_only }}
         MATCHED: ${{ steps.cache.outputs.cache-matched-key }}
         JOB: ${{ inputs.job }}
+        TESTED: ${{ steps.calc.outputs.tested }}
       run: |
         skip=false; hit=false
         if [ "$DOCS_ONLY" = true ]; then skip=true; echo "::notice title=$JOB::docs-only change, steps skipped (JUN-759)"; fi
+        if [ "$TESTED" = true ]; then skip=true; echo "::notice title=$JOB::the merge group passed this job for the same commit, steps skipped"; fi
         if [ -n "$MATCHED" ]; then
           if [ "$KIND" = marker ]; then skip=true; else hit=true; fi
           echo "::notice title=$JOB::input-hash hit $MATCHED (JUN-759)"

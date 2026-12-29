@@ -226,7 +226,8 @@
         (xj-o (string-concat "dv.setBigInt64(" (string-concat (mem-u2dec (+ XW-CTX 384)) (string-concat "," (string-concat (xj-n XW-POOL) ",true);\n")))))
         (xj-o (string-concat "dv.setBigInt64(" (string-concat (mem-u2dec (+ XW-CTX 392)) (string-concat "," (string-concat (xj-n plen) ",true);\n"))))))))
 (defn- xj-foot [M :vector-i64] :vector-i64
-  (-> M (xj-o "const tab=[") (xj-tab 1 (vector-at M MM-FIX-N) true) (xj-o "];\n")
+  (-> M (xj-o (if (xw-recursive? M 0 0) (string-concat "dv.setBigInt64(" (string-concat (mem-u2dec (+ XW-CTX 400)) ",1n,true);\n")) ""))
+      (xj-o "const tab=[") (xj-tab 1 (vector-at M MM-FIX-N) true) (xj-o "];\n")
       (xj-o (string-concat "return {memory:{get buffer(){return buf;}},start:(fuel)=>R(" (string-concat (xj-f M (vector-at M 199)) "(fuel))};}\n")))))
 
 (defn- xj-build [M :vector-i64 S :string rt :i64] :vector-i64

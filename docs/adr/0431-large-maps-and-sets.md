@@ -48,8 +48,10 @@ exports a function that can receive one. Every other program is byte for byte wh
 
 - Written out in the source: 31 entries (E2187) and 32 items (E2188). The message gives the number found and says to use
   `assoc` or `conj`.
-- **What one run can create.** Each changed map or set is one new vector. A run has a fixed number of vectors and of
-  words in all vectors together, and stops when either is used up:
+- **What one run can create.** Each changed map or set is one new vector, small or large. (Up to preview.3 this was only
+  true for large ones: a new key in a small map used one vector for each word of the copy, 62 for a map of 30 entries.)
+  A map or set written out in the source is one vector, too; a set with a repeated item is two. A run has a fixed number
+  of vectors and of words in all vectors together, and stops when either is used up:
 
   | | Vectors | Words | map of 40 entries, changed | one map grows: ascending | random | descending keys |
   |---|--:|--:|--:|--:|--:|--:|
@@ -60,7 +62,8 @@ exports a function that can receive one. Every other program is byte for byte wh
 
   The last four columns count `assoc` with integer keys and values until the program stops. Linux and macOS and the
   first number of js-browser are measured; the other Wasm numbers follow from the words. Strings and other vectors use
-  the same store. For a map of up to 31 entries the number of vectors decides on Linux and macOS.
+  the same store. A changed small map of n entries is one vector of 2 n words, so for up to 31 entries the number of
+  vectors decides on Linux, for up to 16 entries on macOS, and for up to 31 (browser: 16) on Wasm.
 - Old versions are not given back during a run. 1,000,000 keys need 543 to 856 MB.
 - `:document` values keep their own limits.
 

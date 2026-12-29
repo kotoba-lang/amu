@@ -3,6 +3,7 @@ A case is "## name", a program, and one of
   --- out    the program ends well and prints exactly this (the last line, the value 0 of main, is left out)
   --- err    amu refuses the program; every line below stands in the message
   --- stop   the program is accepted, then stops; every line below stands in the message
+<<N TEXT>> stands for TEXT written N times, @ in it for the number of the copy (0, 1, ...).
 A program without (defn main ...) stands inside main, one without (ns ...) gets (ns t (:export [main])).
 
 ## hello
@@ -519,3 +520,156 @@ give the whole value one name, m, and read each field: (:x m) of a record, (get 
 (defn main [] :i64 (let [== (if (== 3 3) 5 6)] (println ==)) 0)
 --- out
 5
+
+## fn-value-map
+(defn square [x] (* x x))
+(defn main [] :i64
+  (println (string-join "," (map square [1 2 3])))
+  0)
+--- out
+1,4,9
+
+## fn-value-typed-param
+(defn twice [f [:fn [[:i64] :i64]] x :i64] :i64 (f (f x)))
+(defn square [x] (* x x))
+(defn main [] :i64
+  (println (twice square 3))
+  0)
+--- out
+81
+
+## fn-value-untyped-param
+(defn twice [f x] (f (f x)))
+(defn square [x] (* x x))
+(defn main [] :i64
+  (println (twice square 3))
+  0)
+--- out
+81
+
+## fn-value-let-if
+(defn up [x] (+ x 1))
+(defn down [x] (- x 1))
+(defn main [] :i64
+  (println (let [f (if (= 1 1) up down)] (f 5)))
+  0)
+--- out
+6
+
+## fn-value-filter-reduce
+(defn big? [x] (> x 1))
+(defn add [a b] (+ a b))
+(defn main [] :i64
+  (println (string-join "," (filter big? [1 2 3])) (reduce add 0 [1 2 3]))
+  0)
+--- out
+2,3 6
+
+## fn-value-local-wins
+(defn sq [x] (* x x))
+(defn main [] :i64
+  (println (let [sq 5] sq))
+  0)
+--- out
+5
+
+## fn-type-brackets
+(defn ap [f [:fn [:i64] :i64] x :i64] :i64 (f x))
+(defn main [] :i64
+  (println (ap inc 1))
+  0)
+--- err
+E2105
+[:fn [[:i64 :i64] :i64]]
+
+## set-numbers-texts
+(println (contains? #{1 2} 1) (contains? #{1 2} 3) (count #{1 2 2}) (contains? #{"a" "日"} "日") (contains? #{:a :b} :a))
+--- out
+true false 2 true true
+
+## record-keys-vals
+(let [m {:a 1 :b 2}] (println (count m) (contains? m :a) (contains? m :q) (count (keys m)) (string-join "," (vals m))))
+--- out
+2 true false 2 1,2
+
+## record-vals-mixed
+(println (count (vals {:a 1 :b "x"})))
+--- err
+E2104
+Read them by name, (:a m)
+
+## record-contains-computed
+(let [m {:a 1 :b "x"} k "a"] (println (contains? m k)))
+--- err
+E2104
+(contains? m :a)
+
+## swap-in-dotimes
+(let [a (atom 0)] (dotimes [i 3] (swap! a + i)) (println @a))
+--- err
+E2140
+(loop [i 0 sum 0]
+
+## escape-whole-letter
+(println "\é")
+--- err
+E1003 unsupported string escape '\é'
+
+## number-with-letters
+(println (+ 1é 1))
+--- err
+E2102 unknown symbol '1é'
+
+## number-with-ex
+(println 1ex)
+--- err
+E2102 unknown symbol '1ex'
+
+## string-without-end
+(println "abc
+--- err
+E1001 unterminated string literal
+
+## defn-inside-main
+(let [x 1] (defn f [] 1) (println x))
+--- err
+E2101 unknown or unsupported form 'defn'
+outside of the other functions
+
+## near-name-not-ascii
+(defn 合計する [] 1)
+(defn main [] :i64
+  (println (合計すろ))
+  0)
+--- err
+did you mean 合計する?
+
+## split-replace-letters
+(println (string-join "|" (string-split "日,本,é" ",")) (count (string-split "日本" "")) (string-replace-all "日本語日本" "本" "é") (string-replace-all "aaa" "aa" "b"))
+--- out
+日|本|é 2 日é語日é ba
+
+## thirty-thousand-clauses
+(println (cond <<30000 (= 1 2) 1 >> :else 3))
+--- out
+3
+
+## thirty-thousand-inside
+(println <<30000 (+ 1 >> 1 <<30000 )>>)
+--- err
+E1104 too many forms inside each other
+
+## let-with-thousands
+(let [<<1100 x@ @ >>] (println x1))
+--- err
+E2120 too many locals in one function (256)
+
+## unknown-name-of-thousands
+<<40000 q>>
+--- err
+E2102 unknown symbol
+
+## unknown-name-of-thousands-of-letters
+<<20000 日>>
+--- err
+E2102 unknown symbol

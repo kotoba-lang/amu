@@ -1,0 +1,4 @@
+;; expect: 40001
+;; append, then change: without a copy in every round (with one, 40,000 rounds need more vector items than there are)
+(ns u (:export [main]))
+(defn main [] :i64 (loop [i 0 v (vector-i64)] (if (= i 40000) (+ (vector-count v) (vector-at v 0)) (recur (+ i 1) (vector-assoc! (vector-conj v i) (quot i 2) i)))))

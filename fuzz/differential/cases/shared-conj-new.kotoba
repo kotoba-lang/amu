@@ -1,0 +1,4 @@
+;; expect: 12309934
+;; amu#2011: a vector made with conj is changed, the one it was made from is not
+(ns u (:export [main]))
+(defn main [] :i64 (let [v [1 2 3] w (conj v 4) _ (vector-assoc! w 0 9) _ (vector-assoc! w 1 9)] (+ (* 100000 (reduce (fn [h x] (+ (* h 10) x)) 0 v)) (reduce (fn [h x] (+ (* h 10) x)) 0 w))))

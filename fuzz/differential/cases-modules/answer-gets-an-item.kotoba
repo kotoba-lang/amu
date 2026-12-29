@@ -1,0 +1,8 @@
+;; expect: 3009
+;; the answer of a library is its argument; the answer gets an item and is changed, the argument stays
+(ns lib (:export [same]))
+(defn same [v :vector-i64] :vector-i64 v)
+(ns main (:export [main]) (:require [lib :as l]))
+(defn- mk [n :i64] :vector-i64 (vector-conj (vector-conj (vector-conj (vector-alloc 0) n) 2) 3))
+(defn- go [n :i64] :i64 (let [v (mk n)] (let [w (l/same v) u (vector-conj w 4) z (vector-assoc! u 0 9)] (+ (* 1000 (vector-at v 0)) (vector-at u 0)))))
+(defn main [] :i64 (go 3))
