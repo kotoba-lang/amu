@@ -43,7 +43,7 @@
 (defn nonempty? [b] (pos? (python/len b)))
 (defn bslice [data a b] (operator/getitem data (python/slice a b)))
 (defn bytes-of [& ns] (python/bytes (python/list (or ns []))))
-(defn bytes-of-n [n b] (python/bytes (python/list (repeat n b))))
+(defn bytes-of-n [n b] (operator/mul (bytes-of b) n))
 (defn hex->bytes [s] (.fromhex python/bytes s))
 
 (defn sha256-hex [data] (.hexdigest (hashlib/sha256 data)))
