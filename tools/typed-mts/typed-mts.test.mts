@@ -25,7 +25,21 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { lowerPureForm, TypedMtsLoweringError } from "./lowering.mts";
 import { parsePureForms, PureFormParseError } from "./pure-form.mts";
 import { scanForbiddenTokens, checkRestrictedMts } from "./restricted.mts";
-import { verifyGeneratedArtifact, buildReceipt } from "./integrity.mts";
+import {
+  verifyGeneratedArtifact,
+  buildReceipt,
+  admitGeneratedArtifact,
+  admitOrThrow,
+  CapabilityRefusedError,
+  computeManifestSha256,
+  computeExactImportsDigest,
+  extractEmittedImportSpecifiers,
+  sealReceipt,
+  isOwnedTarget,
+  isTargetOwned,
+  HOST_REVALIDATION_AXES,
+  CAPABILITY_REFUSED_TRAP,
+} from "./integrity.mts";
 import { classifyDiagnostic, findTscBin, remapDiagnostics } from "./tsc-check.mts";
 import { lookupOriginalPosition, type SourceMapV3 } from "./sourcemap.mts";
 
@@ -449,6 +463,457 @@ describe("KOTOBA-1102 real @osdk/client@2.107.0 offline regression & cost-perfor
       }
       assert.ok(Number.isFinite(rec.sourceMapReverseMapWallMs.min) && rec.sourceMapReverseMapWallMs.min >= 0);
       assert.ok(rec.tscOfflinePeakRssBytes > 0);
+    }
+  });
+});
+
+function runCli(args: string[]) {
+  const cliPath = path.join(here, "cli.mts");
+  try {
+    const stdout = execFileSync(process.execPath, [cliPath, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { status: 0, stdout, stderr: "" };
+  } catch (err) {
+    const e = err as { status?: number | null; stdout?: string; stderr?: string };
+    return {
+      status: typeof e.status === "number" ? e.status : 1,
+      stdout: e.stdout ?? "",
+      stderr: e.stderr ?? "",
+    };
+  }
+}
+
+describe("KOTOBA-1105 standalone lockfile, exact pins, and workflow audit", () => {
+  const pkgPath = path.join(here, "package.json");
+  const lockPath = path.join(here, "pnpm-lock.yaml");
+  const workflowPath = path.resolve(here, "..", "..", ".github", "workflows", "typed-mts.yml");
+  const evidencePath = path.join(testdata, "real-sdk-evidence.json");
+
+  it("package.json has exact pinned versions matching real-sdk-evidence.json (zero ^/~/*/latest)", () => {
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+    const evidence = JSON.parse(readFileSync(evidencePath, "utf8"));
+    assert.equal(pkg.private, true);
+    assert.equal(pkg.type, "module");
+    assert.equal(pkg.packageManager, "pnpm@10.17.1");
+    assert.equal(pkg.dependencies, undefined);
+    const devDeps = pkg.devDependencies as Record<string, string>;
+    const expectedPackages = [
+      "@osdk/api",
+      "@osdk/client",
+      "@osdk/generator",
+      "@osdk/generator-converters.ontologyir",
+      "@osdk/maker",
+      "typescript",
+    ];
+    assert.deepEqual(Object.keys(devDeps).sort(), expectedPackages.slice().sort());
+    for (const name of expectedPackages) {
+      const version = devDeps[name]!;
+      assert.equal(version, evidence.versions[name], `version mismatch for ${name}`);
+      assert.ok(!/[\^~*]|latest/i.test(version), `non-exact range for ${name}: ${version}`);
+      assert.match(version, /^\d+\.\d+\.\d+$/);
+    }
+  });
+
+  it("pnpm-lock.yaml is v9.0, exact-pinned, sha512 integrity-verified, and under 100 KB", () => {
+    const raw = readFileSync(lockPath, "utf8");
+    assert.ok(Buffer.byteLength(raw, "utf8") < 100_000, "pnpm-lock.yaml must stay under 100 KB");
+    assert.match(raw, /^lockfileVersion: '9\.0'/m);
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { devDependencies: Record<string, string> };
+    const importerBlock = raw.split(/\npackages:\n/)[0]!;
+    for (const [name, version] of Object.entries(pkg.devDependencies)) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`'?(?:${escaped})'?:\\s*\\n\\s+specifier:\\s*([^\\n]+)`, "m");
+      const match = importerBlock.match(re);
+      assert.ok(match, `missing importer entry for ${name}`);
+      const specifier = match[1]!.trim();
+      assert.equal(specifier, version, `lockfile specifier drift for ${name}`);
+      assert.ok(!/[\^~*]/.test(specifier), `range in lockfile specifier for ${name}: ${specifier}`);
+    }
+    const integrityMatches = raw.match(/integrity: sha512-/g) ?? [];
+    assert.ok(integrityMatches.length >= 6, `expected sha512 integrity entries, got ${integrityMatches.length}`);
+    assert.ok(!/integrity: sha1-/.test(raw), "weak sha1 integrity is forbidden");
+  });
+
+  it("typed-mts.yml pins every action to a 40-char SHA and uses frozen lockfile with zero npx/npm install", () => {
+    const yml = readFileSync(workflowPath, "utf8");
+    const usesLines = yml.match(/uses:\s*[^\s#]+/g) ?? [];
+    assert.ok(usesLines.length >= 3, `expected at least 3 uses entries, got ${usesLines.length}`);
+    for (const line of usesLines) {
+      assert.match(line, /^uses:\s*[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/, `unpinned action: ${line}`);
+    }
+    assert.ok(yml.includes("pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts"));
+    assert.ok(!/\bnpx\b/.test(yml), "npx must not appear in typed-mts.yml");
+    assert.ok(!/\bnpm install\b/.test(yml), "floating npm install must not appear in typed-mts.yml");
+    assert.ok(yml.includes("actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0"));
+  });
+});
+
+describe("KOTOBA-1105 S5 manifest and host_revalidation.cljk admission contract", () => {
+  it("valid lowered artifact emits complete manifest and admits cleanly", () => {
+    const { result } = lowerFixture("parity.kotoba", "restricted-mts");
+    assert.equal(result.receipt.schema, "amu.typed-mts-artifact.v1");
+    assert.match(result.receipt.sourceBlockCid, /^cidv1-sha256-[0-9a-f]{64}$/);
+    assert.match(result.receipt.generatedSha256, /^[0-9a-f]{64}$/);
+    assert.match(result.receipt.sourceMapSha256, /^[0-9a-f]{64}$/);
+    assert.deepEqual(result.receipt.declaredSpecifiers, ["@osdk/client"]);
+    assert.deepEqual(result.receipt.declaredCapabilities, ["osdk/read", "osdk/write"]);
+    assert.equal(
+      result.receipt.exactImportsDigest,
+      computeExactImportsDigest(result.receipt.declaredSpecifiers, extractEmittedImportSpecifiers(result.mtsSource)),
+    );
+    assert.match(result.receipt.manifestSha256, /^[0-9a-f]{64}$/);
+
+    const env = admitGeneratedArtifact({
+      receipt: result.receipt,
+      mtsSource: result.mtsSource,
+      mapJson: result.mapJson,
+      expectedSourceBlockCid: result.sourceBlockCid,
+      target: "kotoba-lang/amu",
+      operation: "write",
+      effect: "osdk/write",
+      secretRef: "keychain://kotoba/test",
+    });
+    assert.equal(env.schema, "amu.typed-mts-admission.v1");
+    assert.equal(env.admitted, true);
+    assert.equal(env["admitted?"], true);
+    assert.equal(env["receipt-ok?"], true);
+    assert.equal(env["kotoba.trap"], null);
+    assert.equal(env["capability/refused"], null);
+    assert.deepEqual(env.axes, HOST_REVALIDATION_AXES);
+    assert.deepEqual(env.violations, []);
+    assert.equal(env.hostRevalidationInput["receipt-ok?"], true);
+    assert.equal(env.hostRevalidationInput["secret-ref"], "keychain://kotoba/test");
+    assert.equal(env.receipt["secret-ref"], "keychain://kotoba/test");
+    assert.deepEqual(env.manifest, result.receipt);
+  });
+
+  it("refuses tampered .mts, .mts.map, manifestSha256, CIDs, importsDigest, and missing receipt fields", () => {
+    const { result } = lowerFixture("parity.kotoba", "restricted-mts");
+    const cases: Array<{ label: string; receipt: any; mts: string; map: string; expectedCid?: string; expectedDenied: string }> = [
+      {
+        label: "tampered .mts",
+        receipt: result.receipt,
+        mts: result.mtsSource.replace('"open"', '"tampered"'),
+        map: result.mapJson,
+        expectedDenied: "cid-mismatch",
+      },
+      {
+        label: "tampered .mts.map",
+        receipt: result.receipt,
+        mts: result.mtsSource,
+        map: `${result.mapJson} `,
+        expectedDenied: "cid-mismatch",
+      },
+      {
+        label: "tampered manifestSha256",
+        receipt: { ...result.receipt, manifestSha256: "0".repeat(64) },
+        mts: result.mtsSource,
+        map: result.mapJson,
+        expectedDenied: "cid-mismatch",
+      },
+      {
+        label: "mismatched expectedSourceBlockCid",
+        receipt: result.receipt,
+        mts: result.mtsSource,
+        map: result.mapJson,
+        expectedCid: `cidv1-sha256-${"f".repeat(64)}`,
+        expectedDenied: "cid-mismatch",
+      },
+      {
+        label: "tampered header SourceBlockCID",
+        receipt: result.receipt,
+        mts: result.mtsSource.replace(result.sourceBlockCid, `cidv1-sha256-${"e".repeat(64)}`),
+        map: result.mapJson,
+        expectedDenied: "cid-mismatch",
+      },
+      {
+        label: "forged definitionCid matching generatedSha256",
+        receipt: buildReceipt({
+          sourceBlockCid: result.sourceBlockCid,
+          definitionCid: result.receipt.generatedSha256,
+          mtsSource: result.mtsSource,
+          mapJson: result.mapJson,
+          profile: "restricted-mts",
+          declaredSpecifiers: result.declaredSpecifiers,
+        }),
+        mts: result.mtsSource,
+        map: result.mapJson,
+        expectedDenied: "cid-mismatch",
+      },
+      {
+        label: "forged definitionCid matching sourceBlockCid",
+        receipt: buildReceipt({
+          sourceBlockCid: result.sourceBlockCid,
+          definitionCid: result.sourceBlockCid,
+          mtsSource: result.mtsSource,
+          mapJson: result.mapJson,
+          profile: "restricted-mts",
+          declaredSpecifiers: result.declaredSpecifiers,
+        }),
+        mts: result.mtsSource,
+        map: result.mapJson,
+        expectedDenied: "cid-mismatch",
+      },
+      {
+        label: "mismatched exactImportsDigest",
+        receipt: (() => {
+          const core = {
+            schema: result.receipt.schema,
+            sourceBlockCid: result.receipt.sourceBlockCid,
+            definitionCid: result.receipt.definitionCid,
+            generatedSha256: result.receipt.generatedSha256,
+            sourceMapSha256: result.receipt.sourceMapSha256,
+            profile: result.receipt.profile,
+            declaredSpecifiers: result.receipt.declaredSpecifiers,
+            exactImportsDigest: "a".repeat(64),
+            declaredCapabilities: result.receipt.declaredCapabilities,
+          };
+          return { ...core, manifestSha256: computeManifestSha256(core) };
+        })(),
+        mts: result.mtsSource,
+        map: result.mapJson,
+        expectedDenied: "undeclared-import",
+      },
+      {
+        label: "missing receipt",
+        receipt: null,
+        mts: result.mtsSource,
+        map: result.mapJson,
+        expectedDenied: "receipt-missing",
+      },
+      {
+        label: "missing manifestSha256",
+        receipt: (() => {
+          const { manifestSha256: _omit, ...rest } = result.receipt;
+          return rest;
+        })(),
+        mts: result.mtsSource,
+        map: result.mapJson,
+        expectedDenied: "receipt-missing",
+      },
+    ];
+
+    for (const c of cases) {
+      const env = admitGeneratedArtifact({
+        receipt: c.receipt,
+        mtsSource: c.mts,
+        mapJson: c.map,
+        expectedSourceBlockCid: c.expectedCid,
+      });
+      assert.equal(env.admitted, false, c.label);
+      assert.equal(env["admitted?"], false, c.label);
+      assert.equal(env["receipt-ok?"], false, c.label);
+      assert.equal(env["kotoba.trap"], CAPABILITY_REFUSED_TRAP, c.label);
+      assert.equal(env["capability/refused"], c.expectedDenied, c.label);
+      assert.equal(env.manifest, null, c.label);
+      assert.throws(
+        () =>
+          admitOrThrow({
+            receipt: c.receipt,
+            mtsSource: c.mts,
+            mapJson: c.map,
+            expectedSourceBlockCid: c.expectedCid,
+          }),
+        (err: unknown) =>
+          err instanceof CapabilityRefusedError &&
+          err.trap === CAPABILITY_REFUSED_TRAP &&
+          err.denied === c.expectedDenied,
+        `expected CapabilityRefusedError for ${c.label}`,
+      );
+    }
+  });
+
+  it("refuses disallowed ambient tokens even when hashes and manifestSha256 match", () => {
+    const { result } = lowerFixture("parity.kotoba", "restricted-mts");
+    const samples = [
+      `${result.mtsSource}\nconst leak = globalThis;\n`,
+      `${result.mtsSource}\nimport fs from "node:fs";\n`,
+      `${result.mtsSource}\nconst r = fetch("https://example.invalid");\n`,
+      `${result.mtsSource}\nconst m = import("./other.mts");\n`,
+    ];
+    for (const mts of samples) {
+      const rebuilt = buildReceipt({
+        sourceBlockCid: result.sourceBlockCid,
+        definitionCid: null,
+        mtsSource: mts,
+        mapJson: result.mapJson,
+        profile: "restricted-mts",
+        declaredSpecifiers: result.declaredSpecifiers,
+      });
+      const env = admitGeneratedArtifact({ receipt: rebuilt, mtsSource: mts, mapJson: result.mapJson });
+      assert.equal(env.admitted, false);
+      assert.equal(env["kotoba.trap"], CAPABILITY_REFUSED_TRAP);
+      assert.equal(env["capability/refused"], "ambient-forbidden");
+    }
+  });
+
+  it("ADR-0093 sealReceipt strips forbidden secret keys while keeping secret-ref", () => {
+    const sealed = sealReceipt({
+      secret: "s",
+      token: "sk-live-123",
+      password: "pw",
+      "private-key": "pk",
+      privateKey: "pk2",
+      plaintext: "plain",
+      value: "val",
+      "secret-value": "sv",
+      secretValue: "sv2",
+      "api-key": "ak",
+      apiKey: "ak2",
+      "secret-ref": "keychain://kotoba/deploy",
+      nested: { token: "nested-secret", ok: true },
+    });
+    assert.deepEqual(sealed, {
+      "secret-ref": "keychain://kotoba/deploy",
+      nested: { ok: true },
+    });
+  });
+
+  it("enforces S7 owned-org writes and all 6 host_revalidation.cljk grant axes", () => {
+    const { result } = lowerFixture("parity.kotoba", "restricted-mts");
+    assert.equal(isOwnedTarget("kotoba-lang/amu"), true);
+    assert.equal(isOwnedTarget("cloud-itonami/itonami"), true);
+    assert.equal(isOwnedTarget("mithril-lang/x"), false);
+    assert.equal(isOwnedTarget("GFTD/x"), false);
+    assert.equal(isTargetOwned("mithril-lang/x", "write"), false);
+    assert.equal(isTargetOwned("mithril-lang/x", "read"), true);
+
+    const validGrant = {
+      targets: ["kotoba-lang/amu"],
+      operations: ["read", "write"],
+      quotaMax: 5,
+      quotaUsed: 0,
+      deadlineMs: 10000,
+      revoked: false,
+      receiptOk: true,
+      "secret-ref": "keychain://kotoba/deploy",
+      token: "must-never-leak",
+    };
+
+    const okEnv = admitGeneratedArtifact({
+      receipt: result.receipt,
+      mtsSource: result.mtsSource,
+      mapJson: result.mapJson,
+      target: "kotoba-lang/amu",
+      operation: "write",
+      grant: validGrant,
+      nowMs: 100,
+    });
+    assert.equal(okEnv.admitted, true);
+    assert.equal(okEnv.receipt.token, undefined);
+    assert.equal(okEnv.receipt["secret-ref"], "keychain://kotoba/deploy");
+
+    const refusals = [
+      { label: "S7 mithril-lang write", target: "mithril-lang/x", op: "write", grant: { ...validGrant, targets: ["mithril-lang/x"] }, now: 100, denied: "non-owned-scope-write" },
+      { label: "S7 GFTD write", target: "GFTD/x", op: "write", grant: { ...validGrant, targets: ["GFTD/x"] }, now: 100, denied: "non-owned-scope-write" },
+      { label: "S7 unknown org write", target: "unknown-org/x", op: "write", grant: { ...validGrant, targets: ["unknown-org/x"] }, now: 100, denied: "non-owned-scope-write" },
+      { label: "wrong-target", target: "kotoba-lang/other", op: "write", grant: validGrant, now: 100, denied: "wrong-target" },
+      { label: "wrong-operation", target: "kotoba-lang/amu", op: "delete", grant: validGrant, now: 100, denied: "wrong-operation" },
+      { label: "quota-exceeded", target: "kotoba-lang/amu", op: "write", grant: { ...validGrant, quotaUsed: 5 }, now: 100, denied: "quota-exceeded" },
+      { label: "deadline-expired", target: "kotoba-lang/amu", op: "write", grant: validGrant, now: 10000, denied: "deadline-expired" },
+      { label: "revoked", target: "kotoba-lang/amu", op: "write", grant: { ...validGrant, revoked: true }, now: 100, denied: "revoked" },
+      { label: "receipt-ok? false", target: "kotoba-lang/amu", op: "write", grant: { ...validGrant, receiptOk: false }, now: 100, denied: "receipt-missing" },
+    ];
+    for (const r of refusals) {
+      const env = admitGeneratedArtifact({
+        receipt: result.receipt,
+        mtsSource: result.mtsSource,
+        mapJson: result.mapJson,
+        target: r.target,
+        operation: r.op,
+        grant: r.grant,
+        nowMs: r.now,
+      });
+      assert.equal(env.admitted, false, r.label);
+      assert.equal(env["kotoba.trap"], CAPABILITY_REFUSED_TRAP, r.label);
+      assert.equal(env["capability/refused"], r.denied, r.label);
+    }
+
+    const readMithril = admitGeneratedArtifact({
+      receipt: result.receipt,
+      mtsSource: result.mtsSource,
+      mapJson: result.mapJson,
+      target: "mithril-lang/x",
+      operation: "read",
+      grant: { ...validGrant, targets: ["mithril-lang/x"], operations: ["read"] },
+      nowMs: 100,
+    });
+    assert.equal(readMithril.admitted, true);
+  });
+});
+
+describe("KOTOBA-1105 CLI verify / admit / run-admitted fail-closed runner", () => {
+  it("admits and executes a pure lowered module and refuses tampered, missing-receipt, or CID-mismatched modules before import()", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "amu-typed-mts-cli-"));
+    try {
+      const srcPath = path.join(dir, "pure.kotoba");
+      const outDir = path.join(dir, "out");
+      writeFileSync(
+        srcPath,
+        "(ns demo.pure (:export [addOne]) (:capabilities #{}) (:schemas {}))\n(def add-one (lam [x :i64] :i64 (+ x 1)))\n",
+        "utf8",
+      );
+
+      const lowerRes = runCli(["lower", srcPath, "--out", outDir, "--profile", "restricted-mts"]);
+      assert.equal(lowerRes.status, 0, lowerRes.stderr);
+      const lowered = JSON.parse(lowerRes.stdout);
+      const { mtsPath, mapPath, receiptPath, sourceBlockCid } = lowered;
+
+      const verifyRes = runCli(["verify", mtsPath, mapPath, receiptPath, "--source", srcPath]);
+      assert.equal(verifyRes.status, 0, verifyRes.stdout);
+      const verified = JSON.parse(verifyRes.stdout);
+      assert.equal(verified.ok, true);
+      assert.equal(verified.admitted, true);
+      assert.equal(verified["receipt-ok?"], true);
+      assert.equal(verified["kotoba.trap"], null);
+
+      const admitRes = runCli(["admit", mtsPath, mapPath, receiptPath, "--source-block-cid", sourceBlockCid, "--target", "kotoba-lang/amu", "--operation", "read"]);
+      assert.equal(admitRes.status, 0, admitRes.stdout);
+      const admitted = JSON.parse(admitRes.stdout);
+      assert.equal(admitted.admitted, true);
+      assert.equal(admitted["admitted?"], true);
+      assert.equal(admitted["receipt-ok?"], true);
+
+      const runOk = runCli(["run-admitted", mtsPath, mapPath, receiptPath, "--source", srcPath, "--export", "addOne", "--args", "[41]"]);
+      assert.equal(runOk.status, 0, runOk.stdout);
+      const runPayload = JSON.parse(runOk.stdout);
+      assert.equal(runPayload.ok, true);
+      assert.equal(runPayload.executed, true);
+      assert.equal(runPayload.result, 42);
+
+      // Missing receipt file fails closed before import()
+      const missingReceiptRes = runCli(["run-admitted", mtsPath, mapPath, path.join(dir, "missing.receipt.json"), "--export", "addOne", "--args", "[41]"]);
+      assert.equal(missingReceiptRes.status, 1);
+      const missingPayload = JSON.parse(missingReceiptRes.stdout);
+      assert.equal(missingPayload.executed, false);
+      assert.equal(missingPayload["kotoba.trap"], CAPABILITY_REFUSED_TRAP);
+      assert.equal(missingPayload["capability/refused"], "receipt-missing");
+
+      // Mismatched source-block CID fails closed before import()
+      const wrongCid = `cidv1-sha256-${"c".repeat(64)}`;
+      const badCidAdmit = runCli(["admit", mtsPath, mapPath, receiptPath, "--source-block-cid", wrongCid]);
+      assert.equal(badCidAdmit.status, 1);
+      assert.equal(JSON.parse(badCidAdmit.stdout)["capability/refused"], "cid-mismatch");
+      const badCidRun = runCli(["run-admitted", mtsPath, mapPath, receiptPath, "--source-block-cid", wrongCid, "--export", "addOne", "--args", "[41]"]);
+      assert.equal(badCidRun.status, 1);
+      const badCidPayload = JSON.parse(badCidRun.stdout);
+      assert.equal(badCidPayload.executed, false);
+      assert.equal(badCidPayload["capability/refused"], "cid-mismatch");
+
+      // Tampered .mts with top-level side effect MUST NEVER be imported or executed
+      const tamperedMtsPath = path.join(outDir, "tampered.mts");
+      writeFileSync(tamperedMtsPath, `throw new Error("MUST_NOT_RUN");\n${readFileSync(mtsPath, "utf8")}`, "utf8");
+      const tamperedRun = runCli(["run-admitted", tamperedMtsPath, mapPath, receiptPath, "--export", "addOne", "--args", "[41]"]);
+      assert.equal(tamperedRun.status, 1);
+      assert.ok(!tamperedRun.stdout.includes("MUST_NOT_RUN") && !tamperedRun.stderr.includes("MUST_NOT_RUN"));
+      const tamperedPayload = JSON.parse(tamperedRun.stdout);
+      assert.equal(tamperedPayload.executed, false);
+      assert.equal(tamperedPayload["kotoba.trap"], CAPABILITY_REFUSED_TRAP);
+      assert.equal(tamperedPayload["capability/refused"], "cid-mismatch");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

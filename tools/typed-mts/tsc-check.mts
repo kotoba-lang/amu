@@ -45,6 +45,8 @@ export function findTscBin(): string | null {
   const envBin = process.env.AMU_TSC_BIN;
   if (envBin && existsSync(envBin)) return envBin;
   const candidates = [
+    join(moduleDir, "node_modules/typescript/bin/tsc"),
+    join(moduleDir, "node_modules/.bin/tsc"),
     join(REPO_ROOT, "node_modules/.bin/tsc"),
     join(process.cwd(), "node_modules/.bin/tsc"),
     "/Volumes/Extreme SSD/workspaces/kanji/itonami-agent-sform-osdk/node_modules/typescript/bin/tsc",

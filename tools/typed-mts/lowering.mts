@@ -699,6 +699,8 @@ export function lowerPureForm(input: LoweringInput): LoweringResult {
     mtsSource,
     mapJson,
     profile: input.profile,
+    declaredSpecifiers,
+    declaredCapabilities: [...declaredCaps],
   });
 
   return {
