@@ -1495,8 +1495,8 @@ describe("Deliverable 4: Lean 4 proofs & 3-stage F1==F2==F3 fixed point", () => 
     }
     assert.ok(totalTheorems > 0);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-uefi-part-c-f1-f2-f3-fixedpoint-20261229.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-uefi-part-c-f1-f2-f3-fixedpoint-20261229.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1088-nm-lib-tmpl-f1-f2-f3-fixedpoint-20261229.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1088-nm-lib-tmpl-f1-f2-f3-fixedpoint-20261229.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;

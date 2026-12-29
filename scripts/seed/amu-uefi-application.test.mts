@@ -407,4 +407,85 @@ describe("x86_64-aiueos-uefi-v1 PE32+ application (KOTOBA-1045 / KOTOBA-1088)", 
       rmSync(work, { recursive: true, force: true });
     }
   });
+
+  it("admits compiler-appended generic __nm-* templates on kernel/UEFI/scalar routes without weakening refusals (KOTOBA-1088)", () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-k1088-nm-lib-"));
+    try {
+      const compile = (name: string, src: string, target: string, extra: readonly string[] = []) => {
+        const srcFile = `${name}.kotoba`;
+        const outFile = `${name}-${target}-${extra.join("_")}.out`;
+        writeFileSync(path.join(work, srcFile), src);
+        return {
+          res: runNativeRoot(AMU_ROOT, work, ["compile", `/${srcFile}`, "--target", target, ...extra, "--output", `/${outFile}`]),
+          outPath: path.join(work, outFile),
+        };
+      };
+
+      const locals: readonly [string, string][] = [
+        ["local_min", "(ns t (:export [foo]))\n(defn foo [a :i64] :i64 (let [min a] (if (< min 0) 1 0)))\n"],
+        ["local_max", "(ns t (:export [foo]))\n(defn foo [a :i64] :i64 (let [max a] (if (> max 0) 1 0)))\n"],
+        ["local_abs", "(ns t (:export [foo]))\n(defn foo [a :i64] :i64 (let [abs a] abs))\n"],
+        ["local_even", "(ns t (:export [foo]))\n(defn foo [a :i64] :i64 (let [even? a] even?))\n"],
+        ["local_odd", "(ns t (:export [foo]))\n(defn foo [a :i64] :i64 (let [odd? a] odd?))\n"],
+        ["param_all", "(ns t (:export [foo]))\n(defn foo [min :i64 max :i64 abs :i64 even? :i64 odd? :i64] :i64 (+ (+ (+ min max) abs) (+ even? odd?)))\n"],
+      ];
+      for (const [nm, src] of locals) {
+        for (const tgt of ["x86_64-aiueos-kernel-v1", "aarch64-aiueos-kernel-v1"]) {
+          const { res, outPath } = compile(nm, src, tgt, ["--artifact", "object"]);
+          assert.equal(res.status, 0, `${nm} (${tgt}): ${res.stderr}`);
+          const hdr = readFileSync(outPath).subarray(0, 20);
+          assert.equal(hdr.subarray(0, 4).toString("latin1"), "\x7fELF", `${nm} (${tgt}) ELF magic`);
+          assert.equal(hdr.readUInt16LE(16), 1, `${nm} (${tgt}) ET_REL`);
+        }
+      }
+
+      const scalarAll = "(ns t (:export [main]))\n(defn main [] :i64 (let [min 7 max 9 abs 1 even? 2 odd? 3] (+ (+ min max) (+ abs (+ even? odd?)))))\n";
+      assert.equal(compile("scalar_all_linux", scalarAll, "x86_64-linux").res.status, 0);
+      assert.equal(compile("scalar_all_img", scalarAll, "x86_64-aiueos-kernel-v1", ["--artifact", "image"]).res.status, 0);
+      const uefiAll = "(ns t (:export [efi-main]))\n(defn efi-main [h :i64 st :i64] :i64 (let [min h max st abs 1 even? 2 odd? 3] (+ (+ min max) (+ abs (+ even? odd?)))))\n";
+      assert.equal(compile("uefi_all", uefiAll, "x86_64-aiueos-uefi-v1", ["--artifact", "application"]).res.status, 0);
+
+      const calledKernel =
+        "(ns t (:export [check_even check_odd check_abs check_min3 check_max3]))\n" +
+        "(defn check_even [x :i64] :bool (even? x))\n" +
+        "(defn check_odd [x :i64] :bool (odd? x))\n" +
+        "(defn check_abs [x :i64] :i64 (abs x))\n" +
+        "(defn check_min3 [a :i64 b :i64 c :i64] :i64 (min a b c))\n" +
+        "(defn check_max3 [a :i64 b :i64 c :i64] :i64 (max a b c))\n";
+      for (const tgt of ["x86_64-aiueos-kernel-v1", "aarch64-aiueos-kernel-v1"]) {
+        const { res } = compile("called_nm", calledKernel, tgt, ["--artifact", "object"]);
+        assert.equal(res.status, 0, `called_nm (${tgt}): ${res.stderr}`);
+      }
+      const calledUefi =
+        "(ns t (:export [efi-main]))\n" +
+        "(defn efi-main [h :i64 st :i64] :i64 (+ (if (even? h) 1 0) (+ (if (odd? st) 2 0) (+ (abs -5) (+ (min 9 3 7) (max 1 8 4))))))\n";
+      const uefiCallRes = compile("called_nm_uefi", calledUefi, "x86_64-aiueos-uefi-v1", ["--artifact", "application"]);
+      assert.equal(uefiCallRes.res.status, 0, `called_nm_uefi: ${uefiCallRes.res.stderr}`);
+
+      const negatives: readonly [string, string, string, readonly string[], readonly string[]][] = [
+        ["user_any_alone", "(ns t (:export [foo]))\n(defn- bad [x :any] :i64 0)\n(defn foo [x :i64] :i64 x)\n", "E7102", ["x86_64-aiueos-kernel-v1", "aarch64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["user_any_with_min", "(ns t (:export [foo]))\n(defn- bad [x :any] :i64 0)\n(defn foo [x :i64] :i64 (let [min x] min))\n", "E7102", ["x86_64-aiueos-kernel-v1", "aarch64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["user_nm_fake_alone", "(ns t (:export [foo]))\n(defn- __nm-fake [x :any] :i64 0)\n(defn foo [x :i64] :i64 x)\n", "E7102", ["x86_64-aiueos-kernel-v1", "aarch64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["user_nm_fake_with_min", "(ns t (:export [foo]))\n(defn- __nm-fake [x :any] :i64 0)\n(defn foo [x :i64] :i64 (let [min x] min))\n", "E7102", ["x86_64-aiueos-kernel-v1", "aarch64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["user_nm_fake_scalar", "(ns t (:export [foo]))\n(defn- __nm-fake [x :any] :i64 0)\n(defn foo [x :i64] :i64 (let [min x] min))\n", "E7102", ["x86_64-linux"], []],
+        ["exported_any", "(ns t (:export [bad]))\n(defn bad [x :any] :i64 0)\n", "E2183", ["x86_64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["extern_nonzero_with_min", "(ns t (:export [foo]))\n(defn foo [x :i64] :i64 (let [min x] (extern-bad min)))\n(defn- extern-bad [x :i64] :i64 (+ x 1))\n", "E7102", ["x86_64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["non_scalar_range", "(ns t (:export [foo]))\n(defn foo [] :i64 (count (range 5)))\n", "E710", ["x86_64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["non_scalar_first", "(ns t (:export [foo]))\n(defn foo [] :i64 (first [1 2]))\n", "E710", ["x86_64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["non_scalar_println", "(ns t (:export [foo]))\n(defn foo [] :i64 (do (println \"hi\") 0))\n", "E710", ["x86_64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["non_scalar_trim", "(ns t (:export [foo]))\n(defn foo [] :i64 (string-length (string-trim \" a \")))\n", "E710", ["x86_64-aiueos-kernel-v1"], ["--artifact", "object"]],
+        ["non_scalar_user_vec", "(ns t (:export [foo]))\n(defn- bad [v :vector-i64] :i64 (vector-count v))\n(defn foo [x :i64] :i64 x)\n", "E7102", ["x86_64-aiueos-kernel-v1"], ["--artifact", "object"]],
+      ];
+      for (const [nm, src, expected, tgts, extra] of negatives) {
+        for (const tgt of tgts) {
+          const { res, outPath } = compile(`neg_${nm}`, src, tgt, extra);
+          assert.notEqual(res.status, 0, `${nm} (${tgt}) must fail`);
+          assert.ok(res.stderr.includes(expected), `${nm} (${tgt}): expected ${expected}, got ${res.stderr}`);
+          assert.ok(!existsSync(outPath), `${nm} (${tgt}) wrote ${outPath}`);
+        }
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
 });

@@ -207,6 +207,7 @@
 (def XK-UEFI-FIRST 56)
 (def XK-INTR-UEFI 69)
 (def XU-UEFI-FLAG 215)
+(def XK-STUB-CNT 219)
 (def XK-SSA-BASE 12884901888)
 (def XK-UEFI-RW 9007199254740992)
 (def XK-UEFI-RO 18014398509481984)
@@ -389,7 +390,7 @@
           (and (>= ex FF-CELL-ADDR-MARK) (< ex (+ FF-CELL-ADDR-MARK XO-MAX-CELLS))) (+ XK-CELL-ADDR f)
           (and (>= ex FF-ARRAY-MARK) (< ex (+ FF-ARRAY-MARK XO-ARRAY-SPAN))) (+ XK-ARRAY-ADDR f)
           (and (>= ex FF-REC-MARK) (< ex (+ FF-REC-MARK XO-REC-SPAN))) (+ XK-RECORD f)
-          (and (> first 0) (>= k 0) (< k (if (and (> (vector-at M 201) 0) (not= (vector-at M XU-UEFI-FLAG) 1)) XK-WINDOW-N XK-INTR-UEFI))) k
+          (and (> first 0) (>= k 0) (< k (let [sc (vector-at M XK-STUB-CNT)] (if (> sc 0) sc (if (and (> (vector-at M 201) 0) (not= (vector-at M XU-UEFI-FLAG) 1)) XK-WINDOW-N XK-INTR-UEFI))))) k
           :else -1)))
 ;; JUN-556 E (ADR 0383): arguments of an extern call follow the System V order, not the object route's
 ;; own five-register convention: rdi rsi rdx rcx r8, then r9, then the stack. The stack arguments are
@@ -897,11 +898,15 @@
     (-> m1 (xf-patch js) (xf-ptq1-scalar) (xf-patch jj) (xf-answer t))))
 ;; The selected stubs are the final functions, in id order, named as above. A source that
 ;; leaves them out or reorders them (it cannot: the library is appended here) is refused.
+;; First FN index past the top-level stubs (excluding checker-appended generic specializations, FN2-FLAGS bit 6).
+(defn- xo-top-fn [M :vector-i64] :i64
+  (loop [n (xo-fn M)]
+    (if (and (> n 1) (= (bit-and (lw-f2 M (dec n) FN2-FLAGS) 64) 64)) (recur (dec n)) n)))
 (defn- xk-scan-count [M :vector-i64 S :string count :i64 local-call :bool] :vector-i64
-  (let [n (xo-fn M) first (- n count)]
+  (let [n (xo-top-fn M) first (- n count)]
     (if (or (xo-e? M) (<= first 1)) (xg-err M 7102 n)
       (loop [k 0]
-        (if (= k count) (mem-set M 200 first)
+        (if (= k count) (-> M (mem-set 200 first) (mem-set XK-STUB-CNT count))
           (let [f (+ first k) sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))
                 a (vector-at M (+ sb SF-START)) b (vector-at M (+ sb SF-END))]
             (if (string=? (string-substring S a b)
@@ -1412,6 +1417,7 @@
     (let [kind (xg-f M f FF-KIND) n (xg-f M f FF-NPARAMS) sym (xg-f M f FF-SYM)
           sb (+ MM-SYM-BASE (* sym MM-SYM-W)) a (vector-at M (+ sb SF-START)) b (vector-at M (+ sb SF-END))]
       (cond (= kind FK-DEF) (xo-check-fns-n M S (inc f) multi)
+            (xg-lib-tmpl? M S f a b) (xo-check-fns-n M S (inc f) multi)
             (or (not (or (= kind FK-DEFN) (= kind FK-PRIV)))
                 (< n 0) (> n (if (= (xg-get M 4) 2) 16 (if (or multi (xo-ext-name? S a b) (= (xg-f M f FF-EXPORT) 1)) XO-EXT-MAX-ARGS 5)))
                 (not (xo-types-k M f 0 n (xo-cls M S f a b n multi)))
@@ -1445,15 +1451,18 @@
       (and (>= (string-index-of "0123456789abcdefghijklmnopqrstuvwxyz_" (mem-letter S i)) (if first 10 0))
            (xo-ident-ok? S (inc i) b false))))
 ;; a declaration's body is the placeholder 0: only function, end, label, fuel, return (bits of 786950:
-;; ops 1, 2, 9, 18, 19) and a zero constant
-(defn- xo-body-zero? [M :vector-i64 i :i64 end :i64] :bool
-  (or (>= i end)
-      (let [op (xg-si M i IF-OP)]
-        (and (or (= (bit-and (u64-shift-right 786950 op) 1) 1) (and (= op OP-CONST) (= (xg-si M i IF-B) 0)))
-             (xo-body-zero? M (inc i) end)))))
+;; ops 1, 2, 9, 18, 19) and a zero constant. Scan until OP-END so an unlowered template (FF-SIR = 0)
+;; or FK-DEF immediately after the declaration never truncates the check.
 (defn- xo-extern-body-ok? [M :vector-i64 f :i64] :bool
-  (xo-body-zero? M (xg-f M f FF-SIR)
-                 (if (< (inc f) (xo-fn M)) (xg-f M (inc f) FF-SIR) (xo-sn M))))
+  (let [start (xg-f M f FF-SIR) sn (xo-sn M)]
+    (and (> start 0)
+         (loop [i start]
+           (if (>= i sn) true
+             (let [op (xg-si M i IF-OP)]
+               (cond (= op OP-END) true
+                     (or (= (bit-and (u64-shift-right 786950 op) 1) 1) (and (= op OP-CONST) (= (xg-si M i IF-B) 0)))
+                       (recur (inc i))
+                     :else false)))))))
 (defn- xo-digits-ok? [S :string i :i64 b :i64] :bool
   (or (>= i b)
       (and (>= (string-index-of "0123456789" (mem-letter S i)) 0) (xo-digits-ok? S (inc i) b))))
@@ -2432,7 +2441,7 @@
 ;; mode: 0=relocatable ELF, 1=ET_DYN shared ELF, 2=Win64 PE32+ DLL, 3=PE32+ EFI application (ADR 0427)
 (defn- xo-build-m [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
   (let [obj? (= mode 0) allow-ext (or obj? (= mode 1))
-        m0 (-> M (mem-set XU-UEFI-FLAG 0) (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true))
+        m0 (-> M (mem-set XU-UEFI-FLAG 0) (mem-set XK-STUB-CNT 0) (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true))
         m1 (if (= mode 3) (xo-efi-prepare m0 S) m0)
         ei0 (if (and (= mode 3) (xo-ok? m1)) (xg-get m1 1) 0)
         admitted0 (-> (if allow-ext (xo-mark-externs m1 S 1) (xo-refuse-externs m1 S 1))
@@ -2576,7 +2585,7 @@
         (xo-shdr 7 1 3 (+ 0x100000 data) data size 0 0 4096 0)
         (xo-shdr 13 3 0 0 names 23 0 0 1 0))))
 (defn- xi-build [M :vector-i64 S :string fuel :i64] :vector-i64
-  (let [admitted (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
+  (let [admitted (-> M (mem-set XK-STUB-CNT 0) (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
                     (xo-check-fns S 1) (xo-refuse-externs S 1) (xg-check-sir 1) (xk-scan S) (xk-check 1))
         entry (xg-get admitted 1)]
     (cond (xo-e? admitted) admitted
@@ -2766,7 +2775,7 @@
                 (vector-at M (+ sb SF-END))) "main")))
 (defn- xu-build [M :vector-i64 S :string v2 :bool v3 :bool v4 :bool v5 :bool] :vector-i64
   (let [base (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 2 256) (xg-set 4 0)
-                 (mem-set XU-LOCAL-CALL-FLAG (if v3 1 0)))
+                 (mem-set XK-STUB-CNT 0) (mem-set XU-LOCAL-CALL-FLAG (if v3 1 0)))
         checked (if v2 (xo-check-fns base S 1) (xg-check-fns base S 1))
         a (xg-check-sir (xo-refuse-externs checked S 1) 1)
         b (if v2 (xk-check (xk-scan-count a S (if v3 2 1) v3) 1) a)]
@@ -2987,7 +2996,7 @@
   (let [cnt (cond (xk-has S "(defn- kernel-sysreg-read [reg :i64] :i64") 34
                   (xk-has S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 32
                   :else AO-INTR-N)
-        n (xo-fn M) first (- n cnt)]
+        n (xo-top-fn M) first (- n cnt)]
     (if (or (xo-e? M) (<= first 1)) (xg-err M 7102 n)
       (loop [k 0]
         (if (= k cnt) (-> M (mem-set 200 first) (mem-set 201 cnt))
@@ -3162,7 +3171,7 @@
   (if (or (xo-e? M) (= i (xo-sn M))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A)]
       (cond (= op OP-FN)
-              (if (or (>= a first-stub) (>= (xg-f M a FF-EXPORT) FF-EXTERN-MARK))
+              (if (or (and (>= a first-stub) (< a (+ first-stub (vector-at M 201)))) (>= (xg-f M a FF-EXPORT) FF-EXTERN-MARK))
                 (ao-code M (inc i) first-stub true)
                 (ao-code (xa-fn M a (xg-si M i IF-B)) (inc i) first-stub false))
             skip (ao-code M (inc i) first-stub (not= op OP-END))
@@ -3255,7 +3264,7 @@
     ;; __LINKEDIT starts at 32 + 152 + 152 = 336; vmsize at +32 (368), filesize at +48 (384)
     (-> m3 (xs-out-patch 368 link-vm 8) (xs-out-patch 384 link-sz 8))))
 (defn- ao-build [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
-  (let [m1 (-> M (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XU-CAP-CALL-FN 0)
+  (let [m1 (-> M (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0) (mem-set XU-CAP-CALL-FN 0)
                (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
                (xo-check-fns-n S 1 true))
         m1b (xo-refuse-fl-externs (xo-refuse-tls (if (= mode 2) (xo-refuse-externs m1 S 1) (xo-mark-externs m1 S 1))) -1)

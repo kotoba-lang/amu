@@ -371,12 +371,20 @@
                   (string-concat " rt=" (string-concat (mem-u2dec (xg-f M f FF-RTYPE))
                     (string-concat " sir=" (string-concat (mem-u2dec (xg-f M f FF-SIR)) "\n")))))))))))))]
     (xg-err M 7102 f)))
+;; KOTOBA-1088: compiler-appended generic library templates (nm-lib-wrap, root NF-RES..MM-FN-N, __nm-* / __r6-*)
+;; are intentionally unlowered (lw-tmpl?, FF-SIR = 0) when uncalled; user-defined generics stand before root
+;; NF-RES (or when NF-RES = 0) and remain strictly refused (E7102).
+(defn- xg-lib-tmpl? [M :vector-i64 S :string f :i64 a :i64 b :i64] :bool
+  (let [lib0 (nm-nf M (vector-at M MM-ROOT) NF-RES)]
+    (and (> lib0 0) (>= f lib0) (= (xg-f M f FF-KIND) FK-PRIV) (= (xg-f M f FF-EXPORT) 0)
+         (lw-tmpl? M f) (= (xg-f M f FF-SIR) 0)
+         (or (mem-at? S a b "__nm-") (mem-at? S a b "__r6-")))))
 (defn- xg-check-fns [M :vector-i64 S :string f :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= f (vector-at M MM-FN-N))) M
     (let [kind (xg-f M f FF-KIND) n (xg-f M f FF-NPARAMS) sym (xg-f M f FF-SYM)
           sb (+ MM-SYM-BASE (* sym MM-SYM-W)) a (vector-at M (+ sb SF-START)) b (vector-at M (+ sb SF-END))]
       (cond (= kind FK-DEF) (xg-check-fns M S (inc f))
-            (and (= (xg-get M 4) 1) (lw-tmpl? M f) (= (xg-f M f FF-SIR) 0))
+            (or (and (= (xg-get M 4) 1) (lw-tmpl? M f) (= (xg-f M f FF-SIR) 0)) (xg-lib-tmpl? M S f a b))
               (xg-check-fns M S (inc f))
             (or (not (or (= kind FK-DEFN) (= kind FK-PRIV) (and (= (xg-get M 4) 1) (or (= kind FK-LAMBDA) (= kind FK-ADAPTER)))))
                 (< n 0) (> n (if (= (xg-get M 4) 1) 16 5))
