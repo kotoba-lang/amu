@@ -21,16 +21,23 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
-      - name: Install TypeScript pinned (test-only tooling, no repo lockfile change)
-        run: npm install --no-save --prefix "$RUNNER_TEMP/tsc" typescript@5.8.3
-      - name: Run typed-mts conformance tests (S-A/S-B, KOTOBA-1034)
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: tools/typed-mts/package.json
+      - name: Install exact-pinned tools/typed-mts dependencies from lockfile
+        run: pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts
+      - name: Run typed-mts conformance tests (S-A/S-B/S5, KOTOBA-1034/1102/1105)
         env:
-          AMU_TSC_BIN: ${{ runner.temp }}/tsc/node_modules/typescript/bin/tsc
+          AMU_TSC_BIN: ${{ github.workspace }}/tools/typed-mts/node_modules/typescript/bin/tsc
         run: node --test tools/typed-mts/typed-mts.test.mts
-      - name: Verify zero .sh/.mjs in the module
+      - name: Verify zero .sh/.mjs and zero tracked node_modules in tools/typed-mts
         run: |
           if git ls-files 'tools/typed-mts/**' | grep -E '\.(sh|mjs)$'; then
             echo "forbidden .sh/.mjs file in tools/typed-mts" >&2
             exit 1
           fi
-          echo "no .sh/.mjs files OK"
+          if git ls-files 'tools/typed-mts/node_modules' 'tools/typed-mts/**/node_modules/**' | grep -q .; then
+            echo "forbidden tracked node_modules in tools/typed-mts" >&2
+            exit 1
+          fi
+          echo "no .sh/.mjs or tracked node_modules OK"

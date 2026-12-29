@@ -1,32 +1,70 @@
 # `tools/typed-mts/`
 
-Self-contained TypeScript (`.mts`, zero `.sh`/`.mjs`) implementation of the KOTOBA-1034 `:typed-mts` / `:restricted-mts` lowering (Slices S-A & S-B), plus the KOTOBA-1102 real `@osdk/client@2.107.0` verification evidence and `design-default@2026-12-18.2` cost-performance benchmark.
+Self-contained TypeScript (`.mts`, zero `.sh`/`.mjs`) implementation of the KOTOBA-1034 `:typed-mts` / `:restricted-mts` lowering (Slices S-A & S-B), the KOTOBA-1102 real `@osdk/client@2.107.0` verification evidence and `design-default@2026-12-18.2` cost-performance benchmark, and the KOTOBA-1105 standalone exact-pinned lockfile plus S5 integrity / `host_revalidation.cljk`-compatible admission runner.
 
-This directory sits outside `seed/` and `resources/kotoba/lang/elaboration-pipeline.edn`.
+This directory sits outside `seed/` and `resources/kotoba/lang/elaboration-pipeline.edn`. Root `package.json` and `seed/` stay untouched.
 
 ## Modules
 
+- `package.json`, `pnpm-lock.yaml`, `.gitignore` — Standalone exact-pinned `@osdk/*` + `typescript@5.8.3` manifest and checked-in pnpm lockfile (`:osdk-npm-supply-chain-pin-drift` closure; zero `^`/`~` ranges; `node_modules/` gitignored and never committed).
 - `pure-form.mts` — Pure single S-Form reader with `:form/r` spans and reader-macro refusal.
-- `lowering.mts` — Thin typed `.mts` lowering delegating `WhereClause<T>`, `Osdk.Instance<T>`, and `applyAction` verbatim to `@osdk/client`. Exports match both kebab-case and camelCase `:export` entries.
+- `lowering.mts` — Thin typed `.mts` lowering delegating `WhereClause<T>`, `Osdk.Instance<T>`, and `applyAction` verbatim to `@osdk/client`. Exports match both kebab-case and camelCase `:export` entries. Emits `declaredSpecifiers` and `declaredCapabilities` into the S5 receipt manifest without changing `.mts` / `.mts.map` bytes.
 - `sourcemap.mts` — Column-accurate v3 SourceMap (VLQ) emitter and reverse lookup.
 - `restricted.mts` — `:restricted-mts` forbidden token scan (`globalThis`, `node:`, `fetch`, `import(`) and exact-import enforcement.
-- `integrity.mts` — Source-block CID vs generated-hash integrity receipt verification.
-- `tsc-check.mts` — `tsc --noEmit --strict` runner and diagnostic classifier (`user-source-error` vs `generated-wrapper-error`).
-- `cli.mts` — `lower`, `check`, and `verify` CLI entry point.
+- `integrity.mts` — S5 verification manifest (`sourceBlockCid`, `definitionCid`, `generatedSha256`, `sourceMapSha256`, `profile`, `declaredSpecifiers`, `exactImportsDigest`, `declaredCapabilities`, `manifestSha256`), `verifyGeneratedArtifact`, `admitGeneratedArtifact`, `admitOrThrow`, `CapabilityRefusedError`, ADR-0093 `sealReceipt`, and S7 `isOwnedTarget` / `isTargetOwned` mirroring `kotoba-lang/kotoba` `src/kotoba/host_revalidation.cljk`.
+- `tsc-check.mts` — `tsc --noEmit --strict` runner and diagnostic classifier (`user-source-error` vs `generated-wrapper-error`). Automatically discovers `AMU_TSC_BIN` or `tools/typed-mts/node_modules/typescript/bin/tsc`.
+- `cli.mts` — `lower`, `check`, `verify`, `admit`, and `run-admitted` CLI entry point.
 - `verify-real-sdk.mts` — Reproducible harness compiling a minimal `Task` ontology with `@osdk/maker@0.103.0` + `@osdk/generator@2.107.0` and probing real `@osdk/client@2.107.0` inside an isolated scratch directory.
 - `bench-cost-performance.mts` — Multi-run benchmark recording wall times (`min`/`median`/`max`), output sizes, peak RSS bytes, and SHA-256 hashes.
 
-## Offline CI tests
+## S5 verification manifest & `host_revalidation.cljk` admission contract (KOTOBA-1105)
+
+Sidecar receipts emitted by `lower` use schema `amu.typed-mts-artifact.v1`:
+
+- `sourceBlockCid` — canonical source-form address (`cidv1-sha256-<64 hex>`); checked against both the generated header `SourceBlockCID` and optional `--source` / `--source-block-cid`.
+- `definitionCid` — checked typed KIR identity (`payload-v2`) or `null`; never equated with `generatedSha256` or `sourceBlockCid`.
+- `generatedSha256` / `sourceMapSha256` — SHA-256 digests of the emitted `.mts` and `.mts.map` bytes.
+- `profile` — `"typed-mts"` or `"restricted-mts"`.
+- `declaredSpecifiers` / `exactImportsDigest` — sorted exact declared import specifiers and SHA-256 digest over `{ declared, emitted }`.
+- `declaredCapabilities` — sorted capability keywords declared by the module (when supplied).
+- `manifestSha256` — SHA-256 digest over the canonical manifest core.
+
+Admission envelopes emitted by `verify`, `admit`, and `run-admitted` use schema `amu.typed-mts-admission.v1` and align with `kotoba-lang/kotoba` `src/kotoba/host_revalidation.cljk`:
+
+- Six axes: `["target", "operation", "quota", "deadline", "revocation", "receipt"]`.
+- Fail-closed trap on refusal: `"kotoba.trap": ":capability/refused"` and `"capability/refused": <problem>` (`cid-mismatch`, `receipt-missing`, `undeclared-import`, `ambient-forbidden`, `non-owned-scope-write`, `wrong-target`, `wrong-operation`, `quota-exceeded`, `deadline-expired`, `revoked`, `missing-grant`).
+- `hostRevalidationInput` and `receipt` are sealed with `sealReceipt` (`ADR-0093`: strips `secret`, `token`, `password`, `private-key`, `privateKey`, `plaintext`, `value`, `secret-value`, `secretValue`, `api-key`, `apiKey` while keeping `secret-ref`).
+- S7 scope guard: `:write` targets must belong to `["kotoba-lang", "cloud-itonami", "network-awai", "com-junkawasaki"]` and never match `["mithril-lang", "gftd"]` prefixes (case-insensitive).
 
 ```sh
-AMU_TSC_BIN=/path/to/tsc node --test tools/typed-mts/typed-mts.test.mts
+node tools/typed-mts/cli.mts lower FILE.kotoba --out DIR --profile restricted-mts
+node tools/typed-mts/cli.mts verify DIR/FILE.mts DIR/FILE.mts.map DIR/FILE.receipt.json --source FILE.kotoba
+node tools/typed-mts/cli.mts admit DIR/FILE.mts DIR/FILE.mts.map DIR/FILE.receipt.json --source FILE.kotoba --target kotoba-lang/amu --operation read --grant GRANT.json
+node tools/typed-mts/cli.mts run-admitted DIR/FILE.mts DIR/FILE.mts.map DIR/FILE.receipt.json --source FILE.kotoba --export FN --args '[41]'
 ```
 
-CI runs `typed-mts.test.mts` offline with pinned `typescript@5.8.3` (`.github/workflows/typed-mts.yml`).
+`run-admitted` evaluates the full S5 + restricted-token + optional grant gate **before** calling `import()`. Any missing receipt, tampered `.mts`/`.mts.map`/manifest, mismatched source-block CID, undeclared import, ambient token, or denied grant returns exit `1` with `"executed": false` and `"kotoba.trap": ":capability/refused"`.
+
+### Security boundary note (`:direct-node-execution-bypass`)
+
+`run-admitted` enforces fail-closed S5 and admission verification only for execution routed through the admitted runner. It cannot by itself stop a caller with shell/filesystem access from invoking `node path/to/file.mts` directly outside `run-admitted` or mutating files between check and load; OS-level enforcement against direct `node` execution remains an operational/sandbox boundary (`--network=none`, read-only artifact mounts, and host-enforced admission).
+
+## Offline CI tests & workflow audit
+
+```sh
+pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts
+AMU_TSC_BIN="$PWD/tools/typed-mts/node_modules/typescript/bin/tsc" node --test tools/typed-mts/typed-mts.test.mts
+```
+
+`.github/workflows/typed-mts.yml` audit (KOTOBA-1105):
+
+- All GitHub Actions are pinned to full 40-character commit SHAs: `actions/checkout` (`v7.0.1`), `actions/setup-node` (kept on `v4.4.0` SHA `49933ea5288caeca8642d1e84afbd3f7d6820020` to avoid conflicting with open PR `#2052`), and `pnpm/action-setup` (`v6.1.1`).
+- Zero floating `npx` or `npm install` commands: installs strictly via `pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts` and verifies zero `.sh`/`.mjs` and zero tracked `node_modules/`.
+- **Required-check qualification status**: `typed-mts-conformance` remains a **D4 non-required** check (`ADR-typed-mts-osdk-lowering-and-capability-kit.md` / `AGENTS.md`). Because it is path-filtered (`pull_request.paths`) and has no `merge_group` trigger, it is **not directly eligible as a repo-wide required check** in its current configuration; promoting it requires an explicit owner/branch-protection decision together with `merge_group` and non-path-filtered gating.
 
 ## Real `@osdk/client@2.107.0` verification (KOTOBA-1102)
 
-Pinned packages verified in an isolated scratch directory (zero repo lockfile changes):
+Exact-pinned packages checked into `tools/typed-mts/package.json` + `tools/typed-mts/pnpm-lock.yaml` (zero repo-root lockfile changes):
 `@osdk/maker@0.103.0`, `@osdk/generator@2.107.0`, `@osdk/client@2.107.0`, `@osdk/api@2.107.0`, `@osdk/generator-converters.ontologyir@2.107.0`, `typescript@5.8.3`, `node v26.0.0`.
 
 Raw evidence: `testdata/real-sdk-evidence.json` (SHA-256 `967b4a2ac42a54b1c673c01d928a4090d0953ec37d3a5c2fa0c32c939095a804`).
@@ -55,9 +93,8 @@ Environment: `darwin arm64`, `Apple M1 Max` (10 CPUs), `node v26.0.0`, `tsc Vers
 
 ```sh
 SCRATCH=$(mktemp -d)
-# Write exact-pinned package.json (@osdk/maker@0.103.0, @osdk/generator@2.107.0,
-# @osdk/client@2.107.0, @osdk/api@2.107.0, @osdk/generator-converters.ontologyir@2.107.0,
-# typescript@5.8.3) and run: pnpm --dir "$SCRATCH" install
+cp tools/typed-mts/package.json tools/typed-mts/pnpm-lock.yaml "$SCRATCH/"
+pnpm --dir "$SCRATCH" install --frozen-lockfile --ignore-scripts
 node tools/typed-mts/verify-real-sdk.mts --sdk-dir "$SCRATCH" --out tools/typed-mts/testdata/real-sdk-evidence.json
 AMU_TSC_BIN="$SCRATCH/node_modules/typescript/bin/tsc" node tools/typed-mts/bench-cost-performance.mts --runs 7 --warmup 2 --real-sdk-dir "$SCRATCH" --out tools/typed-mts/benchmarks/cost-performance-20261227.json
 rm -rf "$SCRATCH"
