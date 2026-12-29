@@ -60,7 +60,7 @@ Compared `orig-root.macho` (`bf3a44ef3`, SHA-256 `9e0f0545a4cc403d7412fff635afa3
 
 ## Tests & mutants
 
-`scripts/seed/amu-wave7-engineering.test.mts` ("supports kernel-jump-to, scratch/alloc regions, ucs2/guid/bytes-literal, and kernel-function-address on x86_64-aiueos-uefi-v1 (ADR 0433, KOTOBA-1045 part B)"):
+`scripts/seed/amu-uefi-application.test.mts` ("supports kernel-jump-to, scratch/alloc regions, ucs2/guid/bytes-literal, and kernel-function-address on x86_64-aiueos-uefi-v1 (ADR 0433, KOTOBA-1045 part B)"):
 
 - Compiles `sf.efi`, port-stripped `lit-np.efi` and `scr-np.efi`, 4-byte UTF-8 surrogate pair `emoji.efi`, and `mix-tag.efi`.
 - Verifies `.data` sizes, UTF-16LE NUL-terminated pool bytes, mixed-endian GUID bytes, raw hex bytes, and independent `LF-POOL` entries for identical literals.

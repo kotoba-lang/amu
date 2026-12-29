@@ -1,0 +1,213 @@
+// Native PE32+ EFI application verification suite (KOTOBA-1045 / KOTOBA-1088, ADR 0433 part B; part C lands here too).
+// Split out of amu-wave7-engineering.test.mts to stay under scripts/evidence.py's 110,000-byte per-file limit.
+//
+// Run: node --experimental-strip-types --test scripts/seed/amu-uefi-application.test.mts
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { runNativeRoot } from "./defcid-cache-bench.mts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const AMU_ROOT = path.join(ROOT, "seed/bootstrap/aarch64-macos/amu-full-root.macho");
+
+function runCmd(
+  bin: string,
+  args: readonly string[],
+  cwd: string,
+): { stdout: string; stderr: string; status: number } {
+  try {
+    const out = execFileSync(bin, [...args], {
+      cwd,
+      encoding: "utf8",
+      timeout: 120_000,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    return { stdout: out, stderr: "", status: 0 };
+  } catch (err: unknown) {
+    const e = err as { status?: number; stdout?: string; stderr?: string };
+    return {
+      stdout: typeof e.stdout === "string" ? e.stdout : "",
+      stderr: typeof e.stderr === "string" ? e.stderr : String(err),
+      status: typeof e.status === "number" ? e.status : 1,
+    };
+  }
+}
+
+function findLlvmTool(candidates: readonly string[]): string {
+  for (const cand of candidates) {
+    const probe = runCmd(cand, ["--version"], ROOT);
+    if (probe.status === 0) return cand;
+  }
+  throw new Error(`Required LLVM tool not found among: ${candidates.join(", ")}`);
+}
+
+function canReachGad(): boolean {
+  return runCmd("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "gad", "true"], ROOT).status === 0;
+}
+
+describe("x86_64-aiueos-uefi-v1 PE32+ application (KOTOBA-1045 / KOTOBA-1088)", () => {
+  it("supports kernel-jump-to, scratch/alloc regions, ucs2/guid/bytes-literal, and kernel-function-address on x86_64-aiueos-uefi-v1 (ADR 0433, KOTOBA-1045 part B)", (t) => {
+    const objdump = findLlvmTool([
+      "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump",
+      "/opt/homebrew/opt/llvm/bin/llvm-objdump",
+      "llvm-objdump",
+    ]);
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-w7-efi-b-"));
+    try {
+      const sfSrc = readFileSync(path.join(ROOT, "examples/aiueos-uefi-scratch-firmware.kotoba"));
+      const litSrc = readFileSync(path.join(ROOT, "examples/aiueos-uefi-literals.kotoba"), "utf8");
+      const scrSrc = readFileSync(path.join(ROOT, "examples/aiueos-uefi-scratch.kotoba"), "utf8");
+      const stripPorts = (s: string) =>
+        s.replaceAll("(kernel-out-u8 233 byte)", "byte")
+          .replaceAll("(kernel-out-u8 233 74)", "74")
+          .replaceAll("(kernel-out-u32 244 16)", "16");
+      writeFileSync(path.join(work, "sf.kotoba"), sfSrc);
+      writeFileSync(path.join(work, "lit.kotoba"), litSrc);
+      writeFileSync(path.join(work, "scr.kotoba"), scrSrc);
+      writeFileSync(path.join(work, "lit-np.kotoba"), stripPorts(litSrc));
+      writeFileSync(path.join(work, "scr-np.kotoba"), stripPorts(scrSrc));
+      writeFileSync(path.join(work, "emoji.kotoba"), '(defn efi-main [h s] (ucs2 "\u{1f600}"))\n', "utf8");
+      writeFileSync(
+        path.join(work, "mix-tag.kotoba"),
+        '(defn efi-main [h s] (let [a (ucs2 "0102") b (bytes-literal "0102")] a))\n',
+      );
+      const compile = (src: string, out: string, target = "x86_64-aiueos-uefi-v1", extra: readonly string[] = []) =>
+        runNativeRoot(AMU_ROOT, work, ["compile", src, "--target", target, ...extra, "--output", out]);
+      for (const [src, out] of [
+        ["sf.kotoba", "sf.efi"],
+        ["lit-np.kotoba", "lit-np.efi"],
+        ["scr-np.kotoba", "scr-np.efi"],
+        ["emoji.kotoba", "emoji.efi"],
+        ["mix-tag.kotoba", "mix-tag.efi"],
+      ] as const) {
+        const r = compile(src, out);
+        assert.equal(r.status, 0, `${src} failed: ${r.stderr}`);
+        assert.match(r.stdout, /:target :x86_64-aiueos-uefi-v1, :format :pe32-efi-application/);
+      }
+      const img = readFileSync(path.join(work, "sf.efi"));
+      const pe = img.readUInt32LE(0x3c);
+      const shData = pe + 24 + 240 + 40;
+      assert.equal(img.subarray(shData, shData + 8).toString("ascii").replace(/\0+$/, ""), ".data");
+      assert.equal(img.readUInt32LE(shData + 8), 16480, ".data VirtualSize = 96 + 16384");
+      assert.equal(img.readUInt32LE(shData + 16), 16896, ".data SizeOfRawData");
+      assert.ok(img.includes(Buffer.from("AIUEOS\r\n\0", "utf16le")), "ucs2 UTF-16LE + NUL");
+      assert.ok(img.includes(Buffer.from("a1311b5b6295d2118e3f00a0c969723b", "hex")), "mixed-endian GUID");
+      assert.ok(img.includes(Buffer.from("0102030405060708", "hex")), "bytes-literal raw bytes");
+      const emojiImg = readFileSync(path.join(work, "emoji.efi"));
+      assert.ok(emojiImg.includes(Buffer.from("\u{1f600}\0", "utf16le")), "UTF-8 4-byte surrogate pair");
+      const mixImg = readFileSync(path.join(work, "mix-tag.efi"));
+      assert.ok(mixImg.includes(Buffer.from("0102\0", "utf16le")), "mix-tag ucs2 entry");
+      assert.ok(mixImg.includes(Buffer.from("0102", "hex")), "mix-tag bytes-literal entry");
+      const d = runCmd(objdump, ["-d", "--no-show-raw-insn", path.join(work, "sf.efi")], work);
+      assert.equal(d.status, 0, d.stderr);
+      assert.match(d.stdout, /leaq\s+0x60\(%r9\), %rax/, "kernel-scratch-region lea");
+      assert.match(d.stdout, /movq\s+%r10, 0x20\(%rsp\)\n(.*\n){0,4}?.*leaq\s+0x20\(%rsp\), %r9/, "kernel-uefi-alloc-region hint store into out-word");
+      assert.match(
+        d.stdout,
+        /callq\s+\*%rax\n.*movq\s+0x20\(%rsp\), %r10\n.*xorl\s+%r11d, %r11d\n.*testq\s+%rax, %rax\n.*cmovneq\s+%r11, %r10\n.*movq\s+%r10, %rax/,
+        "kernel-uefi-alloc-region zero on nonzero EFI_STATUS",
+      );
+      assert.match(
+        d.stdout,
+        /testq\s+%rax, %rax\n.*jne\s+.*\n.*ud2\n.*movq\s+-0x8\(%rbp\), %r9\n.*leave\n.*jmpq\s+\*%rax/,
+        "kernel-jump-to tail jmp",
+      );
+      const negs: readonly [string, string, string, RegExp][] = [
+        ["bad-guid.kotoba", '(defn efi-main [h s] (guid "5B1B31A1-9562-11D2-8E3F-00A0C969723"))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["odd-hex.kotoba", '(defn efi-main [h s] (bytes-literal "abc"))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["non-hex.kotoba", '(defn efi-main [h s] (bytes-literal "zz"))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["odd-hex-len.kotoba", '(defn efi-main [h s] (bytes-literal-length "123"))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["dyn-ucs2.kotoba", '(defn efi-main [h s] (let [x "hi"] (ucs2 x)))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["pg-zero.kotoba", '(defn efi-main [h s] (kernel-uefi-alloc-region s 40 0 2 0 0))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["pg-big.kotoba", '(defn efi-main [h s] (kernel-uefi-alloc-region s 40 0 2 1099511627777 0))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["pg-dyn.kotoba", '(defn efi-main [h s] (kernel-uefi-alloc-region s 40 0 2 h 0))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["kfa-int.kotoba", '(defn efi-main [h s] (kernel-function-address 1))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["kfa-shadow.kotoba", '(defn f [x] x) (defn efi-main [h s] (let [f 1] (kernel-function-address f)))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["kfa-when-let.kotoba", '(defn f [x] x) (defn efi-main [h s] (when-let [f (if (= h 0) 1 0)] (kernel-function-address f)))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["kfa-param.kotoba", '(defn f [x] x) (defn g [f] (kernel-function-address f)) (defn efi-main [h s] (g 1))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["kfa-def.kotoba", '(def x 1) (defn efi-main [h s] (kernel-function-address x))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["kfa-miss.kotoba", '(defn efi-main [h s] (kernel-function-address nope))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["kfa-stub.kotoba", '(defn efi-main [h s] (kernel-function-address kernel-load-ptr))', "x86_64-aiueos-uefi-v1", /E7109/],
+        ["ro-store-b.kotoba", '(defn efi-main [h s] (kernel-store-u8 (bytes-literal "01020304") 4 0 9))', "x86_64-aiueos-uefi-v1", /E7106/],
+        ["ro-store-u.kotoba", '(defn efi-main [h s] (kernel-store-u8 (ucs2 "hi") 6 0 9))', "x86_64-aiueos-uefi-v1", /E7106/],
+        ["ro-store-g.kotoba", '(defn efi-main [h s] (kernel-store-u8 (guid "5B1B31A1-9562-11D2-8E3F-00A0C969723B") 16 0 9))', "x86_64-aiueos-uefi-v1", /E7106/],
+        ["ro-store-sub.kotoba", '(defn efi-main [h s] (kernel-store-u8 (kernel-subregion (bytes-literal "01020304") 4 0 4) 4 0 9))', "x86_64-aiueos-uefi-v1", /E7106/],
+        ["ro-store-hlp.kotoba", '(defn- w [p n] (kernel-store-u8 p n 0 9)) (defn efi-main [h s] (w (bytes-literal "01020304") 4))', "x86_64-aiueos-uefi-v1", /E7106/],
+        ["over-scr.kotoba", '(defn efi-main [h s] (kernel-load-u8-16k (kernel-scratch-region) 16385 0))', "x86_64-aiueos-uefi-v1", /E7106/],
+        ["over-own.kotoba", '(defn efi-main [h s] (let [p (kernel-uefi-alloc-region s 40 0 2 1 0)] (kernel-load-u8-16k p 4097 0)))', "x86_64-aiueos-uefi-v1", /E7106/],
+        ["off-tgt-k.kotoba", '(defn efi-main [h s] (kernel-scratch-region))', "x86_64-aiueos-kernel-v1", /E7109/],
+        ["off-tgt-w.kotoba", '(defn efi-main [h s] (ucs2 "hi"))', "x86_64-windows", /E7109/],
+      ];
+      for (const [name, src, target, code] of negs) {
+        writeFileSync(path.join(work, name), src + "\n");
+        const out = name + ".out";
+        const r = compile(name, out, target);
+        assert.notEqual(r.status, 0, `${name} (${target}) was admitted`);
+        assert.match(r.stderr, code, `${name}: ${r.stderr}`);
+        assert.ok(!existsSync(path.join(work, out)), `${out} was written`);
+      }
+      for (const name of ["lit.kotoba", "scr.kotoba"]) {
+        const out = name + ".efi";
+        const r = compile(name, out);
+        assert.notEqual(r.status, 0, `${name} should be refused for ports 0xe9/0xf4`);
+        assert.match(r.stderr, /E7107/, `${name}: ${r.stderr}`);
+        assert.ok(!existsSync(path.join(work, out)), `${out} was written`);
+      }
+      if (!canReachGad()) {
+        t.skip("gad unreachable: the Part B OVMF boot was not run");
+        return;
+      }
+      const remoteDir = execFileSync(
+        "ssh",
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad", "mktemp -d /tmp/amu-w7-efi-b.XXXXXX"],
+        { cwd: ROOT, encoding: "utf8", timeout: 20_000 },
+      ).trim();
+      assert.ok(remoteDir.startsWith("/tmp/amu-w7-efi-b."), `unexpected gad remote dir: ${remoteDir}`);
+      try {
+        execFileSync("scp", ["-q", "-o", "BatchMode=yes", path.join(work, "sf.efi"), `gad:${remoteDir}/sf.efi`], {
+          cwd: ROOT,
+          timeout: 60_000,
+        });
+        const py = [
+          "import json, shutil, subprocess",
+          "from pathlib import Path",
+          `d = Path(${JSON.stringify(remoteDir)})`,
+          "(d / 'boot/EFI/BOOT').mkdir(parents=True)",
+          "shutil.copy(d / 'sf.efi', d / 'boot/EFI/BOOT/BOOTX64.EFI')",
+          "shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', d / 'vars.fd')",
+          "cmd = ['qemu-system-x86_64', '-enable-kvm', '-m', '256', '-machine', 'q35',",
+          "  '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',",
+          "  '-drive', 'if=pflash,format=raw,file=' + str(d / 'vars.fd'),",
+          "  '-drive', 'format=raw,file=fat:rw:' + str(d / 'boot'),",
+          "  '-display', 'none', '-serial', 'file:' + str(d / 'serial.log'), '-net', 'none', '-no-reboot']",
+          "try:",
+          "  status = subprocess.run(cmd, capture_output=True, timeout=60).returncode",
+          "except subprocess.TimeoutExpired:",
+          "  status = 'timeout'",
+          "log = (d / 'serial.log').read_bytes().decode('latin-1')",
+          "print(json.dumps({'status': status, 'log': log}))",
+        ].join("\n");
+        const raw = execFileSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "gad", "python3 -"], {
+          cwd: ROOT,
+          input: py,
+          encoding: "utf8",
+          timeout: 120_000,
+        });
+        const run = JSON.parse(raw) as { status: number | string; log: string };
+        assert.equal(run.status, 0, run.log);
+        const after = run.log.slice(run.log.indexOf("BdsDxe: starting"));
+        assert.match(after, /AIUEOS\r\nUGLWOZRAPMFDHJ\r\n/, after);
+      } finally {
+        runCmd("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad", `rm -rf ${remoteDir}`], ROOT);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
