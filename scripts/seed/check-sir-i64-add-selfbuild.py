@@ -123,9 +123,9 @@ def main() -> int:
     assert baseline.is_file(), f"missing baseline compiler: {baseline}"
 
     # Verify spec sync (zero Lean/SAT)
-    sync_p, _ = run_cmd([sys.executable, str(ROOT / "proofs/sir-i64-add/generate_rule.py"), "--check"], dict(os.environ))
+    sync_p, _ = run_cmd([sys.executable, str(ROOT / "proofs/generate_rules.py"), "--check"], dict(os.environ))
     assert sync_p.returncode == 0, sync_p.stderr
-    tag_p, _ = run_cmd([sys.executable, str(ROOT / "proofs/sir-i64-add/generate_rule.py"), "--print-tag"], dict(os.environ))
+    tag_p, _ = run_cmd([sys.executable, str(ROOT / "proofs/generate_rules.py"), "--print-tag"], dict(os.environ))
     spec_tag = tag_p.stdout.strip()
 
     comp_env = {"PATH": "/nonexistent", "KEXE_CAP_RESOURCES_35": str(out), "KEXE_STACK_BYTES": "8388608"}

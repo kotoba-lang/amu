@@ -1,0 +1,5 @@
+;; expect: 7
+;; operations on two float constants: the integer rules must not fold them
+(ns t (:export [main]))
+(defn- f [] :i64 (+ (if (f64-gt (f64-add 1.5 2.5) 3.0) 1 0) (if (f64-lt (f64-sub 1.5 2.5) 0.0) 2 0) (if (f64-gt (f64-mul 1.5 2.5) 3.0) 4 0)))
+(defn main [] :i64 (f))

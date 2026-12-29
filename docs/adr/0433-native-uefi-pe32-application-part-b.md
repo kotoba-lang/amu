@@ -81,22 +81,22 @@ Six mutants were built and run against the static checks and `gad` OVMF KVM boot
 
 ## Safety bar (2026-12-29)
 
-- Repin: fast-forwarded `origin/main` `cac604cad` (`amu#2050`, `v0.1.0-preview.5`, zero file overlap); `repin-all-pins.cljc` reached `PASS_ALL_PINS_FIXED_POINT` after 1 round, `repin-all-pins.cljc --check` passed `PASS_ALL_PINS_CURRENT`, `PASS_SEED_MANIFESTS 6 lists`, `PASS_ORDINARY_MACOS_CLI 191 native observations`, `PASS_PUBLIC_MACOS_PRODUCT`. No static capacity raised in this PR; rule 32 not invoked.
+- Repin: fast-forwarded `origin/main` `cac604cad` (`amu#2050`, `v0.1.0-preview.5`, zero file overlap), then merged `origin/main` `ed253c46a` (`amu#2033`, `KOTOBA-1078`, zero conflicts in `seed/74` or tests; derived pins regenerated); `repin-all-pins.cljc` reached `PASS_ALL_PINS_FIXED_POINT` after 1 round, `repin-all-pins.cljc --check` passed `PASS_ALL_PINS_CURRENT`, `PASS_SEED_MANIFESTS 6 lists`, `PASS_ORDINARY_MACOS_CLI 191 native observations`, `PASS_PUBLIC_MACOS_PRODUCT`. No static capacity raised in this PR; rule 32 not invoked.
 - The 6 Mac safety checks passed (`boundaries`, `cross-module`, `determinism`, `omitted`, `vector-bounds`, `vector-write-bounds`).
 - Table headroom (`check-token-headroom-native.cljc`, Mac root):
   - `aarch64-linux`: `kir-execution-compiler` `TOK 74181`, `NODE 73439`, `FN 1804`; `definition-graph-whole-producer` `TOK 74643`, `NODE 73896`, `FN 1806`.
   - `x86_64-linux`: `kir-execution-compiler` `TOK 74003`, `NODE 73262`, `FN 1804`; `definition-graph-whole-producer` `TOK 74465`, `NODE 73720`, `FN 1806`.
   - Pre-merge `host-entry` headroom at `MM-NODE-CAP = 851968`: `>= 194` dummy functions (`~2,134` raw nodes).
-- `F1=F2=F3`:
-  - Mac `aarch64-macos`: container `5b787d6f4693a131`, unsigned `f83c20b1aca4db25`, signed `cce740464a010271` (63 modules, unity `3222481f98e2935a`, 5,070,771 B).
-  - `gad` `x86_64-linux`: three equal generations `cd28e6dedb4a64fb` (7,589,992 B), matching checked-in `bin/amu-linux-x86_64`.
-  - `aarch64-linux-static-root.elf`: `3462a3d088e2e282` (5,137,576 B).
-- Live receipts resealed on `gad` `cd28e6dedb4a64fb`:
+- `F1=F2=F3` (post-`ed253c46a` merge):
+  - Mac `aarch64-macos`: container `bf6a034afcbd5dcc`, unsigned `f7f891115c6b8998`, signed `cd8b77cd4c7d7b4d` (63 modules, unity `8c866c486ebe94b4`, 5,072,229 B).
+  - `gad` `x86_64-linux`: three equal generations `5c9d2c2c5cb3e5f6` (7,589,992 B), matching checked-in `bin/amu-linux-x86_64`.
+  - `aarch64-linux-static-root.elf`: `5cc7407155aaf861` (5,137,576 B).
+- Live receipts resealed on `gad` `5c9d2c2c5cb3e5f6`:
   - `amu-s3`: `PASS_ET_DYN_MULTIMOD_TLS_LIVE ec20d5b50e2db9c1 [1000000, 2000000, 3000000]`
-  - `amu-s5`: `PASS_DWARF_UNWIND_DEFCID_CACHE produce` and `consume` on `cd28e6dedb4a64fb`
+  - `amu-s5`: `PASS_DWARF_UNWIND_DEFCID_CACHE produce` and `consume` on `5c9d2c2c5cb3e5f6`
 - Receipt: `docs/qualification/kotoba1045-uefi-part-b-f1-f2-f3-fixedpoint-20261229.json`.
-- `evidence.py check`: passed (`19568 files, 127.3 MB`).
-- Node test suites: wave1, wave6, wasm32-{float,matrix,retry-reuse,wasi} `93/93` passed; wave7 Part A (`ADR 0427`), Part B (`ADR 0433`), Deliverable 5 (`s3`), and Deliverable 6 (`s5`) `6/6` passed (Deliverables 1, 3, and 4 F1=F2=F3 binding also passed; three unrelated pre-existing failures on `origin/main` `cac604cad` remain untouched: `cache-store` absent from `seed/macos-cli.kotoba`, `<wr>` codegen change from `#2050`, and `199` vs `211` Lean theorems from `57284021b`).
+- `evidence.py check`: passed (`19568 files, 127.3 MB` pre-merge; re-verified after `ed253c46a` merge).
+- Node test suites: wave1, wave6, wasm32-{float,matrix,retry-reuse,wasi} `93/93` passed; Part B (`scripts/seed/amu-uefi-application.test.mts`) `1/1` passed; wave7 Deliverables 4, 5 (`s3`), and 6 (`s5`) `5/5` passed (`amu#2033` resolved the earlier `199` vs `211` Lean theorem failure; two unrelated pre-existing failures on `origin/main` remain untouched: `cache-store` absent from `seed/macos-cli.kotoba` and `<wr>` codegen change from `#2050`).
 
 ## Boundary
 

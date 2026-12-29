@@ -2,7 +2,7 @@
 """KOTOBA-964: Native x86_64 Linux verification harness for the proven sir-i64-add SIR->SIR rule.
 
 Runs without Lean, Lake, or any SAT solver. Verifies:
-  1. Shared rule-spec sync (proofs/sir-i64-add/generate_rule.py --check).
+  1. Shared rule-spec sync (proofs/generate_rules.py --check).
   2. Native Kotoba verification binary (seed/tests/sir-i64-add-verify.kotoba) testing positive wraps,
      rhsLive=1 preservation, not-applicable/fuel/trap preservation, mutated output instruction/opcode
      rejection, cross-sequence receipt mismatch, missing verification, and native check latency (ns).
@@ -166,11 +166,11 @@ def main() -> int:
     bootstrap = pathlib.Path(args.bootstrap).resolve()
 
     # 1. Shared spec sync check (no Lean invoked)
-    sync_proc, sync_s = run_cmd([sys.executable, str(ROOT / "proofs/sir-i64-add/generate_rule.py"), "--check"], dict(os.environ))
+    sync_proc, sync_s = run_cmd([sys.executable, str(ROOT / "proofs/generate_rules.py"), "--check"], dict(os.environ))
     if sync_proc.returncode != 0:
         print(sync_proc.stdout, sync_proc.stderr, file=sys.stderr)
         return 1
-    tag_proc, _ = run_cmd([sys.executable, str(ROOT / "proofs/sir-i64-add/generate_rule.py"), "--print-tag"], dict(os.environ))
+    tag_proc, _ = run_cmd([sys.executable, str(ROOT / "proofs/generate_rules.py"), "--print-tag"], dict(os.environ))
     spec_tag = tag_proc.stdout.strip()
 
     comp_env = {"PATH": "/nonexistent", "KEXE_CAP_RESOURCES_35": str(out), "KEXE_STACK_BYTES": "8388608"}
