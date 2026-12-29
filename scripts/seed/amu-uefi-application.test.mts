@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -206,6 +207,202 @@ describe("x86_64-aiueos-uefi-v1 PE32+ application (KOTOBA-1045 / KOTOBA-1088)", 
       } finally {
         runCmd("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad", `rm -rf ${remoteDir}`], ROOT);
       }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("compiles multi-module --source-path/--source-lock loader, enforces cross-module safety, and boots on gad OVMF KVM (ADR 0434, KOTOBA-1045 part C)", (t) => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-uefi-c-"));
+    const loaderDir = path.join(ROOT, "examples/aiueos-uefi-loader");
+    try {
+      cpSync(path.join(loaderDir, "lib"), path.join(work, "lib"), { recursive: true });
+      cpSync(path.join(loaderDir, "loader.kotoba"), path.join(work, "loader.kotoba"));
+      cpSync(path.join(loaderDir, "kernel.kotoba"), path.join(work, "kernel.kotoba"));
+
+      const sha256 = (data: Buffer | string): string => createHash("sha256").update(data).digest("hex");
+      const mkLock = (entryRel: string, rootName = "lib"): { file: string; sha: string } => {
+        const files = new Map<string, string>();
+        const visit = (rel: string): void => {
+          const full = path.join(work, rel.replace(/^\//, ""));
+          const data = readFileSync(full);
+          files.set(rel, sha256(data));
+          const text = data.toString("utf8");
+          for (const m of text.matchAll(/\[([A-Za-z0-9_.\-]+)\s+:as\s+[A-Za-z0-9_.\-]+\]/g)) {
+            const rpath = `/${rootName}/${m[1].replaceAll(".", "/").replaceAll("-", "_")}.kotoba`;
+            if (!files.has(rpath) && existsSync(path.join(work, rpath.replace(/^\//, "")))) {
+              visit(rpath);
+            }
+          }
+        };
+        visit(entryRel);
+        const body =
+          `KSL1\nentry ${entryRel}\nroot /${rootName}\n` +
+          [...files.keys()]
+            .sort()
+            .map((rel) => `file ${files.get(rel)} ${rel}\n`)
+            .join("");
+        const lockName = `lock-${sha256(entryRel).slice(0, 8)}.ksl`;
+        writeFileSync(path.join(work, lockName), body);
+        return { file: lockName, sha: sha256(body) };
+      };
+
+      const compileKernel = runNativeRoot(
+        AMU_ROOT,
+        work,
+        ["compile", "/kernel.kotoba", "--target", "x86_64-aiueos-kernel-v1", "--artifact", "image", "--fuel", "32768", "--output", "KERNEL.ELF"],
+      );
+      assert.equal(compileKernel.status, 0, compileKernel.stderr);
+      const kernelBytes = readFileSync(path.join(work, "KERNEL.ELF"));
+      assert.equal(kernelBytes.length, 110872);
+
+      const loaderLock = mkLock("/loader.kotoba", "lib");
+      const compileLoader = runNativeRoot(AMU_ROOT, work, [
+        "compile",
+        "/loader.kotoba",
+        "--target",
+        "x86_64-aiueos-uefi-v1",
+        "--source-path",
+        "/lib",
+        "--source-lock",
+        loaderLock.file,
+        "--source-lock-sha256",
+        loaderLock.sha,
+        "--fuel",
+        "16777216",
+        "--output",
+        "BOOTX64.EFI",
+      ]);
+      assert.equal(compileLoader.status, 0, compileLoader.stderr);
+      const efiBytes = readFileSync(path.join(work, "BOOTX64.EFI"));
+      const pe = efiBytes.readUInt32LE(60);
+      assert.equal(efiBytes.readUInt16LE(0), 0x5a4d);
+      assert.equal(efiBytes.readUInt32LE(pe), 0x00004550);
+      assert.equal(efiBytes.readUInt16LE(pe + 24 + 68), 10);
+      assert.equal(efiBytes.readUInt32LE(pe + 24 + 16), 0x1000);
+      const objdump = findLlvmTool(["llvm-objdump", "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump", "/opt/homebrew/opt/llvm/bin/llvm-objdump"]);
+      const asm = runCmd(objdump, ["-d", path.join(work, "BOOTX64.EFI")], work);
+      assert.equal(asm.status, 0, asm.stderr);
+      assert.doesNotMatch(asm.stdout, /callq\s+\*0x38\(%rdi\)/, "OP-STR must use RIP-relative lea, never xr-str");
+
+      const negHelper =
+        "(ns bad-h (:export [wr rd]))\n(defn wr [p n] (kernel-store-u8 p n 0 1))\n(defn rd [p n] (kernel-load-u8 p n 0))\n";
+      writeFileSync(path.join(work, "lib/bad_h.kotoba"), negHelper);
+      const checkRefuse = (name: string, args: readonly string[], code: RegExp, outName: string): void => {
+        const r = runNativeRoot(AMU_ROOT, work, args);
+        assert.notEqual(r.status, 0, `${name} should fail`);
+        assert.match(r.stderr, code, `${name}: ${r.stderr}`);
+        assert.ok(!existsSync(path.join(work, outName)), `${name} wrote ${outName}`);
+      };
+      checkRefuse(
+        "missing-lock",
+        ["compile", "/loader.kotoba", "--target", "x86_64-aiueos-uefi-v1", "--source-path", "/lib", "--output", "n1.efi"],
+        /E6015/,
+        "n1.efi",
+      );
+      checkRefuse(
+        "bad-digest",
+        ["compile", "/loader.kotoba", "--target", "x86_64-aiueos-uefi-v1", "--source-path", "/lib", "--source-lock", loaderLock.file, "--source-lock-sha256", "0".repeat(64), "--output", "n2.efi"],
+        /E6015/,
+        "n2.efi",
+      );
+      checkRefuse(
+        "unpinned",
+        ["compile", "/loader.kotoba", "--target", "x86_64-aiueos-uefi-v1", "--source-path", "/lib", "--source-lock", loaderLock.file, "--unpinned", "--output", "n3.efi"],
+        /E6015/,
+        "n3.efi",
+      );
+      checkRefuse(
+        "artifact-dll",
+        ["compile", "/loader.kotoba", "--target", "x86_64-aiueos-uefi-v1", "--artifact", "dll", "--source-path", "/lib", "--source-lock", loaderLock.file, "--source-lock-sha256", loaderLock.sha, "--output", "n4.efi"],
+        /E7100/,
+        "n4.efi",
+      );
+
+      const negCases: readonly [string, string, RegExp][] = [
+        ["port-refused", "(ns t (:require [bad-h :as h]) (:export [efi-main]))\n(defn efi-main [a b] (+ (kernel-out-u8 233 75) (h/rd (bytes-literal \"0102\") 2)))\n", /E7107/],
+        ["no-efi-main", "(ns t (:require [bad-h :as h]) (:export [other]))\n(defn other [a b] (h/rd (bytes-literal \"0102\") 2))\n", /E7102/],
+        ["one-arg-efi-main", "(ns t (:require [bad-h :as h]) (:export [efi-main]))\n(defn efi-main [a] (h/rd (bytes-literal \"0102\") 2))\n", /E7102/],
+        ["xmod-ro-write", "(ns t (:require [bad-h :as h]) (:export [efi-main]))\n(defn efi-main [a b] (h/wr (bytes-literal \"0102\") 2))\n", /E7106/],
+        ["xmod-ro-mixed-write", "(ns t (:require [bad-h :as h]) (:export [efi-main]))\n(defn efi-main [a b] (+ (h/wr (kernel-scratch-region) 2) (h/wr (bytes-literal \"0102\") 2)))\n", /E7106/],
+        ["xmod-oob", "(ns t (:require [bad-h :as h]) (:export [efi-main]))\n(defn efi-main [a b] (h/rd (bytes-literal \"0102\") 4))\n", /E7106/],
+        ["xmod-unrooted", "(ns t (:require [bad-h :as h]) (:export [efi-main]))\n(defn efi-main [a b] (h/rd b 4))\n", /E7106/],
+        ["xmod-efi-main-handle-pair", "(ns t (:require [bad-h :as h]) (:export [efi-main]))\n(defn efi-main [a b] (h/rd a b))\n", /E7106/],
+        ["kfa-import", "(ns t (:require [bad-h :as h]) (:export [efi-main]))\n(defn efi-main [a b] (kernel-jump-to (kernel-function-address h/rd) b))\n", /E7109/],
+      ];
+      for (const [idx, [nm, src, code]] of negCases.entries()) {
+        const entryRel = `/neg-${idx}.kotoba`;
+        writeFileSync(path.join(work, entryRel.slice(1)), src);
+        const lk = mkLock(entryRel, "lib");
+        checkRefuse(
+          nm,
+          ["compile", entryRel, "--target", "x86_64-aiueos-uefi-v1", "--source-path", "/lib", "--source-lock", lk.file, "--source-lock-sha256", lk.sha, "--output", `neg-${idx}.efi`],
+          code,
+          `neg-${idx}.efi`,
+        );
+      }
+
+      if (!canReachGad()) {
+        t.skip("gad unreachable: the Part C OVMF boot was not run");
+        return;
+      }
+      const remoteDir = execFileSync(
+        "ssh",
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad", "mktemp -d /tmp/amu-w7-efi-c.XXXXXX"],
+        { cwd: ROOT, encoding: "utf8", timeout: 20_000 },
+      ).trim();
+      assert.ok(remoteDir.startsWith("/tmp/amu-w7-efi-c."), `unexpected gad remote dir: ${remoteDir}`);
+      try {
+        execFileSync(
+          "scp",
+          ["-q", "-o", "BatchMode=yes", path.join(work, "BOOTX64.EFI"), path.join(work, "KERNEL.ELF"), `gad:${remoteDir}/`],
+          { cwd: ROOT, timeout: 60_000 },
+        );
+        const py = [
+          "import json, shutil, subprocess",
+          "from pathlib import Path",
+          `d = Path(${JSON.stringify(remoteDir)})`,
+          "(d / 'boot/EFI/BOOT').mkdir(parents=True)",
+          "(d / 'boot/EFI/AIUEOS').mkdir(parents=True)",
+          "shutil.copy(d / 'BOOTX64.EFI', d / 'boot/EFI/BOOT/BOOTX64.EFI')",
+          "shutil.copy(d / 'KERNEL.ELF', d / 'boot/EFI/AIUEOS/KERNEL.ELF')",
+          "shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', d / 'vars.fd')",
+          "cmd = ['qemu-system-x86_64', '-enable-kvm', '-cpu', 'host', '-m', '512M', '-nographic', '-no-reboot',",
+          "  '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',",
+          "  '-drive', 'if=pflash,format=raw,file=' + str(d / 'vars.fd'),",
+          "  '-drive', 'format=raw,file=fat:rw:' + str(d / 'boot'),",
+          "  '-serial', 'file:' + str(d / 'serial.log'), '-display', 'none']",
+          "try:",
+          "  status = subprocess.run(cmd, capture_output=True, timeout=60).returncode",
+          "except subprocess.TimeoutExpired:",
+          "  status = 'timeout'",
+          "log = (d / 'serial.log').read_bytes().decode('latin-1')",
+          "print(json.dumps({'status': status, 'log': log}))",
+        ].join("\n");
+        const raw = execFileSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "gad", "python3 -"], {
+          cwd: ROOT,
+          input: py,
+          encoding: "utf8",
+          timeout: 120_000,
+        });
+        const run = JSON.parse(raw) as { status: number | string; log: string };
+        assert.equal(run.status, 0, run.log);
+        const after = run.log.slice(run.log.indexOf("BdsDxe: starting"));
+        assert.match(after, /AIUEOS LOADER\r\n/, after);
+        assert.match(after, /entry  0000000000101000\r\n/, after);
+        assert.match(after, /verdict 0 2 5 24 23 41\r\n/, after);
+        assert.match(after, /page 1\r\n/, after);
+        assert.match(after, /window 0 4 3 6 7\r\n/, after);
+        assert.match(after, /digest 0 4\r\n/, after);
+        assert.match(after, /esp 0 0 3 0 0 0\r\n/, after);
+        assert.match(after, /boot 1 1 0 110872 110872 1052672 1081344 1052672 1081344\r\n/, after);
+        assert.match(after, /map 0 \d+ (?:48|[5-9]\d|\d{3,})\r\n/, after);
+        assert.match(after, /parked 1\r\n/, after);
+        assert.doesNotMatch(after, /xstat /, after);
+      } finally {
+        runCmd("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad", `rm -rf ${remoteDir}`], ROOT);
+      }
+      assert.ok(readdirSync(loaderDir).length >= 3);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
