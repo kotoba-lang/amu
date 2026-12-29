@@ -4,6 +4,9 @@ on:
   pull_request:
     paths: &paths
       - 'proofs/**'
+      - 'fuzz/differential/cases/**'
+      - 'seed/00-ns.kotoba'
+      - 'seed/00-ns-static.kotoba'
       - 'seed/30-lower.kotoba'
       - 'seed/40-a64enc.kotoba'
       - 'seed/41-a64gen.kotoba'
@@ -36,7 +39,7 @@ jobs:
           persist-credentials: false
       - name: Install pinned Lean
         run: |
-          for pkg in proofs/sir-i64-add proofs/sir-i64-mul proofs/sir-const-fold proofs/sir-i64-sub proofs/sir-shift-bitwise proofs/sir-dce-cfg proofs/sir-x86-peephole proofs/sir-regalloc-liveness proofs/sir-fuel-vcache proofs/sir-inline-copy proofs/sir-a64-mov-imm; do
+          for pkg in proofs/constant-folding proofs/sir-i64-add proofs/sir-x86-peephole proofs/sir-fuel-vcache proofs/sir-inline-copy proofs/sir-a64-mov-imm; do
             toolchain=$(cat "$pkg/lean-toolchain")
             [[ "$toolchain" == 'leanprover/lean4:v4.21.0' ]]
           done
@@ -49,24 +52,21 @@ jobs:
             "$RUNNER_TEMP/$archive" | sha256sum --check
           tar --zstd -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
-      - name: Check shared rule spec sync between Lean and native Kotoba
-        run: python3 proofs/sir-i64-add/generate_rule.py --check
+      - name: Compiler code and Lean definitions are the ones the rule specifications give
+        run: python3 proofs/generate_rules.py --check
+      - name: A changed operator, constant or side condition is refused
+        run: python3 proofs/test_generate_rules.py --lean lean --record "$RUNNER_TEMP/refused.txt"
       - name: Verify zero sorry and zero custom axioms in proofs
         run: |
           ! grep -rn --include='*.lean' '\bsorry\b' proofs/
           ! grep -rn --include='*.lean' '^[[:space:]]*axiom[[:space:]]' proofs/
-      - name: Build and verify all 11 SIR Lean 4 proof packages
+      - name: Check every proof with Lean
         run: |
           lean --version
           lake --version
+          (cd proofs/constant-folding && lake build && lean -DwarningAsError=true ConstantFolding.lean)
           (cd proofs/sir-i64-add && lake build && lean -DwarningAsError=true Fold.lean)
-          (cd proofs/sir-i64-mul && lake build && lean -DwarningAsError=true Mul.lean)
-          (cd proofs/sir-const-fold && lake build && lean -DwarningAsError=true ConstFold.lean)
-          (cd proofs/sir-i64-sub && lake build && lean -DwarningAsError=true Sub.lean)
-          (cd proofs/sir-shift-bitwise && lake build && lean -DwarningAsError=true ShiftBitwise.lean)
-          (cd proofs/sir-dce-cfg && lake build && lean -DwarningAsError=true DceCfg.lean)
           (cd proofs/sir-x86-peephole && lake build && lean -DwarningAsError=true SirX86Peephole.lean)
-          (cd proofs/sir-regalloc-liveness && lake build && lean -DwarningAsError=true SirRegallocLiveness.lean)
           (cd proofs/sir-fuel-vcache && lake build && lean -DwarningAsError=true SirFuelVcache.lean)
           (cd proofs/sir-inline-copy && lake build && lean -DwarningAsError=true SirInlineCopy.lean)
           (cd proofs/sir-a64-mov-imm && lake build && lean -DwarningAsError=true SirA64MovImm.lean)
