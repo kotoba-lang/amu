@@ -1,0 +1,795 @@
+;; KOTOBA-1083: Linux x86-64 in-process KPC1 persistent compile cache runtime.
+;; Scalar Kotoba only (appended inside xs-rt-host-start for --format host-entry).
+;; Shares exact KPC1 key schema, envelope format, and bounded index.kci semantics
+;; with seed/kpc-core.kotoba (macOS), using SHA-NI (kxrt-sha-blocks) with
+;; automatic KEXE_NO_SHANI=1 scalar fallback.
+;; Globals: 840 = cache flags (1=--no-cache, 2=--cache-stats, 4=explicit --cache-dir,
+;;          8=explicit --cache-domain, 16=ci-v1, 32=invalid), 848 = raw --cache-dir ptr.
+;; Scratch buffer C (512 KiB anonymous mmap, zeroed):
+;;   0..1023 sha1, 1024..2047 sha2, 2048..6143 key_body, 6144..7167 hex digests
+;;   (6144 key, 6272 compiler, 6400 lock, 6528 entry, 6656 flags, 6784 inline,
+;;    6912 payload, 7040 header), 7168..7423 flags, 7424..7679 inline,
+;;   7680..7935 target, 7936..8191 profile, 8192..12287 abs_cache, 12288..16383 comp,
+;;   16384..20479 hdr_buf, 20480 stat, 20640 statfs, 20800 timespec, 20832 rand,
+;;   20848 rand_hex, 20880 reason, 20912 tmp_name, 20976 dst_name, 21232 entry_ns,
+;;   21488 ksl_entry, 25600 misc, 26176 fs_flags, 26200 poff, 26232 euid, 26240 tc,
+;;   26248 dir_tmp, 32768..98303 io_buf, 98304..163839 old_idx, 163840..229375 new_idx,
+;;   229376..237823 idx_tab+alive, 262144..327679 mod_names, 327680..344575 mod_shas,
+;;   344576..346623 mod_ord, 393216..458751 sp_todo, 458752..524287 sp_tmp.
+(defn- xs-rt-host-cache [] :string
+"
+(defn- kxrt-c-new [] :i64 (kxrt-map 524288))
+(defn- kxrt-c-free [c :i64] :i64 (if (= c 0) 0 (kxrt-syscall 11 c 524288 0 0 0 0)))
+(defn- kxrt-c-reason [c :i64 r :i64] :i64 (let [z (kxrt-store64 (+ c 20880) r)] r))
+(defn- kxrt-c-get-reason [c :i64] :i64 (kxrt-load64 (+ c 20880)))
+(defn- kxrt-c-flag? [bit :i64] :bool (not= (bit-and (kxrt-gl 840) bit) 0))
+(defn- kxrt-c-enabled? [] :bool (and (kxrt-c-flag? 4) (not (kxrt-c-flag? 1)) (not (kxrt-c-flag? 32)) (not= (kxrt-gl 848) 0)))
+(defn- kxrt-c-stats? [] :bool (kxrt-c-flag? 2))
+(defn- kxrt-c-warn? [] :bool (or (kxrt-c-flag? 2) (kxrt-c-flag? 4)))
+(defn- kxrt-c-ci? [] :bool (kxrt-c-flag? 16))
+(defn- kxrt-c-wstr [dst :i64 s :i64 n :i64] :i64 (let [z (kxrt-copy dst s n) y (kxrt-store8 (+ dst n) 0)] n))
+(defn- kxrt-c-wcstr [dst :i64 s :i64] :i64 (kxrt-c-wstr dst s (kxrt-cstrlen s)))
+(defn- kxrt-c-strcmp [a :i64 b :i64] :i64
+  (loop [i 0]
+    (let [ca (kxrt-load8 (+ a i)) cb (kxrt-load8 (+ b i))]
+      (cond (not= ca cb) (if (< ca cb) -1 1)
+            (= ca 0) 0
+            :else (recur (inc i))))))
+(defn- kxrt-c-line-end [buf :i64 at :i64 n :i64] :i64
+  (loop [i at] (if (or (>= i n) (= (kxrt-load8 (+ buf i)) 10)) i (recur (inc i)))))
+(defn- kxrt-c-sp [buf :i64 at :i64 end :i64] :i64
+  (loop [i at] (if (or (>= i end) (= (kxrt-load8 (+ buf i)) 32)) i (recur (inc i)))))
+(defn- kxrt-c-hex? [a :i64 n :i64] :bool
+  (loop [i 0]
+    (if (= i n) true
+      (let [ch (kxrt-load8 (+ a i))]
+        (if (or (and (>= ch 48) (<= ch 57)) (and (>= ch 97) (<= ch 102))) (recur (inc i)) false)))))
+(defn- kxrt-c-hex-dig [n :i64] :i64 (if (< n 10) (+ 48 n) (+ 87 n)))
+(defn- kxrt-c-now-in [c :i64] :i64
+  (let [ts (+ c 20800) r (kxrt-syscall 228 0 ts 0 0 0 0)] (if (= r 0) (kxrt-load64 ts) -1)))
+(defn- kxrt-c-rand-hex [c :i64] :i64
+  (let [rb (+ c 20832) hx (+ c 20848) g (kxrt-syscall 318 rb 8 0 0 0 0)
+        z (if (= g 8) 0 (let [t (kxrt-c-now-in c)] (kxrt-store64 rb (bit-xor (* t 2654435761) (kxrt-syscall 39 0 0 0 0 0 0)))))]
+    (loop [i 0]
+      (if (= i 8) (let [e (kxrt-store8 (+ hx 16) 0)] hx)
+        (let [b (kxrt-load8 (+ rb i)) y1 (kxrt-store8 (+ hx (* 2 i)) (kxrt-c-hex-dig (u64-shift-right b 4)))
+              y2 (kxrt-store8 (+ hx (inc (* 2 i))) (kxrt-c-hex-dig (bit-and b 15)))] (recur (inc i)))))))
+(defn- kxrt-c-sha-init [s :i64] :i64
+  (let [z (loop [i 0] (if (= i 8) 0 (let [y (kxrt-store64 (+ s (* 8 i)) (kxrt-sha-h0 i))] (recur (inc i)))))
+        a (kxrt-store64 (+ s 640) 0)] (kxrt-store64 (+ s 648) 0)))
+(defn- kxrt-c-sha-upd [s :i64 a :i64 n :i64] :i64
+  (let [t (kxrt-store64 (+ s 648) (+ (kxrt-load64 (+ s 648)) n))]
+    (loop [i 0]
+      (if (>= i n) 0
+        (let [cl (kxrt-load64 (+ s 640))]
+          (if (and (= cl 0) (>= (- n i) 64))
+            (let [nb (quot (- n i) 64) z (kxrt-sha-blocks s (+ s 64) (+ a i) nb)] (recur (+ i (* nb 64))))
+            (let [k (if (< (- 64 cl) (- n i)) (- 64 cl) (- n i))
+                  z (kxrt-copy (+ s 576 cl) (+ a i) k)
+                  y (if (= (+ cl k) 64) (let [x (kxrt-sha-blocks s (+ s 64) (+ s 576) 1)] (kxrt-store64 (+ s 640) 0))
+                      (kxrt-store64 (+ s 640) (+ cl k)))]
+              (recur (+ i k)))))))))
+(defn- kxrt-c-sha-fin [s :i64 hex :i64] :i64
+  (let [cl (kxrt-load64 (+ s 640)) n (kxrt-load64 (+ s 648)) tail (+ s 656)
+        a (kxrt-copy tail (+ s 576) cl) p (kxrt-store8 (+ tail cl) 128)
+        padded (if (<= (inc cl) 56) 64 128)
+        zz (loop [i (inc cl)] (if (>= i padded) 0 (let [y (kxrt-store8 (+ tail i) 0)] (recur (inc i)))))
+        bits (* n 8)
+        lb (loop [i 0] (if (= i 8) 0 (let [y (kxrt-store8 (+ tail (- padded 1 i)) (bit-and (u64-shift-right bits (* 8 i)) 255))] (recur (inc i)))))
+        b1 (kxrt-sha-blocks s (+ s 64) tail (if (= padded 128) 2 1))]
+    (loop [i 0]
+      (if (= i 32) (kxrt-store8 (+ hex 64) 0)
+        (let [word (kxrt-load64 (+ s (* 8 (quot i 4))))
+              byte (bit-and (u64-shift-right word (* 8 (- 3 (- i (* 4 (quot i 4)))))) 255)
+              y1 (kxrt-store8 (+ hex (* 2 i)) (kxrt-c-hex-dig (u64-shift-right byte 4)))
+              y2 (kxrt-store8 (+ hex (inc (* 2 i))) (kxrt-c-hex-dig (bit-and byte 15)))]
+          (recur (inc i)))))))
+(defn- kxrt-c-sha-buf [s :i64 a :i64 n :i64 hex :i64] :i64
+  (let [i (kxrt-c-sha-init s) u (kxrt-c-sha-upd s a n)] (kxrt-c-sha-fin s hex)))
+;; Hash regular non-symlink file path into hex (64 hex + NUL). Returns file size, or -1.
+(defn- kxrt-c-sha-file [c :i64 path :i64 hex :i64 max-sz :i64] :i64
+  (let [fd (kxrt-syscall 257 -100 path 655360 0 0 0)]
+    (if (< fd 0) -1
+      (let [st (+ c 20480) r (kxrt-syscall 5 fd st 0 0 0 0)
+            sz (kxrt-load64 (+ st 48)) mode (bit-and (kxrt-load64 (+ st 24)) 61440)]
+        (if (or (not= r 0) (not= mode 32768) (<= sz 0) (> sz max-sz))
+          (let [cl (kxrt-syscall 3 fd 0 0 0 0 0)] -1)
+          (let [si (kxrt-c-sha-init c) buf (+ c 32768)
+                got (loop [tot 0]
+                      (let [rd (kxrt-syscall 0 fd buf 65536 0 0 0)]
+                        (cond (= rd -4) (recur tot) (< rd 0) -1 (= rd 0) tot
+                              (> (+ tot rd) max-sz) -1
+                              :else (let [u (kxrt-c-sha-upd c buf rd)] (recur (+ tot rd))))))
+                cl (kxrt-syscall 3 fd 0 0 0 0 0)]
+            (if (not= got sz) -1 (let [f (kxrt-c-sha-fin c hex)] sz))))))))
+;; ---- Reason tags & stderr/stdout formatting matching macOS ----
+(defn- kxrt-c-reason-w [b :i64 i :i64 r :i64] :i64
+  (case r
+    1 (kxrt-w b i 0x64656c6261736964 8)
+    2 (kxrt-w b i 0x656d6f682d6f6e 7)
+    3 (kxrt-w b i 0x687461702d646162 8)
+    4 (kxrt-w b (kxrt-w b i 0x2d6b6e696c6d7973 8) 0x706f6f6c 4)
+    5 (kxrt-w b (kxrt-w b i 0x772d746e65726170 8) 0x656c6261746972 7)
+    6 (kxrt-w b (kxrt-w b i 0x6d2d72656e776f 7) 0x686374616d7369 7)
+    7 (kxrt-w b (kxrt-w b i 0x6f6d2d65736f6f6c 8) 0x6564 2)
+    8 (kxrt-w b i 0x796c6e6f64616572 8)
+    9 (kxrt-w b i 0x65636170732d6f6e 8)
+    10 (kxrt-w b i 0x636578656f6e 6)
+    11 (kxrt-w b (kxrt-w b i 0x65746e6f63 5) 0x6465646e 4)
+    (kxrt-w b i 0x726f7272652d6f69 8)))
+(defn- kxrt-c-warn [b :i64 kind :i64] :i64
+  (if (not (kxrt-c-warn?)) 0
+    (if (= kind 3)
+      (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x414345203a756d61 8) 0x65736e6920454843 8) 0x6361632065727563 8) 0x6365726964206568 8) 0x6665722079726f74 8) 0x7962282064657375 8) 0x20676e6973736170 8) 0xa296568636163 7) 0)
+      (kxrt-h-say b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b (kxrt-w b 0 0x414345203a756d61 8) 0x61766e6920454843 8) 0x6520726f2064696c 8) 0x6320646572697078 8) 0x746e652065686361 8) 0x7562657228207972 8) 0x6620676e69646c69 8) 0xa2968736572 6) 0))))
+(defn- kxrt-c-compiled-line [c :i64 raw-out :i64 rol :i64 st :i64] :i64
+  (let [b (+ c 26248) n1 (kxrt-w b (kxrt-w b 0 0x64656c69706d6f63 8) 0x20 1)
+        c1 (kxrt-copy (+ b n1) raw-out rol) p (+ n1 rol)]
+    (if (not (kxrt-c-stats?))
+      (let [z (kxrt-store8 (+ b p) 10)] (kxrt-write-all 1 b (inc p)))
+      (let [p1 (kxrt-w b p 0x3d656863616320 7)
+            p2 (case st
+                 0 (kxrt-w b p1 0x746968 3)
+                 1 (kxrt-w b (kxrt-w b p1 0x7373696d 4) 0x65726f74732d 6)
+                 2 (kxrt-w b (kxrt-w b p1 0x74707572726f63 7) 0x6e656765722d 6)
+                 3 (kxrt-w b p1 0x6572756365736e69 8)
+                 4 (kxrt-w b p1 0x737361707962 6)
+                 5 (kxrt-w b (kxrt-w b p1 0x65746e6f63 5) 0x6465646e 4)
+                 6 (kxrt-w b (kxrt-w b p1 0x69737265766f 6) 0x64657a 3)
+                 7 (kxrt-w b (kxrt-w b p1 0x736165722066666f 8) 0x3d6e6f 3)
+                 (kxrt-w b p1 0x726f727265 5))
+            p3 (cond (= st 7) (kxrt-c-reason-w b p2 (kxrt-c-get-reason c))
+                     (or (= st 4) (= st 3)) (kxrt-w b p2 0x3d79656b20 5)
+                     :else (let [pk (kxrt-w b p2 0x3d79656b20 5) z (kxrt-copy (+ b pk) (+ c 6144) 12)] (+ pk 12)))
+            z (kxrt-store8 (+ b p3) 10)]
+        (kxrt-write-all 1 b (inc p3))))))
+(defn- kxrt-c-warn-st [c :i64 st :i64] :i64
+  (if (or (= st 2) (= st 3)) (kxrt-c-warn (+ c 26248) st) 0))
+;; ---- Canonical cache-dir validation & ancestor/leaf 0700 checks ----
+(defn- kxrt-c-path-bad? [p :i64] :bool
+  (let [n (kxrt-cstrlen p)]
+    (or (= n 0) (> n 1024) (not= (kxrt-utf8 p n) 0)
+        (loop [i 0]
+          (if (= i n) false
+            (let [ch (kxrt-load8 (+ p i))] (if (or (< ch 32) (= ch 127)) true (recur (inc i)))))))))
+(defn- kxrt-c-errno-reason [c :i64 e :i64] :i64
+  (kxrt-c-reason c (cond (= e -40) 4 (= e -20) 3 (= e -30) 8 (or (= e -28) (= e -122)) 9 :else 12)))
+;; Walk canonical absolute parent dir from / without following symlinks.
+;; Returns dirfd >= 0, -2 on ENOENT with create?=false, or -1 (reason recorded in c).
+(defn- kxrt-c-walk-ancestors [c :i64 par :i64 euid :i64 create? :bool] :i64
+  (let [fd0 (kxrt-syscall 257 -100 (let [z (kxrt-store8 (+ c 25600) 47) y (kxrt-store8 (+ c 25601) 0)] (+ c 25600)) 720896 0 0 0)
+        st (+ c 20480)]
+    (if (< fd0 0) (let [z (kxrt-c-errno-reason c fd0)] -1)
+      (loop [pfd fd0 prev-uid -1 prev-mode -1 at 1]
+        (let [r0 (if (< prev-uid 0) (kxrt-syscall 5 pfd st 0 0 0 0) 0)
+              puid (if (< prev-uid 0) (bit-and (kxrt-load64 (+ st 28)) 4294967295) prev-uid)
+              pmode (if (< prev-uid 0) (bit-and (kxrt-load64 (+ st 24)) 4095) prev-mode)]
+          (cond (not= r0 0) (let [cl (kxrt-syscall 3 pfd 0 0 0 0 0) z (kxrt-c-reason c 12)] -1)
+                (and (not= puid 0) (not= puid euid)) (let [cl (kxrt-syscall 3 pfd 0 0 0 0 0) z (kxrt-c-reason c 6)] -1)
+                (and (not= (bit-and pmode 18) 0) (= (bit-and pmode 512) 0)) (let [cl (kxrt-syscall 3 pfd 0 0 0 0 0) z (kxrt-c-reason c 5)] -1)
+                :else
+                  (let [start (loop [j at] (if (= (kxrt-load8 (+ par j)) 47) (recur (inc j)) j))]
+                    (if (= (kxrt-load8 (+ par start)) 0) pfd
+                      (let [end (loop [j start] (let [ch (kxrt-load8 (+ par j))] (if (or (= ch 0) (= ch 47)) j (recur (inc j)))))
+                            cn (- end start) seg (+ c 25600)
+                            cp (kxrt-copy seg (+ par start) cn) z0 (kxrt-store8 (+ seg cn) 0)
+                            nfd (kxrt-syscall 257 pfd seg 720896 0 0 0)]
+                        (if (< nfd 0)
+                          (let [cl (kxrt-syscall 3 pfd 0 0 0 0 0)]
+                            (if (and (not create?) (= nfd -2)) -2 (let [rz (kxrt-c-errno-reason c nfd)] -1)))
+                          (let [rs (kxrt-syscall 5 nfd st 0 0 0 0)
+                                nuid (bit-and (kxrt-load64 (+ st 28)) 4294967295)
+                                nmode (bit-and (kxrt-load64 (+ st 24)) 4095)
+                                sticky-bad (and (not= (bit-and pmode 18) 0) (not= nuid euid))
+                                cl (kxrt-syscall 3 pfd 0 0 0 0 0)]
+                            (cond (not= rs 0) (let [c2 (kxrt-syscall 3 nfd 0 0 0 0 0) rz (kxrt-c-reason c 12)] -1)
+                                  sticky-bad (let [c2 (kxrt-syscall 3 nfd 0 0 0 0 0) rz (kxrt-c-reason c 5)] -1)
+                                  :else (recur nfd nuid nmode end)))))))))))))
+;; Open or create owner-only 0700 directory `name` under verified `pfd` with O_NOFOLLOW.
+;; Returns dirfd >= 0, -2 on ENOENT with create?=false, or -1 (reason recorded in c).
+(defn- kxrt-c-child-0700 [c :i64 pfd :i64 name :i64 euid :i64 create? :bool] :i64
+  (let [st (+ c 20480)
+        fd0 (kxrt-syscall 257 pfd name 720896 0 0 0)
+        fd (cond (>= fd0 0) fd0
+                 (not= fd0 -2) fd0
+                 (not create?) -2
+                 :else (let [mk (kxrt-syscall 258 pfd name 448 0 0 0)]
+                         (if (or (= mk 0) (= mk -17)) (kxrt-syscall 257 pfd name 720896 0 0 0) mk)))]
+    (cond (= fd -2) -2
+          (< fd 0) (let [rz (kxrt-c-errno-reason c fd)] -1)
+          :else
+            (let [r (kxrt-syscall 5 fd st 0 0 0 0)
+                  mode (bit-and (kxrt-load64 (+ st 24)) 65535)
+                  uid (bit-and (kxrt-load64 (+ st 28)) 4294967295)]
+              (cond (not= r 0) (let [cl (kxrt-syscall 3 fd 0 0 0 0 0) rz (kxrt-c-reason c 12)] -1)
+                    (not= uid euid) (let [cl (kxrt-syscall 3 fd 0 0 0 0 0) rz (kxrt-c-reason c 6)] -1)
+                    (not= (bit-and mode 61440) 16384) (let [cl (kxrt-syscall 3 fd 0 0 0 0 0) rz (kxrt-c-reason c 3)] -1)
+                    (not= (bit-and mode 511) 448) (let [cl (kxrt-syscall 3 fd 0 0 0 0 0) rz (kxrt-c-reason c 7)] -1)
+                    :else fd)))))
+;; Resolve explicit --cache-dir and open verified 0700 <cache-dir>/<domain>.
+;; Returns dom_fd >= 0, -2 if absent (create?=false), or -1 (insecure/error; reason set).
+(defn- kxrt-c-open-dom [c :i64 cwd :i64 cl :i64 raw-dir :i64 create? :bool] :i64
+  (let [euid (kxrt-syscall 107 0 0 0 0 0 0) ze (kxrt-store64 (+ c 26232) euid)
+        abs (+ c 8192) par (+ c 12288)]
+    (cond (kxrt-c-path-bad? raw-dir) (let [rz (kxrt-c-reason c 3)] -1)
+          (= (kxrt-m-abs abs cwd cl raw-dir) 0) (let [rz (kxrt-c-reason c 3)] -1)
+          :else
+            (let [n0 (kxrt-cstrlen abs)
+                  n (if (and (> n0 1) (= (kxrt-load8 (+ abs (dec n0))) 47)) (let [z (kxrt-store8 (+ abs (dec n0)) 0)] (dec n0)) n0)
+                  slash (kxrt-m-parent abs) leaf (+ abs (inc slash)) ll (kxrt-cstrlen leaf)]
+              (if (or (= n 1) (= ll 0) (and (= ll 1) (= (kxrt-load8 leaf) 46))
+                      (and (= ll 2) (= (kxrt-load8 leaf) 46) (= (kxrt-load8 (inc leaf)) 46)))
+                (let [rz (kxrt-c-reason c 3)] -1)
+                (let [pl (if (= slash 0) 1 slash) cp (kxrt-copy par abs pl) z0 (kxrt-store8 (+ par pl) 0)
+                      ;; Resolve symlinks in parent dir ONLY (leaf symlink must fail O_NOFOLLOW).
+                      pfd0 (kxrt-syscall 257 -100 par 2686976 0 0 0)]
+                  (cond (and (not create?) (= pfd0 -2)) -2
+                        (< pfd0 0)
+                          (let [st (+ c 20480) ls (kxrt-syscall 6 par st 0 0 0 0)
+                                lm (if (= ls 0) (bit-and (kxrt-load64 (+ st 24)) 61440) 0)]
+                            (if (or (= pfd0 -40) (= lm 40960)) (let [rz (kxrt-c-reason c 4)] -1)
+                              (let [rz (kxrt-c-errno-reason c pfd0)] -1)))
+                        :else
+                          (let [q (+ c 25600) k (kxrt-w q (kxrt-w q 0 0x65732f636f72702f 8) 0x2f64662f666c 6)
+                                z1 (kxrt-store8 (+ q (+ k (kxrt-dec (+ q k) pfd0))) 0)
+                                rm (kxrt-syscall 89 q par 4095 0 0 0) cl0 (kxrt-syscall 3 pfd0 0 0 0 0 0)]
+                            (if (or (<= rm 0) (not= (kxrt-load8 par) 47)) (let [rz (kxrt-c-reason c 3)] -1)
+                              (let [zr (kxrt-store8 (+ par rm) 0)
+                                    pfd (kxrt-c-walk-ancestors c par euid create?)]
+                                (if (< pfd 0) pfd
+                                  (let [rfd (kxrt-c-child-0700 c pfd leaf euid create?) cl1 (kxrt-syscall 3 pfd 0 0 0 0 0)]
+                                    (if (< rfd 0) rfd
+                                      (let [dn (+ c 25600)
+                                            dl (if (kxrt-c-ci?) (kxrt-w dn 0 0x31762d6963 5) (kxrt-w dn 0 0x31762d72657375 7))
+                                            zd (kxrt-store8 (+ dn dl) 0)
+                                            dfd (kxrt-c-child-0700 c rfd dn euid create?) cl2 (kxrt-syscall 3 rfd 0 0 0 0 0)]
+                                        (if (< dfd 0) dfd
+                                          (let [sf (+ c 20640) sfl (if (= (kxrt-syscall 138 dfd sf 0 0 0 0) 0) (kxrt-load64 (+ sf 80)) 0)
+                                                zs (kxrt-store64 (+ c 26176) sfl)] dfd))))))))))))))))
+;; ---- Length-prefixed KPC1 key derivation (matches seed/kpc-core.kotoba) ----
+(defn- kxrt-c-lp [buf :i64 at :i64 lbl :i64 ll :i64 val :i64 vl :i64] :i64
+  (let [c1 (kxrt-copy (+ buf at) lbl ll) p1 (+ at ll) p2 (kxrt-w buf p1 58 1)
+        p3 (+ p2 (kxrt-dec (+ buf p2) vl)) p4 (kxrt-w buf p3 58 1)
+        c2 (kxrt-copy (+ buf p4) val vl) p5 (+ p4 vl)] (kxrt-w buf p5 10 1)))
+(defn- kxrt-c-make-key [c :i64] :i64
+  (let [comp (+ c 6272) cl (kxrt-host-write-id comp) zc (kxrt-store8 (+ comp cl) 0)
+        inl (+ c 7424) il (kxrt-host-write-inline inl) zi (kxrt-store8 (+ inl il) 0)
+        fh (kxrt-c-sha-buf (+ c 1024) (+ c 7168) (kxrt-cstrlen (+ c 7168)) (+ c 6656))
+        ih (kxrt-c-sha-buf (+ c 1024) inl il (+ c 6784))
+        b (+ c 2048) lb (+ c 25600)
+        p0 (kxrt-c-lp b 0 (let [z (kxrt-w lb 0 0x616d65686373 6)] lb) 6
+             (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb (kxrt-w lb 64 0x702e61626f746f6b 8) 0x65747369737265 7) 0x65686361632d746e 8) 0x31762d79656b2f 7)] (+ lb 64)) 30)
+        p1 (kxrt-c-lp b p0 (let [z (kxrt-w lb 0 0x6e69616d6f64 6)] lb) 6
+             (let [z (if (kxrt-c-ci?) (kxrt-w lb 64 0x31762d6963 5) (kxrt-w lb 64 0x31762d72657375 7))] (+ lb 64)) (if (kxrt-c-ci?) 5 7))
+        p2 (kxrt-c-lp b p1 (let [z (kxrt-w lb 0 0x72656c69706d6f63 8)] lb) 8 comp 64)
+        p3 (kxrt-c-lp b p2 (let [z (kxrt-w lb 0 0x726567616b636170 8)] lb) 8 (let [z (kxrt-w lb 64 0x656e6f6e 4)] (+ lb 64)) 4)
+        p4 (kxrt-c-lp b p3 (let [z (kxrt-w lb 0 0x746567726174 6)] lb) 6 (+ c 7680) (kxrt-cstrlen (+ c 7680)))
+        p5 (kxrt-c-lp b p4 (let [z (kxrt-w lb 0 0x656c69666f7270 7)] lb) 7 (+ c 7936) (kxrt-cstrlen (+ c 7936)))
+        p6 (kxrt-c-lp b p5 (let [z (kxrt-w lb 0 0x7463656c616964 7)] lb) 7
+             (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb 64 0x632d61626f746f6b 8) 0x6c6163696e6f6e61 8) 0x31762d 3)] (+ lb 64)) 19)
+        p7 (kxrt-c-lp b p6 (let [z (kxrt-w lb 0 0x7367616c66 5)] lb) 5 (+ c 6656) 64)
+        p8 (kxrt-c-lp b p7 (let [z (kxrt-w lb 0 0x656e696c6e69 6)] lb) 6 (+ c 6784) 64)
+        p9 (kxrt-c-lp b p8 (let [z (kxrt-w lb 0 0x656d69746e7572 7)] lb) 7
+             (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb 64 0x6e696c2d756d61 7) 0x736f682d7875 6) 0x31762d74 4)] (+ lb 64)) 17)
+        pa (kxrt-c-lp b p9 (let [z (kxrt-w lb 0 0x6b636f6c 4)] lb) 4 (+ c 6400) 64)
+        pb (kxrt-c-lp b pa (let [z (kxrt-w lb 0 0x646963666564 6)] lb) 6
+             (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb (kxrt-w lb (kxrt-w lb 64 0x697265766e75 6) 0x6665642d64656966 8) 0x756f733a646963 7) 0x636f6c2d656372 7) 0x796c6e6f2d6b 6)] (+ lb 64)) 34)
+        pc (kxrt-c-lp b pb (let [z (kxrt-w lb 0 0x7972746e65 5)] lb) 5 (+ c 6528) 64)
+        pd (kxrt-c-lp b pc (let [z (kxrt-w lb 0 0x74636172746e6f63 8)] lb) 8
+             (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb 64 0x2d737061632d6f6e 8) 0x2d6c6575662d6f6e 8) 0x3176 2)] (+ lb 64)) 18)]
+    (kxrt-c-sha-buf (+ c 1024) b pd (+ c 6144))))
+(defn- kxrt-c-single-key [c :i64 src :i64 target :i64 prof :i64 flags :i64] :i64
+  (let [sz (kxrt-c-sha-file c src (+ c 6528) 8388607)]
+    (if (<= sz 0) -1
+      (let [t (+ c 25600) n0 (kxrt-w t (kxrt-w t 0 0x656c676e6973 6) 0x3a31762d 4)
+            c1 (kxrt-copy (+ t n0) (+ c 6528) 64)
+            lh (kxrt-c-sha-buf (+ c 1024) t (+ n0 64) (+ c 6400))
+            z1 (if (= target (+ c 7680)) 0 (kxrt-c-wcstr (+ c 7680) target)) z2 (if (= prof (+ c 7936)) 0 (kxrt-c-wcstr (+ c 7936) prof)) z3 (if (= flags (+ c 7168)) 0 (kxrt-c-wcstr (+ c 7168) flags))
+            mk (kxrt-c-make-key c)] 0))))
+(defn- kxrt-c-kv [buf :i64 at :i64 k :i64 kl :i64 val :i64 vl :i64] :i64
+  (let [c1 (kxrt-copy (+ buf at) k kl) p1 (+ at kl) p2 (kxrt-w buf p1 32 1)
+        c2 (kxrt-copy (+ buf p2) val vl) p3 (+ p2 vl)] (kxrt-w buf p3 10 1)))
+(defn- kxrt-c-kv-dec [buf :i64 at :i64 k :i64 kl :i64 v :i64] :i64
+  (let [c1 (kxrt-copy (+ buf at) k kl) p1 (+ at kl) p2 (kxrt-w buf p1 32 1)
+        p3 (+ p2 (kxrt-dec (+ buf p2) v))] (kxrt-w buf p3 10 1)))
+(defn- kxrt-c-hval [hb :i64 hl :i64 pfx :i64 pl :i64 dst :i64] :i64
+  (loop [at 0]
+    (if (>= at hl) -1
+      (let [nl (kxrt-c-line-end hb at hl)]
+        (if (and (>= (- nl at) pl) (kxrt-same (+ hb at) pfx pl))
+          (let [vl (- nl (+ at pl))] (if (> vl 255) -1 (let [z (kxrt-copy dst (+ hb at pl) vl) e (kxrt-store8 (+ dst vl) 0)] vl)))
+          (recur (inc nl)))))))
+(defn- kxrt-c-hval-eq? [hb :i64 hl :i64 pfx :i64 pl :i64 want :i64 wl :i64 tmp :i64] :bool
+  (let [vl (kxrt-c-hval hb hl pfx pl tmp)] (and (= vl wl) (kxrt-same tmp want wl))))
+(defn- kxrt-c-hval-u64 [hb :i64 hl :i64 pfx :i64 pl :i64 tmp :i64] :i64
+  (let [vl (kxrt-c-hval hb hl pfx pl tmp)] (if (or (<= vl 0) (> vl 18)) -1 (kxrt-parse tmp vl))))
+;; Verify KPC1 header bytes [hb, hb+hn) against total size and expected key/metadata.
+(defn- kxrt-c-verify-hdr [c :i64 hb :i64 hn :i64 total :i64] :i64
+  (let [lim (if (< hn 4096) hn 4096)
+        poff (loop [i 0]
+               (cond (> (+ i 5) lim) -1
+                     (and (= (kxrt-load8 (+ hb i)) 10) (= (kxrt-load8 (+ hb i 1)) 45)
+                          (= (kxrt-load8 (+ hb i 2)) 45) (= (kxrt-load8 (+ hb i 3)) 45)
+                          (= (kxrt-load8 (+ hb i 4)) 10)) (+ i 5)
+                     :else (recur (inc i))))]
+    (if (or (< total 64) (< poff 64) (> poff 4096) (not= (kxrt-utf8 hb (- poff 4)) 0)) -1
+      (let [hlen (- poff 4) hm (kxrt-find hb hlen 0x2d7265646165680a 0x20363532616873 15)]
+        (cond (or (< hm 5) (not (kxrt-tok-at hb 0x0a3143504b 0 5))
+                  (not= (kxrt-load8 (+ hb (dec hlen))) 10)
+                  (not= (- hlen (+ hm 15)) 65)) -1
+              :else
+                (let [hbl (inc hm) hsha-ptr (+ hb hm 15)
+                      hs (kxrt-c-sha-buf (+ c 1024) hb hbl (+ c 7040))
+                      tmp (+ c 25600) lb (+ c 25900) plen (- total poff)
+                      dl (kxrt-c-hval-u64 hb hbl (let [z (kxrt-w lb 0 0x2d64616f6c796170 8) y (kxrt-w lb 8 0x207365747962 6)] lb) 14 tmp)
+                      psha-l (kxrt-c-hval hb hbl (let [z (kxrt-w lb 0 0x2d64616f6c796170 8) y (kxrt-w lb 8 0x20363532616873 7)] lb) 15 (+ c 6912))
+                      cr (kxrt-c-hval-u64 hb hbl (let [z (kxrt-w lb 0 0x2064657461657263 8)] lb) 8 tmp)
+                      ex (kxrt-c-hval-u64 hb hbl (let [z (kxrt-w lb 0 0x2073657269707865 8)] lb) 8 tmp)
+                      now (kxrt-c-now-in c)
+                      dom-p (let [z (if (kxrt-c-ci?) (kxrt-w lb 64 0x31762d6963 5) (kxrt-w lb 64 0x31762d72657375 7))] (+ lb 64))
+                      dom-l (if (kxrt-c-ci?) 5 7)
+                      ok (and (kxrt-c-hex? hsha-ptr 64) (kxrt-same hsha-ptr (+ c 7040) 64)
+                              (= psha-l 64) (kxrt-c-hex? (+ c 6912) 64)
+                              (= dl plen) (> plen 0) (<= plen 8000000) (>= cr 0) (> ex cr)
+                              (or (<= now 0) (and (> ex now) (<= cr (+ now 300))))
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x2079656b 4)] lb) 4 (+ c 6144) 64 tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x206e69616d6f64 7)] lb) 7 dom-p dom-l tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x69706d6f63 5) y (kxrt-w lb 5 0x2072656c 4)] lb) 9 (+ c 6272) 64 tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb (kxrt-w lb 0 0x726567616b636170 8) 0x20 1)] lb) 9 (let [z (kxrt-w lb 96 0x656e6f6e 4)] (+ lb 96)) 4 tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x20746567726174 7)] lb) 7 (+ c 7680) (kxrt-cstrlen (+ c 7680)) tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x20656c69666f7270 8)] lb) 8 (+ c 7936) (kxrt-cstrlen (+ c 7936)) tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x207463656c616964 8)] lb) 8
+                                (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb 128 0x632d61626f746f6b 8) 0x6c6163696e6f6e61 8) 0x31762d 3)] (+ lb 128)) 19 tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x20656e696c6e69 7)] lb) 7 (+ c 6784) 64 tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x206b636f6c 5)] lb) 5 (+ c 6400) 64 tmp)
+                              (kxrt-c-hval-eq? hb hbl (let [z (kxrt-w lb 0 0x20646963666564 7)] lb) 7
+                                (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb (kxrt-w lb (kxrt-w lb 160 0x697265766e75 6) 0x6665642d64656966 8) 0x756f733a646963 7) 0x636f6c2d656372 7) 0x796c6e6f2d6b 6)] (+ lb 160)) 34 tmp))]
+                  (if ok (let [zp (kxrt-store64 (+ c 26200) poff)] 0) -1)))))))
+;; Zero-copy lookup + stream-verify + emit to abs-out (O_EXCL, mode `out-mode`).
+;; Returns: 0=hit+emitted, 1=miss, 2=corrupt/tampered/expired, 3=insecure dir, 4=output error.
+(defn- kxrt-c-lookup-emit [c :i64 cwd :i64 cl :i64 abs-out :i64 out-mode :i64] :i64
+  (let [dfd (kxrt-c-open-dom c cwd cl (kxrt-gl 848) false)]
+    (cond (= dfd -2) 1
+          (< dfd 0) 3
+          :else
+            (let [kn (+ c 20976) cp (kxrt-copy kn (+ c 6144) 64) ke (kxrt-w kn 64 0x63706b2e 4) kz (kxrt-store8 (+ kn 68) 0)
+                  fd (kxrt-syscall 257 dfd kn 655360 0 0 0) cld (kxrt-syscall 3 dfd 0 0 0 0 0)]
+              (cond (or (= fd -2) (= fd -13)) 1
+                    (< fd 0) 2
+                    :else
+                      (let [st (+ c 20480) r (kxrt-syscall 5 fd st 0 0 0 0)
+                            mode (bit-and (kxrt-load64 (+ st 24)) 61440)
+                            uid (bit-and (kxrt-load64 (+ st 28)) 4294967295)
+                            sz (kxrt-load64 (+ st 48)) hb (+ c 16384)]
+                        (if (or (not= r 0) (not= mode 32768) (not= uid (kxrt-load64 (+ c 26232))) (< sz 64) (> sz 8004096))
+                          (let [cf (kxrt-syscall 3 fd 0 0 0 0 0)] 2)
+                          (let [hn (loop [got 0]
+                                     (let [w (if (< got 4096) (kxrt-syscall 17 fd (+ hb got) (- 4096 got) got 0 0) 0)]
+                                       (cond (= w -4) (recur got) (<= w 0) got :else (recur (+ got w)))))
+                                vr (kxrt-c-verify-hdr c hb hn sz)]
+                            (if (not= vr 0) (let [cf (kxrt-syscall 3 fd 0 0 0 0 0)] 2)
+                              (let [poff (kxrt-load64 (+ c 26200)) plen (- sz poff)
+                                    ofd (kxrt-syscall 257 -100 abs-out 655553 384 0 0)]
+                                (if (< ofd 0) (let [cf (kxrt-syscall 3 fd 0 0 0 0 0)] 4)
+                                  (let [si (kxrt-c-sha-init c) buf (+ c 32768)
+                                        ok (loop [off 0]
+                                             (if (>= off plen) 1
+                                               (let [want (if (< (- plen off) 65536) (- plen off) 65536)
+                                                     rd (kxrt-syscall 17 fd buf want (+ poff off) 0 0)]
+                                                 (cond (= rd -4) (recur off) (<= rd 0) -1
+                                                       (= (kxrt-write-all ofd buf rd) 0) -2
+                                                       :else (let [u (kxrt-c-sha-upd c buf rd)] (recur (+ off rd)))))))
+                                        cf (kxrt-syscall 3 fd 0 0 0 0 0)
+                                        sf (kxrt-c-sha-fin c (+ c 7040))
+                                        match (and (= ok 1) (kxrt-same (+ c 7040) (+ c 6912) 64))
+                                        ch (if match (if (= out-mode 448) (kxrt-syscall 91 ofd 448 0 0 0 0)
+                                                       (let [um (kxrt-syscall 95 0 0 0 0 0 0) z (kxrt-syscall 95 um 0 0 0 0 0)]
+                                                         (kxrt-syscall 91 ofd (- out-mode (bit-and out-mode um)) 0 0 0 0))) -1)
+                                        co (kxrt-syscall 3 ofd 0 0 0 0 0)]
+                                    (if (and match (>= ch 0) (= co 0)) 0
+                                      (let [ul (kxrt-syscall 87 abs-out 0 0 0 0 0)] (if (= ok -2) 4 2)))))))))))))))
+;; ---- Bounded index.kci planner + orphan sweep + atomic KPC1 store ----
+(defn- kxrt-c-idx-line-ok? [buf :i64 at :i64 end :i64] :bool
+  (let [s1 (kxrt-c-sp buf at end) s2 (kxrt-c-sp buf (inc s1) end) s3 (kxrt-c-sp buf (inc s2) end)]
+    (and (= (- s1 at) 64) (kxrt-c-hex? (+ buf at) 64) (< s1 end) (< s2 end) (< s3 end)
+         (let [b (kxrt-parse (+ buf (inc s1)) (- s2 (inc s1)))
+               a (kxrt-parse (+ buf (inc s2)) (- s3 (inc s2)))
+               e (kxrt-parse (+ buf (inc s3)) (- end (inc s3)))]
+           (and (> b 0) (<= b 8004096) (>= a 0) (> e a))))))
+(defn- kxrt-c-idx-has? [buf :i64 len :i64 key64 :i64] :bool
+  (loop [at 0]
+    (if (>= at len) false
+      (let [nl (kxrt-c-line-end buf at len)]
+        (if (and (>= (- nl at) 64) (kxrt-same (+ buf at) key64 64)) true (recur (inc nl)))))))
+(defn- kxrt-c-idx-update [c :i64 dfd :i64 env-sz :i64 now :i64 exp :i64] :i64
+  (let [idxn (+ c 25600) zi (kxrt-store8 (+ idxn (kxrt-w idxn (kxrt-w idxn 0 0x65646e69 4) 0x69636b2e78 5)) 0)
+        ifd (kxrt-syscall 257 dfd idxn 655360 0 0 0) old (+ c 98304)
+        olen (if (< ifd 0) 0
+               (let [st (+ c 20480) r (kxrt-syscall 5 ifd st 0 0 0 0)
+                     sz (if (and (= r 0) (= (bit-and (kxrt-load64 (+ st 24)) 61440) 32768)
+                                 (<= (kxrt-load64 (+ st 48)) 65536)) (kxrt-load64 (+ st 48)) 0)
+                     got (if (= sz 0) 0 (loop [g 0] (let [w (kxrt-syscall 0 ifd (+ old g) (- sz g) 0 0 0)] (cond (= w -4) (recur g) (<= w 0) g :else (recur (+ g w))))))
+                     cl (kxrt-syscall 3 ifd 0 0 0 0 0)] got))
+        tab (+ c 229376) alive-arr (+ c 237568)
+        rc (loop [at 0 n 0]
+             (if (or (>= at olen) (>= n 256)) n
+               (let [nl (kxrt-c-line-end old at olen)]
+                 (if (or (not (kxrt-c-idx-line-ok? old at nl)) (kxrt-same (+ old at) (+ c 6144) 64)
+                         (let [s1 (kxrt-c-sp old at nl) s2 (kxrt-c-sp old (inc s1) nl) s3 (kxrt-c-sp old (inc s2) nl)
+                               e (kxrt-parse (+ old (inc s3)) (- nl (inc s3)))] (and (> now 0) (<= e now))))
+                   (let [rm (if (and (>= (- nl at) 64) (kxrt-c-hex? (+ old at) 64) (not (kxrt-same (+ old at) (+ c 6144) 64)))
+                              (let [fn (+ c 20976) cp (kxrt-copy fn (+ old at) 64) e (kxrt-w fn 64 0x63706b2e 4) z (kxrt-store8 (+ fn 68) 0)]
+                                (kxrt-syscall 263 dfd fn 0 0 0 0)) 0)]
+                     (recur (inc nl) n))
+                   (let [s1 (kxrt-c-sp old at nl) s2 (kxrt-c-sp old (inc s1) nl) s3 (kxrt-c-sp old (inc s2) nl)
+                         b (kxrt-parse (+ old (inc s1)) (- s2 (inc s1))) a (kxrt-parse (+ old (inc s2)) (- s3 (inc s2)))
+                         off (+ tab (* n 32)) z0 (kxrt-store64 off at) z1 (kxrt-store64 (+ off 8) nl)
+                         z2 (kxrt-store64 (+ off 16) b) z3 (kxrt-store64 (+ off 24) a) z4 (kxrt-store8 (+ alive-arr n) 1)]
+                     (recur (inc nl) (inc n)))))))
+        tot0 (loop [i 0 s 0] (if (= i rc) s (recur (inc i) (+ s (kxrt-load64 (+ tab (* i 32) 16))))))
+        ev (loop [cnt rc sum tot0]
+             (if (and (< cnt 256) (<= (+ sum env-sz) 268435456)) 0
+               (let [bi (loop [i 0 best -1 ba 9223372036854775807]
+                          (if (= i rc) best
+                            (if (= (kxrt-load8 (+ alive-arr i)) 0) (recur (inc i) best ba)
+                              (let [a (kxrt-load64 (+ tab (* i 32) 24)) st (kxrt-load64 (+ tab (* i 32)))]
+                                (if (or (< best 0) (< a ba)
+                                        (and (= a ba) (< (kxrt-c-strcmp (+ old st) (+ old (kxrt-load64 (+ tab (* best 32))))) 0)))
+                                  (recur (inc i) i a) (recur (inc i) best ba))))))]
+                 (if (< bi 0) 0
+                   (let [bo (+ tab (* bi 32)) vb (kxrt-load64 (+ bo 16)) st (kxrt-load64 bo) z (kxrt-store8 (+ alive-arr bi) 0)
+                         fn (+ c 20976) cp (kxrt-copy fn (+ old st) 64) e (kxrt-w fn 64 0x63706b2e 4) z0 (kxrt-store8 (+ fn 68) 0)
+                         ul (kxrt-syscall 263 dfd fn 0 0 0 0)]
+                     (recur (dec cnt) (- sum vb)))))))
+        nidx (+ c 163840)
+        p0 (loop [i 0 p 0]
+             (if (= i rc) p
+               (if (= (kxrt-load8 (+ alive-arr i)) 0) (recur (inc i) p)
+                 (let [o (+ tab (* i 32)) st (kxrt-load64 o) en (kxrt-load64 (+ o 8)) ln (- en st)]
+                   (if (> (+ p ln 128) 65536) p
+                     (let [cp (kxrt-copy (+ nidx p) (+ old st) ln) nl (kxrt-store8 (+ nidx p ln) 10)]
+                       (recur (inc i) (+ p ln 1))))))))
+        c1 (kxrt-copy (+ nidx p0) (+ c 6144) 64) p1 (+ p0 64) p2 (kxrt-w nidx p1 32 1)
+        p3 (+ p2 (kxrt-dec (+ nidx p2) env-sz)) p4 (kxrt-w nidx p3 32 1)
+        p5 (+ p4 (kxrt-dec (+ nidx p4) now)) p6 (kxrt-w nidx p5 32 1)
+        p7 (+ p6 (kxrt-dec (+ nidx p6) exp)) nlen (kxrt-w nidx p7 10 1)
+        tmp (+ c 20912) rh (kxrt-c-rand-hex c)
+        tl (kxrt-w tmp 0 0x2d706d74 4) cp (kxrt-copy (+ tmp 4) rh 16)
+        te (kxrt-w tmp 20 0x7864692d 4) tz (kxrt-store8 (+ tmp 24) 0)
+        tfd (kxrt-syscall 257 dfd tmp 655553 384 0 0)]
+    (if (< tfd 0) tfd
+      (let [ok (kxrt-write-all tfd nidx nlen) cl (kxrt-syscall 3 tfd 0 0 0 0 0)]
+        (if (or (= ok 0) (not= cl 0)) (let [u (kxrt-syscall 263 dfd tmp 0 0 0 0)] -28)
+          (let [rn (kxrt-syscall 264 dfd tmp dfd idxn 0 0)]
+            (if (not= rn 0) (let [u (kxrt-syscall 263 dfd tmp 0 0 0 0)] rn) nlen)))))))
+(defn- kxrt-c-sweep [c :i64 dfd :i64 nlen :i64] :i64
+  (let [nidx (+ c 163840) buf (+ c 32768) s (kxrt-syscall 8 dfd 0 0 0 0 0)]
+    (loop [k 0]
+      (let [n (kxrt-syscall 217 dfd buf 65536 0 0 0)]
+        (if (<= n 0) 0
+          (let [z (loop [off 0]
+                    (if (>= off n) 0
+                      (let [reclen (bit-and (kxrt-load64 (+ buf off 16)) 65535)
+                            nm (+ buf off 19) nl (kxrt-cstrlen nm)
+                            stale-tmp (and (> nl 4) (kxrt-tok-at nm 0x2d706d74 0 4))
+                            is-kpc (and (= nl 68) (kxrt-c-hex? nm 64) (kxrt-tok-at (+ nm 64) 0x63706b2e 0 4))
+                            orphan (and is-kpc (not (kxrt-c-idx-has? nidx nlen nm)))
+                            ul (if (or stale-tmp orphan) (kxrt-syscall 263 dfd nm 0 0 0 0) 0)]
+                        (if (= reclen 0) 0 (recur (+ off reclen))))))]
+            (recur (inc k))))))))
+;; Store compiled file `src-bin` as KPC1 entry. Returns: 1=miss-store, 2=corrupt-regen, 3=insecure, 5=contended, 6=oversized, 7=off, 8=error.
+(defn- kxrt-c-store [c :i64 cwd :i64 cl :i64 src-bin :i64 prev-st :i64] :i64
+  (let [dfd (kxrt-c-open-dom c cwd cl (kxrt-gl 848) true)]
+    (cond (< dfd 0) (let [r (kxrt-c-get-reason c)] (if (or (= r 8) (= r 9) (= r 10) (= r 12)) 7 3))
+          (not= (bit-and (kxrt-load64 (+ c 26176)) 1) 0) (let [cl0 (kxrt-syscall 3 dfd 0 0 0 0 0) rz (kxrt-c-reason c 8)] 7)
+          :else
+            (let [lk (kxrt-syscall 73 dfd 6 0 0 0 0)]
+              (if (< lk 0) (let [cl0 (kxrt-syscall 3 dfd 0 0 0 0 0)] (if (= lk -11) (let [rz (kxrt-c-reason c 11)] 5) 3))
+                (let [sz (kxrt-c-sha-file c src-bin (+ c 6912) 8000000)]
+                  (if (<= sz 0) (let [cl0 (kxrt-syscall 3 dfd 0 0 0 0 0)] 6)
+                    (let [now0 (kxrt-c-now-in c) now (if (>= now0 0) now0 0) exp (+ now 604800)
+                          hb (+ c 16384) lb (+ c 25600)
+                          p0 (kxrt-w hb 0 0x0a3143504b 5)
+                          p1 (kxrt-c-kv hb p0 (let [z (kxrt-w lb 0 0x79656b 3)] lb) 3 (+ c 6144) 64)
+                          dom-p (let [z (if (kxrt-c-ci?) (kxrt-w lb 64 0x31762d6963 5) (kxrt-w lb 64 0x31762d72657375 7))] (+ lb 64))
+                          p2 (kxrt-c-kv hb p1 (let [z (kxrt-w lb 0 0x6e69616d6f64 6)] lb) 6 dom-p (if (kxrt-c-ci?) 5 7))
+                          p3 (kxrt-c-kv hb p2 (let [z (kxrt-w lb 0 0x72656c69706d6f63 8)] lb) 8 (+ c 6272) 64)
+                          p4 (kxrt-c-kv hb p3 (let [z (kxrt-w lb 0 0x726567616b636170 8)] lb) 8 (let [z (kxrt-w lb 96 0x656e6f6e 4)] (+ lb 96)) 4)
+                          p5 (kxrt-c-kv hb p4 (let [z (kxrt-w lb 0 0x746567726174 6)] lb) 6 (+ c 7680) (kxrt-cstrlen (+ c 7680)))
+                          p6 (kxrt-c-kv hb p5 (let [z (kxrt-w lb 0 0x656c69666f7270 7)] lb) 7 (+ c 7936) (kxrt-cstrlen (+ c 7936)))
+                          p7 (kxrt-c-kv hb p6 (let [z (kxrt-w lb 0 0x7463656c616964 7)] lb) 7
+                               (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb 128 0x632d61626f746f6b 8) 0x6c6163696e6f6e61 8) 0x31762d 3)] (+ lb 128)) 19)
+                          p8 (kxrt-c-kv hb p7 (let [z (kxrt-w lb 0 0x656e696c6e69 6)] lb) 6 (+ c 6784) 64)
+                          p9 (kxrt-c-kv hb p8 (let [z (kxrt-w lb 0 0x6b636f6c 4)] lb) 4 (+ c 6400) 64)
+                          pa (kxrt-c-kv hb p9 (let [z (kxrt-w lb 0 0x646963666564 6)] lb) 6
+                               (let [z (kxrt-w lb (kxrt-w lb (kxrt-w lb (kxrt-w lb (kxrt-w lb 160 0x697265766e75 6) 0x6665642d64656966 8) 0x756f733a646963 7) 0x636f6c2d656372 7) 0x796c6e6f2d6b 6)] (+ lb 160)) 34)
+                          pb (kxrt-c-kv-dec hb pa (let [z (kxrt-w lb 0 0x64657461657263 7)] lb) 7 now)
+                          pc (kxrt-c-kv-dec hb pb (let [z (kxrt-w lb 0 0x73657269707865 7)] lb) 7 exp)
+                          pd (kxrt-c-kv-dec hb pc (let [z (kxrt-w lb 0 0x2d64616f6c796170 8) y (kxrt-w lb 8 0x7365747962 5)] lb) 13 sz)
+                          pe (kxrt-c-kv hb pd (let [z (kxrt-w lb 0 0x2d64616f6c796170 8) y (kxrt-w lb 8 0x363532616873 6)] lb) 14 (+ c 6912) 64)
+                          hs (kxrt-c-sha-buf (+ c 1024) hb pe (+ c 7040))
+                          pf (kxrt-c-kv hb pe (let [z (kxrt-w lb (kxrt-w lb 0 0x732d726564616568 8) 0x3635326168 5)] lb) 13 (+ c 7040) 64)
+                          hlen (kxrt-w hb pf 0x0a2d2d2d 4)
+                          tmp (+ c 20912) rh (kxrt-c-rand-hex c)
+                          t0 (kxrt-w tmp 0 0x2d706d74 4) cp (kxrt-copy (+ tmp 4) rh 16)
+                          te (kxrt-w tmp 20 0x63706b2d 4) tz (kxrt-store8 (+ tmp 24) 0)
+                          dst (+ c 20976) cd (kxrt-copy dst (+ c 6144) 64) de (kxrt-w dst 64 0x63706b2e 4) dz (kxrt-store8 (+ dst 68) 0)
+                          tfd (kxrt-syscall 257 dfd tmp 655553 384 0 0)
+                          sfd (if (< tfd 0) -1 (kxrt-syscall 257 -100 src-bin 655360 0 0 0))]
+                      (cond (< tfd 0) (let [cl0 (kxrt-syscall 3 dfd 0 0 0 0 0) rz (kxrt-c-errno-reason c tfd)] 7)
+                            (< sfd 0) (let [c1 (kxrt-syscall 3 tfd 0 0 0 0 0) u (kxrt-syscall 263 dfd tmp 0 0 0 0) c2 (kxrt-syscall 3 dfd 0 0 0 0 0)] 8)
+                            :else
+                              (let [hw (kxrt-write-all tfd hb hlen) buf (+ c 32768)
+                                    pw (if (= hw 0) 0 (loop [off 0]
+                                         (let [rd (kxrt-syscall 0 sfd buf 65536 0 0 0)]
+                                           (cond (= rd -4) (recur off) (= rd 0) 1 (< rd 0) 0
+                                                 (= (kxrt-write-all tfd buf rd) 0) 0 :else (recur (+ off rd))))))
+                                    cs (kxrt-syscall 3 sfd 0 0 0 0 0) ct (kxrt-syscall 3 tfd 0 0 0 0 0)]
+                                (if (or (= pw 0) (not= ct 0))
+                                  (let [u (kxrt-syscall 263 dfd tmp 0 0 0 0) c2 (kxrt-syscall 3 dfd 0 0 0 0 0) rz (kxrt-c-reason c 9)] 7)
+                                  (let [rn (kxrt-syscall 264 dfd tmp dfd dst 0 0)]
+                                    (if (not= rn 0)
+                                      (let [u (kxrt-syscall 263 dfd tmp 0 0 0 0) c2 (kxrt-syscall 3 dfd 0 0 0 0 0) rz (kxrt-c-errno-reason c rn)] 7)
+                                      (let [il (kxrt-c-idx-update c dfd (+ hlen sz) now exp)
+                                            sw (if (> il 0) (kxrt-c-sweep c dfd il) 0)
+                                            c2 (kxrt-syscall 3 dfd 0 0 0 0 0)]
+                                        (cond (< il 0) 8 (= prev-st 2) 2 :else 1)))))))))))))))
+;; ---- Multi-file canonical lock-sha (path-independent across --source-lock and --source-path) ----
+(defn- kxrt-c-mod-add [c :i64 n :i64 name :i64 nl :i64 sha64 :i64] :i64
+  (let [dst (+ c 262144 (* n 256)) c1 (kxrt-copy dst name nl) z1 (kxrt-store8 (+ dst nl) 0)
+        sd (+ c 327680 (* n 65)) c2 (kxrt-copy sd sha64 64) z2 (kxrt-store8 (+ sd 64) 0)
+        zo (kxrt-store64 (+ c 344576 (* n 8)) n)] (inc n)))
+(defn- kxrt-c-mod-find [c :i64 n :i64 name :i64] :i64
+  (loop [i 0] (cond (= i n) -1 (= (kxrt-c-strcmp (+ c 262144 (* i 256)) name) 0) i :else (recur (inc i)))))
+(defn- kxrt-c-proj-finalize [c :i64 n :i64 entry-ns :i64 target :i64 prof :i64 flags :i64] :i64
+  (if (or (<= n 0) (= (kxrt-load8 entry-ns) 0)) -1
+    (let [ord (+ c 344576)
+          srt (loop [i 1]
+                (if (>= i n) 0
+                  (let [cur (kxrt-load64 (+ ord (* i 8)))
+                        pos (loop [j i]
+                              (if (and (> j 0) (> (kxrt-c-strcmp (+ c 262144 (* (kxrt-load64 (+ ord (* (dec j) 8))) 256)) (+ c 262144 (* cur 256))) 0))
+                                (let [mv (kxrt-store64 (+ ord (* j 8)) (kxrt-load64 (+ ord (* (dec j) 8))))] (recur (dec j))) j))
+                        put (kxrt-store64 (+ ord (* pos 8)) cur)] (recur (inc i)))))
+          si (kxrt-c-sha-init c) lb (+ c 25600)
+          h1 (kxrt-w lb 0 0x207972746e65 6)
+          u1 (kxrt-c-sha-upd c lb 6) u2 (kxrt-c-sha-upd c entry-ns (kxrt-cstrlen entry-ns))
+          nlb (kxrt-store8 lb 10) u3 (kxrt-c-sha-upd c lb 1)
+          hm (kxrt-w lb 0 0x20656c75646f6d 7) spb (kxrt-store8 (+ lb 7) 32)
+          u4 (loop [i 0]
+               (if (= i n) 0
+                 (let [mi (kxrt-load64 (+ ord (* i 8))) mn (+ c 262144 (* mi 256)) ms (+ c 327680 (* mi 65))
+                       a (kxrt-c-sha-upd c lb 7) b (kxrt-c-sha-upd c mn (kxrt-cstrlen mn))
+                       d (kxrt-c-sha-upd c (+ lb 7) 1) e (kxrt-c-sha-upd c ms 64) f (kxrt-c-sha-upd c (+ lb 7) 0)]
+                   (let [n2 (kxrt-store8 (+ lb 8) 10) g (kxrt-c-sha-upd c (+ lb 8) 1)] (recur (inc i))))))
+          f1 (kxrt-c-sha-fin c (+ c 6400))
+          f2 (kxrt-c-sha-buf (+ c 1024) entry-ns (kxrt-cstrlen entry-ns) (+ c 6528))
+          z1 (if (= target (+ c 7680)) 0 (kxrt-c-wcstr (+ c 7680) target)) z2 (if (= prof (+ c 7936)) 0 (kxrt-c-wcstr (+ c 7936) prof)) z3 (if (= flags (+ c 7168)) 0 (kxrt-c-wcstr (+ c 7168) flags))
+          mk (kxrt-c-make-key c)] 0)))
+(defn- kxrt-c-ksl-key [c :i64 lock-path :i64 target :i64 prof :i64 flags :i64] :i64
+  (let [lfd (kxrt-syscall 257 -100 lock-path 655360 0 0 0)]
+    (if (< lfd 0) -1
+      (let [st (+ c 20480) r (kxrt-syscall 5 lfd st 0 0 0 0) sz (kxrt-load64 (+ st 48)) buf (+ c 458752)
+            ok (and (= r 0) (= (bit-and (kxrt-load64 (+ st 24)) 61440) 32768) (> sz 12) (<= sz 65536))
+            got (if ok (loop [g 0] (let [w (kxrt-syscall 0 lfd (+ buf g) (- sz g) 0 0 0)] (cond (= w -4) (recur g) (<= w 0) g :else (recur (+ g w))))) -1)
+            cl (kxrt-syscall 3 lfd 0 0 0 0 0)]
+        (if (or (not ok) (not= got sz) (not (kxrt-tok-at buf 0x0a324c534b 0 5)) (not= (kxrt-load8 (+ buf (dec sz))) 10) (not= (kxrt-utf8 buf sz) 0)) -1
+          (let [eend (kxrt-c-line-end buf 5 sz)
+                eok (and (> eend 11) (<= (- eend 11) 4095) (kxrt-tok-at (+ buf 5) 0x207972746e65 0 6))]
+            (if (not eok) -1
+              (let [ep (+ c 21488) el (- eend 11) ec (kxrt-copy ep (+ buf 11) el) ez (kxrt-store8 (+ ep el) 0)
+                    ens (+ c 21232) ez0 (kxrt-store8 ens 0)
+                    fok (loop [at (inc eend) cnt 0]
+                          (if (>= at sz) (> cnt 0)
+                            (let [nl (kxrt-c-line-end buf at sz)]
+                              (cond (kxrt-tok-at (+ buf at) 0x20656c6966 0 5)
+                                      (if (or (<= (- nl at) 70) (not (kxrt-c-hex? (+ buf at 5) 64)) (not= (kxrt-load8 (+ buf at 69)) 32)) false
+                                        (let [fp (+ c 26624) fl (- nl (+ at 70))] (if (> fl 4095) false
+                                          (let [fc (kxrt-copy fp (+ buf at 70) fl) fz (kxrt-store8 (+ fp fl) 0) hs (kxrt-c-sha-file c fp (+ c 7040) 1048576)]
+                                            (if (and (> hs 0) (kxrt-same (+ c 7040) (+ buf at 5) 64)) (recur (inc nl) (inc cnt)) false)))))
+                                    (kxrt-tok-at (+ buf at) 0x20656c75646f6d 0 7) (recur (inc nl) cnt)
+                                    (= nl at) (recur (inc nl) cnt)
+                                    :else false))))]
+                (if (not fok) -1
+                  (let [mc (loop [at (inc eend) n 0]
+                             (if (>= at sz) n
+                               (let [nl (kxrt-c-line-end buf at sz)]
+                                 (if (not (kxrt-tok-at (+ buf at) 0x20656c75646f6d 0 7)) (recur (inc nl) n)
+                                   (let [s1 (kxrt-c-sp buf (+ at 7) nl) mn (+ buf at 7) ml (- s1 (+ at 7))
+                                         mp (+ buf (inc s1)) mpl (- nl (inc s1))]
+                                     (if (or (= ml 0) (> ml 255) (<= mpl 0) (>= n 256)) -1
+                                       (let [is-ent (and (= mpl el) (kxrt-same mp ep el))
+                                             ze (if is-ent (kxrt-c-wstr ens mn ml) 0)
+                                             msha (loop [j (inc eend)]
+                                                    (if (>= j sz) 0
+                                                      (let [jn (kxrt-c-line-end buf j sz)]
+                                                        (if (and (kxrt-tok-at (+ buf j) 0x20656c6966 0 5) (> (- jn j) 70)
+                                                                 (= (- jn (+ j 70)) mpl) (kxrt-same (+ buf j 70) mp mpl))
+                                                          (+ buf j 5) (recur (inc jn))))))]
+                                         (if (= msha 0) -1 (recur (inc nl) (kxrt-c-mod-add c n mn ml msha))))))))))
+                        krc (if (<= mc 0) -1 (kxrt-c-proj-finalize c mc ens target prof flags))] krc))))))))))
+;; ---- Fast pre-fork --source-path header scanner (bails to kxrt-m-lock on unusual syntax) ----
+(defn- kxrt-c-ws? [ch :i64] :bool (or (= ch 32) (= ch 9) (= ch 10) (= ch 13) (= ch 44)))
+(defn- kxrt-c-skip [buf :i64 i :i64 n :i64] :i64
+  (loop [p i]
+    (cond (>= p n) p
+          (kxrt-c-ws? (kxrt-load8 (+ buf p))) (recur (inc p))
+          (= (kxrt-load8 (+ buf p)) 59) (recur (let [e (kxrt-c-line-end buf p n)] (if (< e n) (inc e) e)))
+          :else p)))
+(defn- kxrt-c-sym-end [buf :i64 i :i64 n :i64] :i64
+  (loop [p i]
+    (if (>= p n) p
+      (let [ch (kxrt-load8 (+ buf p))]
+        (if (or (kxrt-c-ws? ch) (= ch 40) (= ch 41) (= ch 91) (= ch 93) (= ch 123) (= ch 125) (= ch 34) (= ch 59)) p (recur (inc p)))))))
+(defn- kxrt-c-parse-ns [buf :i64 n :i64 ns-dst :i64 todo :i64 tc-ptr :i64] :i64
+  (let [p0 (kxrt-c-skip buf 0 n)]
+    (if (or (>= p0 n) (not= (kxrt-load8 (+ buf p0)) 40)) -1
+      (let [p1 (kxrt-c-skip buf (inc p0) n) e1 (kxrt-c-sym-end buf p1 n)]
+        (if (or (not= (- e1 p1) 2) (not (kxrt-tok-at (+ buf p1) 0x736e 0 2))) -1
+          (let [p2 (kxrt-c-skip buf e1 n) e2 (kxrt-c-sym-end buf p2 n) nl (- e2 p2)]
+            (if (or (= nl 0) (> nl 255) (= (kxrt-load8 (+ buf p2)) 58) (= (kxrt-load8 (+ buf p2)) 94) (= (kxrt-load8 (+ buf p2)) 35)) -1
+              (let [zn (kxrt-c-wstr ns-dst (+ buf p2) nl)]
+                (loop [p (kxrt-c-skip buf e2 n) depth 1 in-req false]
+                  (cond (>= p n) -1 (= depth 0) 0
+                        :else
+                          (let [ch (kxrt-load8 (+ buf p))]
+                            (cond (= ch 35) -1 (= ch 94) -1
+                                  (= ch 34) (let [q (loop [j (inc p)]
+                                                      (cond (>= j n) -1 (= (kxrt-load8 (+ buf j)) 92) (recur (+ j 2))
+                                                            (= (kxrt-load8 (+ buf j)) 34) (inc j) :else (recur (inc j))))]
+                                              (if (< q 0) -1 (recur (kxrt-c-skip buf q n) depth in-req)))
+                                  (= ch 41) (if (= depth 1) 0 (recur (kxrt-c-skip buf (inc p) n) (dec depth) (if (= depth 2) false in-req)))
+                                  (= ch 93) (if (<= depth 1) -1 (recur (kxrt-c-skip buf (inc p) n) (dec depth) in-req))
+                                  (= ch 40) (if (= depth 1)
+                                              (let [hp (kxrt-c-skip buf (inc p) n) he (kxrt-c-sym-end buf hp n)
+                                                    is-r (and (= (- he hp) 8) (kxrt-tok-at (+ buf hp) 0x657269757165723a 0 8))]
+                                                (recur (kxrt-c-skip buf he n) 2 is-r))
+                                              (recur (kxrt-c-skip buf (inc p) n) (inc depth) in-req))
+                                  (= ch 91) (if (and in-req (= depth 2))
+                                              (let [mp (kxrt-c-skip buf (inc p) n) me (kxrt-c-sym-end buf mp n) ml (- me mp) tc (kxrt-load64 tc-ptr)]
+                                                (if (or (= ml 0) (> ml 255) (>= tc 256) (= (kxrt-load8 (+ buf mp)) 58)) -1
+                                                  (let [zd (kxrt-c-wstr (+ todo (* tc 256)) (+ buf mp) ml) zc (kxrt-store64 tc-ptr (inc tc))]
+                                                    (recur (kxrt-c-skip buf me n) 3 true))))
+                                              (recur (kxrt-c-skip buf (inc p) n) (inc depth) in-req))
+                                  (and in-req (= depth 2)) -1
+                                  :else (let [se (kxrt-c-sym-end buf p n)]
+                                          (if (<= se p) -1 (recur (kxrt-c-skip buf se n) depth in-req)))))))))))))))
+(defn- kxrt-c-mod-rel [dst :i64 name :i64] :i64
+  (let [n (kxrt-cstrlen name) z0 (kxrt-store8 dst 47)]
+    (loop [i 0]
+      (if (= i n) (let [e (kxrt-w dst (inc n) 0x6f746f6b2e 5) f (kxrt-w dst (+ n 6) 0x6162 2)] (kxrt-store8 (+ dst n 8) 0))
+        (let [ch (kxrt-load8 (+ name i)) y (kxrt-store8 (+ dst (inc i)) (cond (= ch 46) 47 (= ch 45) 95 :else ch))] (recur (inc i)))))))
+(defn- kxrt-c-locate [sp :i64 e :i64 name :i64 dst :i64 rel :i64 st :i64] :i64
+  (let [r0 (kxrt-c-mod-rel rel name) rl (kxrt-cstrlen rel)]
+    (loop [i 3 found 0]
+      (if (>= i e) found
+        (let [root (kxrt-h-arg sp (inc i)) rlen (kxrt-cstrlen root)] (if (> (+ rlen rl) 4095) -1
+          (let [cand (+ rel 512) c1 (kxrt-copy cand root rlen) c2 (kxrt-copy (+ cand rlen) rel rl) cz (kxrt-store8 (+ cand rlen rl) 0) ls (kxrt-syscall 6 cand st 0 0 0 0)]
+            (cond (= ls -2) (recur (+ i 2) found) (not= ls 0) -1
+                  (not= (bit-and (kxrt-load64 (+ st 24)) 61440) 32768) -1
+                  (= found 1) -1
+                  :else (let [cp (kxrt-c-wcstr dst cand)] (recur (+ i 2) 1))))))))))
+(defn- kxrt-c-read-small [path :i64 buf :i64 max :i64] :i64
+  (let [fd (kxrt-syscall 257 -100 path 655360 0 0 0)]
+    (if (< fd 0) -1
+      (let [got (loop [g 0] (let [w (kxrt-syscall 0 fd (+ buf g) (- max g) 0 0 0)] (cond (= w -4) (recur g) (<= w 0) g :else (recur (+ g w)))))
+            cl (kxrt-syscall 3 fd 0 0 0 0 0)] got))))
+(defn- kxrt-c-sp-key [c :i64 sp :i64 e :i64 entry :i64 target :i64 prof :i64 flags :i64] :i64
+  (let [todo (+ c 393216) tc-ptr (+ c 26240) zt (kxrt-store64 tc-ptr 0)
+        buf (+ c 458752) ens (+ c 21232) hsz (kxrt-c-sha-file c entry (+ c 7040) 1048576)
+        elen (if (> hsz 0) (kxrt-c-read-small entry buf (if (< hsz 65535) hsz 65535)) -1)]
+    (if (or (<= elen 0) (not= (kxrt-utf8 buf elen) 0) (not= (kxrt-c-parse-ns buf elen ens todo tc-ptr) 0)) -1
+      (let [mc0 (kxrt-c-mod-add c 0 ens (kxrt-cstrlen ens) (+ c 7040))
+            mc (loop [qi 0 n mc0]
+                 (let [tc (kxrt-load64 tc-ptr)]
+                   (cond (>= qi tc) n (>= n 256) -1
+                         :else
+                           (let [nm (+ todo (* qi 256))]
+                             (if (>= (kxrt-c-mod-find c n nm) 0) (recur (inc qi) n)
+                               (let [fp (+ c 21488) loc (kxrt-c-locate sp e nm fp (+ c 26624) (+ c 20480))]
+                                 (if (not= loc 1) -1
+                                   (let [msz (kxrt-c-sha-file c fp (+ c 7040) 1048576)
+                                         mlen (if (> msz 0) (kxrt-c-read-small fp buf (if (< msz 65535) msz 65535)) -1)
+                                         mns (+ c 25900)]
+                                     (if (or (<= mlen 0) (not= (kxrt-utf8 buf mlen) 0)
+                                             (not= (kxrt-c-parse-ns buf mlen mns todo tc-ptr) 0)
+                                             (not= (kxrt-c-strcmp mns nm) 0)) -1
+                                       (recur (inc qi) (kxrt-c-mod-add c n nm (kxrt-cstrlen nm) (+ c 7040))))))))))))]
+        (if (< mc 0) -1 (kxrt-c-proj-finalize c mc ens target prof flags))))))
+;; Write target/profile/flags strings for public Linux/Wasm routes.
+(defn- kxrt-c-set-pub-meta [c :i64 target :i64 prof :i64 flags :i64 pr :i64 wasm :bool run? :bool] :i64
+  (let [zt (if wasm (kxrt-w target 0 0x32336d736177 6) (kxrt-w target (kxrt-w target 0 0x34365f363878 6) 0x78756e696c2d 6))
+        zt2 (if wasm (kxrt-w target zt 0x31762d697361772d 8) (kxrt-w target zt 0x31762d666c652d 7))
+        z0 (kxrt-store8 (+ target zt2) 0)
+        zp (case pr
+             2 (kxrt-w prof (kxrt-w prof 0 0x676f72702d756d61 8) 0x353373662d6d6172 8)
+             3 (kxrt-w prof (kxrt-w prof 0 0x6d6d6f632d756d61 8) 0x646e61 3)
+             4 (kxrt-w prof (kxrt-w prof 0 0x6d6d6f632d756d61 8) 0x353373662d646e61 8)
+             (kxrt-w prof (kxrt-w prof 0 0x676f72702d756d61 8) 0x6d6172 3))
+        z1 (kxrt-store8 (+ prof zp) 0)
+        zf1 (if run? (kxrt-w flags (kxrt-w flags (kxrt-w flags 0 0x2d7463656a6f7270 8) 0x666f72707c6e7572 8) 0x3d656c69 4)
+                     (kxrt-w flags (kxrt-w flags 0 0x7c7463656a6f7270 8) 0x3d656c69666f7270 8))
+        cp (kxrt-copy (+ flags zf1) prof zp) zf2 (+ zf1 zp)]
+    (kxrt-store8 (+ flags zf2) 0)))
+(defn- kxrt-c-pub-single [c :i64 src :i64 run? :bool] :i64
+  (let [t (+ c 7680) p (+ c 7936) f (+ c 7168)
+        zt (kxrt-store8 (+ t (kxrt-w t (kxrt-w t (kxrt-w t 0 0x34365f363878 6) 0x78756e696c2d 6) 0x31762d666c652d 7)) 0)
+        zp (kxrt-store8 (+ p (kxrt-w p (kxrt-w p 0 0x676f72702d756d61 8) 0x6d6172 3)) 0)
+        zf (if run? (kxrt-w f (kxrt-w f (kxrt-w f 0 0x722d656c676e6973 8) 0x69666f72707c6e75 8) 0x3d656c 3)
+                    (kxrt-w f (kxrt-w f 0 0x707c656c676e6973 8) 0x3d656c69666f72 7))
+        zc (kxrt-copy (+ f zf) p 11) zf2 (kxrt-store8 (+ f zf 11) 0)]
+    (kxrt-c-single-key c src t p f)))
+(defn- kxrt-c-emit-pub-hit [c :i64 raw-out :i64 rol :i64] :i64
+  (let [w (kxrt-c-compiled-line c raw-out rol 0)] 0))
+(defn- kxrt-c-pub-store-say [c :i64 cwd :i64 cl :i64 abs-out :i64 raw-out :i64 rol :i64 has-k :bool prev-st :i64] :i64
+  (let [st (cond (kxrt-c-flag? 1) 4
+                 (not (kxrt-c-enabled?)) (let [rz (kxrt-c-reason c 1)] 7)
+                 (= prev-st 3) 3
+                 (not has-k) 8
+                 :else (kxrt-c-store c cwd cl abs-out prev-st))
+        w (kxrt-c-compiled-line c raw-out rol st)] 0))
+(defn- kxrt-c-proj-key [c :i64 sp :i64 e :i64 entry :i64 locked :bool lock :i64 pr :i64 wasm :bool run? :bool] :i64
+  (let [t (+ c 7680) p (+ c 7936) f (+ c 7168)
+        z (kxrt-c-set-pub-meta c t p f pr wasm run?)]
+    (cond (and locked (= lock 0)) (kxrt-c-single-key c entry t p f)
+          locked (kxrt-c-ksl-key c lock t p f)
+          :else (kxrt-c-sp-key c sp e entry t p f))))
+;; Internal cross-target cache route: x86_64-aiueos-kernel-v1|internal-wasm32
+(defn- kxrt-c-internal-run [sp :i64 argc :i64 envp :i64 tgt0 :i64] :i64
+  (let [is-k (and (= (kxrt-cstrlen tgt0) 23) (kxrt-tok-at tgt0 0x612d34365f363878 0x656b2d736f657569 16) (kxrt-tok-at (+ tgt0 16) 0x31762d6c656e72 0 7))
+        is-iw (and (= (kxrt-cstrlen tgt0) 15) (kxrt-tok-at tgt0 0x6c616e7265746e69 0x32336d7361772d 15))]
+    (if (not (or is-k is-iw)) -1
+      (let [page (kxrt-syscall 9 0 65536 3 16418 -1 0) cwd page cw (kxrt-syscall 79 cwd 4096 0 0 0 0)
+            cl (if (and (> cw 1) (= (kxrt-load8 cwd) 47)) (kxrt-cstrlen cwd) 0)
+            pt (loop [i 2 src0 0 art 0 dw 0 out 0 bad 0]
+                 (if (>= i argc) (let [z0 (kxrt-store64 (+ page 55000) src0) y (kxrt-store64 (+ page 55008) art)
+                                       x (kxrt-store64 (+ page 55016) dw) w (kxrt-store64 (+ page 55024) out)
+                                       b (kxrt-store64 (+ page 55032) bad)] 0)
+                   (let [a (kxrt-h-arg sp i)]
+                     (cond (kxrt-cstr= a 0x66726177642d2d 0 7) (recur (inc i) src0 art 1 out bad)
+                           (and (< (inc i) argc) (kxrt-cstr= a 0x6166697472612d2d 0x7463 10)) (recur (+ i 2) src0 (kxrt-h-arg sp (inc i)) dw out bad)
+                           (and (< (inc i) argc) (or (kxrt-cstr= a 0x6f2d 0 2) (kxrt-cstr= a 0x74757074756f2d2d 0 8))) (recur (+ i 2) src0 art dw (kxrt-h-arg sp (inc i)) bad)
+                           (and (= src0 0) (not= (kxrt-load8 a) 45)) (recur (inc i) a art dw out bad)
+                           :else (recur (inc i) src0 art dw out 1)))))
+            src (kxrt-load64 (+ page 55000)) art (kxrt-load64 (+ page 55008))
+            dw (= (kxrt-load64 (+ page 55016)) 1) raw-out (kxrt-load64 (+ page 55024))
+            bad (= (kxrt-load64 (+ page 55032)) 1)]
+        (if (or bad (= src 0) (= raw-out 0)) (kxrt-h-usage)
+          (let [c (kxrt-c-new) st (+ page 52000) nf (kxrt-h-not-file src st)]
+            (if (> nf 0) (kxrt-h-no-file st src)
+              (let [abs-src (+ page 4096) sl (kxrt-h-abs abs-src cwd cl src)
+                    d1 (+ page 12288) d1l (kxrt-h-dir d1 abs-src sl)
+                    abs-out (+ page 8192) oa (kxrt-m-abs abs-out cwd cl raw-out)
+                    rl (if (= oa 0) 0 (kxrt-m-real abs-out (kxrt-m-parent abs-out) (+ page 24576)))
+                    d2 (+ page 16384) d2l (kxrt-h-dir d2 abs-out (kxrt-cstrlen abs-out))]
+                (if (or (= oa 0) (kxrt-h-slash? raw-out) (kxrt-h-no-room? abs-out (if (= d2l 1) 0 d2l) (+ page 24576) st))
+                  (kxrt-h-eoutput (+ page 49000) raw-out abs-out (+ page 24576))
+                  (let [tp (+ c 7680) pp (+ c 7936) fp (+ c 7168)
+                        zt (if is-iw (kxrt-store8 (+ tp (kxrt-w tp 0 0x32336d736177 6)) 0) (kxrt-c-wcstr tp tgt0))
+                        zp (kxrt-store8 (+ pp (kxrt-w pp (kxrt-w pp 0 0x742d73736f7263 7) 0x31762d7465677261 8)) 0)
+                        zf1 (if dw (kxrt-w fp (kxrt-w fp 0 0x72617c6672617764 8) 0x3d746361666974 7)
+                                   (kxrt-w fp (kxrt-w fp (kxrt-w fp 0 0x7c66726177646f6e 8) 0x7463616669747261 8) 0x3d 1))
+                        zf2 (if (= art 0) zf1 (+ zf1 (kxrt-c-wcstr (+ fp zf1) art)))
+                        zfe (kxrt-store8 (+ fp zf2) 0)
+                        has-k (if (kxrt-c-enabled?) (= (kxrt-c-single-key c abs-src tp pp fp) 0) false)
+                        lstat (if has-k (kxrt-c-lookup-emit c cwd cl abs-out 438) 7)
+                        lw (kxrt-c-warn-st c lstat)]
+                    (cond (= lstat 0) (let [z (kxrt-c-compiled-line c raw-out (kxrt-cstrlen raw-out) 0)] 0)
+                          (and has-k (= lstat 4)) (kxrt-h-eoutput (+ page 49000) raw-out abs-out (+ page 24576))
+                          :else
+                            (let [s (kxrt-m-strings (+ page 56000)) av (+ page 54000)
+                                  wt (kxrt-w (+ s 600) (kxrt-w (+ s 600) 0 0x7472612d2d 5) 0x7463616669 5) z0 (kxrt-store8 (+ s 600 wt) 0)
+                                  wd (kxrt-w (+ s 632) 0 0x66726177642d2d 7) z1 (kxrt-store8 (+ s 639) 0)
+                                  k0 (kxrt-m-arg av 0 s) k1 (kxrt-m-arg av k0 abs-src) k2 (kxrt-m-arg av k1 (+ s 32))
+                                  k3 (kxrt-m-arg av k2 tp) k4 (kxrt-m-arg av k3 (+ s 96)) n0 (kxrt-m-arg av k4 abs-out)
+                                  n1 (if (= art 0) n0 (let [ka (kxrt-m-arg av n0 (+ s 600))] (kxrt-m-arg av ka art)))
+                                  n2 (if dw (kxrt-m-arg av n1 (+ s 632)) n1)
+                                  zz (kxrt-store64 (+ av (* 8 n2)) 0)
+                                  e2 (kxrt-h-env-scope page d1 d1l d2 d2l)
+                                  has-st (not= (kxrt-h-env-find envp 0x4154535f4558454b 0x53455459425f4b43 0x3d 17) 0)
+                                  new-env (kxrt-h-env-add envp (if has-st 0 (+ s 320)) e2)
+                                  rc (kxrt-m-child sp page av n2 new-env true)]
+                              (if (not= rc 0) rc
+                                (let [ch (kxrt-h-publish abs-out 438)
+                                      z (kxrt-c-pub-store-say c cwd cl abs-out raw-out (kxrt-cstrlen raw-out) has-k (if has-k lstat 7))] 0))))))))))))))
+")
