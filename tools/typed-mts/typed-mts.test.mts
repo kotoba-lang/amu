@@ -536,17 +536,34 @@ describe("KOTOBA-1105 standalone lockfile, exact pins, and workflow audit", () =
     assert.ok(!/integrity: sha1-/.test(raw), "weak sha1 integrity is forbidden");
   });
 
-  it("typed-mts.yml pins every action to a 40-char SHA and uses frozen lockfile with zero npx/npm install", () => {
+  it("typed-mts.yml qualifies D4 gate: SHAs, merge_group, read-only perms, frozen lockfile, zero grep", () => {
     const yml = readFileSync(workflowPath, "utf8");
     const usesLines = yml.match(/uses:\s*[^\s#]+/g) ?? [];
     assert.ok(usesLines.length >= 3, `expected at least 3 uses entries, got ${usesLines.length}`);
     for (const line of usesLines) {
       assert.match(line, /^uses:\s*[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/, `unpinned action: ${line}`);
     }
-    assert.ok(yml.includes("pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts"));
-    assert.ok(!/\bnpx\b/.test(yml), "npx must not appear in typed-mts.yml");
-    assert.ok(!/\bnpm install\b/.test(yml), "floating npm install must not appear in typed-mts.yml");
     assert.ok(yml.includes("actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0"));
+    assert.ok(yml.includes("persist-credentials: false"));
+    assert.match(yml, /^  pull_request:/m);
+    assert.match(yml, /^  merge_group:\s*\n\s+types:\s*\[checks_requested\]/m);
+    assert.match(yml, /^  push:/m);
+    assert.match(yml, /^permissions:\s*\n\s+contents:\s*read$/m);
+    assert.ok(!/:\s*write\b/.test(yml), "typed-mts.yml must remain least-privilege read-only");
+    assert.ok(yml.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+    assert.ok(yml.includes("pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts"));
+    assert.ok(yml.includes("node --test tools/typed-mts/typed-mts.test.mts"));
+    assert.ok(!/\bnpx\b|\bnpm install\b/.test(yml), "floating npx/npm install forbidden in typed-mts.yml");
+    assert.ok(!/(?:^|[|;&\s])(?:grep|find|du)(?=\s|$)/m.test(yml.replace(/^\s*#.*$/gm, "")), "grep/find/du forbidden");
+    const q = JSON.parse(readFileSync(path.join(here, "qualification-20270101.json"), "utf8"));
+    assert.equal(q.schema, "amu.typed-mts-ci-qualification.v1");
+    assert.equal(q.issue, "KOTOBA-1122");
+    assert.equal(q.verdict, "qualified-d4-non-required");
+    assert.equal(q.tierClassification.tier, "D4-non-required");
+    assert.equal(q.tierClassification.replacesAmuSelfhostRequiredChecks, false);
+    assert.equal(q.repositoryRulesetReadback.rulesetId, 26342259);
+    assert.equal(q.repositoryRulesetReadback.requiredStatusCheckCount, 13);
+    assert.equal(q.repositoryRulesetReadback.typedMtsInRequiredChecks, false);
   });
 });
 
@@ -592,107 +609,23 @@ describe("KOTOBA-1105 S5 manifest and host_revalidation.cljk admission contract"
   it("refuses tampered .mts, .mts.map, manifestSha256, CIDs, importsDigest, and missing receipt fields", () => {
     const { result } = lowerFixture("parity.kotoba", "restricted-mts");
     const cases: Array<{ label: string; receipt: any; mts: string; map: string; expectedCid?: string; expectedDenied: string }> = [
-      {
-        label: "tampered .mts",
-        receipt: result.receipt,
-        mts: result.mtsSource.replace('"open"', '"tampered"'),
-        map: result.mapJson,
-        expectedDenied: "cid-mismatch",
-      },
-      {
-        label: "tampered .mts.map",
-        receipt: result.receipt,
-        mts: result.mtsSource,
-        map: `${result.mapJson} `,
-        expectedDenied: "cid-mismatch",
-      },
-      {
-        label: "tampered manifestSha256",
-        receipt: { ...result.receipt, manifestSha256: "0".repeat(64) },
-        mts: result.mtsSource,
-        map: result.mapJson,
-        expectedDenied: "cid-mismatch",
-      },
-      {
-        label: "mismatched expectedSourceBlockCid",
-        receipt: result.receipt,
-        mts: result.mtsSource,
-        map: result.mapJson,
-        expectedCid: `cidv1-sha256-${"f".repeat(64)}`,
-        expectedDenied: "cid-mismatch",
-      },
-      {
-        label: "tampered header SourceBlockCID",
-        receipt: result.receipt,
-        mts: result.mtsSource.replace(result.sourceBlockCid, `cidv1-sha256-${"e".repeat(64)}`),
-        map: result.mapJson,
-        expectedDenied: "cid-mismatch",
-      },
-      {
-        label: "forged definitionCid matching generatedSha256",
-        receipt: buildReceipt({
-          sourceBlockCid: result.sourceBlockCid,
-          definitionCid: result.receipt.generatedSha256,
-          mtsSource: result.mtsSource,
-          mapJson: result.mapJson,
-          profile: "restricted-mts",
-          declaredSpecifiers: result.declaredSpecifiers,
-        }),
-        mts: result.mtsSource,
-        map: result.mapJson,
-        expectedDenied: "cid-mismatch",
-      },
-      {
-        label: "forged definitionCid matching sourceBlockCid",
-        receipt: buildReceipt({
-          sourceBlockCid: result.sourceBlockCid,
-          definitionCid: result.sourceBlockCid,
-          mtsSource: result.mtsSource,
-          mapJson: result.mapJson,
-          profile: "restricted-mts",
-          declaredSpecifiers: result.declaredSpecifiers,
-        }),
-        mts: result.mtsSource,
-        map: result.mapJson,
-        expectedDenied: "cid-mismatch",
-      },
+      { label: "tampered .mts", receipt: result.receipt, mts: result.mtsSource.replace('"open"', '"tampered"'), map: result.mapJson, expectedDenied: "cid-mismatch" },
+      { label: "tampered .mts.map", receipt: result.receipt, mts: result.mtsSource, map: `${result.mapJson} `, expectedDenied: "cid-mismatch" },
+      { label: "tampered manifestSha256", receipt: { ...result.receipt, manifestSha256: "0".repeat(64) }, mts: result.mtsSource, map: result.mapJson, expectedDenied: "cid-mismatch" },
+      { label: "mismatched expectedSourceBlockCid", receipt: result.receipt, mts: result.mtsSource, map: result.mapJson, expectedCid: `cidv1-sha256-${"f".repeat(64)}`, expectedDenied: "cid-mismatch" },
+      { label: "tampered header SourceBlockCID", receipt: result.receipt, mts: result.mtsSource.replace(result.sourceBlockCid, `cidv1-sha256-${"e".repeat(64)}`), map: result.mapJson, expectedDenied: "cid-mismatch" },
+      { label: "forged definitionCid matching generatedSha256", receipt: buildReceipt({ sourceBlockCid: result.sourceBlockCid, definitionCid: result.receipt.generatedSha256, mtsSource: result.mtsSource, mapJson: result.mapJson, profile: "restricted-mts", declaredSpecifiers: result.declaredSpecifiers }), mts: result.mtsSource, map: result.mapJson, expectedDenied: "cid-mismatch" },
+      { label: "forged definitionCid matching sourceBlockCid", receipt: buildReceipt({ sourceBlockCid: result.sourceBlockCid, definitionCid: result.sourceBlockCid, mtsSource: result.mtsSource, mapJson: result.mapJson, profile: "restricted-mts", declaredSpecifiers: result.declaredSpecifiers }), mts: result.mtsSource, map: result.mapJson, expectedDenied: "cid-mismatch" },
       {
         label: "mismatched exactImportsDigest",
         receipt: (() => {
-          const core = {
-            schema: result.receipt.schema,
-            sourceBlockCid: result.receipt.sourceBlockCid,
-            definitionCid: result.receipt.definitionCid,
-            generatedSha256: result.receipt.generatedSha256,
-            sourceMapSha256: result.receipt.sourceMapSha256,
-            profile: result.receipt.profile,
-            declaredSpecifiers: result.receipt.declaredSpecifiers,
-            exactImportsDigest: "a".repeat(64),
-            declaredCapabilities: result.receipt.declaredCapabilities,
-          };
+          const core = { schema: result.receipt.schema, sourceBlockCid: result.receipt.sourceBlockCid, definitionCid: result.receipt.definitionCid, generatedSha256: result.receipt.generatedSha256, sourceMapSha256: result.receipt.sourceMapSha256, profile: result.receipt.profile, declaredSpecifiers: result.receipt.declaredSpecifiers, exactImportsDigest: "a".repeat(64), declaredCapabilities: result.receipt.declaredCapabilities };
           return { ...core, manifestSha256: computeManifestSha256(core) };
         })(),
-        mts: result.mtsSource,
-        map: result.mapJson,
-        expectedDenied: "undeclared-import",
+        mts: result.mtsSource, map: result.mapJson, expectedDenied: "undeclared-import",
       },
-      {
-        label: "missing receipt",
-        receipt: null,
-        mts: result.mtsSource,
-        map: result.mapJson,
-        expectedDenied: "receipt-missing",
-      },
-      {
-        label: "missing manifestSha256",
-        receipt: (() => {
-          const { manifestSha256: _omit, ...rest } = result.receipt;
-          return rest;
-        })(),
-        mts: result.mtsSource,
-        map: result.mapJson,
-        expectedDenied: "receipt-missing",
-      },
+      { label: "missing receipt", receipt: null, mts: result.mtsSource, map: result.mapJson, expectedDenied: "receipt-missing" },
+      { label: "missing manifestSha256", receipt: (({ manifestSha256: _omit, ...rest }) => rest)(result.receipt), mts: result.mtsSource, map: result.mapJson, expectedDenied: "receipt-missing" },
     ];
 
     for (const c of cases) {

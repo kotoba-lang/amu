@@ -1,0 +1,141 @@
+{
+  "schema": "amu.typed-mts-ci-qualification.v1",
+  "issue": "KOTOBA-1122",
+  "relatedIssues": [
+    "KOTOBA-1105",
+    "KOTOBA-1102",
+    "KOTOBA-1034",
+    "KOTOBA-238"
+  ],
+  "adr": "ADR-typed-mts-osdk-lowering-and-capability-kit",
+  "gate": "gate-3-of-3",
+  "qualifiedAt": "2027-01-01",
+  "verdict": "qualified-d4-non-required",
+  "proposalOnly": true,
+  "grantsAuthority": false,
+  "dataEqualsAuthority": false,
+  "tierClassification": {
+    "tier": "D4-non-required",
+    "portableCanonicalFormStatus": "Priority: Deferred",
+    "replacesAmuSelfhostRequiredChecks": false,
+    "requiresOwnerForPromotionToRequired": true,
+    "branchProtectionMutated": false
+  },
+  "workflow": {
+    "path": ".github/workflows/typed-mts.yml",
+    "job": "typed-mts-conformance",
+    "runsOn": "ubuntu-latest",
+    "timeoutMinutes": 10,
+    "defaultShell": "bash",
+    "triggers": {
+      "pull_request": {
+        "paths": [
+          "tools/typed-mts/**",
+          ".github/workflows/typed-mts.yml"
+        ]
+      },
+      "merge_group": {
+        "types": [
+          "checks_requested"
+        ],
+        "pathFilterIgnoredByGitHub": true,
+        "budgetSeconds": 30
+      },
+      "push": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          "tools/typed-mts/**",
+          ".github/workflows/typed-mts.yml"
+        ]
+      }
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "concurrency": {
+      "group": "typed-mts-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}",
+      "cancelInProgress": "${{ github.event_name == 'pull_request' }}"
+    },
+    "pinnedActions": [
+      {
+        "action": "actions/checkout",
+        "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "versionTag": "v7.0.1",
+        "persistCredentials": false
+      },
+      {
+        "action": "actions/setup-node",
+        "sha": "49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "versionTag": "v4.4.0",
+        "nodeVersion": "24"
+      },
+      {
+        "action": "pnpm/action-setup",
+        "sha": "73e46992e05b19abd31f2f3c20e0e7370d762115",
+        "versionTag": "v6.1.1",
+        "packageJsonFile": "tools/typed-mts/package.json"
+      }
+    ],
+    "installCommand": "pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts",
+    "testCommand": "node --test tools/typed-mts/typed-mts.test.mts",
+    "guards": [
+      "zero-sh-mjs",
+      "zero-tracked-node-modules",
+      "zero-broad-find-grep-du",
+      "zero-npx-or-npm-install"
+    ],
+    "measuredCiRuntimeSeconds": {
+      "prRun52486226912": 26,
+      "mainPushRun52492880425": 26,
+      "under30sBudget": true
+    },
+    "pr2052Coordination": {
+      "openPrNumber": 2052,
+      "setupNodeLinePreservedVerbatim": true,
+      "setupNodeSha": "49933ea5288caeca8642d1e84afbd3f7d6820020",
+      "note": "Kept actions/checkout, actions/setup-node (v4.4.0), and pnpm/action-setup lines verbatim to avoid conflicting with open PR #2052 (v4.4.0 -> v7.2.0)."
+    }
+  },
+  "repositoryRulesetReadback": {
+    "inspectedReadOnly": true,
+    "rulesetApiStatus": "200-ok",
+    "rulesetId": 26342259,
+    "rulesetName": "JUN-759 native merge queue",
+    "enforcement": "active",
+    "targetRef": "refs/heads/main",
+    "mergeQueue": {
+      "mergeMethod": "MERGE",
+      "groupingStrategy": "ALLGREEN",
+      "maxEntriesToBuild": 5,
+      "minEntriesToMerge": 1,
+      "maxEntriesToMerge": 5,
+      "minEntriesToMergeWaitMinutes": 0,
+      "checkResponseTimeoutMinutes": 360
+    },
+    "requiredStatusChecks": [
+      "native-preflight",
+      "bootstrap-arm64",
+      "qualify-arm64",
+      "qualify-benchmark-arm",
+      "derive-x86_64",
+      "qualify-x86-shards (core, x86_64-native-receipt, native-scheduling-x86)",
+      "qualify-x86-shards (extensions, x86_64-native-extension-receipt, native-scheduling-x86-extensions)",
+      "qualify-x86_64",
+      "qualify-benchmark-x86-factory",
+      "wasm32-browser target (compile, arm64)",
+      "wasm32-browser target (headless Chrome, x86_64)",
+      "Shared text / DOM / text-edit (arm64)",
+      "Shared text / DOM / text-edit (x86_64)"
+    ],
+    "requiredStatusCheckCount": 13,
+    "typedMtsInRequiredChecks": false,
+    "branchProtectionReadback": {
+      "apiStatus": "200-ok",
+      "enforceAdmins": true,
+      "requiredConversationResolution": true,
+      "legacyRequiredStatusChecksCount": 0
+    }
+  }
+}

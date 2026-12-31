@@ -4,16 +4,27 @@ on:
     paths: &paths
       - "tools/typed-mts/**"
       - ".github/workflows/typed-mts.yml"
-  # Not in the merge queue: no job here is a required check, and this push checks the same merged commit.
+  # KOTOBA-1122 (Gate 3 of 3 for ADR-typed-mts-osdk-lowering-and-capability-kit):
+  # D4 non-required conformance gate. GitHub merge_group ignores paths filters, so
+  # this job runs fast (~26s measured, <30s budget) and deterministically on queue
+  # entries without replacing the 13 required Amu selfhost/native checks (ruleset 26342259).
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
     paths: *paths
 permissions:
   contents: read
+concurrency:
+  group: typed-mts-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   typed-mts-conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,18 +37,24 @@ jobs:
           package_json_file: tools/typed-mts/package.json
       - name: Install exact-pinned tools/typed-mts dependencies from lockfile
         run: pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts
-      - name: Run typed-mts conformance tests (S-A/S-B/S5, KOTOBA-1034/1102/1105)
+      - name: Run typed-mts conformance tests (S-A/S-B/S5, KOTOBA-1034/1102/1105/1122)
         env:
           AMU_TSC_BIN: ${{ github.workspace }}/tools/typed-mts/node_modules/typescript/bin/tsc
         run: node --test tools/typed-mts/typed-mts.test.mts
       - name: Verify zero .sh/.mjs and zero tracked node_modules in tools/typed-mts
         run: |
-          if git ls-files 'tools/typed-mts/**' | grep -E '\.(sh|mjs)$'; then
-            echo "forbidden .sh/.mjs file in tools/typed-mts" >&2
-            exit 1
-          fi
-          if git ls-files 'tools/typed-mts/node_modules' 'tools/typed-mts/**/node_modules/**' | grep -q .; then
-            echo "forbidden tracked node_modules in tools/typed-mts" >&2
-            exit 1
-          fi
-          echo "no .sh/.mjs or tracked node_modules OK"
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            const files = execFileSync("git", ["ls-files", "-z", "--", "tools/typed-mts"], { encoding: "utf8" }).split("\0").filter(Boolean);
+            const badExt = files.filter((f) => /\.(?:sh|mjs)$/i.test(f));
+            if (badExt.length > 0) {
+              console.error("forbidden .sh/.mjs file in tools/typed-mts:", badExt.join(", "));
+              process.exit(1);
+            }
+            const badNm = files.filter((f) => /(?:^|\/)node_modules(?:\/|$)/.test(f));
+            if (badNm.length > 0) {
+              console.error("forbidden tracked node_modules in tools/typed-mts:", badNm.join(", "));
+              process.exit(1);
+            }
+            console.log(`no .sh/.mjs or tracked node_modules OK (${files.length} tracked files checked)`);
+          '
