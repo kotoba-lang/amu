@@ -184,7 +184,7 @@
       10 (xj-br M a)
       11 (xj-brif M a b false)
       12 (xj-brif M a b true)
-      13 (if (>= (xs-intr M a) 0) (xj-intrinsic M (xs-intr M a) b) (xj-call M i a b c))
+      13 (let [k (xs-intr M a)] (if (and (>= k 0) (< k 9)) (xj-intrinsic M k b) (xj-call M i a b c)))
       14 (xj-rt M a b c) 15 (xj-cap M a b c) 16 (xj-str M a b) 17 (xj-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xj-fuel M))
       19 (xj-o M (string-concat "return " (string-concat (xj-t M a) ";\n")))
