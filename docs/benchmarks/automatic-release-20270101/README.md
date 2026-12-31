@@ -1,6 +1,6 @@
 # Automatic arena release (KOTOBA-1071), 2027-01-01
 
-Measurements for automatic five-counter frame-mark arena release (`lw-ar-*`), deferred non-mutating tail-return rewriting (`lw-ar-br-ret`), `KOTOBA-1086` mutable map `w1` summary fix, Linux `--format public` `xs-on?` parity, and `KEXE_ARENA_POISON=1` clobber verification on top of `origin/main` `963366c7c` (PR `#2063`). Design rationale: [`docs/adr/0435-automatic-release-of-memory.md`](../../adr/0435-automatic-release-of-memory.md). Design score: [`design-decision.json`](design-decision.json). Raw JSON: [`raw-summary.json`](raw-summary.json).
+Measurements for automatic five-counter frame-mark arena release (`lw-ar-*`), deferred non-mutating tail-return rewriting (`lw-ar-br-ret`), `KOTOBA-1086` mutable map `w1` summary fix, Linux `--format public` `xs-on?` parity, and `KEXE_ARENA_POISON=1` clobber verification on top of `origin/main` `c65bee190` (PRs `#2063` and `#2062`; paired real-project runs used `b7f92b071`, and paired Embench / self-compile baseline / `--against` runs used `963366c7c` before `#2062` merged). Design rationale: [`docs/adr/0435-automatic-release-of-memory.md`](../../adr/0435-automatic-release-of-memory.md). Design score: [`design-decision.json`](design-decision.json). Raw JSON: [`raw-summary.json`](raw-summary.json).
 
 ## Summary
 
@@ -12,10 +12,11 @@ Measurements for automatic five-counter frame-mark arena release (`lw-ar-*`), de
   - `refactor-suite`: `48.02 MB -> 4.31 MB` (**11.1x smaller RSS**), `54.223 -> 27.542 ms` (**7.946x C**, `1.969x` faster, `1,034.7M -> 585.4M` insns, `3,104 -> 35` minor faults, `KEXE_ARENA_POISON=1` PASS, all live `KEXE_ARENA_USE` counters `0`).
   - `ksl-manifest`: `49.67 MB -> 4.05 MB` (**12.3x smaller RSS**), `298.623 -> 85.782 ms` (**17.003x C**, `3.481x` faster, `6,652.9M -> 1,878.3M` insns, `6,629 -> 22` minor faults, `KEXE_ARENA_POISON=1` PASS, all live counters `0`).
   - `syntax-conv`: `4.05 MB -> 4.05 MB`, `0.960 -> 0.985 ms` (`2.99M -> 2.14M` insns, `KEXE_ARENA_POISON=1` PASS, all live counters `0`).
-- **Compiler self-compile (`seed/FULL-MANIFEST`, Linux x86-64 vs `963366c7c`):**
-  - Peak RSS: `678.83 MB (695,120 KB) -> 396.38 MB (405,896 KB)` (**-41.6%**).
-  - Wall/sys time: `2.35 s (0.41 s sys) -> 2.15 s (0.02 s sys)`.
-  - Fixed point: `amu-new == exact-f1 == exact-f2` (`5fc496f20dcbf36704ba230b2b9f2fbb6ec2d2e6c01a6f69f6eb94c9310b810e`).
+- **Compiler self-compile (`seed/FULL-MANIFEST`, Linux x86-64 `c65bee190`-merged vs `963366c7c`):**
+  - Peak RSS: `678.83 MB (695,120 KB) -> 380.38 MB (389,504 KB) f1 / 388.46 MB (397,788 KB) f2` (**-44.0% / -42.8%**).
+  - Wall/user/sys time: `2.35 s (1.88 s user, 0.41 s sys) -> 3.37 s f1 (2.30 s user, 1.05 s sys) / 3.31 s f2 (2.33 s user, 0.96 s sys)`.
+  - Fixed point: `amu-new == exact-f1 == exact-f2` (`b4c8c548c55ed4441f58e3453c7b8fd3586ee86318c8be909d7b6c5649a93c3f`).
+  - Mac fixed-point container (`F1 == F2`): `95982077daf4a022064c3c0278a165aa7956234f927969f1d054c38af168699c`.
 - **Static table headroom (no Rule 32 raise; reuses `#2063` `MM-TOK-CAP=1,097,728`, `MM-NODE-CAP=917,504`):**
   - `kir-execution-compiler`: `TOK 72,076` (floor `65,536`), `NODE 71,355` (floor `65,536`), `FN 1,554` (floor `256`).
   - `definition-graph-whole-producer`: `TOK 72,538` (floor `65,536`), `NODE 71,812` (floor `65,536`), `FN 1,556` (floor `256`).
@@ -72,15 +73,17 @@ Linux x86-64 `perf stat -e instructions` (`new / 963366c7c`): **`0.99776x .. 1.0
 
 ## Lifetime safety, poison mode, and differential fuzzing
 
-- **`KEXE_ARENA_POISON=1` slow-path proof (`xr_all5`):** `223,295,957 -> 296,221,975` insns (`+72,926,018` insns inside `kxrt-slot-256`), all live `KEXE_ARENA_USE` counters `0`.
+- **`KEXE_ARENA_POISON=1` slow-path proof (`xr_all5`, `c65bee190`-merged):** `220,765,239 -> 293,868,074` insns (`+73,102,835` insns inside `kxrt-slot-256`, `rc=48`).
+- **`KOTOBA-1078` `fuzz/differential/last_check.py`:** `PASS 71 of 71, 10 compilers broken on purpose`.
 - **Negative UAF traps (`KEXE_ARENA_POISON=1`):** `uaf_neg_pair` and `uaf_neg_pair_raw` both trap `SIGILL` (`rc=120`).
 - **Budget controls (`KEXE_ARENA_POISON=1`):** `native-static-unscoped-budget.kotoba` and `native-profile-region-bound.kotoba` (`vectors=4194304`, `regions=1398101`) trap `:vector-table-exhausted` (`rc=120`).
-- **Linux x86-64 differential fuzzing with `--poison` (merged `#2063` + `KOTOBA-1071`, `8,977 / 8,977` agreed, `0` wrong, `0` UAF):**
-  - `cases` single: `154 / 154` (1 s)
-  - `cases` `--project`: `131 / 131` (`23` unsplittable skipped, 1 s)
-  - 10 single-file modes (`general,vector,trap,diamond,shared,owner,holder,lines,fold,mapfree` x 500): `5,000 / 5,000` (38 s)
-  - 4 project modes (`shared,owner,holder,lines` x 300): `1,200 / 1,200` (10 s)
-  - `--against 963366c7c` (`escape,carry,hide,nopair,depth` x 500): `2,492 / 2,492` (`8` both-refused skipped, 42 s)
+- **Linux x86-64 differential fuzzing with `--poison` (final `c65bee190`-merged tree, `6,485 / 6,485` agreed, `0` wrong, `0` UAF):**
+  - `cases` single: `154 / 154` (6 s)
+  - `cases` `--project`: `131 / 131` (`23` unsplittable skipped, 3 s)
+  - 10 single-file modes (`general,vector,trap,diamond,shared,owner,holder,lines,fold,mapfree` x 500): `5,000 / 5,000` (76 s)
+  - 4 project modes (`shared,owner,holder,lines` x 300): `1,200 / 1,200` (21 s)
+- **Linux x86-64 differential fuzzing with `--poison` (pre-`#2062` merged `#2063` + `KOTOBA-1071`, `8,977 / 8,977` agreed, `0` wrong, `0` UAF):**
+  - `cases` single `154 / 154` (1 s), `cases` `--project` `131 / 131` (`23` skipped, 1 s), 10 single-file modes x 500 `5,000 / 5,000` (38 s), 4 project modes x 300 `1,200 / 1,200` (10 s), `--against 963366c7c` (`escape,carry,hide,nopair,depth` x 500) `2,492 / 2,492` (`8` both-refused skipped, 42 s).
 - **macOS ARM64 differential fuzzing (`pre-merge b7f92b071` tree, `3,308 / 3,308` unique agreed, `0` wrong):**
   - `cases` single `154 / 154`, `cases` `--project` `131 / 131`, `general,vector,trap` `877 / 877` (`23` not-run at 600 s), `diamond..mapfree` x 150 `1,050 / 1,050`, `--project` `shared..lines` x 100 `400 / 400`, `--against` base `696 / 696` (`4` skipped, `50` not-run at 1200 s).
 - **Local checks:** `PASS_X86_BC_SAFETY`, `PASS_MAC_ARENA_SCOPE`, `PASS_ARENA_RECLAIM_RSS_GUARD`, `PASS_SEED_MANIFESTS 6 lists`, `PASS_ORDINARY_MACOS_CLI 191 native observations`, `PASS_PUBLIC_MACOS_PRODUCT`, `PASS_NATIVE_TABLE_HEADROOM`.

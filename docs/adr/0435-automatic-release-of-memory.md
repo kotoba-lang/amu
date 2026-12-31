@@ -43,8 +43,8 @@ for a value or call, it omits that write-back (costing memory, never correctness
    `art`, `rls`, `wml`, `wins`, `pjl`, `scfill`), regressing 19-kernel Embench by `+21.7%` geomean (`nettle-sha256`
    `2.65×`). `lw-ar-tail!` now records `lw-ar-br-ret` (`2097152`) in `ins[i]`; `lw-ar-colors` discards it when
    `nmark = 0` or `good = false`, and `lw-ar-insert` applies the replacement with zero added instructions only when
-   the function actually emits marks. With this fix, 19-kernel Embench returns to parity (`0.9941×` geomean on M4,
-   `0.9978×..1.0021×` executed instructions on Linux x86-64).
+   the function actually emits marks. With this fix, 19-kernel Embench returns to parity (`0.9937×` geomean on M4,
+   `0.99776×..1.00087×` executed instructions on Linux x86-64).
 
 3. **Single-owner mutable map summary (`KOTOBA-1086`).**
    In the large-map library summary (`lw-ar-sm`), `__mt-mput` mutates `m` in place when called on a single-owner map,
@@ -68,12 +68,13 @@ for a value or call, it omits that write-back (costing memory, never correctness
    ranges (pairs, string bytes, vector records, vector items with high-water `G+760`, and regions). Any use-after-free
    on a released handle immediately traps with `SIGILL` (`rc=120`) instead of silently reading stale memory.
 
-6. **Static profile capacities unchanged (reuses `origin/main` `963366c7c` / PR `#2063`).**
+6. **Static profile capacities unchanged (reuses `origin/main` `c65bee190`, PRs `#2063` and `#2062`).**
    PR `#2063` (`KOTOBA-1045` amu-s4 Lever 7) already raised static `MM-TOK-CAP` to `1,097,728` and `MM-NODE-CAP` to
-   `917,504` (`MM-WORDS = 33,128,448 < 2^25`, `425,984` words free). This change requires **no** additional static
-   capacity bump and leaves `seed/MEMORY-MAP`, `seed/00-ns-static.kotoba`, `scripts/seed/check-static-profile-native.cljc`,
-   and `scripts/seed/selfhost-bootstrap.cljc` identical to `origin/main`. Heap size, core `seed/00-ns.kotoba`, all 19
-   workloads, and all 24 runtime fixtures are unchanged.
+   `917,504` (`MM-WORDS = 33,128,448 < 2^25`, `425,984` words free), and PR `#2062` (`KOTOBA-1078`) added
+   `MM-CAPS-SIR`, `CK-I64`, and `E-CAP-FAULT`. This change requires **no** additional static capacity bump and leaves
+   `seed/MEMORY-MAP`, `seed/00-ns.kotoba`, `seed/00-ns-static.kotoba`, `scripts/seed/check-static-profile-native.cljc`,
+   and `scripts/seed/selfhost-bootstrap.cljc` identical to `origin/main` `c65bee190`. Heap size, all 19 workloads,
+   and all 24 runtime fixtures are unchanged.
 
 ## Verification
 
@@ -81,8 +82,13 @@ Full raw numbers, Linux `perf record` breakdown of the remaining `refactor-suite
 tables live in `docs/benchmarks/automatic-release-20270101/`.
 - `refactor-suite`: M4 `48.23 -> 1.72 MB` (`2.106×` C, below C's `1.83 MB`); Linux `48.02 -> 4.31 MB` (`1.969×` faster).
 - `ksl-manifest`: M4 `48.31 -> 1.47 MB` (`3.693×` C, matches C); Linux `49.67 -> 4.05 MB` (`3.481×` faster).
-- Linux `FULL-MANIFEST` self-compile peak RSS vs `963366c7c`: `678.83 -> 396.38 MB` (`-41.6%`), `amu-new == F1 == F2`.
+- Linux `FULL-MANIFEST` self-compile peak RSS (`c65bee190`-merged vs `963366c7c`'s `695,120 KB / 678.83 MB`):
+  `389,504 KB / 380.38 MB` f1 (`-44.0%`), `397,788 KB / 388.46 MB` f2 (`-42.8%`), `amu-new == F1 == F2`
+  (`b4c8c548c55ed4441f58e3453c7b8fd3586ee86318c8be909d7b6c5649a93c3f`).
 - Linux 19-kernel Embench `perf stat -e instructions` vs `963366c7c`: `0.99776× .. 1.00087×`; Apple M4 wall geomean: `0.9937×`.
-- Differential fuzzing with `KEXE_ARENA_POISON=1` on Linux (`8,977 / 8,977` unique cases/seeds across single, project, and
-  `--against` `963366c7c`; `0` wrong programs, `0` UAF) plus dedicated negative UAF traps and macOS ARM64 fuzzing
-  (`3,308 / 3,308` unique agreed, `0` wrong on pre-merge tree).
+- `KOTOBA-1078` `fuzz/differential/last_check.py`: `PASS 71 of 71, 10 compilers broken on purpose`.
+- Differential fuzzing with `KEXE_ARENA_POISON=1` on Linux: `6,485 / 6,485` on the final `c65bee190`-merged tree
+  (`cases` single `154/154`, `cases` project `131/131`, 10 modes × 500 `5,000/5,000`, `--project` 4 modes × 300
+  `1,200/1,200`; `0` wrong, `0` UAF), alongside `8,977 / 8,977` (with `--against 963366c7c`) on the pre-`#2062` merged
+  tree, dedicated negative UAF traps (`SIGILL`, `rc=120`), and macOS ARM64 fuzzing (`3,308 / 3,308` unique agreed,
+  `0` wrong on pre-merge `b7f92b071` tree).
