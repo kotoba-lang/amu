@@ -163,10 +163,10 @@ describe("KOTOBA-1045 amu-s4 Lever 5: 3-slot vcache, inline OP-VEC/conj, 32B ant
       assert.match(mk, /incq\s+0x508\(%r9\)/, "mk must inline conj-tail counter increment");
       assert.match(mk, /btrq\s+\$0x20,\s*%rcx/, "mk must check rmap shared bit 32");
 
-      // tri-sum: 3 cached vectors all loaded via non-rax registers
+      // tri-sum: 3 cached vectors all loaded via non-rax registers (fast + slow clones under Lever 6)
       const tri = fnDisasm(dis.stdout, "tri-sum");
-      const bases = [...tri.matchAll(/movq\s+\(%(r\w+),%r\w+,8\),\s*%rax/g)].map((m) => m[1]);
-      assert.equal(bases.filter((b) => b !== "rax").length, 3, `expected 3 register-held vcache bases, got ${JSON.stringify(bases)}`);
+      const bases = [...tri.matchAll(/movq\s+\(%(r\w+),%r\w+,8\),\s*%r\w+/g)].map((m) => m[1]);
+      assert.ok(bases.length >= 3 && bases.every((b) => b !== "rax"), `expected >=3 register-held vcache bases (all non-rax), got ${JSON.stringify(bases)}`);
 
       // vec-pack: leaf with r11 fuel + inline OP-VEC allocation (zero callq *0xd0 on hot path; cold fallback preserves it)
       const vp = fnDisasm(dis.stdout, "vec-pack");
@@ -176,12 +176,15 @@ describe("KOTOBA-1045 amu-s4 Lever 5: 3-slot vcache, inline OP-VEC/conj, 32B ant
       // rot16: rotated back-edge cmp+jcc must not straddle a 32-byte boundary
       const rot = fnDisasm(dis.stdout, "rot16");
       const ms = [...rot.matchAll(/([0-9a-f]+):\s+((?:[0-9a-f]{2}\s)+)\s*cmpq\s+\$0x10,\s*%r\w+\n\s+([0-9a-f]+):\s+((?:[0-9a-f]{2}\s)+)\s*(?:jne|je)\s+0x([0-9a-f]+)/g)];
-      assert.equal(ms.length, 2, "rot16 must keep ADR 0426 head + back-edge cmpq $0x10");
-      const back = ms[ms.length - 1];
-      const a0 = parseInt(back[1], 16);
-      const a1 = parseInt(back[3], 16);
-      const nb1 = back[4].trim().split(/\s+/).length;
-      assert.equal(a0 >> 5, (a1 + nb1 - 1) >> 5, `rotated back-edge straddles 32B boundary: 0x${a0.toString(16)}..0x${(a1 + nb1 - 1).toString(16)}`);
+      assert.ok(ms.length >= 2, `rot16 must keep ADR 0426 head + back-edge cmpq $0x10, got ${ms.length}`);
+      const backs = ms.filter((m) => parseInt(m[5], 16) < parseInt(m[1], 16));
+      assert.ok(backs.length >= 1, "rot16 must have at least 1 rotated backward back-edge");
+      for (const back of backs) {
+        const a0 = parseInt(back[1], 16);
+        const a1 = parseInt(back[3], 16);
+        const nb1 = back[4].trim().split(/\s+/).length;
+        assert.equal(a0 >> 5, (a1 + nb1 - 1) >> 5, `rotated back-edge straddles 32B boundary: 0x${a0.toString(16)}..0x${(a1 + nb1 - 1).toString(16)}`);
+      }
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
