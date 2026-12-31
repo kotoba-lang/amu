@@ -1451,8 +1451,8 @@ describe("Deliverable 3: Wave 7 x86_64 opt regressions (vcache/xr-scratch disjoi
       const mainIdx = dis.stdout.indexOf("<main>:");
       assert.ok(mainIdx >= 0, "expected <main>: symbol in lin_assoc.elf");
       const mainDis = dis.stdout.slice(mainIdx, mainIdx + 8000);
-      // Chained single-use vector-assoc uses inline slot 208 in-place store & SSE2 movdqu vector copy
-      assert.match(mainDis, /movdqu/);
+      // Chained single-use vector-assoc is promoted by Lever 7 xg-va-opt to leaf-safe slot 209 in-place store (eliminates movdqu copy)
+      assert.match(mainDis, /testb\s+\$0x1,\s*-0x4\(%rax,%r10,8\)/);
 
       const res = runElfsOnGad(work, ["vc_empty.elf", "lin_assoc.elf", "lin_oob.elf"]);
       const vc = res.get("vc_empty.elf");
@@ -1495,8 +1495,8 @@ describe("Deliverable 4: Lean 4 proofs & 3-stage F1==F2==F3 fixed point", () => 
     }
     assert.ok(totalTheorems > 0);
 
-    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s4-lever6-f1-f2-f3-fixedpoint-20261231.json");
-    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-s4-lever6-f1-f2-f3-fixedpoint-20261231.json) must exist");
+    const receiptPath = path.join(ROOT, "docs/qualification/kotoba1045-s4-lever7-f1-f2-f3-fixedpoint-20261231.json");
+    assert.ok(existsSync(receiptPath), "current F1=F2=F3 receipt (kotoba1045-s4-lever7-f1-f2-f3-fixedpoint-20261231.json) must exist");
     const fp = JSON.parse(readFileSync(receiptPath, "utf8")) as {
       schema: string;
       f1EqF2EqF3AllVerified: boolean;
