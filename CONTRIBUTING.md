@@ -109,6 +109,61 @@ What happens next:
 
 Your contribution is under the [Apache License 2.0](LICENSE), like the rest. There is nothing to sign.
 
+## Pull request policy and guardrails
+
+- **Issue linkage & PR template**: Link every pull request to a tracked Kotoba
+  Labs Linear issue (`KOTOBA-XXXX`, `AWAI-XXXX`, or `JUN-XXXX`) or the relevant
+  GitHub issue. Fill out
+  [`.github/pull_request_template.md`](.github/pull_request_template.md),
+  including `## ELI5`, `## Before / After`, `## Performance Contract`, and
+  `## Risk & Rollback`. Preserve missing measurements explicitly as
+  `unmeasured`; never coerce them to `0` or `pass` (`AWAI-18`).
+- **AI-assisted contributions & disclosure**: Disclose any AI or agent
+  assistance used to draft code, specifications, tests, or documentation in the
+  pull request description. The submitting author remains responsible for
+  verifying every claim, test result, contract invariant, and citation, and must
+  not report unmeasured performance claims.
+- **Contributor credit on re-implementation**: When a PR re-implements, adapts,
+  or supersedes another contributor's patch, design, issue repro, or prototype,
+  credit the original contributor explicitly in the PR description and commit
+  message (for example, via `Co-authored-by:` with a GitHub noreply email and a
+  link to the original issue or PR). Do not persist local paths or private
+  contact information.
+- **Engineering & security guardrails** (checked by
+  `node scripts/static-ratchets.mts --check` against
+  [`contracts/ratchet-baseline.json`](contracts/ratchet-baseline.json)):
+  - **Zero `.sh` and zero `.mjs` scripts** (`ratchet-zero-sh-mjs`): write new
+    hosted automation in dependency-free Node erasable TypeScript
+    (`.mts`/`.ts`) or canonical `.kotoba`, keeping the compiler selfhost closure
+    free of Node, JVM, and C per [`AGENTS.md`](AGENTS.md).
+  - **No Hermes dependency** (`KOTOBA-262`; hard-denied by
+    `ratchet-unapproved-runtime-dep`): never add, fork, or depend on Hermes in
+    any manifest (`package.json`, `Cargo.toml`, `deps.edn`, `deps-lock.edn`,
+    `nbb.edn`, or `MODULE.bazel`).
+  - **Secrets & PII** (`ADR-0093`; `ratchet-adr-0093-secrets-pii`): never commit
+    tokens, private keys, non-placeholder email addresses, or local home paths.
+  - **Scoped search** (`AWAI-4545`; `ratchet-no-broad-find-grep-du`): avoid
+    standalone `find`, `du`, `grep`, `egrep`, or `fgrep` in scripts and
+    workflows; use `git ls-files`, `fd`, or `rg` on scoped paths.
+  - **File size & runtime I/O** (`ratchet-max-file-lines <= 800`,
+    `ratchet-sync-io-and-polling`, plus `scripts/evidence.py check <= 100 kB`):
+    keep new source files at `<= 800` lines and avoid synchronous filesystem or
+    process I/O and polling timers in non-test runtime modules under `src/`,
+    `apps/`, `worker/`, `tools/`, or `runtime/`.
+  - **`unmeasured` preservation** (`AWAI-18`; `ratchet-unmeasured-not-zero`):
+    keep unmeasured metrics explicitly as `unmeasured` rather than falling back
+    to `0` or `"pass"`.
+
+### Local verification commands
+
+```sh
+python3 scripts/evidence.py check
+node scripts/static-ratchets.mts --check
+node --test scripts/static-ratchets.test.mts
+node --test tools/perf-contract-amu.test.mts
+node --test tools/*.test.mts
+```
+
 ## 6. Changing the compiler
 
 This is the hard part, and you should know why before you start.
