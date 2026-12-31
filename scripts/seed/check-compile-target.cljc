@@ -125,8 +125,12 @@
       (doseq [[i more] (map-indexed vector [["--no-cache"] ["--cache-stats"] ["--cache-dir" "store"] ["--cache-dir" "store" "--cache-domain" "ci" "--no-cache"]])
               [t first-one] [[native "p"] [wasm "p.wasm"]]]
         (when (not (and mac? (= t host)))
-          (let [f (str "cache-" i (.-suffix (pathlib/Path first-one)))]
-            (want (str more t) (apply amu-in d "compile" "p.kotoba" "--target" t "-o" f more) [0 (str "compiled " f "\n") ""])
+          (let [f (str "cache-" i (.-suffix (pathlib/Path first-one)))
+                r (apply amu-in d "compile" "p.kotoba" "--target" t "-o" f more)]
+            (if (and (not mac?) (= more ["--cache-stats"]))
+              (u/chk (and (= (nth r 0) 0) (= (nth r 2) "") (.startswith (.replace (nth r 1) (str d "/") "") (str "compiled " f " cache=")))
+                     (str more t " got " (pr-str r)))
+              (want (str more t) r [0 (str "compiled " f "\n") ""]))
             (u/chk (= (bytes-of d f) (bytes-of d first-one)) (str more " gives other bytes"))))))
     ;; a program that stops: what it printed before is there, and the exit code says that it stopped
     (let [d (folder "stops" {"p.kotoba" (one "(defn- f [x :i64] :i64 (quot 10 x))\n(defn main [] :i64 (let [w (say \"before\")] (f 0)))")})]

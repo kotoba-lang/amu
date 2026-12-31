@@ -388,7 +388,7 @@
       10 (xw-br M a)
       11 (xw-brif M a b false)
       12 (xw-brif M a b true)
-      13 (if (>= (xs-intr M a) 0) (xw-intrinsic M (xs-intr M a) b) (xw-call M i a b c))
+      13 (let [k (xs-intr M a)] (if (and (>= k 0) (< k 9)) (xw-intrinsic M k b) (xw-call M i a b c)))
       14 (xw-rt M a b c) 15 (xw-cap M a b c) 16 (xw-str M a b) 17 (xw-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xw-fuel M))
       19 (-> M (xw-get a) (xg-byte 0x0f))
