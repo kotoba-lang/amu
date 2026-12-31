@@ -1,0 +1,75 @@
+{
+  "schema": "design-decision.v1",
+  "scope": "codex:design-decision-scoring",
+  "version": "2027-01-01.1",
+  "decisionId": "kotoba-1071-automatic-frame-mark-arena-release",
+  "question": "How should Amu automatically reclaim dead temporary arena memory across macOS ARM64 and Linux x86-64 without weakening soundness, fuel, diagnostics, or Embench throughput?",
+  "handanScope": "codex:KOTOBA-1071",
+  "criteriaSet": {
+    "id": "design-default",
+    "version": "2026-12-18.2",
+    "source": "codex:design-decision-scoring",
+    "criteria": [
+      {"id": "verified-goal-throughput", "weight": 4},
+      {"id": "reversibility", "weight": 3},
+      {"id": "canonical-source-alignment", "weight": 3},
+      {"id": "impact-containment", "weight": 2},
+      {"id": "operational-simplicity", "weight": 1},
+      {"id": "cost-performance", "weight": 3}
+    ]
+  },
+  "options": [
+    {
+      "id": "opt-a-frame-mark-deferred-br-ret-plus-poison",
+      "title": "Port 5-counter frame-mark pass (lw-ar-*) with deferred lw-ar-br-ret, KOTOBA-1086 map w1 fix, Linux public xs-on? parity, and KEXE_ARENA_POISON=1; reuse origin/main #2063 static capacities",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 141,
+      "breakdown": [
+        {"criterionId": "verified-goal-throughput", "weight": 4, "score": 9, "weighted": 36, "evidence": ["refactor-suite M4 48.23->1.72 MB (2.106x C), Linux 48.02->4.31 MB (1.969x faster)", "ksl-manifest M4 48.31->1.47 MB (3.693x C), Linux 49.67->4.05 MB (3.481x faster)", "FULL-MANIFEST self-compile RSS 678.83->396.38 MB (-41.6%)"]},
+        {"criterionId": "reversibility", "weight": 3, "score": 9, "weighted": 27, "evidence": ["Pure Kotoba lowering pass + opt-in KEXE_ARENA_POISON=1 env gate", "Zero Rule 32 static capacity delta vs origin/main 963366c7c"]},
+        {"criterionId": "canonical-source-alignment", "weight": 3, "score": 9, "weighted": 27, "evidence": ["Selfhost Kotoba across all targets; derived pins regenerated via repin-all-pins.cljc"]},
+        {"criterionId": "impact-containment", "weight": 2, "score": 8, "weighted": 16, "evidence": ["Non-mutating lw-ar-br-ret preserves AArch64 recognizers; Embench M4 0.9937x, Linux insns 0.99776x..1.00087x"]},
+        {"criterionId": "operational-simplicity", "weight": 1, "score": 8, "weighted": 8, "evidence": ["No GC runtime or background thread; frame-slot marks only"]},
+        {"criterionId": "cost-performance", "weight": 3, "score": 9, "weighted": 27, "evidence": ["11x-33x smaller RSS and 1.97x-3.48x faster real projects on Linux with zero Embench regression"]}
+      ]
+    },
+    {
+      "id": "opt-b-port-1991-as-is",
+      "title": "Port draft PR #1991 verbatim (in-place lw-ar-tail! mutation)",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 90,
+      "breakdown": [
+        {"criterionId": "verified-goal-throughput", "weight": 4, "score": 6, "weighted": 24, "evidence": ["Breaks M4 Embench: +21.7% geomean regression (nettle-sha256 2.654x slower)"]},
+        {"criterionId": "reversibility", "weight": 3, "score": 7, "weighted": 21, "evidence": ["Reversible commit"]},
+        {"criterionId": "canonical-source-alignment", "weight": 3, "score": 6, "weighted": 18, "evidence": ["DIRTY draft missing #2050/#2058/#2060/#2063 and KOTOBA-1086 w1 fix"]},
+        {"criterionId": "impact-containment", "weight": 2, "score": 3, "weighted": 6, "evidence": ["Regresses 7 of 19 Embench kernels on M4"]},
+        {"criterionId": "operational-simplicity", "weight": 1, "score": 6, "weighted": 6, "evidence": ["Leaves silent in-place SIR mutation trap"]},
+        {"criterionId": "cost-performance", "weight": 3, "score": 5, "weighted": 15, "evidence": ["Major CPU regression on AArch64 workloads"]}
+      ]
+    },
+    {
+      "id": "opt-c-defer-linux-runtime-inline-in-same-pr",
+      "title": "Also rewrite x86-64 static runtime conj-region/pair/string fast paths in this PR to push Linux refactor-suite below 5x C",
+      "gateClass": "a",
+      "gateRoute": "inside-existing-authority",
+      "requiresOwner": false,
+      "total": 103,
+      "breakdown": [
+        {"criterionId": "verified-goal-throughput", "weight": 4, "score": 7, "weighted": 28, "evidence": ["Higher scope delays merging 11x-33x RSS win and risks exhausting MM-WORDS 2^25 headroom"]},
+        {"criterionId": "reversibility", "weight": 3, "score": 6, "weighted": 18, "evidence": ["Mixes lifetime safety and backend codegen changes in one PR"]},
+        {"criterionId": "canonical-source-alignment", "weight": 3, "score": 7, "weighted": 21, "evidence": ["Separate follow-up keeps each PR single-purpose"]},
+        {"criterionId": "impact-containment", "weight": 2, "score": 5, "weighted": 10, "evidence": ["Larger x86-64 codegen blast radius"]},
+        {"criterionId": "operational-simplicity", "weight": 1, "score": 5, "weighted": 5, "evidence": ["Couples two independent optimizations"]},
+        {"criterionId": "cost-performance", "weight": 3, "score": 7, "weighted": 21, "evidence": ["Follow-up PR can target the measured 73% static-runtime share cleanly"]}
+      ]
+    }
+  ],
+  "selectedOptionId": "opt-a-frame-mark-deferred-br-ret-plus-poison",
+  "outcome": "agent-executes",
+  "requiresOwner": false,
+  "inputsDigest": "kotoba-1071@963366c7c+lw-ar-br-ret+kexe-arena-poison"
+}

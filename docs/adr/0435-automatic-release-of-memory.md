@@ -68,18 +68,21 @@ for a value or call, it omits that write-back (costing memory, never correctness
    ranges (pairs, string bytes, vector records, vector items with high-water `G+760`, and regions). Any use-after-free
    on a released handle immediately traps with `SIGILL` (`rc=120`) instead of silently reading stale memory.
 
-6. **Static profile capacity bump (owner-gates rule 32).**
-   The pass and poison mode add tokens and read nodes to the compiler source itself. Static `MM-TOK-CAP` rises
-   `1,064,960 -> 1,097,728` and `MM-NODE-CAP` rises `884,736 -> 909,312` via `seed/MEMORY-MAP` and native
-   `seed/gen-static-ns.kotoba`, keeping `MM-WORDS = 33,062,912 < 2^25` (`491,520` words free). Heap size, core
-   `seed/00-ns.kotoba`, all 19 workloads, and all 24 runtime fixtures are unchanged.
+6. **Static profile capacities unchanged (reuses `origin/main` `963366c7c` / PR `#2063`).**
+   PR `#2063` (`KOTOBA-1045` amu-s4 Lever 7) already raised static `MM-TOK-CAP` to `1,097,728` and `MM-NODE-CAP` to
+   `917,504` (`MM-WORDS = 33,128,448 < 2^25`, `425,984` words free). This change requires **no** additional static
+   capacity bump and leaves `seed/MEMORY-MAP`, `seed/00-ns-static.kotoba`, `scripts/seed/check-static-profile-native.cljc`,
+   and `scripts/seed/selfhost-bootstrap.cljc` identical to `origin/main`. Heap size, core `seed/00-ns.kotoba`, all 19
+   workloads, and all 24 runtime fixtures are unchanged.
 
 ## Verification
 
 Full raw numbers, Linux `perf record` breakdown of the remaining `refactor-suite` runtime gap, and 19-kernel Embench
 tables live in `docs/benchmarks/automatic-release-20270101/`.
-- `refactor-suite`: M4 `48.23 -> 1.72 MB` (`2.142×` C, below C's `1.83 MB`); Linux `48.02 -> 4.31 MB` (`1.881×` faster).
-- `ksl-manifest`: M4 `48.31 -> 1.47 MB` (`3.993×` C, matches C); Linux `49.67 -> 4.05 MB` (`3.577×` faster).
-- Linux `FULL-MANIFEST` self-compile peak RSS: `642.21 -> 385.22 MB` (`-40.0%`), `amu-new == F1 == F2`.
-- Differential fuzzing with `KEXE_ARENA_POISON=1` on Linux (`8,977` unique cases/seeds across single, project, and
-  `--against` base; `0` wrong programs, `0` UAF) plus dedicated negative UAF traps and macOS ARM64 fuzzing.
+- `refactor-suite`: M4 `48.23 -> 1.72 MB` (`2.106×` C, below C's `1.83 MB`); Linux `48.02 -> 4.31 MB` (`1.969×` faster).
+- `ksl-manifest`: M4 `48.31 -> 1.47 MB` (`3.693×` C, matches C); Linux `49.67 -> 4.05 MB` (`3.481×` faster).
+- Linux `FULL-MANIFEST` self-compile peak RSS vs `963366c7c`: `678.83 -> 396.38 MB` (`-41.6%`), `amu-new == F1 == F2`.
+- Linux 19-kernel Embench `perf stat -e instructions` vs `963366c7c`: `0.99776× .. 1.00087×`; Apple M4 wall geomean: `0.9937×`.
+- Differential fuzzing with `KEXE_ARENA_POISON=1` on Linux (`8,977 / 8,977` unique cases/seeds across single, project, and
+  `--against` `963366c7c`; `0` wrong programs, `0` UAF) plus dedicated negative UAF traps and macOS ARM64 fuzzing
+  (`3,308 / 3,308` unique agreed, `0` wrong on pre-merge tree).

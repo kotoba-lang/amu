@@ -71,7 +71,7 @@
 (defn static-capacity-layout []
   (let [normal (.read_bytes (rp ns-)) static (.read_bytes (rp ns-static))
         a (constants normal) bb (constants static)
-        overrides {"TOK" 1097728 "NODE" 909312 "FN" 10240 "SIR" 688128 "CODE" 2097152 "FIX" 262144 "LITB" 1048576 "OUT" 11534336}
+        overrides {"TOK" 1097728 "NODE" 917504 "FN" 10240 "SIR" 688128 "CODE" 2097152 "FIX" 262144 "LITB" 1048576 "OUT" 11534336}
         regions (str/split "TOK NODE SYM HASH FN SCOPE SIR LABEL CODE FIX LIT LITB EXP OUT" #" ")]
     (chk (= (set (keys a)) (set (keys bb))) "static constant names")
     (doseq [name regions]

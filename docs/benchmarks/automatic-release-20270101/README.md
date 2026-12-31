@@ -1,0 +1,86 @@
+# Automatic arena release (KOTOBA-1071), 2027-01-01
+
+Measurements for automatic five-counter frame-mark arena release (`lw-ar-*`), deferred non-mutating tail-return rewriting (`lw-ar-br-ret`), `KOTOBA-1086` mutable map `w1` summary fix, Linux `--format public` `xs-on?` parity, and `KEXE_ARENA_POISON=1` clobber verification on top of `origin/main` `963366c7c` (PR `#2063`). Design rationale: [`docs/adr/0435-automatic-release-of-memory.md`](../../adr/0435-automatic-release-of-memory.md). Design score: [`design-decision.json`](design-decision.json). Raw JSON: [`raw-summary.json`](raw-summary.json).
+
+## Summary
+
+- **Apple M4 (`refactor-suite`, `ksl-manifest`, `syntax-conv`, 24 alternating reps vs `clang -O2`):**
+  - `refactor-suite`: `48.23 MB -> 1.72 MB` (**28.0x smaller RSS**, below C `1.83 MB`), `16.155 -> 14.387 ms` (**2.106x C**, `1.123x` faster than base).
+  - `ksl-manifest`: `48.31 MB -> 1.47 MB` (**32.9x smaller RSS**, matches C `1.47 MB`), `31.989 -> 30.786 ms` (**3.693x C**, `1.039x` faster than base).
+  - `syntax-conv`: `1.62 MB -> 1.50 MB`, `3.321 -> 3.347 ms` (**1.034x C**).
+- **Linux x86-64 (`taskset -c 9`, 24 alternating reps vs `clang -O2`, baseline `b7f92b071`):**
+  - `refactor-suite`: `48.02 MB -> 4.31 MB` (**11.1x smaller RSS**), `54.223 -> 27.542 ms` (**7.946x C**, `1.969x` faster, `1,034.7M -> 585.4M` insns, `3,104 -> 35` minor faults, `KEXE_ARENA_POISON=1` PASS, all live `KEXE_ARENA_USE` counters `0`).
+  - `ksl-manifest`: `49.67 MB -> 4.05 MB` (**12.3x smaller RSS**), `298.623 -> 85.782 ms` (**17.003x C**, `3.481x` faster, `6,652.9M -> 1,878.3M` insns, `6,629 -> 22` minor faults, `KEXE_ARENA_POISON=1` PASS, all live counters `0`).
+  - `syntax-conv`: `4.05 MB -> 4.05 MB`, `0.960 -> 0.985 ms` (`2.99M -> 2.14M` insns, `KEXE_ARENA_POISON=1` PASS, all live counters `0`).
+- **Compiler self-compile (`seed/FULL-MANIFEST`, Linux x86-64 vs `963366c7c`):**
+  - Peak RSS: `678.83 MB (695,120 KB) -> 396.38 MB (405,896 KB)` (**-41.6%**).
+  - Wall/sys time: `2.35 s (0.41 s sys) -> 2.15 s (0.02 s sys)`.
+  - Fixed point: `amu-new == exact-f1 == exact-f2` (`5fc496f20dcbf36704ba230b2b9f2fbb6ec2d2e6c01a6f69f6eb94c9310b810e`).
+- **Static table headroom (no Rule 32 raise; reuses `#2063` `MM-TOK-CAP=1,097,728`, `MM-NODE-CAP=917,504`):**
+  - `kir-execution-compiler`: `TOK 72,076` (floor `65,536`), `NODE 71,355` (floor `65,536`), `FN 1,554` (floor `256`).
+  - `definition-graph-whole-producer`: `TOK 72,538` (floor `65,536`), `NODE 71,812` (floor `65,536`), `FN 1,556` (floor `256`).
+
+## Real-project comparison
+
+| Platform | Project | C (ms / MB) | Base (ms / MB) | New (ms / MB) | New / C | Speedup vs Base |
+|---|---|--:|--:|--:|--:|--:|
+| Apple M4 | `refactor-suite` | 6.832 / 1.83 | 16.155 / 48.23 | **14.387 / 1.72** | 2.106x | 1.123x |
+| Apple M4 | `ksl-manifest` | 8.337 / 1.47 | 31.989 / 48.31 | **30.786 / 1.47** | 3.693x | 1.039x |
+| Apple M4 | `syntax-conv` | 3.237 / 1.45 | 3.321 / 1.62 | **3.347 / 1.50** | 1.034x | 0.992x |
+| Linux x86-64 | `refactor-suite` | 3.466 / 1.56 | 54.223 / 48.02 | **27.542 / 4.31** | 7.946x | 1.969x |
+| Linux x86-64 | `ksl-manifest` | 5.045 / 1.61 | 298.623 / 49.67 | **85.782 / 4.05** | 17.003x | 3.481x |
+| Linux x86-64 | `syntax-conv` | 0.843 / 1.61 | 0.960 / 4.05 | **0.985 / 4.05** | 1.168x | 0.975x |
+
+## Why Linux `refactor-suite` is still > 5x Clang `-O2` (and next step)
+
+Linux `perf record` sampling (pre-merge `b7f92b071` run on `refactor-suite-new`, `587.7M` insns; merged `#2063`+`KOTOBA-1071` is `585.4M` insns) shows:
+- **~27% of cycles** in compiled guest code (~2.3x C, matching Apple M4).
+- **~73% of cycles** in Kotoba-compiled static runtime helpers:
+  - `~29.5%` in `kxrt-conj` / `kxrt-vector-alloc` / `kxrt-vnew` (`305,250` `conj-region` + `14,400` `conj-copy` calls miss `xg-conj-inline`, which only handles `id=0`).
+  - `~38.1%` in out-of-line `pair-new`/`pair-first`/`pair-second`, byte-loop `kxrt-copy`/`equal`/`concat`/`substring`, and `kxrt-slot-*` trampolines.
+
+**Next step (separate follow-up PR):** extend `xg-conj-inline` in `seed/70-x86_64-linux.kotoba` to inline the common `id>0` `conj-region` fast path and inline pair/word-copy string helpers. That directly targets the 73% runtime share without coupling codegen changes to arena lifetime safety.
+
+## 19-kernel Embench parity
+
+The initial draft PR `#1991` approach mutated `OP-BR` to `OP-RET` in place inside `lw-ar-tail!`, breaking AArch64 pattern matchers in `seed/41-a64gen.kotoba` (`+21.7%` M4 geomean regression; `nettle-sha256` `2.654x` slower). Deferring the rewrite via `lw-ar-br-ret` restored full parity on both architectures.
+
+Apple M4 geomean (`new / base`, 7 alternating reps): **`0.9937x`**.
+Linux x86-64 `perf stat -e instructions` (`new / 963366c7c`): **`0.99776x .. 1.00087x`** across all 19 kernels.
+
+| Kernel | M4 base (ms) | M4 new (ms) | M4 ratio | Linux `963366c7c` insns | Linux new insns | Linux insn ratio |
+|---|--:|--:|--:|--:|--:|--:|
+| `aha-mont64` | 62.123 | 60.494 | 0.9738x | 2,162,172,199 | 2,157,345,597 | 0.99777x |
+| `crc32` | 86.891 | 86.714 | 0.9980x | 2,407,298,480 | 2,407,553,666 | 1.00011x |
+| `depthconv` | 68.229 | 68.415 | 1.0027x | 30,127,185,592 | 30,126,656,643 | 0.99998x |
+| `edn` | 34.129 | 33.019 | 0.9675x | 11,756,228,374 | 11,756,012,944 | 0.99998x |
+| `huffbench` | 103.555 | 103.590 | 1.0003x | 14,465,853,308 | 14,465,988,801 | 1.00001x |
+| `matmult-int` | 24.088 | 24.155 | 1.0028x | 33,178,829,480 | 33,177,493,948 | 0.99996x |
+| `md5sum` | 54.083 | 54.069 | 0.9997x | 11,032,451,400 | 11,031,889,582 | 0.99995x |
+| `nettle-aes` | 46.580 | 46.582 | 1.0001x | 17,530,015,846 | 17,529,699,342 | 0.99998x |
+| `nettle-sha256` | 65.992 | 66.212 | 1.0033x | 14,329,657,717 | 14,329,588,372 | 1.00000x |
+| `nsichneu` | 44.104 | 44.060 | 0.9990x | 27,951,069,588 | 27,950,099,671 | 0.99997x |
+| `picojpeg` | 32.686 | 32.630 | 0.9983x | 19,289,228,839 | 19,288,456,509 | 0.99996x |
+| `qrduino` | 56.159 | 56.496 | 1.0060x | 13,693,069,986 | 13,704,949,730 | 1.00087x |
+| `sglib-combined` | 58.067 | 57.901 | 0.9971x | 6,067,452,818 | 6,067,022,250 | 0.99993x |
+| `slre` | 34.914 | 33.152 | 0.9495x | 10,699,218,419 | 10,675,203,749 | 0.99776x |
+| `statemate` | 37.150 | 36.975 | 0.9953x | 19,699,291,132 | 19,697,817,771 | 0.99993x |
+| `tarfind` | 35.555 | 35.887 | 1.0093x | 11,101,935,681 | 11,102,148,699 | 1.00002x |
+| `ud` | 78.787 | 80.366 | 1.0201x | 22,708,516,533 | 22,708,509,098 | 1.00000x |
+| `wikisort` | 58.381 | 58.062 | 0.9945x | 22,040,648,036 | 22,038,831,399 | 0.99992x |
+| `xgboost` | 64.385 | 62.225 | 0.9664x | 5,287,264,648 | 5,287,147,951 | 0.99998x |
+
+## Lifetime safety, poison mode, and differential fuzzing
+
+- **`KEXE_ARENA_POISON=1` slow-path proof (`xr_all5`):** `223,295,957 -> 296,221,975` insns (`+72,926,018` insns inside `kxrt-slot-256`), all live `KEXE_ARENA_USE` counters `0`.
+- **Negative UAF traps (`KEXE_ARENA_POISON=1`):** `uaf_neg_pair` and `uaf_neg_pair_raw` both trap `SIGILL` (`rc=120`).
+- **Budget controls (`KEXE_ARENA_POISON=1`):** `native-static-unscoped-budget.kotoba` and `native-profile-region-bound.kotoba` (`vectors=4194304`, `regions=1398101`) trap `:vector-table-exhausted` (`rc=120`).
+- **Linux x86-64 differential fuzzing with `--poison` (merged `#2063` + `KOTOBA-1071`, `8,977 / 8,977` agreed, `0` wrong, `0` UAF):**
+  - `cases` single: `154 / 154` (1 s)
+  - `cases` `--project`: `131 / 131` (`23` unsplittable skipped, 1 s)
+  - 10 single-file modes (`general,vector,trap,diamond,shared,owner,holder,lines,fold,mapfree` x 500): `5,000 / 5,000` (38 s)
+  - 4 project modes (`shared,owner,holder,lines` x 300): `1,200 / 1,200` (10 s)
+  - `--against 963366c7c` (`escape,carry,hide,nopair,depth` x 500): `2,492 / 2,492` (`8` both-refused skipped, 42 s)
+- **macOS ARM64 differential fuzzing (`pre-merge b7f92b071` tree, `3,308 / 3,308` unique agreed, `0` wrong):**
+  - `cases` single `154 / 154`, `cases` `--project` `131 / 131`, `general,vector,trap` `877 / 877` (`23` not-run at 600 s), `diamond..mapfree` x 150 `1,050 / 1,050`, `--project` `shared..lines` x 100 `400 / 400`, `--against` base `696 / 696` (`4` skipped, `50` not-run at 1200 s).
+- **Local checks:** `PASS_X86_BC_SAFETY`, `PASS_MAC_ARENA_SCOPE`, `PASS_ARENA_RECLAIM_RSS_GUARD`, `PASS_SEED_MANIFESTS 6 lists`, `PASS_ORDINARY_MACOS_CLI 191 native observations`, `PASS_PUBLIC_MACOS_PRODUCT`, `PASS_NATIVE_TABLE_HEADROOM`.
