@@ -10,6 +10,7 @@ on:
       - "seed/**"
       - "bin/x86_64-linux/amu"
       - "scripts/seed/check-compile-target.cljc"
+      - "scripts/seed/check-linux-persistent-cache.cljc"
       - "examples/wasm32-wasi/**"
       - ".github/workflows/native-compile-target.yml"
   push:
@@ -18,6 +19,7 @@ on:
       - "seed/**"
       - "bin/x86_64-linux/amu"
       - "scripts/seed/check-compile-target.cljc"
+      - "scripts/seed/check-linux-persistent-cache.cljc"
       - "examples/wasm32-wasi/**"
       - ".github/workflows/native-compile-target.yml"
 permissions:
@@ -66,3 +68,7 @@ jobs:
             --engine "node26=$NODE26 --no-warnings $run" \
             --engine "node24=$NODE24 --no-warnings $run" \
             --engine "node22=$NODE22 --no-warnings --no-turbo-fast-api-calls $run"
+      - name: Linux x86-64 persistent KPC1 compile cache matrix (KOTOBA-1083)
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 basilisp run -p scripts/seed scripts/seed/check-linux-persistent-cache.cljc -- \
+            --amu "$PWD/bin/x86_64-linux/amu" --output "$RUNNER_TEMP/linux-cache"
