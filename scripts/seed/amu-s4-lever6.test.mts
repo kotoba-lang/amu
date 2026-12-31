@@ -87,9 +87,15 @@ function runElfsOnGad(
   }).trim();
   assert.ok(remoteDir.startsWith("/tmp/amu-l6-test."), `unexpected remote dir: ${remoteDir}`);
   try {
-    execFileSync("scp", ["-q", ...SSH_OPTS, ...elfs.map((f) => path.join(work, f)), `${GAD_HOST}:${remoteDir}/`], {
+    const tarGz = execFileSync("tar", ["-czf", "-", "-C", work, ...elfs], {
       cwd: ROOT,
-      timeout: 60_000,
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 30_000,
+    });
+    execFileSync("ssh", [...SSH_OPTS, GAD_HOST, "tar", "-xzf", "-", "-C", remoteDir], {
+      cwd: ROOT,
+      input: tarGz,
+      timeout: 120_000,
     });
     const py = [
       "import json, os, re, subprocess",

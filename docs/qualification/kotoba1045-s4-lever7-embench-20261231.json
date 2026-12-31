@@ -1,0 +1,849 @@
+{
+  "schema": "amu.embench.paired-ab.v1",
+  "generatedAt": "2026-12-31T16:43:23Z",
+  "linear": "KOTOBA-1045",
+  "node": "amu-s4-lever7",
+  "host": "Linux x86_64 (gad, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S)",
+  "pinCpu": 9,
+  "sibCpu": 25,
+  "pinIdleInitPct": 30.36,
+  "sibIdleInitPct": 18.64,
+  "rounds": 24,
+  "orderRotation": [
+    [
+      "base",
+      "l7",
+      "c"
+    ],
+    [
+      "l7",
+      "c",
+      "base"
+    ],
+    [
+      "c",
+      "base",
+      "l7"
+    ]
+  ],
+  "clang": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+  "baselineCompiler": {
+    "commit": "7f9c67a8bb6a53ef70673cd7530350791a50e7fd",
+    "bytes": 7722928,
+    "sha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13"
+  },
+  "lever7Compiler": {
+    "path": "bin/amu-linux-x86_64",
+    "bytes": 8382936,
+    "sha256": "93e049e88b6c867fcb474cd108c2c673f4408b2563bf2a65f701ea67c98a168a"
+  },
+  "loadAvg": {
+    "start": "29.57 23.46 23.05 29/11364 4050467",
+    "end": "27.86 23.39 23.03 25/11474 4053872"
+  },
+  "parityCount": "19/19",
+  "byteIdentityVsSmokeS4b": "19/19",
+  "reproductionSteps": [
+    "Compile all 19 bench/embench/release-cli-suite/*.kotoba kernels with baseline 7f9c67a8 and Lever 7 bin/amu-linux-x86_64 (--target x86_64-linux --format static), and bench/embench/release-cli-suite/*.c with clang -O2.",
+    "Run 1 warmup + 24 alternating 3-way rotating rounds pinned via taskset to the quietest physical core pair selected from /proc/stat collecting os.wait4 user+system CPU ms, perf_counter_ns wall ms, and exact structured output parity.",
+    "Collect single-run user-space PMU counters (cycles:u, instructions:u, branches:u, branch-misses:u) via sudo -n perf stat pinned to pinCpu."
+  ],
+  "summary": {
+    "geoCpuBaseVsC": 1.474,
+    "geoCpuLever7VsC": 1.4113,
+    "geoCpuLever7VsBase": 0.9574,
+    "geoWallBaseVsC": 1.457,
+    "geoWallLever7VsC": 1.398,
+    "geoCyclesBaseVsC": 1.3763,
+    "geoCyclesLever7VsC": 1.3824,
+    "geoCyclesLever7VsBase": 1.0045,
+    "geoInstructionsLever7VsBase": 0.9338,
+    "geoBranchesLever7VsBase": 0.9162,
+    "hostLoadNote": "24-round CPU and wall medians measured on gad (29.57 23.46 23.05 29/11364 4050467 -> 27.86 23.39 23.03 25/11474 4053872; pin CPU 9 / sibling CPU 25; per-kernel sib_idle_pct recorded). Zero samples discarded or adjusted."
+  },
+  "differentialFuzz": {
+    "x86_64LinuxFuel": "PASS 1856 agreed, 0 did not, 29 s",
+    "x86_64Kx64MultiModule": "PASS 224 agreed, 0 did not, 1 s"
+  },
+  "kernels": {
+    "aes-mix": {
+      "base_cpu_med": 16.7465,
+      "l7_cpu_med": 16.818,
+      "c_cpu_med": 9.4605,
+      "base_wall_med": 17.2073,
+      "l7_wall_med": 17.4758,
+      "c_wall_med": 9.7859,
+      "base_min": 10.885,
+      "l7_min": 12.097,
+      "c_min": 6.338,
+      "ratio_base_c": 1.7701,
+      "ratio_l7_c": 1.7777,
+      "ratio_l7_base": 1.0043,
+      "ratio_cyc_base_c": 1.6449,
+      "ratio_cyc_l7_c": 1.3193,
+      "ratio_cyc_l7_base": 0.8021,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 27.19,
+      "perf": {
+        "base": {
+          "cycles:u": 54548768,
+          "instructions:u": 271101363,
+          "branches:u": 5417348,
+          "branch-misses:u": 40422
+        },
+        "l7": {
+          "cycles:u": 43751248,
+          "instructions:u": 271101354,
+          "branches:u": 5417340,
+          "branch-misses:u": 30218
+        },
+        "c": {
+          "cycles:u": 33163280,
+          "instructions:u": 138075655,
+          "branches:u": 863985,
+          "branch-misses:u": 5832
+        }
+      },
+      "output": "3720516260034246041"
+    },
+    "aha-mont64": {
+      "base_cpu_med": 7.037,
+      "l7_cpu_med": 7.2575,
+      "c_cpu_med": 4.943,
+      "base_wall_med": 7.6914,
+      "l7_wall_med": 7.9249,
+      "c_wall_med": 5.3858,
+      "base_min": 5.565,
+      "l7_min": 6.212,
+      "c_min": 4.038,
+      "ratio_base_c": 1.4236,
+      "ratio_l7_c": 1.4682,
+      "ratio_l7_base": 1.0313,
+      "ratio_cyc_base_c": 1.4614,
+      "ratio_cyc_l7_c": 1.7562,
+      "ratio_cyc_l7_base": 1.2017,
+      "ratio_ins_l7_base": 0.9802,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 39.29,
+      "perf": {
+        "base": {
+          "cycles:u": 22515426,
+          "instructions:u": 105031037,
+          "branches:u": 5079893,
+          "branch-misses:u": 195872
+        },
+        "l7": {
+          "cycles:u": 27056626,
+          "instructions:u": 102950681,
+          "branches:u": 5079894,
+          "branch-misses:u": 196846
+        },
+        "c": {
+          "cycles:u": 15406395,
+          "instructions:u": 30767867,
+          "branches:u": 1957014,
+          "branch-misses:u": 199151
+        }
+      },
+      "output": "-7170683447360825387"
+    },
+    "bitcount": {
+      "base_cpu_med": 26.493,
+      "l7_cpu_med": 26.384,
+      "c_cpu_med": 23.247,
+      "base_wall_med": 27.4829,
+      "l7_wall_med": 26.9282,
+      "c_wall_med": 23.5398,
+      "base_min": 21.972,
+      "l7_min": 22.568,
+      "c_min": 18.186,
+      "ratio_base_c": 1.1396,
+      "ratio_l7_c": 1.1349,
+      "ratio_l7_base": 0.9959,
+      "ratio_cyc_base_c": 1.3701,
+      "ratio_cyc_l7_c": 0.8716,
+      "ratio_cyc_l7_base": 0.6362,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 26.64,
+      "perf": {
+        "base": {
+          "cycles:u": 132888467,
+          "instructions:u": 536190851,
+          "branches:u": 8037405,
+          "branch-misses:u": 3457
+        },
+        "l7": {
+          "cycles:u": 84537153,
+          "instructions:u": 536190804,
+          "branches:u": 8037359,
+          "branch-misses:u": 3516
+        },
+        "c": {
+          "cycles:u": 96988339,
+          "instructions:u": 312284364,
+          "branches:u": 8057456,
+          "branch-misses:u": 5868
+        }
+      },
+      "output": "2501526346050333662"
+    },
+    "crc32": {
+      "base_cpu_med": 5.6075,
+      "l7_cpu_med": 5.471,
+      "c_cpu_med": 5.0625,
+      "base_wall_med": 5.9018,
+      "l7_wall_med": 5.7846,
+      "c_wall_med": 5.5043,
+      "base_min": 4.55,
+      "l7_min": 4.44,
+      "c_min": 4.521,
+      "ratio_base_c": 1.1077,
+      "ratio_l7_c": 1.0807,
+      "ratio_l7_base": 0.9757,
+      "ratio_cyc_base_c": 0.9621,
+      "ratio_cyc_l7_c": 0.9606,
+      "ratio_cyc_l7_base": 0.9984,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 33.9,
+      "perf": {
+        "base": {
+          "cycles:u": 17201699,
+          "instructions:u": 55707567,
+          "branches:u": 2121771,
+          "branch-misses:u": 6851
+        },
+        "l7": {
+          "cycles:u": 17174252,
+          "instructions:u": 55707567,
+          "branches:u": 2121772,
+          "branch-misses:u": 6942
+        },
+        "c": {
+          "cycles:u": 17878636,
+          "instructions:u": 22858166,
+          "branches:u": 1083467,
+          "branch-misses:u": 7792
+        }
+      },
+      "output": "-53766558331755655"
+    },
+    "edn-fir": {
+      "base_cpu_med": 8.4035,
+      "l7_cpu_med": 8.189,
+      "c_cpu_med": 4.03,
+      "base_wall_med": 8.7569,
+      "l7_wall_med": 8.5891,
+      "c_wall_med": 4.2936,
+      "base_min": 5.211,
+      "l7_min": 5.2,
+      "c_min": 3.136,
+      "ratio_base_c": 2.0852,
+      "ratio_l7_c": 2.032,
+      "ratio_l7_base": 0.9745,
+      "ratio_cyc_base_c": 1.5648,
+      "ratio_cyc_l7_c": 2.5757,
+      "ratio_cyc_l7_base": 1.6461,
+      "ratio_ins_l7_base": 0.9282,
+      "ratio_br_l7_base": 0.5953,
+      "sib_idle_pct": 14.81,
+      "perf": {
+        "base": {
+          "cycles:u": 17658785,
+          "instructions:u": 137202088,
+          "branches:u": 12175458,
+          "branch-misses:u": 7339
+        },
+        "l7": {
+          "cycles:u": 29067364,
+          "instructions:u": 127354104,
+          "branches:u": 7247467,
+          "branch-misses:u": 7438
+        },
+        "c": {
+          "cycles:u": 11285031,
+          "instructions:u": 44713418,
+          "branches:u": 509403,
+          "branch-misses:u": 5776
+        }
+      },
+      "output": "-6862978348930222335"
+    },
+    "huff-freq": {
+      "base_cpu_med": 13.581,
+      "l7_cpu_med": 9.246,
+      "c_cpu_med": 5.776,
+      "base_wall_med": 14.0722,
+      "l7_wall_med": 9.6185,
+      "c_wall_med": 6.1501,
+      "base_min": 10.656,
+      "l7_min": 8.257,
+      "c_min": 5.15,
+      "ratio_base_c": 2.3513,
+      "ratio_l7_c": 1.6008,
+      "ratio_l7_base": 0.6808,
+      "ratio_cyc_base_c": 1.7679,
+      "ratio_cyc_l7_c": 1.5148,
+      "ratio_cyc_l7_base": 0.8568,
+      "ratio_ins_l7_base": 0.8114,
+      "ratio_br_l7_base": 0.8338,
+      "sib_idle_pct": 30.28,
+      "perf": {
+        "base": {
+          "cycles:u": 32794086,
+          "instructions:u": 120391112,
+          "branches:u": 9509670,
+          "branch-misses:u": 9288
+        },
+        "l7": {
+          "cycles:u": 28099319,
+          "instructions:u": 97684836,
+          "branches:u": 7929403,
+          "branch-misses:u": 6507
+        },
+        "c": {
+          "cycles:u": 18549591,
+          "instructions:u": 49786253,
+          "branches:u": 2137350,
+          "branch-misses:u": 9563
+        }
+      },
+      "output": "-4950757409981594855"
+    },
+    "matmult-int": {
+      "base_cpu_med": 26.2495,
+      "l7_cpu_med": 22.824,
+      "c_cpu_med": 15.4485,
+      "base_wall_med": 26.5637,
+      "l7_wall_med": 23.1637,
+      "c_wall_med": 16.0297,
+      "base_min": 17.217,
+      "l7_min": 18.051,
+      "c_min": 12.916,
+      "ratio_base_c": 1.6992,
+      "ratio_l7_c": 1.4774,
+      "ratio_l7_base": 0.8695,
+      "ratio_cyc_base_c": 1.0216,
+      "ratio_cyc_l7_c": 1.0969,
+      "ratio_cyc_l7_base": 1.0737,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 37.27,
+      "perf": {
+        "base": {
+          "cycles:u": 74517726,
+          "instructions:u": 565293244,
+          "branches:u": 69074112,
+          "branch-misses:u": 45777
+        },
+        "l7": {
+          "cycles:u": 80010101,
+          "instructions:u": 565293252,
+          "branches:u": 69074121,
+          "branch-misses:u": 45728
+        },
+        "c": {
+          "cycles:u": 72942038,
+          "instructions:u": 214248838,
+          "branches:u": 8899975,
+          "branch-misses:u": 48058
+        }
+      },
+      "output": "235033441035000"
+    },
+    "md5-mix": {
+      "base_cpu_med": 4.35,
+      "l7_cpu_med": 4.614,
+      "c_cpu_med": 3.482,
+      "base_wall_med": 4.8305,
+      "l7_wall_med": 4.8663,
+      "c_wall_med": 3.7076,
+      "base_min": 3.46,
+      "l7_min": 3.237,
+      "c_min": 2.824,
+      "ratio_base_c": 1.2493,
+      "ratio_l7_c": 1.3251,
+      "ratio_l7_base": 1.0607,
+      "ratio_cyc_base_c": 1.1832,
+      "ratio_cyc_l7_c": 1.2693,
+      "ratio_cyc_l7_base": 1.0727,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 45.71,
+      "perf": {
+        "base": {
+          "cycles:u": 12299986,
+          "instructions:u": 83831544,
+          "branches:u": 9439136,
+          "branch-misses:u": 3717
+        },
+        "l7": {
+          "cycles:u": 13194380,
+          "instructions:u": 83831547,
+          "branches:u": 9439140,
+          "branch-misses:u": 3796
+        },
+        "c": {
+          "cycles:u": 10395212,
+          "instructions:u": 44324281,
+          "branches:u": 5217353,
+          "branch-misses:u": 5699
+        }
+      },
+      "output": "-6938162796695367714"
+    },
+    "nsichneu-net": {
+      "base_cpu_med": 18.0415,
+      "l7_cpu_med": 17.8885,
+      "c_cpu_med": 11.757,
+      "base_wall_med": 18.4266,
+      "l7_wall_med": 19.3052,
+      "c_wall_med": 12.1742,
+      "base_min": 16.039,
+      "l7_min": 15.654,
+      "c_min": 10.327,
+      "ratio_base_c": 1.5345,
+      "ratio_l7_c": 1.5215,
+      "ratio_l7_base": 0.9915,
+      "ratio_cyc_base_c": 1.3574,
+      "ratio_cyc_l7_c": 1.3016,
+      "ratio_cyc_l7_base": 0.9589,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 53.97,
+      "perf": {
+        "base": {
+          "cycles:u": 67877982,
+          "instructions:u": 349784451,
+          "branches:u": 6004305,
+          "branch-misses:u": 71567
+        },
+        "l7": {
+          "cycles:u": 65085916,
+          "instructions:u": 349784491,
+          "branches:u": 6004309,
+          "branch-misses:u": 71984
+        },
+        "c": {
+          "cycles:u": 50004471,
+          "instructions:u": 232284282,
+          "branches:u": 857372,
+          "branch-misses:u": 5823
+        }
+      },
+      "output": "-8267911304292328097"
+    },
+    "picojpeg-dct": {
+      "base_cpu_med": 3.001,
+      "l7_cpu_med": 3.105,
+      "c_cpu_med": 1.7955,
+      "base_wall_med": 3.1701,
+      "l7_wall_med": 3.3084,
+      "c_wall_med": 2.0625,
+      "base_min": 2.607,
+      "l7_min": 2.524,
+      "c_min": 1.389,
+      "ratio_base_c": 1.6714,
+      "ratio_l7_c": 1.7293,
+      "ratio_l7_base": 1.0347,
+      "ratio_cyc_base_c": 1.4478,
+      "ratio_cyc_l7_c": 1.574,
+      "ratio_cyc_l7_base": 1.0872,
+      "ratio_ins_l7_base": 0.9667,
+      "ratio_br_l7_base": 0.7738,
+      "sib_idle_pct": 58.33,
+      "perf": {
+        "base": {
+          "cycles:u": 9105311,
+          "instructions:u": 55291179,
+          "branches:u": 7243708,
+          "branch-misses:u": 27505
+        },
+        "l7": {
+          "cycles:u": 9898949,
+          "instructions:u": 53452339,
+          "branches:u": 5605311,
+          "branch-misses:u": 28727
+        },
+        "c": {
+          "cycles:u": 6289107,
+          "instructions:u": 18937017,
+          "branches:u": 431868,
+          "branch-misses:u": 6383
+        }
+      },
+      "output": "-1148764216358991982"
+    },
+    "primecount": {
+      "base_cpu_med": 14.006,
+      "l7_cpu_med": 13.678,
+      "c_cpu_med": 11.3835,
+      "base_wall_med": 14.3351,
+      "l7_wall_med": 14.4005,
+      "c_wall_med": 11.8092,
+      "base_min": 12.755,
+      "l7_min": 12.077,
+      "c_min": 10.408,
+      "ratio_base_c": 1.2304,
+      "ratio_l7_c": 1.2016,
+      "ratio_l7_base": 0.9766,
+      "ratio_cyc_base_c": 1.1981,
+      "ratio_cyc_l7_c": 1.2342,
+      "ratio_cyc_l7_base": 1.0301,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 35.9,
+      "perf": {
+        "base": {
+          "cycles:u": 51158402,
+          "instructions:u": 127367634,
+          "branches:u": 27355053,
+          "branch-misses:u": 124674
+        },
+        "l7": {
+          "cycles:u": 52696489,
+          "instructions:u": 127367633,
+          "branches:u": 27355053,
+          "branch-misses:u": 125201
+        },
+        "c": {
+          "cycles:u": 42697911,
+          "instructions:u": 95943362,
+          "branches:u": 19639188,
+          "branch-misses:u": 131002
+        }
+      },
+      "output": "26000544901081"
+    },
+    "qrduino-gf": {
+      "base_cpu_med": 8.539,
+      "l7_cpu_med": 9.5795,
+      "c_cpu_med": 5.8255,
+      "base_wall_med": 9.3289,
+      "l7_wall_med": 9.9145,
+      "c_wall_med": 6.3654,
+      "base_min": 7.18,
+      "l7_min": 6.948,
+      "c_min": 4.786,
+      "ratio_base_c": 1.4658,
+      "ratio_l7_c": 1.6444,
+      "ratio_l7_base": 1.1219,
+      "ratio_cyc_base_c": 1.2688,
+      "ratio_cyc_l7_c": 1.3036,
+      "ratio_cyc_l7_base": 1.0275,
+      "ratio_ins_l7_base": 0.9981,
+      "ratio_br_l7_base": 0.9989,
+      "sib_idle_pct": 37.1,
+      "perf": {
+        "base": {
+          "cycles:u": 33767213,
+          "instructions:u": 81086984,
+          "branches:u": 16323667,
+          "branch-misses:u": 29164
+        },
+        "l7": {
+          "cycles:u": 34694136,
+          "instructions:u": 80936856,
+          "branches:u": 16306101,
+          "branch-misses:u": 28596
+        },
+        "c": {
+          "cycles:u": 26613746,
+          "instructions:u": 28325375,
+          "branches:u": 6214616,
+          "branch-misses:u": 18858
+        }
+      },
+      "output": "6520867070145406578"
+    },
+    "sglib-hash": {
+      "base_cpu_med": 16.868,
+      "l7_cpu_med": 14.4725,
+      "c_cpu_med": 8.6065,
+      "base_wall_med": 17.6729,
+      "l7_wall_med": 14.7575,
+      "c_wall_med": 8.8341,
+      "base_min": 9.013,
+      "l7_min": 8.392,
+      "c_min": 5.018,
+      "ratio_base_c": 1.9599,
+      "ratio_l7_c": 1.6816,
+      "ratio_l7_base": 0.858,
+      "ratio_cyc_base_c": 1.6921,
+      "ratio_cyc_l7_c": 2.6236,
+      "ratio_cyc_l7_base": 1.5505,
+      "ratio_ins_l7_base": 0.7857,
+      "ratio_br_l7_base": 0.9063,
+      "sib_idle_pct": 18.37,
+      "perf": {
+        "base": {
+          "cycles:u": 35288232,
+          "instructions:u": 247613977,
+          "branches:u": 57506776,
+          "branch-misses:u": 13888
+        },
+        "l7": {
+          "cycles:u": 54714229,
+          "instructions:u": 194553137,
+          "branches:u": 52117641,
+          "branch-misses:u": 49149
+        },
+        "c": {
+          "cycles:u": 20854678,
+          "instructions:u": 106892256,
+          "branches:u": 27343169,
+          "branch-misses:u": 26108
+        }
+      },
+      "output": "3631527364111599415"
+    },
+    "sha256-mix": {
+      "base_cpu_med": 5.3585,
+      "l7_cpu_med": 5.2115,
+      "c_cpu_med": 3.4905,
+      "base_wall_med": 5.7165,
+      "l7_wall_med": 5.5179,
+      "c_wall_med": 3.7127,
+      "base_min": 3.82,
+      "l7_min": 3.73,
+      "c_min": 2.804,
+      "ratio_base_c": 1.5352,
+      "ratio_l7_c": 1.4931,
+      "ratio_l7_base": 0.9726,
+      "ratio_cyc_base_c": 1.6133,
+      "ratio_cyc_l7_c": 1.4272,
+      "ratio_cyc_l7_base": 0.8846,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 51.28,
+      "perf": {
+        "base": {
+          "cycles:u": 15901157,
+          "instructions:u": 116481188,
+          "branches:u": 3458216,
+          "branch-misses:u": 3559
+        },
+        "l7": {
+          "cycles:u": 14066475,
+          "instructions:u": 116481150,
+          "branches:u": 3458208,
+          "branch-misses:u": 3454
+        },
+        "c": {
+          "cycles:u": 9856156,
+          "instructions:u": 66872230,
+          "branches:u": 837340,
+          "branch-misses:u": 5790
+        }
+      },
+      "output": "-5234748818442461468"
+    },
+    "shellsort": {
+      "base_cpu_med": 1.277,
+      "l7_cpu_med": 0.913,
+      "c_cpu_med": 0.8525,
+      "base_wall_med": 1.4982,
+      "l7_wall_med": 1.096,
+      "c_wall_med": 1.0602,
+      "base_min": 1.009,
+      "l7_min": 0.682,
+      "c_min": 0.501,
+      "ratio_base_c": 1.4979,
+      "ratio_l7_c": 1.071,
+      "ratio_l7_base": 0.715,
+      "ratio_cyc_base_c": 1.7417,
+      "ratio_cyc_l7_c": 1.0117,
+      "ratio_cyc_l7_base": 0.5809,
+      "ratio_ins_l7_base": 0.4896,
+      "ratio_br_l7_base": 0.5453,
+      "sib_idle_pct": 70.0,
+      "perf": {
+        "base": {
+          "cycles:u": 2408139,
+          "instructions:u": 5016036,
+          "branches:u": 759668,
+          "branch-misses:u": 13663
+        },
+        "l7": {
+          "cycles:u": 1398863,
+          "instructions:u": 2455741,
+          "branches:u": 414262,
+          "branch-misses:u": 12546
+        },
+        "c": {
+          "cycles:u": 1382675,
+          "instructions:u": 584063,
+          "branches:u": 109265,
+          "branch-misses:u": 14501
+        }
+      },
+      "output": "-4781723057610312268"
+    },
+    "slre-match": {
+      "base_cpu_med": 9.1385,
+      "l7_cpu_med": 9.104,
+      "c_cpu_med": 6.2115,
+      "base_wall_med": 9.4429,
+      "l7_wall_med": 9.8062,
+      "c_wall_med": 6.5174,
+      "base_min": 8.181,
+      "l7_min": 7.977,
+      "c_min": 5.591,
+      "ratio_base_c": 1.4712,
+      "ratio_l7_c": 1.4657,
+      "ratio_l7_base": 0.9962,
+      "ratio_cyc_base_c": 1.3992,
+      "ratio_cyc_l7_c": 1.7223,
+      "ratio_cyc_l7_base": 1.2309,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 55.56,
+      "perf": {
+        "base": {
+          "cycles:u": 29149998,
+          "instructions:u": 65156633,
+          "branches:u": 12925231,
+          "branch-misses:u": 600125
+        },
+        "l7": {
+          "cycles:u": 35881625,
+          "instructions:u": 65156577,
+          "branches:u": 12925221,
+          "branch-misses:u": 604493
+        },
+        "c": {
+          "cycles:u": 20833136,
+          "instructions:u": 18426487,
+          "branches:u": 4155259,
+          "branch-misses:u": 606446
+        }
+      },
+      "output": "-1836018825317021975"
+    },
+    "statemate-fsm": {
+      "base_cpu_med": 9.738,
+      "l7_cpu_med": 10.7195,
+      "c_cpu_med": 8.7125,
+      "base_wall_med": 10.022,
+      "l7_wall_med": 11.0147,
+      "c_wall_med": 9.0663,
+      "base_min": 8.138,
+      "l7_min": 8.3,
+      "c_min": 7.189,
+      "ratio_base_c": 1.1177,
+      "ratio_l7_c": 1.2304,
+      "ratio_l7_base": 1.1008,
+      "ratio_cyc_base_c": 1.4238,
+      "ratio_cyc_l7_c": 1.5462,
+      "ratio_cyc_l7_base": 1.0859,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 45.0,
+      "perf": {
+        "base": {
+          "cycles:u": 47860006,
+          "instructions:u": 162724397,
+          "branches:u": 19516290,
+          "branch-misses:u": 318463
+        },
+        "l7": {
+          "cycles:u": 51973324,
+          "instructions:u": 162724394,
+          "branches:u": 19516288,
+          "branch-misses:u": 313869
+        },
+        "c": {
+          "cycles:u": 33614430,
+          "instructions:u": 85939846,
+          "branches:u": 7742871,
+          "branch-misses:u": 400634
+        }
+      },
+      "output": "77745824988282821"
+    },
+    "tar-cksum": {
+      "base_cpu_med": 5.8225,
+      "l7_cpu_med": 5.667,
+      "c_cpu_med": 5.3495,
+      "base_wall_med": 6.1932,
+      "l7_wall_med": 6.1369,
+      "c_wall_med": 5.7221,
+      "base_min": 4.913,
+      "l7_min": 4.337,
+      "c_min": 4.529,
+      "ratio_base_c": 1.0884,
+      "ratio_l7_c": 1.0594,
+      "ratio_l7_base": 0.9733,
+      "ratio_cyc_base_c": 1.1301,
+      "ratio_cyc_l7_c": 1.0516,
+      "ratio_cyc_l7_base": 0.9306,
+      "ratio_ins_l7_base": 1.0,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 36.96,
+      "perf": {
+        "base": {
+          "cycles:u": 19218159,
+          "instructions:u": 101500783,
+          "branches:u": 6619346,
+          "branch-misses:u": 10041
+        },
+        "l7": {
+          "cycles:u": 17883741,
+          "instructions:u": 101500775,
+          "branches:u": 6619302,
+          "branch-misses:u": 10122
+        },
+        "c": {
+          "cycles:u": 17005469,
+          "instructions:u": 48794332,
+          "branches:u": 6597429,
+          "branch-misses:u": 12188
+        }
+      },
+      "output": "-407435366547407893"
+    },
+    "ud-modinv": {
+      "base_cpu_med": 11.442,
+      "l7_cpu_med": 11.3545,
+      "c_cpu_med": 8.8835,
+      "base_wall_med": 11.9466,
+      "l7_wall_med": 11.8318,
+      "c_wall_med": 9.2678,
+      "base_min": 10.264,
+      "l7_min": 10.339,
+      "c_min": 7.969,
+      "ratio_base_c": 1.288,
+      "ratio_l7_c": 1.2782,
+      "ratio_l7_base": 0.9924,
+      "ratio_cyc_base_c": 1.2749,
+      "ratio_cyc_l7_c": 1.2756,
+      "ratio_cyc_l7_base": 1.0005,
+      "ratio_ins_l7_base": 0.9927,
+      "ratio_br_l7_base": 1.0,
+      "sib_idle_pct": 38.75,
+      "perf": {
+        "base": {
+          "cycles:u": 41741626,
+          "instructions:u": 81950617,
+          "branches:u": 5547062,
+          "branch-misses:u": 129238
+        },
+        "l7": {
+          "cycles:u": 41763532,
+          "instructions:u": 81350656,
+          "branches:u": 5547102,
+          "branch-misses:u": 129496
+        },
+        "c": {
+          "cycles:u": 32740913,
+          "instructions:u": 44361349,
+          "branches:u": 6761925,
+          "branch-misses:u": 132909
+        }
+      },
+      "output": "-1040999934751622425"
+    }
+  }
+}
