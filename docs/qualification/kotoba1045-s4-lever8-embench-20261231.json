@@ -1,6 +1,6 @@
 {
   "schema": "amu.embench.paired-ab.v1",
-  "generatedAt": "2026-12-31T21:45:00Z",
+  "generatedAt": "2026-12-31T22:22:00Z",
   "linear": "KOTOBA-1045",
   "node": "amu-s4-lever8",
   "host": "Linux x86_64 (gad, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S)",
@@ -34,10 +34,11 @@
   },
   "lever8Compiler": {
     "path": "bin/amu-linux-x86_64",
-    "bytes": 8355176,
-    "sha256": "757778cc4c82579dcae9edf7ced1820cd8e07016da686f07127af2757f1c7fae",
+    "bytes": 7766496,
+    "sha256": "db915b069afd9336ca58c96cb43cf2ffe245da8c1b48d9d8760bb79006307e93",
     "preMergeElfSha256": "5db3aabda5539dc04251ee9c21af6792fb4a6f4d579e1cc54ebce12bbf3c7b6a",
-    "byteIdenticalEmbenchElfsVsPreMerge": "19/19"
+    "c65MergeElfSha256": "757778cc4c82579dcae9edf7ced1820cd8e07016da686f07127af2757f1c7fae",
+    "note": "Top-level kernels/summary come from quiet gad 24-round 3-way run (load 4.92 -> 4.58, CPU 9/25, 19/19 byte-identical ELFs between 5db3aabd and 757778cc). After merging #2064 (d96c4293f, static-rt cache changes), db915b06 reproduced 19/19 parity and identical instruction/branch PMU reductions vs d96c4293f (0.8158x insns, 0.7829x branches)."
   },
   "loadAvg": {
     "start": "4.92 6.49 9.38 3/11348 3732459",
@@ -66,12 +67,12 @@
     "hostLoadNote": "24-round CPU and wall medians measured on gad (4.92 6.49 9.38 3/11348 3732459 -> 4.58 6.33 9.29 6/11262 3736492; pin CPU 9 100.00% idle / sibling CPU 25 98.04% idle). Zero samples discarded or adjusted."
   },
   "differentialFuzz": {
-    "x86_64LinuxFuelCount500": "PASS 4556 agreed, 0 did not, 66 s",
-    "x86_64Kx64MultiModuleCount150": "PASS 624 agreed, 0 did not, 2 s",
-    "mapsModelCount150": "ok 150, sequences 2473, size<=32 71, size>31 79, 5.2 s",
+    "x86_64LinuxFuelCount500": "PASS 4556 agreed, 0 did not, 124 s",
+    "x86_64Kx64MultiModuleCount150": "PASS 624 agreed, 0 did not, 5 s",
+    "mapsModelCount150": "ok 150, sequences 2473, size<=32 71, size>31 79, 9.1 s",
     "mapsProjects": "196 ok 0 bad",
     "lastCheckKotoba1078": "PASS 71 of 71, 10 compilers broken on purpose",
-    "staticProfileGenerator": "PASS_NATIVE_STATIC_PROFILE_GENERATOR"
+    "staticProfileGenerator": "PASS_NATIVE_STATIC_PROFILE_GENERATOR 9/9 refusals"
   },
   "kernels": {
     "aes-mix": {
@@ -637,6 +638,33 @@
       "geoInstructionsLever8VsC": 1.8513,
       "geoBranchesLever8VsBase": 0.7829,
       "geoBranchesLever8VsC": 2.4576
+    }
+  },
+  "baselineCompilerMergedOriginMainD96c4293f": {
+    "commit": "d96c4293ff6fde676f095110920bfb7806995279",
+    "bytes": 8458160,
+    "sha256": "287f5bb488a301ad96b456e394e848b427a29da2102b89ff46e51dcaed85d817"
+  },
+  "postMergeD96PmuAndParityVerification": {
+    "note": "Honest AWAI-18 record: gad remained loaded (33.38 -> 32.63, CPU 9/25 34.0%/22.92% idle), so single-run cycles are contended and 24-round timing was skipped (threshold load < 12.0). Exact 64-bit parity (19/19) and hardware instruction/branch ratios matched identically (0.8158x insns, 0.7829x branches).",
+    "loadAvg": {
+      "start": "33.38 38.90 46.68 22/11367 3231330",
+      "end": "32.63 38.65 46.56 30/11380 3233585"
+    },
+    "pinCpu": 9,
+    "sibCpu": 25,
+    "pinIdleInitPct": 34.0,
+    "sibIdleInitPct": 22.92,
+    "parityCount": "19/19",
+    "samplesDiscarded": 0,
+    "summary": {
+      "geoCyclesBaseVsC": 1.4445,
+      "geoCyclesLever8VsC": 1.4547,
+      "geoCyclesLever8VsBase": 1.0071,
+      "geoInstructionsLever8VsBase": 0.8158,
+      "geoInstructionsLever8VsC": 1.8513,
+      "geoBranchesLever8VsBase": 0.7829,
+      "geoBranchesLever8VsC": 2.4575
     }
   }
 }
