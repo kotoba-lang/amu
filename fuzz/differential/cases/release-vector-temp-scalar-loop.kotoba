@@ -1,0 +1,7 @@
+;; expect: 1000
+(ns t (:export [main]))
+(defn main [] :i64
+  (loop [i 0 acc 0]
+    (if (= i 500) acc
+      (let [v (vector-conj (vector-conj [] i) (+ i 1))]
+        (recur (+ i 1) (+ acc (vector-count v)))))))

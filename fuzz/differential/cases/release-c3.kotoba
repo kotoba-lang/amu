@@ -1,0 +1,5 @@
+;; expect: 506
+(ns t (:export [main]))
+(defn- tail [p :i64] :i64 (pair-second p))
+(defn- inner [a :i64] :i64 (tail (pair 1 (pair a 9))))
+(defn main [] :i64 (let [x (inner 5) y (inner 6)] (+ (* 100 (pair-first x)) (pair-first y))))

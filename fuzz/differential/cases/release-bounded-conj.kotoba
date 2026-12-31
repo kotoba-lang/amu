@@ -1,0 +1,4 @@
+;; expect: 9000000
+(ns t (:export [main]))
+(defn- f [n :i64] :i64 (vector-count (vector-conj (vector-conj (vector-conj (vector-i64) n) 2) 3)))
+(defn main [] :i64 (loop [i 0 a 0] (if (= i 3000000) a (recur (+ i 1) (+ a (f i))))))

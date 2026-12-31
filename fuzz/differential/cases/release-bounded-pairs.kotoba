@@ -1,0 +1,4 @@
+;; expect: 200000010000000
+(ns t (:export [main]))
+(defn- f [n :i64] :i64 (let [p (pair n 1)] (+ (pair-first p) (pair-second p))))
+(defn main [] :i64 (loop [i 0 a 0] (if (= i 20000000) a (recur (+ i 1) (+ a (f i))))))

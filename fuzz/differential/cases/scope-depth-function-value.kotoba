@@ -1,0 +1,5 @@
+;; expect: 5
+(ns t (:export [main]))
+(defn- leaf [n :i64] :i64 (string-length (string-concat "ab" "cde")))
+(defn- dp [n :i64 f [:fn [[:i64] :i64]]] :i64 (if (= n 0) (invoke f 1) (arena-scope (dp (- n 1) f))))
+(defn main [] :i64 (dp 256 (fn-ref leaf)))

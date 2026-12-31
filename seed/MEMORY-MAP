@@ -191,11 +191,16 @@
 ;; NODE growth (2026-12-30, KOTOBA-1045 amu-s4 Lever 6, owner-gates rule 32): host-entry on dcc41f83 left only 500..999 free NODEs
 ;; out of 860,160. Raising static MM-NODE-CAP by 24576 records (+196608 words, 860160 -> 884736) yields MM-WORDS 32735232 < 2^25
 ;; (819200 words still free; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24 runtime fixtures unchanged). Capacity only.
+;; TOK/NODE growth (2027-01-01, KOTOBA-1071, owner-gates rule 32): adding the automatic frame-mark release pass (lw-ar-*),
+;; cross-module summaries, Linux --format public xs-on? parity, and KEXE_ARENA_POISON=1 mode raises static MM-TOK-CAP by
+;; 32768 entries (+131072 words, 1064960 -> 1097728) and MM-NODE-CAP by 24576 records (+196608 words, 884736 -> 909312),
+;; yielding MM-WORDS 33062912 < 2^25 (491520 words free; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24
+;; runtime fixtures unchanged). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
-;; [:s MM-TOK-CAP 1064960]
-;; [:s MM-NODE-CAP 884736]
+;; [:s MM-TOK-CAP 1097728]
+;; [:s MM-NODE-CAP 909312]
 ;; [:s MM-FN-CAP 10240]
 ;; [:s MM-SIR-CAP 688128]
 ;; [:s MM-CODE-CAP 2097152]

@@ -599,11 +599,18 @@ def split(src):
     main=[l for l in rest if l.startswith("(defn main ")]; names=" ".join(re.match(r"\(defn- (g\d+)",l)[1] for l in own)
     lib="\n".join([f"(ns lib (:export [{names}]))"]+both+[l.replace("(defn- g","(defn g",1) for l in own])+"\n"
     return "\n".join(["(ns main (:require [lib :as l]) (:export [main]))"]+both+[re.sub(r"\((g\d+) ",r"(l/\1 ",l) for l in main])+"\n",lib
+def _divide(src):
+    """A known program as two modules: every function but main moves to lib."""
+    i=src.index("(defn main "); body=re.sub(r"^\(ns [^\n]*\n","",re.sub(r"^;;[^\n]*\n","",src[:i],flags=re.M),count=1,flags=re.M); names=re.findall(r"^\(defn-? (\S+)",body,re.M)
+    lib=f"(ns lib (:export [{' '.join(names)}]))\n"+body.replace("(defn- ","(defn ").replace("[:ref :t/","[:ref :lib/")
+    call=re.compile(r"\(("+"|".join(map(re.escape,sorted(names,key=len,reverse=True)))+r")(?=[ )])") if names else None
+    m="(ns main (:require [lib :as l]) (:export [main]))\n"+(call.sub(r"(l/\1",src[i:]) if names else src[i:]); return [("lib",lib),("main",m)]
 def modules(src,mode):
     """The same program as two or three modules, the last one main. Modes owner, holder and lines: every function g0, g1, .. goes to a, b or
     main, in this order, so it calls only its own module and earlier ones; the m functions stay in main. Other modules make the
     records of a with its functions mkr and mkw."""
     if mode=="shared": m,l=split(src); return [("lib",l),("main",m)]
+    if mode=="case" and len(re.findall(r"(?m)^\(ns ",src))<2: return _divide(src)
     if mode=="case": return [(re.match(r"\(ns (\S+)",t)[1],t) for t in re.split(r"(?m)^(?=\(ns )",src)[1:]]   # a fixed program: one module after the other
     head,*L=[l for l in src.split("\n") if l]; r=random.Random(src); fn=lambda l:re.match(r"\(defn-? (\S+)",l); g=[l for l in L if fn(l) and re.match(r"g\d+$",fn(l)[1])]
     cut=sorted(r.choice([0,1,1,2]) for _ in g); cut[0]=0; home={fn(l)[1]:c for l,c in zip(g,cut)}; rec=any(l.startswith("(defrecord") for l in L); out=[]

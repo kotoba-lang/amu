@@ -8,6 +8,25 @@
 (defn- xr-args [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
   (if (= i n) M
     (xr-args (xg-load M (+ t i) (case i 0 0xb58b48 1 0x958b48 2 0x8d8b48 3 0x858b4c 4 0x8d8b4c 0)) t (inc i) n)))
+;; KOTOBA-1071: a fill counter to its frame slot, or back: mov rcx,[r9+at] ; mov [rbp+slot],rcx.
+;; On write-back, when KEXE_ARENA_POISON=1 (byte [r9+1856] != 0), call context slot 256 (kxrt-slot-256)
+;; with a 16-byte aligned stack and all caller-saved registers + r11/r12 preserved before restoring [r9+at].
+(defn- xr-arena [M :vector-i64 a :i64] :vector-i64
+  (let [at (lw-ar-at a) c (lw-ar-counter a) home (xg-local (lw-ar-slot a))]
+    (if (lw-ar-back? a)
+      (-> M (xg-rbp-op 0x8b 1 home)
+          (xg-bytes 0xb98041 3) (xg-bytes 1856 4) (xg-byte 0) (xg-bytes 0x3a74 2)
+          (xg-bytes 0x56525150 4) (xg-byte 0x57)
+          (xg-bytes 0x51415041 4) (xg-bytes 0x53415241 4) (xg-bytes 0x5441 2)
+          (xg-bytes 0xe48949 3) (xg-bytes 0xf0e48348 4)
+          (xg-bytes 0xbecf894c 4) (xg-bytes c 4)
+          (xg-bytes 0xca8948 3)
+          (xg-bytes 0x91ff41 3) (xg-bytes 256 4)
+          (xg-bytes 0xe4894c 3)
+          (xg-bytes 0x5b415c41 4) (xg-bytes 0x59415a41 4) (xg-bytes 0x5841 2)
+          (xg-bytes 0x595a5e5f 4) (xg-byte 0x58)
+          (xg-bytes 0x898949 3) (xg-bytes at 4))
+      (-> M (xg-bytes 0x898b49 3) (xg-bytes at 4) (xg-rbp-op 0x89 1 home)))))
 ;; KOTOBA-1085: slot 248 is needed only while the mark "items shared" of the handle is set (bit 32 of its word in
 ;; the region map, whose base is at context + 1712). One load and one bit test in line, the call only when it is set:
 ;; mov rax,[r9+1712] ; test byte [rax+rsi*8-4],1 ; mov rax,rsi ; jz +14 ; the slot call.
@@ -19,8 +38,9 @@
   (-> M (xr-own-can) (xg-load t 0xb58b48) (xg-bytes 0x818b49 3) (xg-bytes 1712 4) (xg-bytes 0xfcf044f6 4) (xg-byte 1)
       (xg-bytes 0xf08948 3) (xg-bytes 0x0e74 2) (xr-call RT-VECTOR-OWN) (xg-save t)))
 (defn- xr-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
-  (if (= slot RT-VECTOR-OWN) (xr-own M t)
-    (-> M (xr-args t 0 n) (xr-call slot) (xg-save t))))
+  (cond (lw-ar-op? slot) (xr-arena M slot)
+        (= slot RT-VECTOR-OWN) (xr-own M t)
+        :else (-> M (xr-args t 0 n) (xr-call slot) (xg-save t))))
 (defn- xr-cap [M :vector-i64 wire :i64 kind :i64 t :i64] :vector-i64
   (-> M (xg-load t 0x858b4c) (xg-byte 0xbe) (xg-bytes wire 4)
       (xg-byte 0xba) (xg-bytes kind 4) (xg-byte 0xb9) (xg-bytes kind 4)
@@ -64,7 +84,8 @@
 (defn- xr-check [M :vector-i64 i :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-SIR-N))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) c (xg-si M i IF-C)]
-      (cond (and (= op OP-RT) (or (not (xr-slot a)) (< c 0) (> c 5)
+      (cond (and (= op OP-RT) (lw-ar-op? a)) (xr-check M (inc i))
+            (and (= op OP-RT) (or (not (xr-slot a)) (< c 0) (> c 5)
                                 (and (ac-slot? a) (not= c 1))
                                 (and (or (= a 224) (= a 232)) (not= c 0))
                                 (and (= a 80) (not= c 3)) (and (= a 88) (not= c 2)))) (xg-err M 7101 a)

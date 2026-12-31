@@ -1,0 +1,4 @@
+;; expect: 5000000
+(ns t (:export [main]))
+(defn- f [n :i64] :i64 (if (= n -1) 0 (vector-at (vector-assoc [n 1 2 3 4 5 6 7] 1 (+ n 1)) 1)))
+(defn main [] :i64 (loop [i 0 a 0] (if (= i 5000000) a (recur (+ i 1) (bit-xor a (f i))))))
