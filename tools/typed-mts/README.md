@@ -56,11 +56,14 @@ pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts
 AMU_TSC_BIN="$PWD/tools/typed-mts/node_modules/typescript/bin/tsc" node --test tools/typed-mts/typed-mts.test.mts
 ```
 
-`.github/workflows/typed-mts.yml` audit (KOTOBA-1105):
+`.github/workflows/typed-mts.yml` qualification (KOTOBA-1105 / KOTOBA-1122, Gate 3 of 3 for `ADR-typed-mts-osdk-lowering-and-capability-kit`):
 
-- All GitHub Actions are pinned to full 40-character commit SHAs: `actions/checkout` (`v7.0.1`), `actions/setup-node` (kept on `v4.4.0` SHA `49933ea5288caeca8642d1e84afbd3f7d6820020` to avoid conflicting with open PR `#2052`), and `pnpm/action-setup` (`v6.1.1`).
-- Zero floating `npx` or `npm install` commands: installs strictly via `pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts` and verifies zero `.sh`/`.mjs` and zero tracked `node_modules/`.
-- **Required-check qualification status**: `typed-mts-conformance` remains a **D4 non-required** check (`ADR-typed-mts-osdk-lowering-and-capability-kit.md` / `AGENTS.md`). Because it is path-filtered (`pull_request.paths`) and has no `merge_group` trigger, it is **not directly eligible as a repo-wide required check** in its current configuration; promoting it requires an explicit owner/branch-protection decision together with `merge_group` and non-path-filtered gating.
+- **Triggers**: `pull_request` and `push` to `main` are path-filtered on `tools/typed-mts/**` and `.github/workflows/typed-mts.yml`, plus `merge_group: { types: [checks_requested] }`. Because GitHub `merge_group` ignores `paths:` filters, `typed-mts-conformance` is kept fast and deterministic (`26s` measured on PR run `52486226912` and push-to-`main` run `52492880425`, under the `30s` budget).
+- **Least privilege & concurrency**: `permissions: { contents: read }`, `persist-credentials: false`, explicit `defaults.run.shell: bash`, and `concurrency` keyed by event/PR/ref with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}` so `merge_group` and `main` push runs are never cancelled.
+- **Pinning & PR `#2052` coordination**: All GitHub Actions are pinned to full 40-character commit SHAs: `actions/checkout` (`v7.0.1`), `actions/setup-node` (kept verbatim on `v4.4.0` SHA `49933ea5288caeca8642d1e84afbd3f7d6820020` to avoid colliding with open PR `#2052`), and `pnpm/action-setup` (`v6.1.1`).
+- **Supply-chain & static-ratchet guards**: Zero floating `npx` or `npm install` commands (installs strictly via `pnpm --dir tools/typed-mts install --frozen-lockfile --ignore-scripts` and runs `node --test tools/typed-mts/typed-mts.test.mts`), plus a pure Node ESM guard checking zero `.sh`/`.mjs` and zero tracked `node_modules/` in `tools/typed-mts` (zero standalone `grep`/`find`/`du`, reducing `ratchet-no-broad-find-grep-du` from `2` to `0`, `AWAI-4545`).
+- **D4 non-required classification & ruleset readback**: Verdict `qualified-d4-non-required` (`ADR-target-portable-canonical-form.md` stays `Priority: Deferred`). Read-only inspection of active ruleset `26342259` (`"JUN-759 native merge queue"`, `refs/heads/main`) and legacy `branches/main/protection` confirmed all **13** required Amu selfhost/native status checks remain unchanged without `typed-mts-conformance` (`enforce_admins: true`, `required_conversation_resolution: true`, `legacyRequiredStatusChecksCount: 0`). Promoting `typed-mts-conformance` to a repo-wide required check remains `requiresOwner: true` and was not mutated.
+- **Evidence**: [`qualification-20270101.json`](qualification-20270101.json).
 
 ## Real `@osdk/client@2.107.0` verification (KOTOBA-1102)
 
