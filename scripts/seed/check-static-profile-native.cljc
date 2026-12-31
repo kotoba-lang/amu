@@ -45,12 +45,12 @@
             _ (u/chk (= expected-static (.read_bytes good)))
             text (.read_text policy)
             cases [["zero-node" (.replace text ";; [:s MM-NODE-CAP 917504]" ";; [:s MM-NODE-CAP 0]")]
-                   ["zero-sir" (.replace text ";; [:s MM-SIR-CAP 688128]" ";; [:s MM-SIR-CAP 0]")]
-                   ["missing-sir" (.replace text ";; [:s MM-SIR-CAP 688128]\n" "")]
+                   ["zero-sir" (.replace text ";; [:s MM-SIR-CAP 720896]" ";; [:s MM-SIR-CAP 0]")]
+                   ["missing-sir" (.replace text ";; [:s MM-SIR-CAP 720896]\n" "")]
                    ["missing-fn" (.replace text ";; [:s MM-FN-CAP 10240]\n" "")]
                    ["vector-budget" (.replace text ";; [:s MM-NODE-CAP 917504]" ";; [:s MM-NODE-CAP 33554432]")]
                    ["duplicate-override" (str text "\n;; [:s MM-NODE-CAP 917504]\n")]
-                   ["missing-override" (.replace text ";; [:s MM-OUT-CAP 11534336]\n" "")]]]
+                   ["missing-override" (.replace text ";; [:s MM-OUT-CAP 11796480]\n" "")]]]
         (doseq [[name bad] cases]
           (u/chk (not= bad text))
           (let [p (.joinpath work (str name ".policy")) destination (.joinpath work (str name ".kotoba"))]

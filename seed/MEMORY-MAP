@@ -196,17 +196,22 @@
 ;; 65536 headroom floor (TOK 58130, NODE 57548). Raising static MM-TOK-CAP by 32768 entries (+131072 words, 1064960 -> 1097728)
 ;; and static MM-NODE-CAP by 32768 records (+262144 words, 884736 -> 917504) yields MM-WORDS 33128448 < 2^25 (425984 words free;
 ;; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24 runtime fixtures unchanged). Capacity only.
+;; SIR/OUT growth (2026-12-31, KOTOBA-1045 amu-s4 Lever 8 + PR #2064 64-module FULL-MANIFEST, owner-gates rule 32): host-entry hit
+;; E3001 at 688128 SIR records, and aarch64-linux --format static full+64 / kir-execution-compiler / definition-graph-whole-producer
+;; hit E5001 at 11534336 OUT bytes (full-compiler was 11526624 bytes). Raising static MM-SIR-CAP by 32768 records (+131072 words,
+;; 688128 -> 720896) and static MM-OUT-CAP by 262144 bytes (+262144 words, 11534336 -> 11796480) yields MM-WORDS 33521664 < 2^25
+;; (32768 words free; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24 runtime fixtures unchanged). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1097728]
 ;; [:s MM-NODE-CAP 917504]
 ;; [:s MM-FN-CAP 10240]
-;; [:s MM-SIR-CAP 688128]
+;; [:s MM-SIR-CAP 720896]
 ;; [:s MM-CODE-CAP 2097152]
 ;; [:s MM-FIX-CAP 262144]
 ;; [:s MM-LITB-CAP 1048576]
-;; [:s MM-OUT-CAP 11534336]
+;; [:s MM-OUT-CAP 11796480]
 ;; END STATIC OVERRIDES
 ;; Historical LITB growth (2026-10-23, JUN-353): the combined compiler (seed/FULL-MANIFEST) reached 523 KiB of literal bytes and
 ;; vector-literal tables (lowering adds the tables to the same region); MM-LITB-CAP 1048576 (+524288), every later base,
