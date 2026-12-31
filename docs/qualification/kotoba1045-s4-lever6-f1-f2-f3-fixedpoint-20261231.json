@@ -1,0 +1,134 @@
+{
+  "schema": "amu.wave7.f1-f2-f3-fixedpoint.v1",
+  "generatedAt": "2026-12-31T13:11:19Z",
+  "scope": "codex:KOTOBA-1045 amu-s4 Lever 6 (seed/70-x86_64-linux.kotoba + Rule 32 static MM-NODE-CAP 860160 -> 884736): inner-loop read-only vcache bounds hoisting (Pattern M & K + 1-step let, Pattern IV, Pattern BIV), exact counted-loop leaf r11 fuel batching, non-trapping prologue vcache pre-fill, proven OP-RT 176 fuel-flush coalescing, Polish A/B/C (direct rax index, direct r10/r11 fuel compare/sub, direct-to-dest vcache load + OP-RT 176/OP-LSET fusion), S[200] 32-mod-64 fast-loop body alignment (Zen 5 op-cache line split), and 887-token zero-codegen-change dedup (xg-op-in?, xg-vc-zero, xg-cmp-eff, xg-fc, xg-bmap; 19/19 Embench ELFs byte-identical to pre-dedup smoke3). Both-arch table headroom passes (aarch64-linux TOK 66719 / NODE 66051 / FN 1765; x86_64-linux TOK 66541 / NODE 65875 / FN 1765). Branched from origin/main dcc41f838 (amu#2058). Supersedes kotoba1045-s4-lever5-f1-f2-f3-fixedpoint-20261230.json as the current pin binding.",
+  "sourceManifest": "seed/FULL-MANIFEST",
+  "sourceUnity": {
+    "modules": 63,
+    "sha256": "675097934e2581fe0243f5e5404684595fd802bb66227b0eae2680801367c7a5",
+    "bytes": 5103780
+  },
+  "f1EqF2EqF3AllVerified": true,
+  "rule32StaticCapacityRaise": {
+    "schema": "owner-gate-decision.v1",
+    "version": "2026-12-18.4",
+    "rule": "compiler-static-capacity-raise",
+    "decision": "agent-autonomous-execute",
+    "requiresOwner": false,
+    "digest": "7e32959b79402abb80757a0f0531dd0d75a17c2059fbf8c29f8b47ec0026e560",
+    "capacity": "MM-NODE-CAP",
+    "fromValue": 860160,
+    "toValue": 884736,
+    "mmWordsAfter": 32735232,
+    "mmWordsLimit": 33554432,
+    "prNumber": 2060,
+    "evaluatedAt": "2026-12-31T13:25:06.204Z",
+    "reasons": [
+      "fixed-point-repin",
+      "six-safety-checks",
+      "F1=F2=F3",
+      "MM-WORDS<2^25",
+      "heap/results/fixtures-unchanged",
+      "single-open-cap-raise-pr"
+    ]
+  },
+  "aarch64Macos": {
+    "target": "aarch64-macos",
+    "host": "Darwin arm64 25.4.0",
+    "rootCompiler": {
+      "path": "seed/bootstrap/aarch64-macos/amu-full-root.macho",
+      "bytes": 4860960,
+      "sha256": "88bb15501a5c16b28e3c7e2c822548bfa101094cbddbc2433650028eb1e30f09"
+    },
+    "packager": {
+      "path": "seed/bootstrap/aarch64-macos/kotoba-packager-root.macho",
+      "bytes": 346592,
+      "sha256": "07a88cffbf772091b9c63a1d93c1090dd3ca05f87afab34201465ebc70bef9c1"
+    },
+    "f1EqF2EqF3": true,
+    "fixedPointContainerSha256": "2b42e8986b08ed57343588c0f6ac5dbf03751f44429cc1246dc0df55a9820ebd",
+    "fixedPointSignedSha256": "88bb15501a5c16b28e3c7e2c822548bfa101094cbddbc2433650028eb1e30f09",
+    "generations": [
+      {
+        "stage": "F1",
+        "container": {
+          "bytes": 4793571,
+          "sha256": "2b42e8986b08ed57343588c0f6ac5dbf03751f44429cc1246dc0df55a9820ebd"
+        },
+        "unsigned": {
+          "sha256": "f7fbe6e3e00df9865a131f1f010db40e638e910090acfb49ce2d470d76b4638c"
+        },
+        "signed": {
+          "bytes": 4860960,
+          "sha256": "88bb15501a5c16b28e3c7e2c822548bfa101094cbddbc2433650028eb1e30f09"
+        }
+      },
+      {
+        "stage": "F2",
+        "container": {
+          "bytes": 4793571,
+          "sha256": "2b42e8986b08ed57343588c0f6ac5dbf03751f44429cc1246dc0df55a9820ebd"
+        },
+        "unsigned": {
+          "sha256": "f7fbe6e3e00df9865a131f1f010db40e638e910090acfb49ce2d470d76b4638c"
+        },
+        "signed": {
+          "bytes": 4860960,
+          "sha256": "88bb15501a5c16b28e3c7e2c822548bfa101094cbddbc2433650028eb1e30f09"
+        }
+      },
+      {
+        "stage": "F3",
+        "container": {
+          "bytes": 4793571,
+          "sha256": "2b42e8986b08ed57343588c0f6ac5dbf03751f44429cc1246dc0df55a9820ebd"
+        },
+        "unsigned": {
+          "sha256": "f7fbe6e3e00df9865a131f1f010db40e638e910090acfb49ce2d470d76b4638c"
+        },
+        "signed": {
+          "bytes": 4860960,
+          "sha256": "88bb15501a5c16b28e3c7e2c822548bfa101094cbddbc2433650028eb1e30f09"
+        }
+      }
+    ],
+    "observedBy": "check-aiueos-user-macos-native from repin-all-pins (1 round, PASS_ALL_PINS_FIXED_POINT, repin-all-pins --check PASS_ALL_PINS_CURRENT)"
+  },
+  "x86_64LinuxGad": {
+    "target": "x86_64-linux",
+    "format": "static",
+    "host": "Linux x86_64 (gad, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S)",
+    "bootstrapImage": {
+      "bytes": 7722928,
+      "sha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13"
+    },
+    "matchesCheckedInPublicX86Image": true,
+    "f1EqF2EqF3": true,
+    "fixedPointSha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13",
+    "generations": [
+      {
+        "stage": "F1",
+        "bytes": 7722928,
+        "sha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13",
+        "seconds": 1.967,
+        "producerSha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13"
+      },
+      {
+        "stage": "F2",
+        "bytes": 7722928,
+        "sha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13",
+        "seconds": 2.025,
+        "producerSha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13"
+      },
+      {
+        "stage": "F3",
+        "bytes": 7722928,
+        "sha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13",
+        "seconds": 1.997,
+        "producerSha256": "edcbd6212a66b51b5273dcbecd8819b340b03980c28860fb74712048640d6f13"
+      }
+    ]
+  },
+  "publicReleaseQualified": false,
+  "mandatoryCDCIReplaced": false
+}
