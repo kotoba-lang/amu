@@ -39,6 +39,10 @@ Maps and sets have their own test: `../maps`.
 `--target x86_64-kx64` with the modes `shared`, `owner`, `holder` and `lines` makes two or three modules of each program; its fixed
 programs are in `cases-modules/`, all modules of a program in one file; `--target wasm32-wasi` needs `wasmtime`.
 
+`last_check.py COMPILER` builds ten compilers that are broken on purpose. In each one a call to the host is missing from the
+capability list in another way: a wrong number, a forgotten bit, a forgotten library, a library that comes from the cache.
+Each one must refuse the program with E2189 and write no output (KOTOBA-1078).
+
 `.github/workflows/differential.yml` runs the three Linux tests with fixed seeds on every change, and more programs with
 new seeds every night. How many depends on the target, because qemu is slow: see `fixed` and `count` in that file. A failed night opens an issue, or adds a comment if that issue is already open.
 

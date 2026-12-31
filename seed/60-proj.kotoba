@@ -1172,6 +1172,7 @@
 (defn- pj-link [M :vector-i64 L :vector-i64] :vector-i64
   (let [n (- (vector-at M MM-OUT-N) 1)
         base (pj-l L pj-k-base)
+        asked (pj-last-note M L)
         w (loop [i 0] (if (>= i n) 0 (let [x (pj-ibset L (+ base i) (vector-at M (+ MM-OUT-BASE 1 i)))] (recur (+ i 1)))))   ; LINK
         s0 (pj-l L pj-k-stub0)
         w2 (loop [k 0]
@@ -1262,7 +1263,7 @@
   (let [P1 (pj-discover M L P root)]
     (loop [k 0 P P1]
       (if (or (>= k (pj-l L pj-k-nord)) (not (pj-ok M)))
-        (let [w (if (pj-ok M) (pj-kw-patch L) L)] P)   ; R6D
+        (let [w (if (pj-ok (pj-last-check M (pj-l L pj-k-asked) (pj-last-list L))) (pj-kw-patch L) L)] P)   ; R6D
         (recur (+ k 1) (pj-module M L P (pj-l L (+ pj-o-base k))))))))
 
 ;; the source path of the module the error of M refers to
@@ -1509,7 +1510,7 @@
                          (recur (+ k 1) (pj-kw-load L (pj-load-iface L (pj-padd L P nm) T d 0) T d)))))))))]   ; R6D: + its K line
     (if (and (pj-ok M1) (= (pj-l L pj-k-ifover) 0))   ; LINK: an interface entry that did not fit is refused below
       (let [P3 (pj-module M1 L P2 0)]
-        (if (pj-ok M1)
+        (if (pj-ok (pj-last-check M1 (pj-l L pj-k-asked) (pj-last-list L)))
           (let [w (pj-ls L pj-k-kwk (pj-n L))
                 P4 (pj-padd L P3 (pj-kw-lines M1 L P3 S2))]   ; R6D
             (pj-padd L P4 (pj-object M1 L P4 (string-concat S2 (string-concat (ck-r6b-lib-t S2 (pj-kw-table M1 L P4 0 S2)) (pj-trailer L P4 0))))))
@@ -1520,6 +1521,7 @@
 (defn- pj-lvisit [M :vector-i64 L :vector-i64 P :string m :i64] :string
   (let [T (io-read-file M (pj-p L P (pj-mf L m pj-mf-path)))
         nm (string-substring T 10 (pj-eol T 10))
+        asked (pj-last-note-obj L T (+ 11 (string-length nm)))
         w (-> L (pj-mset m pj-mf-state 1) (pj-mset m pj-mf-obj (pj-mf L m pj-mf-path)) (pj-mset m pj-mf-req0 (pj-l L pj-k-nreq)) (pj-mset m pj-mf-nreq 0) (pj-ls pj-k-errmod m))
         P1 P   ; LINK: the object text is not kept in P (8 MiB per string); pj-mf-obj = its path, read again by pj-lplace
         P2 (if (= (pj-mf L m pj-mf-entry) 1) (let [x (pj-mset L m pj-mf-name (pj-n L))] (pj-padd L P1 nm)) P1)
@@ -1859,6 +1861,29 @@
           (>= over 0) (pj-caps-refuse M V over true cpos)
           :else M)))
 
+;; ==== KOTOBA-1078: the last look at a whole program ======================================================================
+;; 30-lower compared each module's code with that module's own list. This compares the code of all modules in the image with the
+;; list of the program: what `amu check` prints (L[pj-w-base ..]) and what the limits and the policy read (L[pj-k-caps]).
+;; A module is counted where its code goes into the image, so one that is missing from the list is found.
+(def pj-k-asked 49)     ; what the code in the image asks for, the bits of ck-wire-bit
+(def pj-k-unknown 50)   ; how many objects were linked that do not say what they ask for
+(defn- pj-last-note [M :vector-i64 L :vector-i64] :vector-i64
+  (if (pj-ok M) (pj-ls L pj-k-asked (bit-or (pj-l L pj-k-asked) (vector-at M MM-CAPS-SIR))) L))
+;; an object with a metadata line says it there (field 5 of pj-incr-compile's M line, right after its first two lines)
+(defn- pj-last-note-obj [L :vector-i64 T :string at :i64] :vector-i64
+  (let [w (if (and (< at (string-length T)) (= (string-code-point-at T at) 77)) (pj-incr-parse-u64 (pj-incr-field (string-substring T at (pj-eol T at)) 5)) -1)]
+    (if (< w 0) (pj-ls L pj-k-unknown (inc (pj-l L pj-k-unknown))) (pj-ls L pj-k-asked (bit-or (pj-l L pj-k-asked) w)))))
+;; the list of the program, within the entry's limit
+(defn- pj-last-list [L :vector-i64] :i64
+  (let [lim (pj-caps-limit L)
+        printed (loop [w 0 acc 0] (if (>= w pj-w-n) acc (recur (+ w 1) (if (= (pj-l L (+ pj-w-base (* w pj-w-w))) 0) acc (bit-or acc (ck-wire-bit w))))))]
+    (bit-and (bit-and printed (pj-l L pj-k-caps)) (if (> lim 0) (- lim 1) -1))))
+(defn- pj-last-check [M :vector-i64 asked :i64 listed :i64] :vector-i64
+  (let [missing (bit-and asked (bit-not listed))]
+    (if (or (= missing 0) (not (pj-ok M))) M
+      (loop [w 0] (if (and (< w pj-w-n) (= (bit-and missing (ck-wire-bit w)) 0)) (recur (+ w 1))
+                    (vector-assoc! (pj-err M E-CAP-FAULT 0) MM-ERR-N w))))))
+
 ;; ==== KOTOBA-1064: in-process incremental KSEEDO1 module reuse (under --source-lock --object-dir) =========================
 ;; Each emitted KSEEDO1 carries an optional metadata line immediately after "N <ns>\n":
 ;;   M <entry> <src-sha256> <deps-iface-sha256> <iface-sha256> <used-caps>
@@ -1871,7 +1896,7 @@
 (def pj-k-incr-caps 45)   ; union of MM-CAPS across reused and emitted modules
 
 (defn- pj-incr-reset-l [LW :vector-i64] :vector-i64
-  (loop [i 0] (if (>= i 47) LW (let [w (vector-assoc! LW i 0)] (recur (+ i 1))))))
+  (loop [i 0] (if (>= i 51) LW (let [w (vector-assoc! LW i 0)] (recur (+ i 1))))))
 
 (defn- pj-incr-write [path :string text :string] :i64
   (let [b (vector-i64-from-bytes (string-to-utf8 text))
@@ -2034,9 +2059,13 @@
                                 (string-concat " " (string-concat isha
                                 (string-concat " " (string-concat (mem-u2dec ucaps) "\n"))))))))))
                           full (pj-incr-inject-meta raw nm mline)
-                          nw (pj-incr-write op full)]
-                      (if (= (io-exists op) 0)
-                        (let [xe (pj-err MW E-WRITE 0)] P)
+                          ;; KOTOBA-1078: a later build believes this line, so it must name everything the code asks for
+                          told (pj-last-note-obj (vector-alloc 64) full (+ 11 (string-length nm)))
+                          last (pj-last-check MW (pj-l LW0 pj-k-asked) (if (= (pj-l told pj-k-unknown) 0) (pj-l told pj-k-asked) 0))
+                          nw (if (pj-ok MW) (pj-incr-write op full) 0)]
+                      (cond (not (pj-ok MW)) (let [xe (pj-ls L pj-k-errmod m)] P)
+                        (= (io-exists op) 0) (let [xe (pj-err MW E-WRITE 0)] P)
+                        :else
                         (let [w (-> L (pj-mset m pj-mf-isha (pj-n L))
                                       (pj-ls pj-k-incr-tc (+ (pj-l L pj-k-incr-tc) 1))
                                       (pj-ls pj-k-incr-caps (bit-or (pj-l L pj-k-incr-caps) ucaps)))]
