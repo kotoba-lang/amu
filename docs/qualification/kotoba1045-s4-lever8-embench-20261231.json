@@ -1,6 +1,6 @@
 {
   "schema": "amu.embench.paired-ab.v1",
-  "generatedAt": "2026-12-31T20:10:06Z",
+  "generatedAt": "2026-12-31T21:45:00Z",
   "linear": "KOTOBA-1045",
   "node": "amu-s4-lever8",
   "host": "Linux x86_64 (gad, AMD RYZEN AI MAX+ 395 w/ Radeon 8060S)",
@@ -34,8 +34,10 @@
   },
   "lever8Compiler": {
     "path": "bin/amu-linux-x86_64",
-    "bytes": 8354816,
-    "sha256": "5db3aabda5539dc04251ee9c21af6792fb4a6f4d579e1cc54ebce12bbf3c7b6a"
+    "bytes": 8355176,
+    "sha256": "757778cc4c82579dcae9edf7ced1820cd8e07016da686f07127af2757f1c7fae",
+    "preMergeElfSha256": "5db3aabda5539dc04251ee9c21af6792fb4a6f4d579e1cc54ebce12bbf3c7b6a",
+    "byteIdenticalEmbenchElfsVsPreMerge": "19/19"
   },
   "loadAvg": {
     "start": "4.92 6.49 9.38 3/11348 3732459",
@@ -64,9 +66,12 @@
     "hostLoadNote": "24-round CPU and wall medians measured on gad (4.92 6.49 9.38 3/11348 3732459 -> 4.58 6.33 9.29 6/11262 3736492; pin CPU 9 100.00% idle / sibling CPU 25 98.04% idle). Zero samples discarded or adjusted."
   },
   "differentialFuzz": {
-    "x86_64LinuxFuel": "PASS 1856 agreed, 0 did not, 14 s",
-    "x86_64Kx64MultiModule224": "PASS 224 agreed, 0 did not, 0 s",
-    "x86_64Kx64MultiModule424": "PASS 424 agreed, 0 did not, 1 s"
+    "x86_64LinuxFuelCount500": "PASS 4556 agreed, 0 did not, 66 s",
+    "x86_64Kx64MultiModuleCount150": "PASS 624 agreed, 0 did not, 2 s",
+    "mapsModelCount150": "ok 150, sequences 2473, size<=32 71, size>31 79, 5.2 s",
+    "mapsProjects": "196 ok 0 bad",
+    "lastCheckKotoba1078": "PASS 71 of 71, 10 compilers broken on purpose",
+    "staticProfileGenerator": "PASS_NATIVE_STATIC_PROFILE_GENERATOR"
   },
   "kernels": {
     "aes-mix": {
@@ -600,6 +605,38 @@
       "base_branch_misses": 125149,
       "l8_branch_misses": 125319,
       "c_branch_misses": 128455
+    }
+  },
+  "baselineCompilerMergedOriginMain": {
+    "commit": "c65bee190e4af372a732443feb8e90b217c4962c",
+    "bytes": 8387392,
+    "sha256": "1e19d1b13827d8d1bf4b343d7a265e2ecd064e8595bc68dfd8a54f3097c39dd8"
+  },
+  "postMergeContendedVerificationRun": {
+    "note": "Honest AWAI-18 record: post-merge run vs c65bee190 executed while gad experienced a transient load burst (50.02 -> 56.50). Hardware PMU ratios reproduced identically (0.8158x insns, 0.7829x branches, 0.9456x cycles; zero kernel regressions in insns or branches). Post-merge binary 757778cc emitted 19/19 byte-identical Embench ELFs vs pre-merge 5db3aabd measured above at quiet load 4.92 -> 4.58.",
+    "pinCpu": 12,
+    "sibCpu": 28,
+    "pinIdleInitPct": 93.88,
+    "sibIdleInitPct": 90.2,
+    "loadAvg": {
+      "start": "50.02 29.91 17.90 5/10898 834747",
+      "end": "56.50 33.94 19.75 12/10877 862413"
+    },
+    "parityCount": "19/19",
+    "samplesDiscarded": 0,
+    "summary": {
+      "geoCpuBaseVsC": 2.2852,
+      "geoCpuLever8VsC": 1.9448,
+      "geoCpuLever8VsBase": 0.851,
+      "geoWallBaseVsC": 2.2157,
+      "geoWallLever8VsC": 1.8907,
+      "geoCyclesBaseVsC": 1.4124,
+      "geoCyclesLever8VsC": 1.3357,
+      "geoCyclesLever8VsBase": 0.9456,
+      "geoInstructionsLever8VsBase": 0.8158,
+      "geoInstructionsLever8VsC": 1.8513,
+      "geoBranchesLever8VsBase": 0.7829,
+      "geoBranchesLever8VsC": 2.4576
     }
   }
 }
