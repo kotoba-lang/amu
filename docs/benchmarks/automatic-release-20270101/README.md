@@ -1,6 +1,6 @@
 # Automatic arena release (KOTOBA-1071), 2027-01-01
 
-Measurements for automatic five-counter frame-mark arena release (`lw-ar-*`), deferred non-mutating tail-return rewriting (`lw-ar-br-ret`), `KOTOBA-1086` mutable map `w1` summary fix, Linux `--format public` `xs-on?` parity, and `KEXE_ARENA_POISON=1` clobber verification on top of `origin/main` `c65bee190` (PRs `#2063` and `#2062`; paired real-project runs used `b7f92b071`, and paired Embench / self-compile baseline / `--against` runs used `963366c7c` before `#2062` merged). Design rationale: [`docs/adr/0435-automatic-release-of-memory.md`](../../adr/0435-automatic-release-of-memory.md). Design score: [`design-decision.json`](design-decision.json). Raw JSON: [`raw-summary.json`](raw-summary.json).
+Measurements for automatic five-counter frame-mark arena release (`lw-ar-*`), deferred non-mutating tail-return rewriting (`lw-ar-br-ret`), `KOTOBA-1086` mutable map `w1` summary fix, Linux `--format public` `xs-on?` parity, `xa-movc` (`aarch64-linux` code size), `drv-c4` `(kb-sha-hw)` guard, Rule 32 `MM-TOK-CAP 1,097,728 -> 1,130,496` + `MM-OUT-CAP 11,796,480 -> 11,534,336` rebalance, and `KEXE_ARENA_POISON=1` (relocated to `G+856` / `0x758(%r9)`) clobber verification on top of `origin/main` `1ebb9af93` (PRs `#2063`, `#2062`, `#2064`, and `#2067`; paired real-project runs used `b7f92b071`, and paired Embench / self-compile baseline / `--against` runs used `963366c7c` before `#2062`/`#2064`/`#2067` merged). Design rationale: [`docs/adr/0435-automatic-release-of-memory.md`](../../adr/0435-automatic-release-of-memory.md). Design score: [`design-decision.json`](design-decision.json). Raw JSON: [`raw-summary.json`](raw-summary.json).
 
 ## Summary
 
@@ -12,14 +12,15 @@ Measurements for automatic five-counter frame-mark arena release (`lw-ar-*`), de
   - `refactor-suite`: `48.02 MB -> 4.31 MB` (**11.1x smaller RSS**), `54.223 -> 27.542 ms` (**7.946x C**, `1.969x` faster, `1,034.7M -> 585.4M` insns, `3,104 -> 35` minor faults, `KEXE_ARENA_POISON=1` PASS, all live `KEXE_ARENA_USE` counters `0`).
   - `ksl-manifest`: `49.67 MB -> 4.05 MB` (**12.3x smaller RSS**), `298.623 -> 85.782 ms` (**17.003x C**, `3.481x` faster, `6,652.9M -> 1,878.3M` insns, `6,629 -> 22` minor faults, `KEXE_ARENA_POISON=1` PASS, all live counters `0`).
   - `syntax-conv`: `4.05 MB -> 4.05 MB`, `0.960 -> 0.985 ms` (`2.99M -> 2.14M` insns, `KEXE_ARENA_POISON=1` PASS, all live counters `0`).
-- **Compiler self-compile (`seed/FULL-MANIFEST`, Linux x86-64 `c65bee190`-merged vs `963366c7c`):**
-  - Peak RSS: `678.83 MB (695,120 KB) -> 380.38 MB (389,504 KB) f1 / 388.46 MB (397,788 KB) f2` (**-44.0% / -42.8%**).
-  - Wall/user/sys time: `2.35 s (1.88 s user, 0.41 s sys) -> 3.37 s f1 (2.30 s user, 1.05 s sys) / 3.31 s f2 (2.33 s user, 0.96 s sys)`.
-  - Fixed point: `amu-new == exact-f1 == exact-f2` (`b4c8c548c55ed4441f58e3453c7b8fd3586ee86318c8be909d7b6c5649a93c3f`).
-  - Mac fixed-point container (`F1 == F2`): `95982077daf4a022064c3c0278a165aa7956234f927969f1d054c38af168699c`.
-- **Static table headroom (no Rule 32 raise; reuses `#2063` `MM-TOK-CAP=1,097,728`, `MM-NODE-CAP=917,504`):**
-  - `kir-execution-compiler`: `TOK 72,076` (floor `65,536`), `NODE 71,355` (floor `65,536`), `FN 1,554` (floor `256`).
-  - `definition-graph-whole-producer`: `TOK 72,538` (floor `65,536`), `NODE 71,812` (floor `65,536`), `FN 1,556` (floor `256`).
+- **Compiler self-compile (`seed/FULL-MANIFEST`, 64 modules, Linux x86-64 `1ebb9af93`-merged vs `963366c7c`):**
+  - Peak RSS: `678.83 MB (695,120 KB) -> 403.52 MB (413,200 KB) F1 / 405.00 MB (414,720 KB) F2 / 405.01 MB (414,728 KB) F3` (**-40.6% / -40.3% / -40.3%**).
+  - Wall/user/sys time: `2.35 s (1.88 s user, 0.41 s sys) -> 3.38 s F1 (3.34 s user, 0.03 s sys) / 3.26 s F2 (3.23 s user, 0.02 s sys) / 3.25 s F3 (3.21 s user, 0.03 s sys)` (measured on `gad@gad`).
+  - Fixed point: `amu-new == exact-f1 == exact-f2 == exact-f3` (`a00c109db86d77c9c9520afe9a5ca0bc0e50b9b2efadc2157e36227861a15b3d`, `8,915,320 B`).
+  - Mac fixed-point container (`F1 == F2`): `6c91be09807f54925a4e479a8d75d5a776ca04df709bf3b6fe778bd480e56fc1`.
+- **Static profile Rule 32 rebalance (`MM-TOK-CAP 1,097,728 -> 1,130,496`, `MM-OUT-CAP 11,796,480 -> 11,534,336`, `MM-WORDS = 33,390,592 < 2^25`, `163,840` words free):**
+  - Keeps `#2067`'s `MM-SIR-CAP = 720,896` and `MM-NODE-CAP = 917,504`; `xa-movc` enables returning `MM-OUT-CAP` to `11,534,336` (`kir-execution-compiler + 64` `aarch64-linux` is `9,902,296 B`, `1,632,040 B` below `MM-OUT-CAP`).
+  - Rule 32 evaluator (`owner-gates-policy.mts` `2026-12-18.4`, PR `#2066`, sole open capacity-raise PR): `agent-autonomous-execute`, `requiresOwner: false`, digest `d6262384e0a986154f10262c14b742a4f0b9d9f7def39fcb5da774e21da73c94` (`2027-01-01T01:39:39.440Z`).
+  - Measured `kir-execution-compiler` headroom (`1ebb9af93`-merged, pre-repin gate): `TOK [86,835, 86,893)` (floor `65,536`), `NODE [85,956, 86,015)` (floor `65,536`), `FN [1,504, 1,520)` (floor `256`).
 
 ## Real-project comparison
 
@@ -73,17 +74,22 @@ Linux x86-64 `perf stat -e instructions` (`new / 963366c7c`): **`0.99776x .. 1.0
 
 ## Lifetime safety, poison mode, and differential fuzzing
 
-- **`KEXE_ARENA_POISON=1` slow-path proof (`xr_all5`, `c65bee190`-merged):** `220,765,239 -> 293,868,074` insns (`+73,102,835` insns inside `kxrt-slot-256`, `rc=48`).
-- **`KOTOBA-1078` `fuzz/differential/last_check.py`:** `PASS 71 of 71, 10 compilers broken on purpose`.
-- **Negative UAF traps (`KEXE_ARENA_POISON=1`):** `uaf_neg_pair` and `uaf_neg_pair_raw` both trap `SIGILL` (`rc=120`).
-- **Budget controls (`KEXE_ARENA_POISON=1`):** `native-static-unscoped-budget.kotoba` and `native-profile-region-bound.kotoba` (`vectors=4194304`, `regions=1398101`) trap `:vector-table-exhausted` (`rc=120`).
-- **Linux x86-64 differential fuzzing with `--poison` (final `c65bee190`-merged tree, `6,485 / 6,485` agreed, `0` wrong, `0` UAF):**
-  - `cases` single: `154 / 154` (6 s)
+- **`KEXE_ARENA_POISON=1` slow-path proof (`xr_all5`):**
+  - Final `1ebb9af93`-merged (`G+856` / `0x758(%r9)`, non-root `gad@gad` with `perf_event_paranoid=4`): `rc=48`, 5-rep median `14.284 ms` normal vs `16.875 ms` poison.
+  - Pre-`#2064` `c65bee190`-merged (`G+832`, root `perf stat`): `220,765,239 -> 293,868,074` insns (`+73,102,835` insns inside `kxrt-slot-256`, `rc=48`).
+- **`KOTOBA-1078` `fuzz/differential/last_check.py`:** `PASS 71 of 71, 10 compilers broken on purpose` (`1ebb9af93`-merged).
+- **Negative UAF traps (`KEXE_ARENA_POISON=1`, `G+856`):** `uaf_neg_pair` and `uaf_neg_pair_raw` both trap `SIGILL` (`rc=120`).
+- **Budget controls (`KEXE_ARENA_POISON=1`, `G+856`):** `native-static-unscoped-budget.kotoba` and `native-profile-region-bound.kotoba` (`vectors=4194304`, `regions=1398101`) trap `:vector-table-exhausted` (`rc=120`).
+- **Embench `--no-crypto-hw` & `cids` (`1ebb9af93`-merged):** `19/19` extracted payloads exact match vs `seed/bench/registry-arm.kotoba`; `definition-cids seed/tests/native-profile-region-bound.kotoba` `SCANNED 2/2` (`main`, `__kotoba_loop_1`).
+- **`macos-code` differential fuzzing (`qemu-aarch64-static`, `1ebb9af93`-merged):** `PASS 193 agreed, 0 did not, 9 s` (`cases` `33 ok / 121 not-run-here`, `general` `80/80`, `vector` `80/80`).
+- **Linux x86-64 differential fuzzing with `--poison` (final `1ebb9af93`-merged tree, `1,085 / 1,085` agreed, `0` wrong, `0` UAF):**
+  - `cases` single: `154 / 154` (3 s)
   - `cases` `--project`: `131 / 131` (`23` unsplittable skipped, 3 s)
-  - 10 single-file modes (`general,vector,trap,diamond,shared,owner,holder,lines,fold,mapfree` x 500): `5,000 / 5,000` (76 s)
-  - 4 project modes (`shared,owner,holder,lines` x 300): `1,200 / 1,200` (21 s)
+  - 4 modes (`general,vector,shared,mapfree` × 200): `800 / 800` (12 s)
+- **Linux x86-64 differential fuzzing with `--poison` (pre-`#2064` `c65bee190`-merged tree, `6,485 / 6,485` agreed, `0` wrong, `0` UAF):**
+  - `cases` single `154 / 154` (6 s), `cases` `--project` `131 / 131` (`23` skipped, 3 s), 10 single-file modes × 500 `5,000 / 5,000` (76 s), 4 project modes × 300 `1,200 / 1,200` (21 s).
 - **Linux x86-64 differential fuzzing with `--poison` (pre-`#2062` merged `#2063` + `KOTOBA-1071`, `8,977 / 8,977` agreed, `0` wrong, `0` UAF):**
   - `cases` single `154 / 154` (1 s), `cases` `--project` `131 / 131` (`23` skipped, 1 s), 10 single-file modes x 500 `5,000 / 5,000` (38 s), 4 project modes x 300 `1,200 / 1,200` (10 s), `--against 963366c7c` (`escape,carry,hide,nopair,depth` x 500) `2,492 / 2,492` (`8` both-refused skipped, 42 s).
 - **macOS ARM64 differential fuzzing (`pre-merge b7f92b071` tree, `3,308 / 3,308` unique agreed, `0` wrong):**
   - `cases` single `154 / 154`, `cases` `--project` `131 / 131`, `general,vector,trap` `877 / 877` (`23` not-run at 600 s), `diamond..mapfree` x 150 `1,050 / 1,050`, `--project` `shared..lines` x 100 `400 / 400`, `--against` base `696 / 696` (`4` skipped, `50` not-run at 1200 s).
-- **Local checks:** `PASS_X86_BC_SAFETY`, `PASS_MAC_ARENA_SCOPE`, `PASS_ARENA_RECLAIM_RSS_GUARD`, `PASS_SEED_MANIFESTS 6 lists`, `PASS_ORDINARY_MACOS_CLI 191 native observations`, `PASS_PUBLIC_MACOS_PRODUCT`, `PASS_NATIVE_TABLE_HEADROOM`.
+- **Local checks:** 6 Rule 32 macOS safety checks (`boundaries`, `cross-module`, `determinism`, `omitted`, `vector-bounds`, `vector-write-bounds`), `PASS_X86_BC_SAFETY`, `PASS_MACOS_IMPORT_STUB_FACTS`, `PASS_MAC_ARENA_SCOPE`, `PASS_SEED_MANIFESTS 6 lists`, `PASS_ORDINARY_MACOS_CLI 191 native observations`, `PASS_PUBLIC_MACOS_PRODUCT`, `PASS_ALL_PINS_FIXED_POINT`, `PASS_ALL_PINS_CURRENT`, `gen-static-ns` byte-identical + negative controls.

@@ -9,13 +9,13 @@
   (if (= i n) M
     (xr-args (xg-load M (+ t i) (case i 0 0xb58b48 1 0x958b48 2 0x8d8b48 3 0x858b4c 4 0x8d8b4c 0)) t (inc i) n)))
 ;; KOTOBA-1071: a fill counter to its frame slot, or back: mov rcx,[r9+at] ; mov [rbp+slot],rcx.
-;; On write-back, when KEXE_ARENA_POISON=1 (byte [r9+1856] != 0), call context slot 256 (kxrt-slot-256)
+;; On write-back, when KEXE_ARENA_POISON=1 (byte [r9+1880] != 0), call context slot 256 (kxrt-slot-256)
 ;; with a 16-byte aligned stack and all caller-saved registers + r11/r12 preserved before restoring [r9+at].
 (defn- xr-arena [M :vector-i64 a :i64] :vector-i64
   (let [at (lw-ar-at a) c (lw-ar-counter a) home (xg-local (lw-ar-slot a))]
     (if (lw-ar-back? a)
       (-> M (xg-rbp-op 0x8b 1 home)
-          (xg-bytes 0xb98041 3) (xg-bytes 1856 4) (xg-byte 0) (xg-bytes 0x3a74 2)
+          (xg-bytes 0xb98041 3) (xg-bytes 1880 4) (xg-byte 0) (xg-bytes 0x3a74 2)
           (xg-bytes 0x56525150 4) (xg-byte 0x57)
           (xg-bytes 0x51415041 4) (xg-bytes 0x53415241 4) (xg-bytes 0x5441 2)
           (xg-bytes 0xe48949 3) (xg-bytes 0xf0e48348 4)

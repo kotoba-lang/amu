@@ -114,8 +114,8 @@
   [directory]
   (let [directory (pathlib/Path directory)
         names (vec (filter #(and (seq %) (not (.startswith % "#"))) (.splitlines (.read_text manifest))))]
-    (when (or (not= 63 (count names)) (not= 63 (count (set names))))
-      (fail "FULL-MANIFEST must contain 63 unique modules"))
+    (when (or (not= 64 (count names)) (not= 64 (count (set names))))
+      (fail "FULL-MANIFEST must contain 64 unique modules"))
     (let [unity (.joinpath directory "full-unity.kotoba")
           stream (.open unity "wb")
           sources (try

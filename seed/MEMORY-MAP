@@ -196,13 +196,24 @@
 ;; 65536 headroom floor (TOK 58130, NODE 57548). Raising static MM-TOK-CAP by 32768 entries (+131072 words, 1064960 -> 1097728)
 ;; and static MM-NODE-CAP by 32768 records (+262144 words, 884736 -> 917504) yields MM-WORDS 33128448 < 2^25 (425984 words free;
 ;; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24 runtime fixtures unchanged). Capacity only.
+;; SIR/OUT growth (2026-12-31, KOTOBA-1045 amu-s4 Lever 8 + PR #2064 64-module FULL-MANIFEST, owner-gates rule 32): host-entry hit
+;; E3001 at 688128 SIR records, and aarch64-linux --format static full+64 / kir-execution-compiler / definition-graph-whole-producer
+;; hit E5001 at 11534336 OUT bytes (full-compiler was 11526624 bytes). Raising static MM-SIR-CAP by 32768 records (+131072 words,
+;; 688128 -> 720896) and static MM-OUT-CAP by 262144 bytes (+262144 words, 11534336 -> 11796480) yields MM-WORDS 33521664 < 2^25
+;; (32768 words free; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24 runtime fixtures unchanged). Capacity only.
+;; TOK/OUT rebalance (2027-01-01, KOTOBA-1071, owner-gates rule 32): combining PR #2067 (1ebb9af93) with KOTOBA-1071 lowered
+;; kir-execution-compiler TOK headroom to ~54750 (below the 65536 floor), while xa-movc (seed/80-aarch64-linux.kotoba) keeps
+;; aarch64-linux kir-execution-compiler+64 at 9902296 bytes (1632040 bytes below 11534336). Returning static MM-OUT-CAP by
+;; 262144 bytes (11796480 -> 11534336) and raising static MM-TOK-CAP by 32768 entries (+131072 words, 1097728 -> 1130496)
+;; yields MM-WORDS 33390592 < 2^25 (163840 words free; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24 runtime
+;; fixtures unchanged). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
-;; [:s MM-TOK-CAP 1097728]
+;; [:s MM-TOK-CAP 1130496]
 ;; [:s MM-NODE-CAP 917504]
 ;; [:s MM-FN-CAP 10240]
-;; [:s MM-SIR-CAP 688128]
+;; [:s MM-SIR-CAP 720896]
 ;; [:s MM-CODE-CAP 2097152]
 ;; [:s MM-FIX-CAP 262144]
 ;; [:s MM-LITB-CAP 1048576]

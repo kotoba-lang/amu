@@ -52,29 +52,41 @@ for a value or call, it omits that write-back (costing memory, never correctness
    from releasing keys, values, or newly allocated nodes stored into an older map.
 
 4. **Backend support across targets.**
-   - `aarch64-macos` (`seed/41-a64gen.kotoba`): inline `gn-rt-arena` clearing vector items and the region map above
-     restored counters (required by the Mac runtime invariant); preserves `gn-dot-at?` and `mr-reader` guards.
+   - `aarch64-macos` (`seed/41-a64gen.kotoba`, `seed/90-drv.kotoba`): inline `gn-rt-arena` clearing vector items and the
+     region map above restored counters (required by the Mac runtime invariant); preserves `gn-dot-at?` and `mr-reader`
+     guards. In `drv-c4` (`seed/90-drv.kotoba`), `lw-ar-run` is gated on `(kb-sha-hw)` so `--no-crypto-hw`
+     `host-arm.kotoba` Embench payloads remain byte-identical to `seed/bench/registry-arm.kotoba` (`19/19`).
    - `x86_64-linux` (`seed/70-x86_64-linux.kotoba`, `seed/71-x86_64-runtime.kotoba`, `seed/75-x86_64-static.kotoba`,
      `seed/76-x86_64-static-rt.kotoba`): `xr-arena` emits a single predicted-not-taken branch
-     (`cmpb $0, 0x740(%r9); je +0x3a`) over a 16-byte-aligned slow path calling `kxrt-slot-256` when poison mode is
+     (`cmpb $0, 0x758(%r9); je +0x3a`) over a 16-byte-aligned slow path calling `kxrt-slot-256` when poison mode is
      active. `seed/98-x86_64-project.kotoba` calls `lw-ar-run-m`, enables `S[197]` (`xs-on?`, keeping `xs-rt? = 0`),
-     and runs `xg-sir-inline-loops-rng` excluding the stub range `[s0, s1)`.
+     and runs `xg-sir-inline-loops-rng` excluding the stub range `[st0, st1)`.
    - `aarch64-linux` (`seed/80-aarch64-linux.kotoba`) and `wasm32-wasi` (`seed/81-wasm32.kotoba`): corresponding
-     `lw-ar-op?` emitters and `lw-ar-run` hooks.
+     `lw-ar-op?` emitters and `lw-ar-run` hooks. On `aarch64-linux`, non-fixup constants in `[-65536, 65535]` use
+     1-word `xa-movc` (`MOVZ`/`MOVN`), keeping `kir-execution-compiler + 64` at `9,902,296 B` (`1,632,040 B` below
+     `MM-OUT-CAP = 11,534,336 B`).
 
 5. **Poison / clobber verification mode (`KEXE_ARENA_POISON=1`).**
-   In the static x86-64 runtime (`seed/76-x86_64-static-rt.kotoba`), setting `KEXE_ARENA_POISON=1` flips `G+832` so
+   In the static x86-64 runtime (`seed/76-x86_64-static-rt.kotoba`), setting `KEXE_ARENA_POISON=1` flips `G+856`
+   (`ctx+1880 = 0x758(%r9)`, relocated from `G+832` after PR `#2064` claimed `G+832` for `kxrt-sha-mode`) so
    every arena write-back (`kxrt-slot-256`) and explicit `arena-scope` exit (`kxrt-slot-232`) poisons all five released
    ranges (pairs, string bytes, vector records, vector items with high-water `G+760`, and regions). Any use-after-free
    on a released handle immediately traps with `SIGILL` (`rc=120`) instead of silently reading stale memory.
 
-6. **Static profile capacities unchanged (reuses `origin/main` `c65bee190`, PRs `#2063` and `#2062`).**
-   PR `#2063` (`KOTOBA-1045` amu-s4 Lever 7) already raised static `MM-TOK-CAP` to `1,097,728` and `MM-NODE-CAP` to
-   `917,504` (`MM-WORDS = 33,128,448 < 2^25`, `425,984` words free), and PR `#2062` (`KOTOBA-1078`) added
-   `MM-CAPS-SIR`, `CK-I64`, and `E-CAP-FAULT`. This change requires **no** additional static capacity bump and leaves
-   `seed/MEMORY-MAP`, `seed/00-ns.kotoba`, `seed/00-ns-static.kotoba`, `scripts/seed/check-static-profile-native.cljc`,
-   and `scripts/seed/selfhost-bootstrap.cljc` identical to `origin/main` `c65bee190`. Heap size, all 19 workloads,
-   and all 24 runtime fixtures are unchanged.
+6. **Static profile rebalance (`Rule 32` `MM-TOK-CAP 1,097,728 -> 1,130,496` & `MM-OUT-CAP 11,796,480 -> 11,534,336`).**
+   `origin/main` `1ebb9af93` (PRs `#2063`, `#2062`, `#2064`, and `#2067`) set `MM-TOK-CAP = 1,097,728`,
+   `MM-NODE-CAP = 917,504`, `MM-SIR-CAP = 720,896`, and `MM-OUT-CAP = 11,796,480` (`MM-WORDS = 33,521,664`).
+   Combining `1ebb9af93` with `KOTOBA-1071` kept `MM-SIR-CAP 720,896` sufficient for both `x86_64-linux` static and
+   `host-entry`, and `xa-movc` kept `aarch64-linux` `kir-execution-compiler + 64` at `9,902,296 B`, allowing
+   `MM-OUT-CAP` to return to `11,534,336` (`-262,144` words). Raising `MM-TOK-CAP` by `32,768` entries (`+131,072`
+   words, `1,097,728 -> 1,130,496`) yields `MM-WORDS = 33,390,592 < 2^25` (`163,840` words free) and restores
+   `kir-execution-compiler` headroom from `~54,750` to `TOK [86,835, 86,893)`, `NODE [85,956, 86,015)`, and
+   `FN [1,504, 1,520)` (well above the `65,536` / `65,536` / `256` floors). Core `seed/00-ns.kotoba`, heap size
+   (`1,765,120`), all 19 workloads, and all 24 runtime fixtures are unchanged. Evaluated under
+   `owner-gates-policy.mts` Rule 32 (`compiler-static-capacity-raise`, `version: "2026-12-18.4"`, `prNumber: 2066`,
+   `openCapacityRaisePrNumbers: [2066]`): `decision: "agent-autonomous-execute"`, `requiresOwner: false`,
+   `digest: "d6262384e0a986154f10262c14b742a4f0b9d9f7def39fcb5da774e21da73c94"`
+   (`evaluatedAt: "2027-01-01T01:39:39.440Z"`).
 
 ## Verification
 
@@ -82,13 +94,25 @@ Full raw numbers, Linux `perf record` breakdown of the remaining `refactor-suite
 tables live in `docs/benchmarks/automatic-release-20270101/`.
 - `refactor-suite`: M4 `48.23 -> 1.72 MB` (`2.106×` C, below C's `1.83 MB`); Linux `48.02 -> 4.31 MB` (`1.969×` faster).
 - `ksl-manifest`: M4 `48.31 -> 1.47 MB` (`3.693×` C, matches C); Linux `49.67 -> 4.05 MB` (`3.481×` faster).
-- Linux `FULL-MANIFEST` self-compile peak RSS (`c65bee190`-merged vs `963366c7c`'s `695,120 KB / 678.83 MB`):
-  `389,504 KB / 380.38 MB` f1 (`-44.0%`), `397,788 KB / 388.46 MB` f2 (`-42.8%`), `amu-new == F1 == F2`
-  (`b4c8c548c55ed4441f58e3453c7b8fd3586ee86318c8be909d7b6c5649a93c3f`).
+- Linux `FULL-MANIFEST` (64 modules) self-compile peak RSS (`1ebb9af93`-merged vs `963366c7c`'s `695,120 KB / 678.83 MB`):
+  `413,200 KB / 403.52 MB` F1 (`-40.6%`), `414,720 KB / 405.00 MB` F2 (`-40.3%`), `414,728 KB / 405.01 MB` F3 (`-40.3%`),
+  `amu-new == F1 == F2 == F3` (`a00c109db86d77c9c9520afe9a5ca0bc0e50b9b2efadc2157e36227861a15b3d`, `8,915,320 B`).
+- `gen-static-ns.kotoba` output byte-identical to `seed/00-ns-static.kotoba`; `zero-sir`, `missing-sir`, and
+  `missing-override` exit `1` with no output.
+- Embench `--no-crypto-hw` (`--target aarch64-macos`): `19/19` extracted payloads exact match vs `seed/bench/registry-arm.kotoba`.
+- `aarch64-linux` FN headroom (`kir-execution-compiler + 64`, `xa-movc`): `9,902,296 B` (`1,632,040 B` below `MM-OUT-CAP`).
+- `definition-cids seed/tests/native-profile-region-bound.kotoba`: `SCANNED 2/2` (`main`, `__kotoba_loop_1`).
 - Linux 19-kernel Embench `perf stat -e instructions` vs `963366c7c`: `0.99776× .. 1.00087×`; Apple M4 wall geomean: `0.9937×`.
 - `KOTOBA-1078` `fuzz/differential/last_check.py`: `PASS 71 of 71, 10 compilers broken on purpose`.
-- Differential fuzzing with `KEXE_ARENA_POISON=1` on Linux: `6,485 / 6,485` on the final `c65bee190`-merged tree
-  (`cases` single `154/154`, `cases` project `131/131`, 10 modes × 500 `5,000/5,000`, `--project` 4 modes × 300
-  `1,200/1,200`; `0` wrong, `0` UAF), alongside `8,977 / 8,977` (with `--against 963366c7c`) on the pre-`#2062` merged
-  tree, dedicated negative UAF traps (`SIGILL`, `rc=120`), and macOS ARM64 fuzzing (`3,308 / 3,308` unique agreed,
+- `G+856` poison & trap proofs: `xr_all5` (`rc=48`, 5-rep median `14.284 ms` normal vs `16.875 ms` poison on `gad@gad`;
+  earlier root `perf stat` on `c65bee190`-merged `G+832`: `220,765,239 -> 293,868,074` insns) and all 4 negative/budget
+  traps (`uaf_neg_pair`, `uaf_neg_pair_raw`, `native-static-unscoped-budget`, `native-profile-region-bound`) exit `rc=120`.
+- `macos-code` differential fuzzing (`qemu-aarch64-static`, `1ebb9af93`-merged): `PASS 193 agreed, 0 did not` (9 s).
+- Differential fuzzing with `KEXE_ARENA_POISON=1` on Linux: `1,085 / 1,085` agreed (`cases` single `154/154`, `cases`
+  project `131/131` with `23` skipped, `general,vector,shared,mapfree` × 200 `800/800`; `0` wrong, `0` UAF) on the final
+  `1ebb9af93`-merged tree, alongside `6,485 / 6,485` on the pre-`#2064` `c65bee190`-merged tree and `8,977 / 8,977`
+  (with `--against 963366c7c`) on the pre-`#2062` merged tree, plus macOS ARM64 fuzzing (`3,308 / 3,308` unique agreed,
   `0` wrong on pre-merge `b7f92b071` tree).
+- Six Rule 32 macOS safety checks (`boundaries`, `cross-module`, `determinism`, `omitted`, `vector-bounds`,
+  `vector-write-bounds`), `PASS_X86_BC_SAFETY`, `PASS_MACOS_IMPORT_STUB_FACTS`, `PASS_MAC_ARENA_SCOPE`, and
+  `PASS_ALL_PINS_FIXED_POINT` / `PASS_ALL_PINS_CURRENT` all passed.

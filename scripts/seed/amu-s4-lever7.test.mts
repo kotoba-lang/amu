@@ -234,18 +234,19 @@ describe("KOTOBA-1045 amu-s4 Lever 7: slot 209 vector-assoc, 4x unroll, cmp-bin 
         assert.doesNotMatch(d, /\bmovdqu\b/, `${fn} must not emit movdqu vector-copy on promoted single-user vector-assoc`);
       }
 
-      // 4x counted loop unrolling in fir-tap
+      // 4x counted loop unrolling in fir-tap (Lever 7 runtime divisibility guard or Lever 8 static 4x stride)
       const ft = fnDisasm(dis.stdout, "fir-tap");
-      assert.match(ft, /testb\s+\$0x3,\s*%r10b/, "fir-tap must emit 4x unroll trip-count divisibility guard");
-      const ftLoads = ft.match(/movq\s+\(%r\w+,%r\w+,8\),/g) ?? [];
+      assert.match(ft, /testb\s+\$0x3,\s*%r10b|addq\s+\$0x4,\s*%r\w+/, "fir-tap must emit 4x unroll guard or static 4x stride");
+      const ftLoads = ft.match(/movq\s+(?:0x[0-9a-f]+)?\(%r\w+,%r\w+,8\),/g) ?? [];
       assert.ok(ftLoads.length >= 8, `fir-tap 4x unroll must emit >=8 vector loads (2x4 unrolled), got ${ftLoads.length}`);
 
       // OP-CMP + OP-UN NOT + OP-BIN AND/OR fusion in find-min-idx
+      // Lever 7 emitted movzbl %cl,%ecx + andq %rcx,%rax; Lever 8 S[204] bool-%rax tracking tightens it to andb %cl,%al.
       const fm = fnDisasm(dis.stdout, "find-min-idx");
       assert.match(fm, /\bsetne\s+%al\b/, "find-min-idx must fold (not= i skip) into setne %al");
       assert.match(fm, /\bsetg\s+%cl\b/, "find-min-idx must fuse (> val 0) into setg %cl");
-      assert.match(fm, /\bmovzbl\s+%cl,\s*%ecx\b/, "find-min-idx must zero-extend %cl to %ecx");
-      assert.match(fm, /\bandq\s+%rcx,\s*%rax\b/, "find-min-idx must fuse AND directly into %rax");
+      assert.match(fm, /\bmovzbl\s+%cl,\s*%ecx\b|\bandb\s+%cl,\s*%al\b/, "find-min-idx must fuse boolean AND via movzbl+andq or S[204] andb %cl, %al");
+      assert.match(fm, /\bandq\s+%rcx,\s*%rax\b|\bandb\s+%cl,\s*%al\b/, "find-min-idx must fuse AND directly into %rax/%al");
       assert.doesNotMatch(fm, /\bxorq\s+\$0x1,\s*%rax\b/, "find-min-idx must not emit xorq $0x1, %rax");
 
       // Pre-loop Vmod==2 vcache prologue prefill in main
