@@ -1,0 +1,7 @@
+;; expect: 39024
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- choose [k :i64] [:fn [[:i64] :i64]] (if (= k 3) (fn [q] (pair q k)) (fn [q] (pair k q))))
+(defn- call [f [:fn [[:i64] :i64]] n :i64 k :i64] :i64 (if (= k 0) (f n) (let [r (call f n (- k 1)) t (string-concat "a" "b")] (if (= (string-length t) 2) r 0))))
+(defn- top [f [:fn [[:i64] :i64]] n :i64 k :i64] :i64 (let [r (call f n k) t (string-concat "a" "b")] (if (= (string-length t) 2) r (top f n k))))
+(defn main [] :i64 (let [f (choose (string-length "abc")) a (top f 4 1) b (top f 5 2)] (+ (use a) (* 7 (use b)))))

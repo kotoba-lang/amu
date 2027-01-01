@@ -1,0 +1,8 @@
+;; expect: 1144
+(ns t (:export [main]))
+(defrecord Pt [x :i64 y :i64])
+(defn- mk [x y] (->Pt x y))
+(defn- sx [p] :i64 (:x p))
+(defn main [] :i64
+  (let [a (mk 11 22) b (mk 33 44)]
+    (+ (* 100 (sx a)) (:y b))))

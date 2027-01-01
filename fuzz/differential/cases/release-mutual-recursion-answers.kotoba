@@ -1,0 +1,6 @@
+;; expect: 18004
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- a [n :i64] :i64 (if (= n 0) (pair 9 8) (let [t (string-concat "x" "y") r (b (- n 1))] (if (= n 2) (pair (pair-first r) n) r))))
+(defn- b [n :i64] :i64 (if (= n 0) 0 (let [r (a (- n 1)) t (pair 1 2)] r)))
+(defn main [] :i64 (let [p (a 4) q (pair 50 60) r (a 2)] (+ (use p) (use r))))

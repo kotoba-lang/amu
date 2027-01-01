@@ -1,0 +1,6 @@
+;; expect: 505012
+(ns t (:export [main]))
+(defn- count-down [n :i64 a :i64] :i64 (if (= n 0) a (count-down (- n 1) (+ a 1))))
+(defn- go [v :vector-i64 n :i64] :i64
+  (if (= (vector-count (vector-alloc n)) 9) 0 (loop [i 0] (if (= i n) (count-down n 7) (let [y (vector-assoc! v i 50)] (recur (+ i 1)))))))
+(defn main [] :i64 (let [v [1 2 3 4 5] w (vector-conj v 6) a (go v 4) x [7 7 7 7 7 7] y [8 8 8 8 8 8]] (+ a (+ (* 1000 (+ (* 10 (vector-at v 0)) (vector-at v 4))) (vector-at w 0)))))

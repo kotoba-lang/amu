@@ -1,0 +1,9 @@
+;; expect: 8012
+;; KOTOBA-1071: the value that was put into a large map comes out again
+(ns t (:export [main]))
+(defn- mk [n :i64] [:map :i64 :string] (loop [i 0 m (typed-map-new [:map :i64 :string])] (if (= i n) m (recur (+ i 1) (assoc m i (string-from-i64 (+ 7000 i)))))))
+(defn- noise [n :i64] :i64 (loop [i 0 t 0] (if (= i n) t (recur (+ i 1) (+ t (string-length (string-concat (string-from-i64 i) "zzzz")) (vector-count [i i i]))))))
+(defn- num [s :string] :i64 (loop [i 0 t 0] (if (= i (string-length s)) t (recur (+ i 1) (+ (* t 10) (- (string-code-point-at s i) 48))))))
+(defn- pick [m [:map :i64 :string] v :string] :string (get (assoc m 5 v) 5 ""))
+(defn- go [n :i64] :string (pick (mk n) (string-from-i64 8012)))
+(defn main [] :i64 (let [r (go 40) z (noise 300)] (+ (* 0 z) (num r))))

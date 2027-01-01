@@ -1,0 +1,10 @@
+;; expect: 1222
+(ns t (:export [main]))
+(defn main [] :i64
+  (let [v (vector-alloc 4)]
+    (let [z (loop [i 0]
+              (if (= i 4) 0
+                (let [z1 (vector-assoc! v i (pair (+ i 10) (+ i 20)))]
+                  (recur (+ i 1)))))]
+      (let [p (vector-at v 2)]
+        (+ (* 100 (pair-first p)) (pair-second p))))))

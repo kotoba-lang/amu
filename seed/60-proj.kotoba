@@ -77,6 +77,12 @@
 (def pj-k-owncpy 34)  ; byte offset of that text's copy in the trailer of the module being compiled (-1: none)
 (def pj-k-ownlen 35)  ; its length
 (def pj-if-sch 15)    ; P index of the entry's record schemas ("\n:kw [:record :kw [..]]" pieces), "" when none
+;; KOTOBA-1071: what the functions say about memory (three words, seed/30-lower lw-ar-*), for the modules that call them
+(def pj-if-sum 11)        ; where in L the words of the entry's first clause are; the other clauses follow. 0: not known
+(def pj-k-nsum 48)        ; clauses with words
+(def pj-q-base 32768)     ; stub clause -> where its words are (pj-t-cap words)
+(def pj-g-base 49152)     ; the words of the functions of the module being compiled (MM-FN-CAP * 3 = 30720)
+(def pj-y-base 79872) (def pj-y-cap 6144)   ; the words of the exported clauses (79872 + 6144*3 = 98304 = pj-o-base)
 (def pj-img-base 495616)
 (def pj-max-depth 64) (def pj-max-edges 4096) (def pj-max-bytes 8388608)
 ;; ==== LINK (agent LINK, rung r6h, 2026-10-04): link capacity ===============================================================
@@ -773,7 +779,10 @@
           (>= (- e (pj-mf L (pj-l L pj-k-errmod) pj-mf-if0)) 4095) (let [w (pj-err M E-PROJ-EDGES 0)] P)   ; LINK: S lines code entry < 4096
           :else (let [w (-> L (pj-iset e pj-if-name (pj-n L)) (pj-iset e pj-if-text (+ (pj-n L) 1)) (pj-iset e pj-if-sch (+ (pj-n L) 2))
                             (pj-iset e pj-if-ncl ncl) (pj-ls pj-k-nif (+ e 1)))
-                      w2 (loop [k 0] (if (>= k ncl) 0 (let [x (pj-iset L e (+ pj-if-off0 k) (+ base (* (- (pj-ff M (+ f0 k) FF-CODE) 1) 4)))] (recur (+ k 1)))))]
+                      w2 (loop [k 0] (if (>= k ncl) 0 (let [x (pj-iset L e (+ pj-if-off0 k) (+ base (* (- (pj-ff M (+ f0 k) FF-CODE) 1) 4)))] (recur (+ k 1)))))
+                      ns (pj-l L pj-k-nsum) known (<= (+ ns ncl) pj-y-cap)
+                      w3 (loop [k 0] (if (or (not known) (>= k (* 3 ncl))) 0 (let [x (pj-ls L (+ pj-y-base (* 3 ns) k) (pj-l L (+ pj-g-base (* 3 f0) k)))] (recur (+ k 1)))))
+                      w4 (if known (-> L (pj-iset e pj-if-sum (+ pj-y-base (* 3 ns))) (pj-ls pj-k-nsum (+ ns ncl))) (pj-iset L e pj-if-sum 0))]
                   (pj-padd L (pj-padd L (pj-padd L P s) txt) sch)))))
 
 ;; ---- KOTOBA-1045: exported generics ----
@@ -859,6 +868,7 @@
         w (loop [k 0]
             (if (>= k ncl) 0
               (let [x (pj-ls L (+ pj-t-base k0 k) (pj-if L e (+ pj-if-off0 k)))
+                    s (pj-if L e pj-if-sum) z (pj-ls L (+ pj-q-base k0 k) (if (= s 0) 0 (+ s (* 3 k))))
                     y (pj-ls L (+ pj-u-base k0 k) (+ (* (+ (* (- r (pj-mf L (pj-l L pj-k-errmod) pj-mf-req0)) 4096) el) 8) k))]
                 (recur (+ k 1)))))
         w2 (pj-ls L pj-k-nstub (+ k0 ncl))]
@@ -1198,7 +1208,7 @@
         ;; KOTOBA-1080: --entry-main: the entry module's main, once its types are settled
         M1 (if (and (pj-ok M0) (= (pj-mf L (pj-l L pj-k-errmod) pj-mf-entry) 1) (not (ck-hint-again? H M0))) (drv-main-argv M0 S) M0)]
     (if (pj-ok M1)
-      (let [M2 (lw-run M1)] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
+      (let [M2 (lw-ar-run-m (lw-run M1) S 0 L pj-q-base pj-g-base (pj-l L pj-k-stub0) (pj-l L pj-k-nstub))] (if (pj-ok M2) (let [M3 (gn-emit-ac (gn-run-open M2 (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)))] (if (pj-ok M3) (pj-c5 M3 L) M3)) M2))
       M1)))
 (defn- pj-c3 [M :vector-i64 L :vector-i64 S :string H :vector-i64] :vector-i64
   (let [M1 (nm-run M S)]
@@ -1468,7 +1478,7 @@
                   rs (if (< tb e) (string-substring T (+ tb 1) e) "")]
               (if (or (>= tb e) (not= (pj-tab T (+ tb 1) e) e) (not (pj-esc-ok? rt)) (not (pj-esc-ok? rs)))
                 (let [xo (pj-ls L pj-k-ifover 1)] (recur (+ e 1) P))
-                (let [w2 (-> L (pj-iset x pj-if-name (pj-n L)) (pj-iset x pj-if-text (+ (pj-n L) 1)) (pj-iset x pj-if-sch (+ (pj-n L) 2)) (pj-iset x pj-if-ncl ncl)
+                (let [w2 (-> L (pj-iset x pj-if-name (pj-n L)) (pj-iset x pj-if-text (+ (pj-n L) 1)) (pj-iset x pj-if-sch (+ (pj-n L) 2)) (pj-iset x pj-if-ncl ncl) (pj-iset x pj-if-sum 0)
                                (pj-ls pj-k-nif (+ x 1)) (pj-mset d pj-mf-nif (+ (pj-mf L d pj-mf-nif) 1)))]
                   ;; Single literal TAB separates escaped text and escaped schema pieces.
                   (recur (+ e 1) (pj-padd L (pj-padd L (pj-padd L P (string-substring T nb ne)) (pj-unesc rt)) (pj-unesc rs))))))
@@ -1486,6 +1496,37 @@
 
 (defn- pj-objpath [L :vector-i64 P :string nm :string] :string
   (string-concat (pj-p L P (pj-l L pj-k-root0)) (string-concat "/" (pj-kso-file nm))))
+
+;; KOTOBA-1071: the Y line of module 0: the three words of every clause of its interface entries, in their order (pj-if-sum). It
+;; is part of the interface hash: a module that was compiled with other words is compiled again
+(defn- pj-sum-text [V :vector-i64 a :i64 b :i64] :string
+  (cond (>= a b) ""
+        (= (+ a 1) b) (string-concat (mem-u2dec (vector-at V a)) " ")
+        :else (let [m (quot (+ a b) 2)] (string-concat (pj-sum-text V a m) (pj-sum-text V m b)))))
+(defn- pj-sum-line [L :vector-i64] :string
+  (let [e0 (pj-mf L 0 pj-mf-if0) e1 (+ e0 (pj-mf L 0 pj-mf-nif))
+        n (loop [e e0 n 0] (if (>= e e1) n (recur (+ e 1) (+ n (* 3 (pj-if L e pj-if-ncl))))))
+        V (vector-alloc n)
+        w (loop [e e0 at 0]
+            (if (>= e e1) at
+              (let [n (* 3 (pj-if L e pj-if-ncl)) s (pj-if L e pj-if-sum)]
+                (recur (+ e 1) (loop [k 0 at at]
+                                 (if (= k n) at
+                                   (let [x (vector-assoc! V at (cond (> s 0) (pj-l L (+ s k)) (= (rem k 3) 1) lw-ar-unknown :else 0))] (recur (+ k 1) (+ at 1)))))))))]
+    (string-concat "Y " (string-concat (pj-sum-text V 0 n) "\n"))))
+;; the Y line of object text T for the entries of module d; nothing is known when it does not fit them
+(defn- pj-sum-load [L :vector-i64 T :string d :i64] :i64
+  (let [Y (pj-incr-line T 89) z (string-length Y) e0 (pj-mf L d pj-mf-if0) e1 (+ e0 (pj-mf L d pj-mf-nif)) ns0 (pj-l L pj-k-nsum)]
+    (loop [e e0 p 2 ns ns0]
+      (if (>= e e1)
+        (if (= p z) (let [w (pj-ls L pj-k-nsum ns)] 1)
+          (loop [e e0] (if (>= e e1) 0 (let [w (pj-iset L e pj-if-sum 0)] (recur (+ e 1))))))
+        (let [ncl (pj-if L e pj-if-ncl) at (+ pj-y-base (* 3 ns)) fits (<= (+ ns ncl) pj-y-cap)
+              q (loop [k 0 p p]
+                  (if (or (= k (* 3 ncl)) (>= p z)) p
+                    (let [b (pj-sp Y p) w (if fits (pj-ls L (+ at k) (pj-dec Y p b)) L)] (recur (+ k 1) (+ b 1)))))
+              w (if fits (pj-iset L e pj-if-sum at) L)]
+          (recur (+ e 1) q (if fits (+ ns ncl) ns)))))))
 
 ;; emit: module 0 (the file at P[path]) against the objects of its requires; returns P, the object text is the last string
 (defn- pj-emit [M :vector-i64 L :vector-i64 P :string path :i64 entry :i64] :string
@@ -1507,12 +1548,12 @@
                      (if (not (pj-obj-ok T nm))
                        (let [x (pj-err M1 E-PROJ-OBJ (pj-rf L r pj-rf-node))] P)
                        (let [y (-> L (pj-add-mod (pj-n L) (pj-n L)) (pj-mset d pj-mf-state 3) (pj-rset r pj-rf-mod d))]
-                         (recur (+ k 1) (pj-kw-load L (pj-load-iface L (pj-padd L P nm) T d 0) T d)))))))))]   ; R6D: + its K line
+                         (let [Q (pj-load-iface L (pj-padd L P nm) T d 0) z (pj-sum-load L T d)] (recur (+ k 1) (pj-kw-load L Q T d))))))))))]   ; R6D: + its K line
     (if (and (pj-ok M1) (= (pj-l L pj-k-ifover) 0))   ; LINK: an interface entry that did not fit is refused below
       (let [P3 (pj-module M1 L P2 0)]
         (if (pj-ok (pj-last-check M1 (pj-l L pj-k-asked) (pj-last-list L)))
           (let [w (pj-ls L pj-k-kwk (pj-n L))
-                P4 (pj-padd L P3 (pj-kw-lines M1 L P3 S2))]   ; R6D
+                P4 (pj-padd L P3 (string-concat (pj-kw-lines M1 L P3 S2) (pj-sum-line L)))]   ; R6D
             (pj-padd L P4 (pj-object M1 L P4 (string-concat S2 (string-concat (ck-r6b-lib-t S2 (pj-kw-table M1 L P4 0 S2)) (pj-trailer L P4 0))))))
           P3))   ; R6B, R6C: library before the trailer (pj-module)
       (let [x (if (pj-ok M1) (pj-err M1 E-PROJ-EDGES 0) M1)] P2))))
@@ -1888,8 +1929,8 @@
 ;; Each emitted KSEEDO1 carries an optional metadata line immediately after "N <ns>\n":
 ;;   M <entry> <src-sha256> <deps-iface-sha256> <iface-sha256> <used-caps>
 ;; Existing readers (pj-load-iface, pj-kw-load, pj-lvisit, pj-lplace2, pj-lcontainer) skip unknown record letters.
-;; iface-sha256 hashes the semantic interface (E lines WITHOUT blob offsets + K line) so body-only edits never
-;; invalidate callers; signature/schema/keyword changes change iface-sha256 and cascade transitively.
+;; iface-sha256 hashes the semantic interface (E lines WITHOUT blob offsets + K line + Y line). A body-only edit invalidates
+;; callers only when it changes what a function does with memory (Y, KOTOBA-1071); signature/schema/keyword changes change iface-sha256 and cascade transitively.
 (def pj-mf-isha 21)       ; P index of module's semantic interface SHA-256
 (def pj-k-incr-tc 43)     ; modules typechecked & emitted this run
 (def pj-k-incr-reuse 44)  ; modules reused from verified KSEEDO1 objects
@@ -1912,6 +1953,8 @@
           (string-substring T i e)
           (recur (+ e 1)))))))
 
+(defn- pj-incr-hashed [T :string] :string (string-concat (pj-incr-line T 75) (string-concat "\n" (pj-incr-line T 89))))   ; the K and Y lines
+
 (defn- pj-incr-field [s :string idx :i64] :string
   (let [n (string-length s)]
     (loop [a 0 k 0]
@@ -1919,7 +1962,7 @@
         (let [sp (pj-sp s a)]
           (if (= k idx) (string-substring s a sp) (recur (+ sp 1) (+ k 1))))))))
 
-;; Semantic interface hash: each E line with <off>.. stripped + K line.
+;; Semantic interface hash: each E line with <off>.. stripped + K line + Y line.
 (defn- pj-incr-iface-hash [LW :vector-i64 PW :string kwline :string] :string
   (let [e0 (pj-mf LW 0 pj-mf-if0)
         ne (pj-mf LW 0 pj-mf-nif)
@@ -1998,7 +2041,7 @@
            (string=? (pj-incr-field ml 3) deps-sha)
            (pj-incr-hex64? isha)
            (>= (pj-incr-parse-u64 (pj-incr-field ml 5)) 0)
-           (pj-e-hash-ok? T kl isha)))))
+           (pj-e-hash-ok? T (pj-incr-hashed T) isha)))))
 
 ;; true when the capabilities recorded in object T are within the entry's list (no list: always)
 (defn- pj-caps-within? [L :vector-i64 T :string] :bool
@@ -2050,8 +2093,7 @@
                   (if (not (pj-ok MW))
                     (let [xe (pj-ls L pj-k-errmod m)] P)
                     (let [raw (pj-p LW0 PW2 (- (pj-n LW0) 1))
-                          kl (pj-incr-line raw 75)
-                          isha (pj-incr-iface-hash LW0 PW2 (string-concat kl "\n"))
+                          isha (pj-incr-iface-hash LW0 PW2 (string-concat (pj-incr-hashed raw) "\n"))
                           ucaps (pj-l LW0 pj-k-caps)
                           mline (string-concat "M " (string-concat (mem-u2dec entry)
                                 (string-concat " " (string-concat src-sha

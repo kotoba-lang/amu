@@ -33,6 +33,11 @@
       (xa-w (bit-or 0xF2A00000 (bit-or (i64-shift-left (bit-and (u64-shift-right v 16) 65535) 5) d)))
       (xa-w (bit-or 0xF2C00000 (bit-or (i64-shift-left (bit-and (u64-shift-right v 32) 65535) 5) d)))
       (xa-w (bit-or 0xF2E00000 (bit-or (i64-shift-left (bit-and (u64-shift-right v 48) 65535) 5) d)))))
+;; Xd := constant v (1 word for -65536..65535, else 4 words via xa-mov64; never fixup-patched)
+(defn- xa-movc [M :vector-i64 d :i64 v :i64] :vector-i64
+  (cond (and (>= v 0) (< v 65536)) (xa-w M (bit-or 0xD2800000 (bit-or (i64-shift-left v 5) d)))
+        (and (>= v -65536) (< v 0)) (xa-w M (bit-or 0x92800000 (bit-or (i64-shift-left (bit-and (bit-not v) 65535) 5) d)))
+        :else (xa-mov64 M d v)))
 ;; Xd := absolute address, patched by fixup kind (14 FN, 16 data, 17 literal)
 (defn- xa-abs [M :vector-i64 d :i64 kind :i64 target :i64] :vector-i64
   (xa-mov64 (xa-fixrec M kind target) d 0))
@@ -144,6 +149,10 @@
   (if (and (<= c 5) (xg-tail? M (inc i) t 64))
     (-> M (xa-args t 0 c) (xa-x7) (xa-epilogue) (xa-fixrec 11 f) (xa-w 0x14000000))
     (-> M (xa-args t 0 c) (xa-x7) (xa-fixrec 11 f) (xa-w 0x94000000) (xa-x7) (xa-st 0 t))))
+;; KOTOBA-1071: a fill counter to its frame slot, or back: ldr x9,[x7,at] ; str x9,slot
+(defn- xa-arena [M :vector-i64 a :i64] :vector-i64
+  (let [w (bit-or (i64-shift-left (quot (lw-ar-at a) 8) 10) 0xE9) home (xg-local (lw-ar-slot a))]
+    (if (lw-ar-back? a) (-> M (xa-ldr 9 home) (xa-w (bit-or 0xF9000000 w))) (-> M (xa-w (bit-or 0xF9400000 w)) (xa-str 9 home)))))
 ;; helper slot call: x0 = context, operands already in x1..
 (defn- xa-slot [M :vector-i64 slot :i64] :vector-i64
   (if (ac-slot? slot)
@@ -161,12 +170,12 @@
   (if (= slot RT-VECTOR-OWN) (xa-own M t)
     (-> M (xa-rt-args t 0 n) (xa-slot slot) (xa-st 0 t))))
 (defn- xa-cap [M :vector-i64 wire :i64 kind :i64 t :i64] :vector-i64
-  (if (= kind CK-I64) (-> M (xa-lt 2 t) (xa-mov64 1 wire) (xa-slot RT-CAP-CALL) (xa-st 0 t))
-    (-> M (xa-lt 4 t) (xa-mov64 1 wire) (xa-mov64 2 kind) (xa-mov64 3 kind)
+  (if (= kind CK-I64) (-> M (xa-lt 2 t) (xa-movc 1 wire) (xa-slot RT-CAP-CALL) (xa-st 0 t))
+    (-> M (xa-lt 4 t) (xa-movc 1 wire) (xa-movc 2 kind) (xa-movc 3 kind)
         (xa-slot RT-TYPED-CAP-CALL) (xa-st 0 t))))
 (defn- xa-str-lit [M :vector-i64 t :i64 lit :i64] :vector-i64
   (-> M (xa-fixrec 15 lit) (xa-mov64 1 0)
-      (xa-mov64 2 (vector-at M (+ MM-LIT-BASE (* lit MM-LIT-W) LF-LEN)))
+      (xa-movc 2 (vector-at M (+ MM-LIT-BASE (* lit MM-LIT-W) LF-LEN)))
       (xa-slot RT-PAIR-NEW) (xa-st 0 t)))
 ;; vectors: vector_alloc(n) into the scratch word, then assoc_in_place per item
 (defn- xa-scratch [M :vector-i64] :i64 (xr-scratch M))
@@ -175,13 +184,13 @@
     (xa-vec-items
       (-> (if (= lit 0) (xa-lt M 3 (+ t k))
             (-> M (xa-abs 16 17 lit) (xa-w (bit-or 0xF9400203 (i64-shift-left k 10)))))
-          (xa-ldr 1 (xa-scratch M)) (xa-mov64 2 k) (xa-slot RT-VECTOR-ASSOC-IN-PLACE)) t (inc k) n lit)))
+          (xa-ldr 1 (xa-scratch M)) (xa-movc 2 k) (xa-slot RT-VECTOR-ASSOC-IN-PLACE)) t (inc k) n lit)))
 (defn- xa-vec [M :vector-i64 t :i64 n :i64 lit :i64] :vector-i64
-  (-> M (xa-mov64 1 n) (xa-slot RT-VECTOR-ALLOC) (xa-str 0 (xa-scratch M))
+  (-> M (xa-movc 1 n) (xa-slot RT-VECTOR-ALLOC) (xa-str 0 (xa-scratch M))
       (xa-vec-items t 0 n lit) (xa-ldr 9 (xa-scratch M)) (xa-st 9 t)))
 (defn- xa-tab [M :vector-i64 t :i64 lit :i64 n :i64] :vector-i64
   ;; unsigned bounds check, then ldr x9, [x16, x9, lsl #3]
-  (-> M (xa-lt 9 t) (xa-mov64 10 n) (xa-w 0xEB0A013F) (xa-w 0x54000043) (xa-w (enc-brk 257))
+  (-> M (xa-lt 9 t) (xa-movc 10 n) (xa-w 0xEB0A013F) (xa-w 0x54000043) (xa-w (enc-brk 257))
       (xa-abs 16 17 lit) (xa-w 0xF8697A09) (xa-st 9 t)))
 (defn- xa-calli [M :vector-i64 i :i64 t :i64 c :i64] :vector-i64
   (let [v (-> M (xa-args t 0 c) (xa-lt 16 (+ t c)) (xa-x7))]
@@ -283,7 +292,7 @@
           (xa-w (bit-or 0x910003FD (i64-shift-left (- F 16) 10)))
           (xa-b2-store-regs 5 n) (xa-b2-copy-stack 8 n)
           (xa-abs 7 16 0) (xa-w 0xF94004F0) (xa-w (bit-or 0xF90003F0 (i64-shift-left fs 10)))
-          (xa-mov64 16 XB-CALL-FUEL) (xa-w 0xF90004F0)
+          (xa-movc 16 XB-CALL-FUEL) (xa-w 0xF90004F0)
           (xa-fixrec 11 f) (xa-w 0x94000000)
           (xa-abs 7 16 0) (xa-w (bit-or 0xF94003F0 (i64-shift-left fs 10))) (xa-w 0xF90004F0)
           (xa-w (bit-or 0xA9407BFD (i64-shift-left fp 15)))
@@ -321,7 +330,7 @@
   (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
     (case op
       1 (xa-fn M a b) 2 M
-      3 (-> M (xa-mov64 9 b) (xa-st 9 a))
+      3 (-> M (xa-movc 9 b) (xa-st 9 a))
       4 (-> M (xa-ldr 9 (xg-local b)) (xa-st 9 a))
       5 (-> M (xa-lt 9 b) (xa-str 9 (xg-local a)))
       6 (-> M (xa-lt 9 b) (xa-lt 10 (inc b)) (xa-bin-op a) (xa-st 9 b))
@@ -333,7 +342,7 @@
       13 (cond (>= (xs-intr M a) 0) (xa-intrinsic M (xs-intr M a) b)
                (>= (xb-intr M a) 0) (xa-b2-intrinsic M (xb-intr M a) b)
                :else (xa-call M i a b c))
-      14 (xa-rt M a b c) 15 (xa-cap M a b c) 16 (xa-str-lit M a b) 17 (xa-vec M a b 0)
+      14 (if (lw-ar-op? a) (xa-arena M a) (xa-rt M a b c)) 15 (xa-cap M a b c) 16 (xa-str-lit M a b) 17 (xa-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xa-fuel M))
       19 (-> M (xa-lt 0 a) (xa-epilogue) (xa-w 0xD65F03C0))
       ;; KOTOBA-1080: brk #(256 + n) carries the number of the sentence (io-stop-text)
@@ -428,7 +437,7 @@
                      (if (or (>= i n) (not= (vector-at U MM-ERR) 0)) U
                        (recur (xa-w U (vector-at B (+ 256 i))) (inc i)))) (inc k))))))))
 (defn- xa-build [M :vector-i64 S :string rt :i64 mode :i64 V :vector-i64 cs :i64 cl :i64 off :i64] :vector-i64
-  (let [a (-> M (ac-clear) (xs-clear 197) (mem-set 197 rt) (xg-set 0 0) (xg-set 1 0) (xg-set 2 mode) (xg-set 4 1)
+  (let [a (-> M (lw-ar-run S rt) (ac-clear) (xs-clear 197) (mem-set 197 rt) (xg-set 0 0) (xg-set 1 0) (xg-set 2 mode) (xg-set 4 1)
               (drv-main-gate S true) (xg-check-fns S 1) (xg-check-sir 1) (xa-check-float 1) (xr-check 1) (xs-scan S 1) (xb-scan S 1) (xs-check 1 0)
               (xb-check-api S 1 0))]
     (cond (not= (vector-at a MM-ERR) 0) a
