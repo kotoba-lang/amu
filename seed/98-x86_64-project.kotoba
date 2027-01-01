@@ -314,4 +314,9 @@
   (let [M (pj-read (mem-new) original) open (if (= (vector-at M MM-ERR) 0) (pj-caps-open M original) [0 0 0 0])] M))
 (defn- xs-caps-text [original :string open :vector-i64] :string (pj-caps-blank original open))
 (defn- xs-caps-front [s :string original :string n :i64 open :vector-i64] :vector-i64
-  (if (= (vector-at open 4) 0) (pj-caps-own (xg-front s) n open) (xs-caps-error original)))
+  (if (= (vector-at open 4) 0)
+    (let [m (xg-front-s s)
+          m1 (if (= (vector-at m MM-ERR) 0) (lw-vu-check m s (string-length original)) m)
+          m2 (if (= (vector-at m1 MM-ERR) 0) (lw-run m1) m1)]
+      (pj-caps-own m2 n open))
+    (xs-caps-error original)))

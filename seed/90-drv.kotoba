@@ -151,6 +151,7 @@
     (= c 3001) "SIR table full"
     (= c 3003) "internal: cannot lower node kind "
     (= c 3004) "capability lacks native structured transport for wire "
+    (= c 3005) "'"
     (= c 4001) "immediate out of range: "
     (= c 4101) "code buffer full"
     (= c 4102) "internal: unsupported SIR op "
@@ -250,6 +251,7 @@
     (= c 2184) "'"
     (= c 2187) " (add more with assoc: a map that grows has no such limit)"
     (= c 2188) " (add more with conj: a set that grows has no such limit)"
+    (= c 3005) "' is used here"
     (= c 4103) " slots)"
     (= c 4201) " words)"
     (= c 4203) ")"
@@ -341,6 +343,7 @@
     (= c 2188) 2
     (= c 3003) 2
     (= c 3004) 2
+    (= c 3005) 1
     (= c 4001) 2
     (= c 4102) 2
     (= c 4106) 1
@@ -375,6 +378,7 @@
     (= c 2104) 3
     (= c 2121) 3
     (= c 2136) 2
+    (= c 3005) 4
     :else 0))
 
 ;; ---- diagnostics ---------------------------------------------------------------------------------------------------
@@ -565,10 +569,20 @@
           ;; a name stands before the tab of its line, a word of a hint after it
           (if (< q 0) (recur (+ at 1)) (string-substring T (+ q 1) (drv-loc-line-end T q (string-length T)))))))))
 ;; the text of a type that drv-tyname does not know ("?"): [:list :string], a record's name
+(defn- drv-line-num [source :string n :i64] :string
+  (if (or (< n 0) (>= n (string-length source))) "?"
+    (loop [i 0 ln 1]
+      (if (>= i n) (mem-u2dec ln)
+        (let [cp (string-code-point-at source i)]
+          (recur (+ i (mem-cpw cp)) (if (= cp 10) (inc ln) ln)))))))
+(defn- drv-used-text [M :vector-i64 src :string chg :i64] :string
+  (string-concat " (line " (string-concat (drv-line-num src (vector-at M MM-ERR-POS))
+    (string-concat ") after it was changed in place at line " (string-concat (drv-line-num src chg)
+      ": go on with the answer, or use vector-assoc, which copies")))))
 (defn- drv-ty-text [M :vector-i64 src :string k :i64 n :i64 old :string] :string
-  (if (and (= k 3) (string=? old "?"))
-    (let [s (drv-r5b-ty M src n 1)] (if (= (string-length s) 0) "a record" s))
-    old))
+  (cond (= k 4) (drv-used-text M src n)
+        (and (= k 3) (string=? old "?")) (let [s (drv-r5b-ty M src n 1)] (if (= (string-length s) 0) "a record" s))
+        :else old))
 (defn- drv-hint-min [a :i64 b :i64] :i64 (if (< a b) a b))
 ;; the number of single changes (a letter added, left out, replaced, or two neighbours exchanged) between a and b
 ;; KOTOBA-1094: the letters of s, one item each
@@ -1210,13 +1224,13 @@
       (cond (ck-hint-again? H M1)
             (drv-c3h (drv-reread M1 S) S path mode out H original-size bridge?)
             (or (not= (vector-at M1 MM-ERR) 0) (= mode 0))
-            (drv-c4 (drv-main-argv M1 S) S path mode out)
-            bridge? (drv-c4 (drv-llm-lowering M1 S original-size) S path mode out)
+            (drv-c4 (lw-vu-check (drv-main-argv M1 S) S original-size) S path mode out)
+            bridge? (drv-c4 (lw-vu-check (drv-llm-lowering M1 S original-size) S original-size) S path mode out)
             (drv-llm-wire? M1)
             (let [base (string-concat (string-substring S 0 original-size) (drv-llm-wire-source))
                   patched (string-concat base (ck-r6b-lib base))]
               (drv-c3h (drv-reread M1 patched) patched path mode out H original-size true))
-            :else (drv-c4 (drv-main-argv M1 S) S path mode out)))
+            :else (drv-c4 (lw-vu-check (drv-main-argv M1 S) S original-size) S path mode out)))
     (drv-fail M path)))
 (defn- drv-reread [M :vector-i64 S :string] :vector-i64
   (let [M1 (pj-read M S)] (if (= (vector-at M1 MM-ERR) 0) (nm-run M1 S) M1)))
@@ -1248,7 +1262,7 @@
         (and (string=? (io-arg i) "--source-path") (< (vector-at L pj-k-nroot) 16))
         (let [k (vector-at L pj-k-nroot)
               w (-> L (vector-assoc! (+ pj-k-root0 k) (pj-n L)) (vector-assoc! pj-k-nroot (+ k 1)))]
-          (drv-pj-roots L (pj-padd L P (io-arg (+ i 1))) (+ i 2) n))
+          (drv-pj-roots w (pj-padd w P (io-arg (+ i 1))) (+ i 2) n))
         :else (drv-pj-roots L P (+ i 1) n)))
 
 ;; an error of the project route: {name} spans and positions beyond the module's file (its generated trailer) are dropped
@@ -1258,10 +1272,10 @@
         flen (string-length (drv-read path))
         b (vector-at M MM-ERR-B)
         w (if (> b flen) (-> M (vector-assoc! MM-ERR-A 0) (vector-assoc! MM-ERR-B 0)) M)
-        w2 (if (> (vector-at M MM-ERR-POS) flen) (vector-assoc! M MM-ERR-POS -1) M)]
-    (if (or (= (vector-at M MM-ERR) E-CAP-UNDECLARED) (= (vector-at M MM-ERR) E-CAP-UNKNOWN) (= (vector-at M MM-ERR) E-CAP-PLACE) (= (vector-at M MM-ERR) E-CAP-FAULT))
-      (drv-caps-fail M path (drv-shown (pj-p L P (pj-mf L 0 pj-mf-path))))
-    (drv-fail-in M path (if (> (vector-at L pj-k-errmod) 0) (string-concat " in " (drv-shown path)) "")))))
+        w2 (if (> (vector-at w MM-ERR-POS) flen) (vector-assoc! w MM-ERR-POS -1) w)]
+    (if (or (= (vector-at w2 MM-ERR) E-CAP-UNDECLARED) (= (vector-at w2 MM-ERR) E-CAP-UNKNOWN) (= (vector-at w2 MM-ERR) E-CAP-PLACE) (= (vector-at w2 MM-ERR) E-CAP-FAULT))
+      (drv-caps-fail w2 path (drv-shown (pj-p L P (pj-mf L 0 pj-mf-path))))
+    (drv-fail-in w2 path (if (> (vector-at L pj-k-errmod) 0) (string-concat " in " (drv-shown path)) "")))))
 
 (defn- drv-pj-emit [M :vector-i64 L :vector-i64 P :string mode :i64 out :string] :i64
   (let [S (string-concat (pj-src M L P 0) (pj-trailer L P 0))
@@ -1384,7 +1398,7 @@
 (defn- drv-pj-objdir [L :vector-i64 n :i64] :string
   (let [o (drv-pj-flag 1 n "--object-dir")
         w (-> L (vector-assoc! pj-k-root0 0) (vector-assoc! pj-k-nroot 1))]
-    (pj-padd L (pj-new-p L) (if (< o 0) "." (io-arg o)))))
+    (pj-padd w (pj-new-p w) (if (< o 0) "." (io-arg o)))))
 
 ;; compile <file> --emit-module [--entry] --object-dir O --output X: the module object (60-proj separate mode)
 (defn- drv-pj-emitmod [M :vector-i64 path :string out :string] :i64

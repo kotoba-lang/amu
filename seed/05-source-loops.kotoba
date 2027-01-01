@@ -86,8 +86,8 @@
                    (vector-assoc! (+ record 1) owner) (vector-assoc! (+ record 2) count))
             B (vector-alloc (inc (nm-ff M owner FF-NSLOTS))) U (vector-alloc (* 2 count))
             marks (loop [p (nm-first M (nm-nth M n 1)) i 0]
-                    (if (= p 0) 0 (let [mark (dsl-mark M C B U p i)] (recur (nm-next M (nm-next M p)) (inc i)))))]
-        (dsl-free M S C B record (nm-nth M n 2) 0)))))
+                    (if (= p 0) 0 (let [mark (dsl-mark M a B U p i)] (recur (nm-next M (nm-next M p)) (inc i)))))]
+        (dsl-free M S a B record (nm-nth M n 2) 0)))))
 (defn- dsl-visit [M :vector-i64 S :string C :vector-i64 n :i64 owner :i64 depth :i64 can-collide :bool] :i64
   (cond (or (= n 0) (> depth (dip-expression-depth (vector-at C 8)))) (dsl-bad C n)
     (not= (vector-at C 0) 0) 1

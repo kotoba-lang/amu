@@ -85,12 +85,13 @@
         (and (= (dgg-f G f 14) (dgg-f G f 10))
              (let [clear (dgg-put G f 10 0)] (recur (inc f))))))))
 (defn- dgg-enter [G :vector-i64 f :i64 parent :i64 depth :i64] :vector-i64
-  (let [index (inc (vector-at G 7)) top (vector-at G 8) stack (vector-at G 12)]
+  (let [index (inc (vector-at G 7)) top (vector-at G 8) stack (vector-at G 12)
+        e0 (dgg-f G f 14) nf (vector-at G 3)]
     (-> G (vector-assoc! 7 index) (vector-assoc! 8 (inc top))
           (dgg-put f 6 index) (dgg-put f 7 index) (dgg-put f 8 1)
-          (dgg-put f 9 parent) (dgg-put f 10 (dgg-f G f 14))
+          (dgg-put f 9 parent) (dgg-put f 10 e0)
           (vector-assoc! (+ stack top) f)
-          (vector-assoc! (+ stack (vector-at G 3) depth) f))))
+          (vector-assoc! (+ stack nf depth) f))))
 (defn- dgg-tarjan [G :vector-i64] :vector-i64
   (if (not (dgg-layout? G)) (vector-assoc! (vector-alloc 16) 0 9)
     (if (not (dgg-valid? G)) (dgg-bad G)
@@ -187,9 +188,11 @@
                             (recur (inc i) owner (dgg-add G owner (dec (if (= op OP-CALL) a b))))
                           (= op OP-CALLI)
                             (if (< owner 0) (dgg-bad G)
-                              (recur (inc i) owner
-                                (-> G (vector-assoc! 13 (inc (vector-at G 13)))
-                                      (dgg-put owner 15 (+ 4 (dgg-f G owner 15))))))
+                              (let [nc (inc (vector-at G 13))
+                                    nf4 (+ 4 (dgg-f G owner 15))]
+                                (recur (inc i) owner
+                                  (-> G (vector-assoc! 13 nc)
+                                        (dgg-put owner 15 nf4)))))
                           :else (recur (inc i) owner G)))))]
           (let [declarations (loop [f 0 G graph]
                                (if (or (= f n) (not= (vector-at G 0) 0)) G
@@ -197,8 +200,9 @@
                                    (let [kind (cond (= (gn-fnf M (inc f) FF-KIND) FK-DEF) 1
                                                     (lw-tmpl? M (inc f)) 2 :else 0)]
                                      (if (> kind 0)
-                                       (recur (inc f) (-> G (dgg-put f 0 (inc kind)) (dgg-put f 15 kind)
-                                                         (vector-assoc! 15 (inc (vector-at G 15)))))
+                                       (let [n15 (inc (vector-at G 15))]
+                                         (recur (inc f) (-> G (dgg-put f 0 (inc kind)) (dgg-put f 15 kind)
+                                                           (vector-assoc! 15 n15))))
                                        (dgg-bad G))))))]
             (if (not= (vector-at declarations 0) 0) declarations (dgg-components declarations))))))))
 (defn- dgg-direct-only? [G :vector-i64] :bool

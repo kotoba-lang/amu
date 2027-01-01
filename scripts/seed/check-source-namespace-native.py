@@ -58,6 +58,8 @@ def qualify(compiler, out, paths, fixtures, whole, expected_successes, expected_
         ('(dsl-params M C ', '(dsl-params M S C '),
         ('[M :vector-i64 C :vector-i64 id :i64 types :bool]', '[M :vector-i64 S :string C :vector-i64 id :i64 types :bool]'),
         ('[M :vector-i64 C :vector-i64 n :i64 types :bool]', '[M :vector-i64 S :string C :vector-i64 n :i64 types :bool]'),
+        ('(dsl-mark M C B U p i)] (recur (nm-next M (nm-next M p)) (inc i)))))]\n        (dsl-free M S C B record (nm-nth M n 2) 0)))))',
+         '(dsl-mark M a B U p i)] (recur (nm-next M (nm-next M p)) (inc i)))))]\n        (dsl-free M S a B record (nm-nth M n 2) 0)))))'),
     ]:
         assert old in frozen, old
         frozen = frozen.replace(old, new)
