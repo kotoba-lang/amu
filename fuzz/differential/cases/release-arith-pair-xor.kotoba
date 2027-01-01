@@ -1,0 +1,6 @@
+;; expect: 723
+(ns t (:export [main]))
+(defn- sneak [a :i64 b :i64] :i64 (bit-xor (pair a b) 0))
+(defn main [] :i64
+  (let [h (sneak 7 13) k (sneak 19 23)]
+    (+ (* 100 (pair-first h)) (pair-second k))))

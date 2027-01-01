@@ -1,0 +1,6 @@
+;; expect: 4005
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- put [v :vector-i64 x :i64] :i64 (let [z (vector-assoc! v 1 x)] 0))
+(defn- go [v :vector-i64 n :i64] :i64 (put v (pair n (+ n 1))))
+(defn main [] :i64 (let [v (vector-alloc 2) a (go v 4) q (pair 70 71)] (use (vector-at v 1))))

@@ -331,6 +331,10 @@
 (defn- xw-slot-fn [M :vector-i64 slot :i64 n :i64] :i64
   (let [f (if (and (>= slot 48) (<= slot 440)) (vector-at M (+ 200 (quot slot 8))) 0)]
     (if (and (> f 0) (= (xg-f M f FF-NPARAMS) (inc n))) f 0)))
+;; KOTOBA-1071: a fill counter to its local, or back
+(defn- xw-arena [M :vector-i64 a :i64] :vector-i64
+  (let [m (xw-i32 M XW-CTX) l (xw-slot (lw-ar-slot a))]
+    (if (lw-ar-back? a) (-> m (xw-op 0x20 l) (xw-mem 0x37 3 (lw-ar-at a))) (-> m (xw-mem 0x29 3 (lw-ar-at a)) (xw-op 0x21 l)))))
 ;; runtime slot call: (context, operands t .. t+n-1)
 (defn- xw-rt [M :vector-i64 slot :i64 t :i64 n :i64] :vector-i64
   (let [f (xw-slot-fn M slot n)]
@@ -389,7 +393,7 @@
       11 (xw-brif M a b false)
       12 (xw-brif M a b true)
       13 (let [k (xs-intr M a)] (if (and (>= k 0) (< k 9)) (xw-intrinsic M k b) (xw-call M i a b c)))
-      14 (xw-rt M a b c) 15 (xw-cap M a b c) 16 (xw-str M a b) 17 (xw-vec M a b 0)
+      14 (if (lw-ar-op? a) (xw-arena M a) (xw-rt M a b c)) 15 (xw-cap M a b c) 16 (xw-str M a b) 17 (xw-vec M a b 0)
       18 (if (xs-rt? M (xg-get M 0)) M (xw-fuel M))
       19 (-> M (xw-get a) (xg-byte 0x0f))
       20 (xw-trap M (+ 5 (* 256 a)))
@@ -608,7 +612,7 @@
     (if (and (pj-ok checked) (ck-hint-again? H checked))
       (xw-project-front-h (pj-reset checked) L P S module main? H)
       (let [placed (if (pj-ok checked) checked (pj-err-back checked L S module (pj-l L pj-k-trail)))
-            lowered (if (pj-ok placed) (lw-run placed) placed)
+            lowered (if (pj-ok placed) (lw-ar-run-m (lw-run placed) S 0 L pj-q-base pj-g-base (pj-l L pj-k-stub0) (pj-l L pj-k-nstub)) placed)
             policy (if (pj-ok lowered) (pj-r5b-after lowered L P S module) lowered)]
         (if (pj-ok policy)
           (-> policy (xs-clear 197) (xg-set 0 0) (xg-set 1 0) (xg-set 4 1)
@@ -914,7 +918,7 @@
             (loop [i 1 f 0]
               (if (= i (vector-at a0 MM-SIR-N)) a0
                 (let [op (xg-si a0 i IF-OP) c (xg-si a0 i IF-A) g (if (= op OP-FN) c f)
-                      sb (+ MM-SYM-BASE (* (xg-f a0 c FF-SYM) MM-SYM-W))]
+                      sb (if (= op OP-CALL) (+ MM-SYM-BASE (* (xg-f a0 c FF-SYM) MM-SYM-W)) 0)]
                   (if (and (= op OP-CALL) (not (xs-rt? a0 g)) (xs-rt? a0 c)
                            (not (xs-prefix? S (vector-at a0 (+ sb SF-START)) (vector-at a0 (+ sb SF-END)) "kxrt-w-")))
                     (xg-err a0 7101 op)
@@ -924,7 +928,7 @@
           (or (= (vector-at a 199) 0) (= (vector-at a 198) 0) (= (vector-at a 250) 0)) (xg-err a 7102 1)
           :else a)))
 (defn- xw-build [M :vector-i64 S :string rt :i64 wasi :bool] :vector-i64
-  (let [a (xw-admit M S rt wasi)]
+  (let [a (xw-admit (lw-ar-run M S rt) S rt wasi)]
     (cond (not= (vector-at a MM-ERR) 0) a
           :else (let [g (-> a (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1) (xw-pool 1)
                             (xw-assign S 1 (if (= (vector-at a 204) 1) 10 XW-NIMPORT)) (xw-tables 1) (xw-code 1))

@@ -1,0 +1,5 @@
+;; expect: 95016
+(ns t (:export [main]))
+(defn- change [v :vector-i64 n :i64] :i64 (let [t (string-concat "a" "b") z (vector-assoc! v 0 n)] (string-length t)))
+(defn- fill [n :i64] :vector-i64 [n n n n n n])
+(defn main [] :i64 (let [v [1 2 3 4 5] w (vector-conj v 6) a (change v 9) x (fill 7) y (fill 8)] (+ (* 1000 (+ (* 10 (vector-at v 0)) (vector-at v 4))) (+ (* 10 (vector-at w 0)) (vector-at w 5)))))

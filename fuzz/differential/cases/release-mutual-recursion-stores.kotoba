@@ -1,0 +1,6 @@
+;; expect: 1016
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- even [v :vector-i64 n :i64] :i64 (let [t (string-concat "a" "b")] (if (= n 0) (string-length t) (let [r (odd v (- n 1))] (+ r (string-length t))))))
+(defn- odd [v :vector-i64 n :i64] :i64 (let [t (string-concat "a" "bc")] (if (= n 1) (let [z (vector-assoc! v 0 (pair n 3))] 1) (let [r (even v (- n 1))] (+ r (string-length t))))))
+(defn main [] :i64 (let [v (vector-alloc 2) a (even v 6) q (pair 70 71)] (+ a (use (vector-at v 0)))))

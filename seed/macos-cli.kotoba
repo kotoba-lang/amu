@@ -2355,7 +2355,7 @@
     (if (or (= (vector-count M) 0) (drv-llm-wire? M))
       ;; the sentence of compile and run for the same mistake; this one only when they accept the program
       (let [e (if (not= (mc-check-main path written "amu-program" false) 1) (mc-error "EABI expected one exported main [] :i64 in a checked single source" 1) 1)] [])
-      (let [f (pj-fn-named M S "main") A (lw-run M)]
+      (let [f (pj-fn-named M S "main") A (lw-ar-run (lw-run M) S 0)]
         (if (or (ck-io-caps? (vector-at M MM-CAPS)) (> (nm-command-clause M) 0))   ; KOTOBA-1073
           (let [e (mc-error "compile-dev does not build a program that reads input or files, or a command; use amu compile" 1)] [])
         (if (or (not= (vector-at A MM-ERR) 0) (out-llm-note? A))

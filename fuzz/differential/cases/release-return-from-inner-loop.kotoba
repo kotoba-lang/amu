@@ -1,0 +1,5 @@
+;; expect: 15014
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- find [n :i64] :i64 (loop [i 0] (if (= i 9) 0 (let [r (loop [j 0] (if (= j 5) 0 (let [t (pair i j)] (if (= (+ i j) n) t (recur (+ j 1))))))] (if (= r 0) (recur (+ i 1)) (pair (pair-first r) 7))))))
+(defn main [] :i64 (let [a (find 11) b (find 12)] (+ (use a) (use b))))

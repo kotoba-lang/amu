@@ -1,0 +1,6 @@
+;; expect: 38056
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- pick [n :i64 p :i64] :i64 (let [v (vector-alloc 1) z (vector-assoc! v 0 p) t (pair n n)] (vector-at v 0)))
+(defn- item [n :i64] :i64 (pick n (pair n 7)))
+(defn main [] :i64 (let [a (item 3) b (item 5)] (+ (use a) (* 7 (use b)))))

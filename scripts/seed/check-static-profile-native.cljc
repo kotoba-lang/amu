@@ -50,7 +50,7 @@
                    ["missing-fn" (.replace text ";; [:s MM-FN-CAP 10240]\n" "")]
                    ["vector-budget" (.replace text ";; [:s MM-NODE-CAP 917504]" ";; [:s MM-NODE-CAP 33554432]")]
                    ["duplicate-override" (str text "\n;; [:s MM-NODE-CAP 917504]\n")]
-                   ["missing-override" (.replace text ";; [:s MM-OUT-CAP 11796480]\n" "")]]]
+                   ["missing-override" (.replace text ";; [:s MM-OUT-CAP 11534336]\n" "")]]]
         (doseq [[name bad] cases]
           (u/chk (not= bad text))
           (let [p (.joinpath work (str name ".policy")) destination (.joinpath work (str name ".kotoba"))]

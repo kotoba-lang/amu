@@ -1,0 +1,5 @@
+;; expect: 11044
+(ns t (:export [main]))
+(defn- save [a :i64 b :i64] :i64 (bytes-at (bytes-from-vector-i64 [(pair a b)]) 0))
+(defn main [] :i64
+  (let [h (save 11 22) k (save 33 44)] (+ (* 1000 (pair-first h)) (pair-second k))))

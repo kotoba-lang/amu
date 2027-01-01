@@ -1,0 +1,6 @@
+;; expect: 38032
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn- first-item [v :vector-i64 k :i64] :i64 (if (= k 0) (vector-at v 0) (first-item v (- k 1))))
+(defn- item [n :i64 j :i64 k :i64] :i64 (if (= k 0) (let [x (first-item (vector-drop [(pair 1 1) (pair n 4)] j) 1) t (string-concat "a" "b")] (if (= (string-length t) 2) x 0)) (item n j (- k 1))))
+(defn main [] :i64 (let [a (item 3 1 2) b (item 5 1 1)] (+ (use a) (* 7 (use b)))))

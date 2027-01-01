@@ -1,0 +1,7 @@
+;; expect: 2142
+(ns t (:export [main]))
+(defrecord Pt [x :i64 y :i64])
+(defn main [] :i64
+  (loop [i 0 p (->Pt 1 2)]
+    (if (= i 20) (+ (* 100 (:x p)) (:y p))
+      (recur (+ i 1) (->Pt (+ (:x p) 1) (+ (:y p) 2))))))

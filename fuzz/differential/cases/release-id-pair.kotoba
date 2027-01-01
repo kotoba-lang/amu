@@ -1,0 +1,7 @@
+;; expect: 306
+(ns t (:export [main]))
+(defn- id [x :i64] :i64 x)
+(defn- wrap [a :i64 b :i64] :i64 (id (pair a b)))
+(defn main [] :i64
+  (let [h (wrap 3 4) k (wrap 5 6)]
+    (+ (* 100 (pair-first h)) (pair-second k))))

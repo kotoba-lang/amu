@@ -30,14 +30,31 @@ python3 fuzz/differential/run.py --compiler bin/amu --target macos --mode diamon
 | `owner` | trees of appends and changes on vectors that mostly have one user, through random helper functions (ADR 0432) |
 | `holder` | the same with vectors in records, a record in a record, lists, options, atoms and function values |
 | `lines` | short functions of plain statements that read an old name again after an append, a change or a call |
+| `mapfree` | small and large maps and sets of strings that are made, changed, passed and dropped, with new memory made after each step (`gen_maps.py`, KOTOBA-1071) |
+
+Five more modes, in `gen_release.py`, look for memory that is given back too early (KOTOBA-1071). They use many more
+constructs and have no evaluator, so they compare two compilers. Use a compiler without the change as `--against`:
+
+```sh
+python3 fuzz/differential/run.py --compiler NEW_AMU --against OLD_AMU --target x86_64-linux --mode escape,nopair,hide,carry,depth --count 500 --poison
+```
+
+| Mode | What it stresses |
+|---|---|
+| `escape` | a value made in a function or a loop leaves it: results, carried values, closures, records, options, maps, vectors |
+| `nopair` | the same programs without `pair`: then every `:i64` is taken for a number |
+| `hide` | a pair handle turned into a plain number and back in 40 ways |
+| `carry` | handles in the carried values of a loop: moved, chosen in an arm, stored in an older vector |
+| `depth` | long call chains under explicit `arena-scope`, function values, recursion |
+
+Pass `--poison` on `x86_64-linux` to run generated binaries with `KEXE_ARENA_POISON=1`. A fault that both compilers have is not found by `--against`.
 
 `--target aarch64-linux` tests another code writer (`seed/80`) than macOS uses (`seed/41`).
 
-Not generated: floats, strings, documents and closures over a vector; records, maps and function values only in `shared` and `holder`.
-Maps and sets have their own test: `../maps`.
+Not generated: floats, strings, documents and closures over a vector; records, maps and function values only in `shared` and `holder`. Maps and sets are in `mapfree` and in their own test: `../maps`.
 
 `--target x86_64-kx64` with the modes `shared`, `owner`, `holder` and `lines` makes two or three modules of each program; its fixed
-programs are in `cases-modules/`, all modules of a program in one file; `--target wasm32-wasi` needs `wasmtime`.
+programs are in `cases-modules/`, all modules of a program in one file; `--project` does the same with the public form of `macos`, `x86_64-linux` and `wasm32-wasi`. `--target wasm32-wasi` needs `wasmtime`.
 
 `last_check.py COMPILER` builds ten compilers that are broken on purpose. In each one a call to the host is missing from the
 capability list in another way: a wrong number, a forgotten bit, a forgotten library, a library that comes from the cache.

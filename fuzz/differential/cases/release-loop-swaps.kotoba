@@ -1,0 +1,4 @@
+;; expect: 15006
+(ns t (:export [main]))
+(defn- use [p :i64] :i64 (+ (* 1000 (pair-first p)) (pair-second p)))
+(defn main [] :i64 (loop [i 0 a (pair 1 2) b (pair 3 4) c (pair 5 6)] (if (= i 7) (+ (use a) (+ (use b) (use c))) (recur (+ i 1) b c (pair i (pair-first a))))))

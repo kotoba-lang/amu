@@ -1,0 +1,37 @@
+;; expect: 12000
+;; KOTOBA-1071 + KOTOBA-1086: single-owner large map mutated in place (__mt-mput) inside a callee/loop with fresh keys, values, and throwaway allocations.
+(ns t (:export [main]))
+(defn- mk-key [i :i64] :string
+  (string-concat "k-" (string-from-i64 i)))
+(defn- mk-val [i :i64] :string
+  (string-concat "v-" (string-from-i64 (* i 3))))
+(defn- insert-one [m [:map :string :string] i :i64] [:map :string :string]
+  (let [tmp (string-concat "junk-" (string-from-i64 (+ i 1000)))
+        tv (vector-assoc! (vector-alloc 8) 0 (string-length tmp))
+        k (mk-key i)
+        v (mk-val i)]
+    (if (> (vector-at tv 0) 0) (assoc m k v) m)))
+(defn- churn [i :i64] :i64
+  (let [a (string-concat "churn-" (string-from-i64 i))
+        b (vector-assoc! (vector-alloc 16) 0 i)]
+    (+ (string-length a) (vector-at b 0))))
+(defn- fill [n :i64] [:map :string :string]
+  (loop [i 0 m (typed-map-new [:map :string :string])]
+    (if (= i n) m
+      (let [m1 (insert-one m i)
+            z (churn i)]
+        (recur (+ i 1) (if (>= z 0) m1 m1))))))
+(defn- check-all [m [:map :string :string] n :i64] :i64
+  (loop [i 0 ok 0]
+    (if (= i n) ok
+      (let [k (mk-key i)
+            want (mk-val i)
+            got (get m k "")
+            z (churn (+ i 9000))]
+        (recur (+ i 1) (+ ok (if (and (string=? got want) (>= z 0)) 1 0)))))))
+(defn main [] :i64
+  (loop [r 0 acc 0]
+    (if (= r 100) acc
+      (let [m (fill 120)
+            c (check-all m 120)]
+        (recur (+ r 1) (+ acc c))))))

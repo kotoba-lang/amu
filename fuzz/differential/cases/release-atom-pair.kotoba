@@ -1,0 +1,9 @@
+;; expect: 1526
+(ns t (:export [main]))
+(defn- make-atom-pair [n :i64] :i64
+  (let [a (atom 0)]
+    (let [z (reset! a (pair n (+ n 1)))]
+      @a)))
+(defn main [] :i64
+  (let [p (make-atom-pair 15) q (make-atom-pair 25)]
+    (+ (* 100 (pair-first p)) (pair-second q))))

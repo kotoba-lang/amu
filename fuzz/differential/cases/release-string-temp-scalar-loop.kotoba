@@ -1,0 +1,7 @@
+;; expect: 49000
+(ns t (:export [main]))
+(defn main [] :i64
+  (loop [i 0 acc 0]
+    (if (= i 500) acc
+      (let [s (string-concat "ab" "cde")]
+        (recur (+ i 1) (+ acc (string-code-point-at s 1)))))))
