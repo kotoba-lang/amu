@@ -10,7 +10,7 @@
 
 (def shards
   (u/pydict "core" (python/tuple ["native-cdci" "aiueos-projects" "zero-watermark" "live-abi"
-                                  "kototama-receipt" "b2-image" "kototama-i64" "b2-libc"
+                                  "kototama-receipt" "kototama-receipt-v3" "b2-image" "kototama-i64" "b2-libc"
                                   "fs2-x86" "aiueos-boot" "clock-entropy" "aiueos-image"])
             "extensions" (python/tuple ["kernel-memory" "flock-vector" "kototama-cache-abi" "kototama-cache-host"])
             "x86-dupes" (python/tuple ["label-proof-index" "runtime-profile" "ccf-filter"])))
@@ -99,8 +99,9 @@
                  (when (or (not= 0 (u/geti row "exit")) (not (u/deq (u/geti row "argv") argv)))
                    (throw (value-error "refused native gate or changed original argv"))))))
            (swap! seen into names))))
-     (when (or (not= 19 (+ (count @seen) (count deferred))) (not= 19 (count (set (concat @seen deferred)))))
-       (throw (value-error "incomplete native x86 qualification")))
+     (let [total (count (all-shard-names))]
+       (when (or (not= total (+ (count @seen) (count deferred))) (not= total (count (set (concat @seen deferred)))))
+         (throw (value-error "incomplete native x86 qualification"))))
      (u/pydict "schema" "amu.native-gate-partition-review.v1" "status" "PASS" "tier" tier "executedGates" (count @seen)
                "deferredToMain" (python/list deferred) "deferredGatesRunOnArm64" (boolean (seq deferred))
                "originalArgvPreserved" true "capacityPerRunner" (apply max @capacities) "nativeVerdictAuthority" false

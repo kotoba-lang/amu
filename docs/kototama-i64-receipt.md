@@ -129,3 +129,53 @@ or execution state is reused. Terminal final-head PR CI/review and dependency
 latest-main source/pin/CI readback remain separate merge gates. Kernel
 packaging does not qualify guest/live-kernel execution. See
 [`current-scope.json`](evidence/kototama-i64-receipt-20261024/current-scope.json).
+
+## Receipt v3 (`kototama.pure-i64-receipt/v3`, AWAI-3859)
+
+`kototama.pure-i64-receipt/v3` preserves the exact v2 language, admission,
+fuel semantics, and exit codes (`0` ok, `70` typed guest failure, `74`
+short/failed write), while replacing the 64-byte ISA-dependent receipt with a
+192-byte ISA-identical, self-authenticating FIPS 180-4 SHA-256 receipt bound
+to the job identity, program digest, input digest, and metering version. The
+v2 profile remains available unchanged.
+
+```sh
+KEXE_ALLOW=35,37,38,39 KEXE_CAP_RESOURCES_35="$PWD" bin/amu compile-kototama program.cbor \
+  --target x86_64-linux --output run.elf --fuel 0 \
+  --profile kototama.pure-i64-receipt/v3 \
+  --job-id <64-lowercase-hex> \
+  --input-sha256 <64-lowercase-hex>
+```
+
+For zero-argument pure-i64 jobs, callers pass SHA-256 of the empty input
+(`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`).
+
+| Bytes | Type | Field | Meaning |
+| --- | --- | --- | --- |
+| `0..7` | ASCII+NUL | `magic` | `KTI64R3\0` (`0x003352343649544b` LE) |
+| `8..15` | LE i64 | `status` | 0 ok, 1 fuel exhaustion, 2 division by zero, 3 signed division overflow |
+| `16..23` | LE i64 | `value` | Returned i64 on success; 0 on failure |
+| `24..31` | LE i64 | `budget` | Initial admitted budget (`0..9007199254740991`) |
+| `32..39` | LE i64 | `spent` | Canonical spent fuel, including the exhausting charge |
+| `40..47` | LE i64 | `remaining` | Signed `budget - spent`; `-1` on fuel exhaustion |
+| `48..55` | LE i64 | `arena_bytes` | 0 |
+| `56..63` | LE i64 | `metering_version` | 1 (`expression-charge/v1`) |
+| `64..95` | 32 bytes | `job_id` | Canonical 32-byte job/domain digest (`--job-id`) |
+| `96..127` | 32 bytes | `program_sha256` | SHA-256 of canonical DAG-CBOR program bytes |
+| `128..159` | 32 bytes | `input_sha256` | Canonical 32-byte input digest (`--input-sha256`) |
+| `160..191` | 32 bytes | `receipt_sha256` | FIPS 180-4 SHA-256 over bytes `0..159`, computed inside the guest envelope |
+
+The static stack bound (`<= 262144`, including the 512-byte envelope buffer)
+is enforced at compile time and omitted from the receipt bytes so x86-64 and
+ARM64 emit byte-identical 192-byte receipts. The immutable 384-byte binding
+and SHA-256 constants table lives in the RX segment.
+
+```sh
+python3 scripts/seed/check-kototama-receipt-v3.py --compiler /absolute/native/amu --output /new/output
+```
+
+The verifier and native ordered gate reject wrong length, wrong magic
+(including raw, padded, and rehashed `KTI64R2\0` v2 receipts masquerading as
+v3), wrong metering version, inconsistent fuel/status/arena fields, any
+single-bit flip across all 192 bytes, and any rehashed mutation against
+expected bindings.
