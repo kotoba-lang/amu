@@ -86,9 +86,17 @@
   (case kind 0 657408 1 657985 2 658433 3 2752512 4 722944 5 2818048 6 655553 657408))
 ;; ---- bytes ----
 (defn- kxrt-copy [d :i64 s :i64 n :i64] :i64
-  (loop [i 0] (if (>= i n) d (let [z (kxrt-store8 (+ d i) (kxrt-load8 (+ s i)))] (recur (inc i))))))
+  (let [w (loop [i 0]
+            (if (> (+ i 8) n) i
+              (let [z (kxrt-store64 (+ d i) (kxrt-load64 (+ s i)))] (recur (+ i 8)))))]
+    (loop [i w] (if (>= i n) d (let [z (kxrt-store8 (+ d i) (kxrt-load8 (+ s i)))] (recur (inc i)))))))
 (defn- kxrt-same [a :i64 b :i64 n :i64] :bool
-  (loop [i 0] (cond (>= i n) true (not= (kxrt-load8 (+ a i)) (kxrt-load8 (+ b i))) false :else (recur (inc i)))))
+  (let [w (loop [i 0]
+            (cond (> (+ i 8) n) i
+                  (not= (kxrt-load64 (+ a i)) (kxrt-load64 (+ b i))) -1
+                  :else (recur (+ i 8))))]
+    (if (< w 0) false
+      (loop [i w] (cond (>= i n) true (not= (kxrt-load8 (+ a i)) (kxrt-load8 (+ b i))) false :else (recur (inc i)))))))
 (defn- kxrt-cstrlen [a :i64] :i64 (loop [i 0] (if (= (kxrt-load8 (+ a i)) 0) i (recur (inc i)))))
 ;; n (<= 8) bytes of the little-endian word w at b+i; returns i+n. Runtime text
 ;; (trap lines, report keys, wire-35 tokens, environment names) is spelled as
@@ -303,16 +311,21 @@
                             (not= (kxrt-load8 p) (kxrt-load8 (+ p d))) 0
                             :else (recur (inc p))))))))))))
 (defn- kxrt-concat [a :i64 b :i64] :i64
-  (let [oa (kxrt-pf a) la (kxrt-ps a) ob (kxrt-pf b) lb (kxrt-ps b)]
-    (if (or (< la 0) (< lb 0) (> la (- 9223372036854775807 lb))) (kxrt-fail)
-      (let [x (kxrt-saddr a) y (kxrt-saddr b) v1 (kxrt-valid a) v2 (kxrt-valid b) u (kxrt-gl 32)]
-        (if (and (< oa 0) (= (+ (- -1 oa) la) u))
-          (if (> lb (- KXRT-POOL u)) (kxrt-budget 4)
-            (let [z (kxrt-copy (+ (kxrt-gl 24) u) y lb) w (kxrt-gs 32 (+ u lb))] (kxrt-mark (kxrt-pair-new oa (+ la lb)))))
-          (if (> (+ la lb) (- KXRT-POOL u)) (kxrt-budget 4)
-            (let [p (+ (kxrt-gl 24) u) z (kxrt-copy p x la) z2 (kxrt-copy (+ p la) y lb) w (kxrt-gs 32 (+ u la lb))
-                  t (kxrt-count 288 (+ la lb))]
-              (kxrt-mark (kxrt-pair-new (- -1 u) (+ la lb))))))))))
+  (let [g (kxrt-g) pu (kxrt-load64 (+ g 8))]
+    (if (or (<= a 0) (> a pu) (<= b 0) (> b pu)) (kxrt-stop 1)
+      (let [base (kxrt-load64 g) pa (+ base (* (dec a) 16)) pb (+ base (* (dec b) 16))
+            oa (kxrt-load64 pa) la (kxrt-load64 (+ pa 8)) ob (kxrt-load64 pb) lb (kxrt-load64 (+ pb 8))]
+        (if (or (< la 0) (< lb 0) (> la (- 9223372036854775807 lb))) (kxrt-fail)
+          (let [x (kxrt-span oa la) y (kxrt-span ob lb) v1 (kxrt-valid a) v2 (kxrt-valid b)
+                pool (kxrt-load64 (+ g 24)) u (kxrt-load64 (+ g 32)) nl (+ la lb)]
+            (if (or (< x 0) (< y 0)) (kxrt-fail)
+              (if (and (< oa 0) (= (+ (- -1 oa) la) u))
+                (if (> lb (- KXRT-POOL u)) (kxrt-budget 4)
+                  (let [z (kxrt-copy (+ pool u) y lb) w (kxrt-store64 (+ g 32) (+ u lb))] (kxrt-mark (kxrt-pair-new oa nl))))
+                (if (> nl (- KXRT-POOL u)) (kxrt-budget 4)
+                  (let [p (+ pool u) z (kxrt-copy p x la) z2 (kxrt-copy (+ p la) y lb)
+                        w (kxrt-store64 (+ g 32) (+ u nl)) t (kxrt-store64 (+ g 288) (+ (kxrt-load64 (+ g 288)) nl))]
+                    (kxrt-mark (kxrt-pair-new (- -1 u) nl))))))))))))
 (defn- kxrt-cont? [a :i64 i :i64 n :i64] :bool (and (< i n) (= (bit-and (kxrt-load8 (+ a i)) 192) 128)))
 (defn- kxrt-substring [h :i64 s :i64 e :i64] :i64
   (let [off (kxrt-pf h) n (kxrt-ps h)]
