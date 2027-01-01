@@ -10,7 +10,7 @@
 ;; stale, 12 owner-authored content needed, 2 environment/usage. Native only. Ported from repin-all-pins.py
 ;; (Basilisp, JUN-974); the Python docstring has the full contract. Run from the repository root:
 ;; basilisp run -p scripts/seed scripts/seed/repin-all-pins.cljc -- [--root DIR] [--check] [--merge REF]
-;;   [--mac-build DIR] [--work DIR] [--report-receipts] [--rounds N]
+;;   [--mac-build DIR] [--work DIR] [--keep-tmp] [--report-receipts] [--rounds N]
 (ns repin-all-pins
   (:require [basilisp.string :as str]
             [gate-util :as u]
@@ -199,10 +199,12 @@
 
 (defn run-sync [s]
   (reset! (:core-drift s) false)
-  (let [adoption-rel (core s)]
-    (cdci s adoption-rel)
-    (shutil/rmtree (:tmp s) ** :ignore_errors true)
-    [@(:stale s) @(:roles-built s)]))
+  (try
+    (let [adoption-rel (core s)]
+      (cdci s adoption-rel)
+      [@(:stale s) @(:roles-built s)])
+    (finally
+      (shutil/rmtree (:tmp s) ** :ignore_errors true))))
 
 (defn build-mac-fixed-point [root out]
   (subprocess/run (python/list [(str (p "basilisp")) "run" "-p" (str seed) (str (p seed "check-aiueos-user-macos-native.cljc")) "--" "--output" (str (p out "mac-root"))])
@@ -274,6 +276,7 @@
         merge-ref (u/opt args "--merge")
         mac-build (u/opt args "--mac-build")
         work-arg (u/opt args "--work")
+        keep-tmp? (boolean (some #{"--keep-tmp"} args))
         rounds (python/int (or (u/opt args "--rounds") "5"))]
     (if-not (and (= (platform/system) "Darwin") (= (platform/machine) "arm64"))
       (do (.write sys/stderr "derived pins are produced on Mac arm64\n") exit-env)
@@ -311,7 +314,10 @@
             (catch python/Exception e
               (if (and (ex-data e) (:owner (ex-data e)))
                 (do (.write sys/stderr (str "OWNER_AUTHORED_CONTENT_NEEDED: " (ex-message e) "\n")) exit-owner)
-                (throw e)))))))))
+                (throw e)))
+            (finally
+              (when (and (not work-arg) (not keep-tmp?))
+                (shutil/rmtree work ** :ignore_errors true)))))))))
 
 (defn -main [& args] (sys/exit (run args)))
 

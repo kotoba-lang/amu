@@ -234,9 +234,9 @@ describe("KOTOBA-1045 amu-s4 Lever 7: slot 209 vector-assoc, 4x unroll, cmp-bin 
         assert.doesNotMatch(d, /\bmovdqu\b/, `${fn} must not emit movdqu vector-copy on promoted single-user vector-assoc`);
       }
 
-      // 4x counted loop unrolling in fir-tap (Lever 7 runtime divisibility guard or Lever 8 static 4x stride)
+      // 4x counted loop unrolling in fir-tap (Lever 7 runtime divisibility guard, Lever 8 static 4x stride, or Lever 9 full-u? 16x unroll)
       const ft = fnDisasm(dis.stdout, "fir-tap");
-      assert.match(ft, /testb\s+\$0x3,\s*%r10b|addq\s+\$0x4,\s*%r\w+/, "fir-tap must emit 4x unroll guard or static 4x stride");
+      assert.match(ft, /testb\s+\$0x3,\s*%r10b|addq\s+\$0x4,\s*%r\w+|movq\s+0x78\(%r\w+\),\s*%rax/, "fir-tap must emit 4x unroll guard, static 4x stride, or full-u? 16x unroll");
       const ftLoads = ft.match(/movq\s+(?:0x[0-9a-f]+)?\(%r\w+,%r\w+,8\),/g) ?? [];
       assert.ok(ftLoads.length >= 8, `fir-tap 4x unroll must emit >=8 vector loads (2x4 unrolled), got ${ftLoads.length}`);
 
