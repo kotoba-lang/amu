@@ -267,11 +267,11 @@ int main(void) {
 ''')
 subprocess.check_call(["cc", "-O2", str(d/"t.c"), str(d/"lock_x64.o"), str(d/"mm_x64.o"), "-o", str(d/"tx64")])
 print("X64:", subprocess.check_output([str(d/"tx64")], text=True).strip())
-import glob, shutil
+import glob, os, shutil
 cands = (
-    sorted(glob.glob("/home/gad/android-sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"))
+    sorted(glob.glob(os.path.expanduser("~/android-sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang")))
     + sorted(glob.glob("/usr/lib/android-sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"))
-    + ["/home/gad/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"]
+    + [os.path.expanduser("~/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang")]
 )
 ndk = next((p for p in cands if pathlib.Path(p).exists()), "")
 assert ndk and shutil.which("qemu-aarch64-static"), f"missing aarch64 NDK ({ndk}) or qemu-aarch64-static"
