@@ -221,7 +221,7 @@ describe("KOTOBA-1045 amu-s4 Lever 8: mulhi64, wrap/mulc LICM, const-arg inline,
       const firDis = runCmd(objdump, ["-d", path.join(work, firElf)], work);
       assert.equal(firDis.status, 0, firDis.stderr);
       const firFn = fnDisasm(firDis.stdout, "fir-tap");
-      assert.match(firFn, /\baddq\s+\$0x4,\s*%rdi\b/, "fir-tap must advance iv once by 4 in bot-u4? unroll");
+      assert.match(firFn, /\baddq\s+\$0x4,\s*%rdi\b|\bmovq\s+0x78\(%r\w+\),\s*%r/, "fir-tap must advance iv once by 4 in bot-u4? unroll or fully unroll 16 taps via full-u?");
       assert.match(firFn, /\baddq\s+%rax,\s*%rsi\b/, "fir-tap must fuse skip1? accumulation across uiv-ls");
 
       // 5. Micropositive: testl, S[1]=2 post-setup leaf, lea *2/*3/*4/*5/*8/*9

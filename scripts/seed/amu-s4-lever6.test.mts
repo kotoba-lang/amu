@@ -209,20 +209,29 @@ describe("KOTOBA-1045 amu-s4 Lever 6: loop bounds/fuel hoisting, 32-mod-64 align
       assert.match(pm, /subq\s+%r10,\s*%r11/, "pat-m-iv must batch leaf fuel via subq %r10, %r11");
       assert.match(pm, /movq\s+\(%r\w+,%rax,8\),\s*%r\w+/, "pat-m-iv must use direct %rax index (Polish A)");
       assert.match(pm, /movq\s+\(%r\w+,%r\w+,8\),\s*%(?:r(?:[89]|1[2-5])|rbx|r[cd]x|r[sd]i)/, "pat-m-iv must use direct-to-dest vcache load (Polish C)");
-      const lblMatch = pm.match(/cmpq\s+\$0x10,\s*%r\w+\n\s+[0-9a-f]+:\s+(?:[0-9a-f]{2}\s)+\s*jne\s+0x([0-9a-f]+)\s+[^\n]*\n(?:[^\n]*jmp[^\n]*\n)?(?:[^\n]*movq[^\n]*\n)?(?:[^\n]*jmp[^\n]*\n)?(?:[^\n]*nop[^\n]*\n)*\s*([0-9a-f]+):/);
-      assert.ok(lblMatch, `expected counted fast-loop head jne + nop-aligned L_body in pat-m-iv:\n${pm}`);
-      const bodyAddr = parseInt(lblMatch[1], 16);
-      assert.equal(bodyAddr & 63, 32, `pat-m-iv fast-loop L_body must align to 32 mod 64, got 0x${bodyAddr.toString(16)} (mod64=${bodyAddr & 63})`);
+      if (/\bmovq\s+0x78\(%r\w+\),\s*%r/.test(pm)) {
+        // Lever 9 full-u? upgrades fixed 16-tap pat-m-iv to straight-line unrolled code (zero loop back edge)
+        assert.match(pm, /\bmov[lq]\s+\$0x10,\s*%[re]/, "pat-m-iv full-u? must restore iv=16 after full unroll");
+      } else {
+        const lblMatch = pm.match(/cmpq\s+\$0x10,\s*%r\w+\n\s+[0-9a-f]+:\s+(?:[0-9a-f]{2}\s)+\s*jne\s+0x([0-9a-f]+)\s+[^\n]*\n(?:[^\n]*jmp[^\n]*\n)?(?:[^\n]*movq[^\n]*\n)?(?:[^\n]*jmp[^\n]*\n)?(?:[^\n]*nop[^\n]*\n)*\s*([0-9a-f]+):/);
+        assert.ok(lblMatch, `expected counted fast-loop head jne + nop-aligned L_body in pat-m-iv:\n${pm}`);
+        const bodyAddr = parseInt(lblMatch[1], 16);
+        assert.equal(bodyAddr & 63, 32, `pat-m-iv fast-loop L_body must align to 32 mod 64, got 0x${bodyAddr.toString(16)} (mod64=${bodyAddr & 63})`);
+      }
 
       // pat-m-let: 1-step OP-LSET -> OP-LGET masked pattern still hoists bounds + batches fuel
       const pl = fnDisasm(dis.stdout, "pat-m-let");
       assert.match(pl, /movl\s+\$0x80,\s*%eax/, "pat-m-let must hoist 128 mask bound through 1-step let");
       assert.match(pl, /subq\s+%r10,\s*%r11/, "pat-m-let must batch leaf fuel via subq %r10, %r11");
 
-      // pat-biv: preheader bounds guard and leaf fuel batching
+      // pat-biv: preheader bounds guard, leaf fuel batching, and 32-mod-64 aligned fast-loop L_body
       const pb = fnDisasm(dis.stdout, "pat-biv");
       assert.match(pb, /cmpq\s+0x430\(%r9\),\s*%rax/, "pat-biv must pre-fill vcache in prologue");
       assert.match(pb, /subq\s+%r10,\s*%r11/, "pat-biv must batch leaf fuel via subq %r10, %r11");
+      const bivMatch = pb.match(/cmpq\s+%r\w+,\s*%r\w+\n\s+[0-9a-f]+:\s+(?:[0-9a-f]{2}\s)+\s*jne\s+0x([0-9a-f]+)\s+[^\n]*\n(?:[^\n]*movq[^\n]*\n)?(?:[^\n]*jmp[^\n]*\n)?(?:[^\n]*nop[^\n]*\n)*\s*([0-9a-f]+):/);
+      assert.ok(bivMatch, `expected counted fast-loop head jne + nop-aligned L_body in pat-biv:\n${pb}`);
+      const bivBodyAddr = parseInt(bivMatch[1], 16);
+      assert.equal(bivBodyAddr & 63, 32, `pat-biv fast-loop L_body must align to 32 mod 64, got 0x${bivBodyAddr.toString(16)} (mod64=${bivBodyAddr & 63})`);
 
       // pat-nc: non-counted Pattern M hoists mask bound (0x10 = 16) in preheader
       const pn = fnDisasm(dis.stdout, "pat-nc");
