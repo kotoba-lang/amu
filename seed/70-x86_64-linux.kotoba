@@ -630,8 +630,8 @@
         z-ra2 (loop [k 80] (if (= k 208) 0 (let [w (vector-assoc! S k 0)] (recur (inc k)))))
         z-ra3 (-> S (vector-assoc! 176 -1) (vector-assoc! 183 -1) (vector-assoc! 184 -1))
         nslots (xg-f M f FF-NSLOTS) np (xg-f M f FF-NPARAMS) depth (xg-f M f FF-DEPTH)]
-    (if (or (not= (xg-get M 4) 1) (> nslots 64) (> depth 32)) S
-      (let [z0 (vector-assoc! S 0 1)
+    (if (or (not= (xg-get M 4) 1) (> nslots 64) (> depth 32)) z-ra3
+      (let [z0 (vector-assoc! z-ra3 0 1)
             L (vector-alloc 16)
             W (vector-alloc 66)
             Vmod (vector-alloc 66)
@@ -878,17 +878,17 @@
 (defn- xg-tval [S :vector-i64 t :i64] :i64 (vector-at S (+ 128 t)))
 (defn- xg-lreg [S :vector-i64 s :i64] :i64 (if (and (>= s 0) (<= s 64)) (vector-at S (+ 8 s)) -1))
 (defn- xg-set-t [S :vector-i64 t :i64 k :i64 v :i64] :vector-i64
-  (let [a (vector-assoc! S (+ 80 t) k) b (vector-assoc! S (+ 128 t) v)
-        c (if (and (xg-sv= S 183 t) (not= k 4)) (vector-assoc! S 183 -1) S)
-        d (if (and (xg-sv= S 176 t) (not= k 3)) (-> S (vector-assoc! 176 -1) (vector-assoc! 204 0)) S)]
-    (cond (= k 3) (-> S (vector-assoc! 176 t) (vector-assoc! 204 0))
-          (= k 4) (vector-assoc! S 183 t)
-          :else S)))
+  (let [a (vector-assoc! S (+ 80 t) k) b (vector-assoc! a (+ 128 t) v)
+        c (if (and (xg-sv= b 183 t) (not= k 4)) (vector-assoc! b 183 -1) b)
+        d (if (and (xg-sv= c 176 t) (not= k 3)) (-> c (vector-assoc! 176 -1) (vector-assoc! 204 0)) c)]
+    (cond (= k 3) (-> d (vector-assoc! 176 t) (vector-assoc! 204 0))
+          (= k 4) (vector-assoc! d 183 t)
+          :else d)))
 (defn- xg-clear-t [S :vector-i64 t :i64] :vector-i64
   (let [a (if (xg-sv= S 176 t) (-> S (vector-assoc! 176 -1) (vector-assoc! 204 0)) S)
-        b (if (xg-sv= S 183 t) (vector-assoc! S 183 -1) S)
-        c (vector-assoc! S (+ 80 t) 0)]
-    (vector-assoc! S (+ 128 t) 0)))
+        b (if (xg-sv= a 183 t) (vector-assoc! a 183 -1) a)
+        c (vector-assoc! b (+ 80 t) 0)]
+    (vector-assoc! c (+ 128 t) 0)))
 (defn- xg-tk= [S :vector-i64 t :i64 k :i64] :bool (= (xg-tkind S t) k))
 (defn- xg-set1 [S :vector-i64 t :i64 k :i64 v :i64] :vector-i64 (xg-set-t (xg-clear-t S t) t k v))
 (defn- xg-set-rax [S :vector-i64 t :i64] :vector-i64 (xg-set-t S t 3 0))
@@ -1026,19 +1026,19 @@
               (cond-> (xg-sv= S 184 11) (xg-b4 0x0859894d)) (xg-stop-bytes 1))   ; every jump to stub 1 is a position outside
         z-st (-> S (vector-assoc! 186 sa) (vector-assoc! 187 (+ sa 10)) (vector-assoc! 189 0))
         at (vector-at M MM-CODE-N)
-        leaf (xg-sv= S 1 1)
+        leaf (xg-sv= z-st 1 1)
         ns (xg-f M f FF-NSLOTS) dp (xg-f M f FF-DEPTH)
-        hi (vector-at S 177) nvc (vector-at S 178)
+        hi (vector-at z-st 177) nvc (vector-at z-st 178)
         dp-eff (if (> hi 0) (if (> dp 48) dp 48) dp)
         c0 (- 0 (* 8 (+ 4 ns dp-eff)))
-        z0 (vector-assoc! S 181 c0) z1 (vector-assoc! S 182 (- c0 16)) z3 (vector-assoc! S 195 (- c0 32))
-        z2 (vector-assoc! S 185 0)
+        z0 (vector-assoc! z-st 181 c0) z1 (vector-assoc! z0 182 (- c0 16)) z3 (vector-assoc! z1 195 (- c0 32))
+        z2 (vector-assoc! z3 185 0)
         frame (if leaf
                 (bit-and (+ 15 (if (xg-fl-frame? M f) 16 0)
-                            (* 8 (+ 4 ns dp-eff (* 2 nvc) (xg-vc-saves S)))) -16)
+                            (* 8 (+ 4 ns dp-eff (* 2 nvc) (xg-vc-saves z2)))) -16)
                 (bit-and (+ 15 112 (if (xg-fl-frame? M f) 16 0)
-                            (* 8 (+ 4 ns dp-eff (* 2 nvc) (xg-vc-saves S)))) -16))
-        freg? (xg-sv= S 184 11)
+                            (* 8 (+ 4 ns dp-eff (* 2 nvc) (xg-vc-saves z2)))) -16))
+        freg? (xg-sv= z2 184 11)
         m-pro (-> M (xg-set 0 f) (mem-set (+ MM-FN-BASE (* f MM-FN-W) FF-CODE) at)
                   (xg-b4 0xe5894855)
                   (cond-> (xg-s8? frame) (-> (xg-bytes 0xec8348 3) (xg-byte frame))
@@ -1047,12 +1047,12 @@
                           (not leaf) (xg-b4 0xf84d894c)))
         m-sv (loop [j 0 cur m-pro]
                (if (= j 5) cur
-                 (let [s (vector-at S (+ 3 j))]
-                   (recur (inc j) (if (not= s 0) (xg-rbp-op cur 0x89 (case j 0 3 1 12 2 13 3 14 15) (xg-save-disp S s)) cur)))))
-        m-vc (xg-vc-zero m-sv S)
+                 (let [s (vector-at z2 (+ 3 j))]
+                   (recur (inc j) (if (not= s 0) (xg-rbp-op cur 0x89 (case j 0 3 1 12 2 13 3 14 15) (xg-save-disp z2 s)) cur)))))
+        m-vc (xg-vc-zero m-sv z2)
         m-p (loop [k 0 cur m-vc]
               (if (= k n) cur
-                (let [s (inc k) lr (xg-lreg S s)]
+                (let [s (inc k) lr (xg-lreg z2 s)]
                   (recur (inc k)
                     (if (< k 5)
                       (let [ar (case k 0 7 1 6 2 2 3 1 8)]
@@ -1061,7 +1061,7 @@
                         (if (>= lr 0) (xg-rbp-op cur 0x8b lr off)
                           (-> cur (xg-rbp-op 0x8b 0 off) (xg-rbp-op 0x89 0 (xg-local s))))))))))]
     (loop [k 0 cur m-p]
-      (if (= k nvc) cur (recur (inc k) (if (and (not= (vector-at S 1) 2) (<= (xg-vc-vs S k) n)) (xg-vc-pf1 cur S k) cur))))))
+      (if (= k nvc) cur (recur (inc k) (if (and (not= (vector-at z2 1) 2) (<= (xg-vc-vs z2 k) n)) (xg-vc-pf1 cur z2 k) cur))))))
 (defn- xg-epi-opt [M :vector-i64 S :vector-i64] :vector-i64
   (let [m0 (if (xg-sv= S 184 11) (xg-b4 M 0x0859894d) M)
         mr (loop [j 4 cur m0]
@@ -1761,7 +1761,7 @@
                                                  z1 (xg-clear-t S ra) z2 (xg-set-rax S t)] mm)
                                  (or (= rtk 1) (= rtk 2))
                                    (let [z1 (if (xg-sv= S 176 t) (-> S (vector-assoc! 176 -1) (vector-assoc! 204 0)) S)
-                                         z2 (xg-set-t S t rtk rtv)]
+                                         z2 (xg-set-t z1 t rtk rtv)]
                                      cur)
                                  (= rtk 5) (let [ms (xg-demote-rax cur S) ml (xg-load-t ms S ra 0)
                                                  z2 (xg-set-rax S t)]
@@ -2609,11 +2609,13 @@
                              (= op 18)
                                (let [is-bf (and (< j back) (= (xg-si M (inc j) 0) 10) (= (xg-si M (inc j) 1) lbl))
                                      z (if (not inb) (-> V (vector-assoc! 14 0) (vector-assoc! 15 0))
-                                         (-> V (vector-assoc! 16 (inc (vector-at V 16)))
-                                             (cond-> (< j (vector-at V 19)) (vector-assoc! 15 0)
-                                                     is-bf (vector-assoc! 17 (inc (vector-at V 17)))
-                                                     (and (not is-bf) (= (vector-at V 19) 0) (= (vector-at V 17) 0))
-                                                       (vector-assoc! 94 (inc (vector-at V 94))))))]
+                                         (let [v16 (inc (vector-at V 16)) v17 (inc (vector-at V 17))
+                                               v19 (vector-at V 19) v94 (inc (vector-at V 94))]
+                                           (-> V (vector-assoc! 16 v16)
+                                               (cond-> (< j v19) (vector-assoc! 15 0)
+                                                       is-bf (vector-assoc! 17 v17)
+                                                       (and (not is-bf) (= v19 0) (= (dec v17) 0))
+                                                         (vector-assoc! 94 v94)))))]
                                  (recur (inc j)))
                              (= op 14)
                                (if (not= a 176) false
@@ -2647,12 +2649,13 @@
                                                     (or (= wrp 0) (= (vector-at V (inc eb)) 0) (= (vector-at V (inc eb)) wrp)))
                                            z1 (if (not pok) (vector-assoc! V 13 0) V)
                                            z2 (cond (< pk 0) V (not pok) (vector-assoc! V vb -1)
-                                                    :else (-> V (vector-assoc! vb 1)
-                                                              (cond-> (> rm (vector-at V (+ vb 1))) (vector-assoc! (+ vb 1) rm)
-                                                                      is-iv (vector-assoc! (+ vb 2) 1)
-                                                                      (> biv 0) (vector-assoc! (+ vb 3) biv)
-                                                                      (> mulc 0) (vector-assoc! eb mulc)
-                                                                      (> wrp 0) (vector-assoc! (inc eb) wrp))))]
+                                                    :else (let [rm-gt (> rm (vector-at V (+ vb 1)))]
+                                                            (-> V (vector-assoc! vb 1)
+                                                                (cond-> rm-gt (vector-assoc! (+ vb 1) rm)
+                                                                        is-iv (vector-assoc! (+ vb 2) 1)
+                                                                        (> biv 0) (vector-assoc! (+ vb 3) biv)
+                                                                        (> mulc 0) (vector-assoc! eb mulc)
+                                                                        (> wrp 0) (vector-assoc! (inc eb) wrp)))))]
                                        (recur (inc j))))))
                              :else (recur (inc j))))))]
         (if (not ok-s) M
@@ -2800,7 +2803,7 @@
                            (vector-assoc! 202 (if (> iv-lset 0) iv 0)) (vector-assoc! 203 0)
                            (vector-assoc! 205 (if full-u? 1 0))
                            (vector-assoc! 206 iv-lset) (vector-assoc! 207 (if licm-ok? (inc body) 0)))
-                    skip-h1? (and (not u4?) const0-iv? (= bk 1) (> bv 0) (xg-sv= S 200 body)
+                    skip-h1? (and (not u4?) const0-iv? (= bk 1) (> bv 0) (xg-sv= zs 200 body)
                                   (xg-op? m-licm body OP-LABEL)
                                   (or (> fpi 0) (loop [q (inc h4)]
                                                   (cond (>= q body) true
@@ -2808,39 +2811,39 @@
                                                         :else (recur (inc q))))))
                     m-fl (cond full-u?
                                  (let [m-hd (xg-label m-licm lbl)
-                                       z1 (vector-assoc! S 199 (dec back))
+                                       z1 (vector-assoc! zs 199 (dec back))
                                        m-u (loop [u 0 cur m-hd]
                                              (if (= u bv) cur
-                                               (let [zu (vector-assoc! S 203 u)]
-                                                 (recur (inc u) (xg-fc (xg-code-run cur S (inc body)) S)))))
-                                       z2 (-> S (vector-assoc! 202 0) (vector-assoc! 203 0) (vector-assoc! 205 0) (vector-assoc! 206 0) (vector-assoc! 199 back))
-                                       ivr (xg-lreg S iv)]
+                                               (let [zu (vector-assoc! z1 203 u)]
+                                                 (recur (inc u) (xg-fc (xg-code-run cur zu (inc body)) zu)))))
+                                       z2 (-> z1 (vector-assoc! 202 0) (vector-assoc! 203 0) (vector-assoc! 205 0) (vector-assoc! 206 0) (vector-assoc! 199 back))
+                                       ivr (xg-lreg z2 iv)]
                                    (if (>= ivr 0) (xg-mov-imm m-u ivr bv) (xg-rbp-imm m-u 0xc7 0 (xg-local iv) bv 4)))
                                bot-u4?
                                  (let [m-hd (xg-label (xg-nop-pad m-licm (bit-and (- 32 (xg-pos m-licm)) 63)) lbl)
-                                       z1 (vector-assoc! S 199 (dec back))
+                                       z1 (vector-assoc! zs 199 (dec back))
                                        m-u (loop [u 0 cur m-hd]
                                              (if (= u 4) cur
-                                               (let [zu (vector-assoc! S 203 u)]
-                                                 (recur (inc u) (xg-fc (xg-code-run cur S (inc body)) S)))))
-                                       z2 (-> S (vector-assoc! 202 0) (vector-assoc! 203 0) (vector-assoc! 206 0) (vector-assoc! 199 back))
-                                       ivr (xg-lreg S iv)
+                                               (let [zu (vector-assoc! z1 203 u)]
+                                                 (recur (inc u) (xg-fc (xg-code-run cur zu (inc body)) zu)))))
+                                       z2 (-> z1 (vector-assoc! 202 0) (vector-assoc! 203 0) (vector-assoc! 206 0) (vector-assoc! 199 back))
+                                       ivr (xg-lreg z2 iv)
                                        mcmp (if (>= ivr 0) (xg-alu-ri m-u 7 ivr bv)
                                               (let [s8 (xg-s8? bv)] (xg-rbp-imm m-u (if s8 0x83 0x81) 7 (xg-local iv) bv (if s8 1 4))))]
                                    (xg-rel mcmp 0x850f 2 2 lbl))
                                u4?
-                                 (let [m-hd (xg-fc (xg-code-run (xg-label m-licm lbl) S h1) S)
-                                       z1 (vector-assoc! S 199 (dec back))
+                                 (let [m-hd (xg-fc (xg-code-run (xg-label m-licm lbl) zs h1) zs)
+                                       z1 (vector-assoc! zs 199 (dec back))
                                        m-u (loop [u 0 cur m-hd]
                                              (if (= u 4) cur
-                                               (let [zu (vector-assoc! S 203 u)]
-                                                 (recur (inc u) (xg-fc (xg-code-run cur S (inc body)) S)))))
-                                       z2 (-> S (vector-assoc! 202 0) (vector-assoc! 203 0) (vector-assoc! 206 0) (vector-assoc! 199 back))]
-                                   (xg-fc (xg-code-run m-u S back) S))
+                                               (let [zu (vector-assoc! z1 203 u)]
+                                                 (recur (inc u) (xg-fc (xg-code-run cur zu (inc body)) zu)))))
+                                       z2 (-> z1 (vector-assoc! 202 0) (vector-assoc! 203 0) (vector-assoc! 206 0) (vector-assoc! 199 back))]
+                                   (xg-fc (xg-code-run m-u z2 back) z2))
                                :else
                                  (let [m-sk (if skip-h1? (xg-rel m-licm 0xe9 1 2 (xg-sa m-licm body)) m-licm)]
-                                   (-> (xg-code-run (xg-label m-sk lbl) S h1) (xg-flush-all S) (xg-flush-fuel S))))
-                    zr (-> S (xg-clear-all) (vector-assoc! 197 0) (vector-assoc! 198 0) (vector-assoc! 199 0)
+                                   (-> (xg-code-run (xg-label m-sk lbl) zs h1) (xg-flush-all zs) (xg-flush-fuel zs))))
+                    zr (-> zs (xg-clear-all) (vector-assoc! 197 0) (vector-assoc! 198 0) (vector-assoc! 199 0)
                            (vector-assoc! 200 0) (vector-assoc! 202 0) (vector-assoc! 203 0) (vector-assoc! 205 0)
                            (vector-assoc! 206 0) (vector-assoc! 207 0))
                     fix1 (vector-at m-fl MM-FIX-N)
@@ -3061,14 +3064,14 @@
                         z (if (xg-k16 M (inc i) b)
                             (xg-clear-t S b)
                             (let [zb (if (xg-sv= S 176 b) (-> S (vector-assoc! 176 -1) (vector-assoc! 204 0)) S)
-                                  zb2 (if (xg-sv= S 183 b) (vector-assoc! S 183 -1) S)]
-                              (xg-set-t S b 2 a)))
-                        zfv (cond was-armed? (vector-assoc! S 192 a)
-                                  (or (= fv a) (= fv (- -1 b)) (>= fv 1000)) (vector-assoc! S 192 0)
-                                  :else S)]
-                    (xg-code-run m1 S (inc i)))))))
+                                  zb2 (if (xg-sv= zb 183 b) (vector-assoc! zb 183 -1) zb)]
+                              (xg-set-t zb2 b 2 a)))
+                        zfv (cond was-armed? (vector-assoc! z 192 a)
+                                  (or (= fv a) (= fv (- -1 b)) (>= fv 1000)) (vector-assoc! z 192 0)
+                                  :else z)]
+                    (xg-code-run m1 zfv (inc i)))))))
             (= op OP-BIN)
-              (let [zfv (if (< (vector-at S 192) 0) (vector-assoc! S 192 0) S)
+              (let [_ (if (< (vector-at S 192) 0) (vector-assoc! S 192 0) S)
                     uiv-ls (vector-at S 206)
                     sir-n (xg-sn M)]
                 (cond
@@ -3531,8 +3534,8 @@
                                                      :else (-> ms0 (xg-load-t S b0 1) (xg-rbp-op 0x89 1 (xg-local s0))))
                                            zk0 (if (xg-k16 M (+ i 2) b0) (xg-clear-t S b0)
                                                  (let [zb (if (xg-sv= S 176 b0) (-> S (vector-assoc! 176 -1) (vector-assoc! 204 0)) S)
-                                                       zb2 (if (xg-sv= S 183 b0) (vector-assoc! S 183 -1) S)]
-                                                   (xg-set-t S b0 2 s0)))]
+                                                       zb2 (if (xg-sv= zb 183 b0) (vector-assoc! zb 183 -1) zb)]
+                                                   (xg-set-t zb2 b0 2 s0)))]
                                        m1s))
                               m0 (xg-mat-slot mpre S s b (inc b))
                               okind (if lhs-s? rk lk) oval (if lhs-s? rv lv)
@@ -3563,7 +3566,7 @@
                               z0 (xg-clr2 S b)]
                           (xg-code-run m1 S (inc fi)))))))))))))
             (= op OP-CMP)
-              (let [zfv (if (< (vector-at S 192) 0) (vector-assoc! S 192 0) S)]
+              (let [_ (if (< (vector-at S 192) 0) (vector-assoc! S 192 0) S)]
                 (if (xg-fl-cmp? a)
                 (let [m0 (xg-flush-all M S) z (xg-clear-all S)] (xg-code-run (xg-cmp m0 a b) S (inc i)))
                 (let [lk (xg-tkind S b) lv (xg-tval S b) rk (xg-tkind S (inc b)) rv (xg-tval S (inc b))
@@ -3721,7 +3724,7 @@
                               (xg-code-run m1 S nxt-i)))
                         :else (xg-code-run (xg-cmp-opt M S a b hn) S bx)))))
             (= op OP-UN)
-              (let [zfv (if (< (vector-at S 192) 0) (vector-assoc! S 192 0) S)]
+              (let [_ (if (< (vector-at S 192) 0) (vector-assoc! S 192 0) S)]
                 (if (xg-fl-un? a)
                 (let [m0 (xg-flush-all M S) z (xg-clear-all S)] (xg-code-run (xg-un m0 a b) S (inc i)))
                 (let [rt (vector-at S 176)
@@ -4767,7 +4770,10 @@
 (defn- xg-front-raw [S :string] :vector-i64
   (let [m (xg-front-s S)] (if (= (vector-at m MM-ERR) 0) (lw-run-raw m) m)))
 (defn- xg-source [S :string path :string out :string fuel :i64] :i64
-  (let [text (string-concat S (ck-r6b-lib S)) front (xg-front text)]
+  (let [text (string-concat S (ck-r6b-lib S))
+        front0 (xg-front-s text)
+        front1 (if (= (vector-at front0 MM-ERR) 0) (lw-vu-check front0 text (string-length S)) front0)
+        front (if (= (vector-at front1 MM-ERR) 0) (lw-run front1) front1)]
     (if (= (vector-at front MM-ERR) 0) (xg-report (xg-build front text fuel) path out) (drv-fail front path))))
 (defn- xg-budget [s :string] :i64
   (if (or (= (string-length s) 0) (> (string-length s) 16)) -1

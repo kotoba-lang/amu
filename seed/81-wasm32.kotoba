@@ -677,8 +677,11 @@
               compiled (xw-project-load-unit M L V R pool m next)
               main (if (and (pj-ok M) (= m 0)) (xg-get M 1) 0)
               checked (if (and (pj-ok M) (= m 0) (= main 0)) (xg-err M 7102 0) M)
-              update (if (pj-ok checked) (-> W (vector-assoc! 0 (+ (xw-nimport M) (xg-get M 3)))
-                                                (vector-assoc! 1 (if (= m 0) (xw-idx M main) (vector-at W 1)))) W)]
+              update (if (pj-ok checked)
+                       (let [w0 (+ (xw-nimport M) (xg-get M 3))
+                             w1 (if (= m 0) (xw-idx M main) (vector-at W 1))]
+                         (-> W (vector-assoc! 0 w0) (vector-assoc! 1 w1)))
+                       W)]
           (recur (+ i 1) compiled))))))
 
 ;; Every library's keyword table function must answer with the entry's union (seed/98 xpj-kw-patch): its body becomes a

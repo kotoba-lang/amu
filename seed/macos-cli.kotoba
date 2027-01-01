@@ -691,7 +691,7 @@
             text (pj-caps-blank original open)
             S2 (if clause? (string-concat text (ck-r6b-lib text)) S)
             M0 (nm-run (if clause? (pj-read M1 S2) M1) S2)   ; the same arena: a run holds three already
-            M (pj-caps-own (mc-checked M0 S2 (ck-hint-new)) (string-length S2) open)]
+            M (lw-vu-check (pj-caps-own (mc-checked M0 S2 (ck-hint-new)) (string-length S2) open) S2 (string-length original))]
         (if (> (vector-at M MM-ERR) 0) (let [w (hc-err (drv-err-text-user M path S original ""))] []) M)))))
 ;; 1 after an error was printed, else twice the kind of the program (0, 8 or 12). compile?: for `amu compile`
 (defn- mc-check-main [path :string original :string profile :string compile? :bool] :i64

@@ -67,3 +67,25 @@ vector up once now, which pays for most of the mark); programs with maps +1 to +
 come from a model in Python. With `--target x86_64-kx64` each program becomes two or three modules. Before this
 change `lines` finds a wrong answer in 168 of its first 300 programs. `cases/one-user-*` and
 `cases-modules/heap-*`, `record-stack-*` are heaps, stacks and queues that would run out of memory if they copied in every round.
+
+## Static refusal check (`E3005`, `lw-vu-*` in `seed/30-lower.kotoba`)
+
+A small intra-function AST check (`lw-vu-check`, zero new tables or allocations) refuses `(vector-assoc! v ...)` only when `v` is a plain local name (parameter, `let`, or `loop`), the answer is bound to a used name or passed on, and the exact same binding `v` is read again on every path that follows or further right in the same strict call or `recur` without being rebound in between.
+
+Classes this check deliberately does **not** find (it accepts them without a word):
+
+- A change made inside a called helper function (even one that returns the changed vector, such as `set0!` or `put`).
+- An alias made before the change through a function that returns its argument (`id`, `pick`).
+- Two names bound to the same vector in `let` (`b = a`), mutating one and reading the other.
+- The same vector passed to two parameters of one call (`(f v v)`) where the callee mutates one and reads the other.
+- A read of `v` evaluated before `(vector-assoc! v ...)` in the same call, `recur`, or vector literal (left-to-right args).
+- A vector chosen by an `if` before the change (`a = (if flag v1 v2)` then mutating `a` and reading `v1`).
+- A vector stored in or read from a record, `defrecord`, typed list, map, or option.
+- A mutating function passed or called as a value (higher-order call or `fn` literal).
+- Non-tail recursion where a recursive call mutates a vector and the caller reads the old name after it returns.
+- A read of `v` on only some paths after the change (for example, in only one branch of `if`, `cond`, `case`, `and`, `or`, or after a `recur`).
+- A read of `v` inside a nested `fn` literal, `loop` body continuation past the loop, `doseq`, `dotimes`, `for`, `if-let`, `when-let`, or `handle`.
+- A read of `v` through `vector-count` (length is unchanged by `vector-assoc!`).
+- A change across separate modules/files (the check runs inside one function of one file at a time).
+- A binding name that starts with `_`, any name synthesized by the compiler or a macro, and injected runtime libraries.
+- A `let`/`loop` binding whose name is never referenced again in the later bindings or body.
