@@ -25,3 +25,9 @@ Question: How should ordinary `amu compile` on macOS reuse unchanged modules acr
   - `impact-containment`: Preserves the exact `FD3` sandbox of `amu-full-root.macho` and leaves `kotoba-packager-root.macho` untouched. Zero codegen changes (`21-check`, `30-lower`, `40-a64enc`, `41-a64gen`, `42-layout` unchanged).
   - `operational-simplicity`: Reuses existing `pj-emit` and `pj-link-objects` and `KPC1` `flock`/`fsync`/atomic-rename primitives.
   - `cost-performance`: Cuts 61-module leaf-edit typecheck/codegen from `61/61` to `1/1` (`reused=60`), reducing CI and local developer rebuild time without extra runner capacity.
+
+Note 2027-01-01 (KOTOBA-1131), what the code has now where the evidence above names something else; the decision and the scores stay as they are:
+
+- The `--emit-module` fix (`io-write-bytes` in place of `io-write-text`) is in `drv-pj-emitmod` in `seed/90-drv.kotoba`; line 767 of that file is other code today.
+- There is no `kpc-store-in-dir`. Whole-program entries are stored by `kpc-store-locked` (`seed/macos-cli-cache.kotoba`) and module entries by `mc-mod-store-emitted-locked` (`seed/macos-cli.kotoba`); `kpc-decode-verify` reads both.
+- Module entries reuse the `flock` and the atomic rename, but not the `fsync`: they are written with `kpc-atomic-write-nofsync` and verified by SHA-256 on every read.

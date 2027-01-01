@@ -44,6 +44,11 @@
 (defn- xg-b3 [M :vector-i64 v :i64] :vector-i64 (xg-bytes M v 3))
 (defn- xg-b4 [M :vector-i64 v :i64] :vector-i64 (xg-bytes M v 4))
 (defn- xg-z4 [M :vector-i64] :vector-i64 (xg-bytes M 0 4))
+(defn- xg-hex [M :vector-i64 S :string] :vector-i64
+  (loop [i 0 cur M]
+    (if (>= i (string-length S)) cur
+      (let [a (string-code-point-at S i) b (string-code-point-at S (inc i))]
+        (recur (+ i 2) (xg-byte cur (+ (* (- a (if (< a 58) 48 87)) 16) (- b (if (< b 58) 48 87)))))))))
 (defn- xg-rel [M :vector-i64 op :i64 size :i64 kind :i64 target :i64] :vector-i64
   (let [v (xg-bytes M op size) at (xg-pos v) k (vector-at v MM-FIX-N)
         b (+ MM-FIX-BASE (* k MM-FIX-W))]
@@ -99,7 +104,7 @@
   (let [at (vector-at M MM-CODE-N) frame (xg-frame M f)]
     (-> M (xg-set 0 f) (mem-set (+ MM-FN-BASE (* f MM-FN-W) FF-CODE) at)
         (cond-> (= (xg-get M 4) 2) (kr-stack-guard frame))
-        (xg-b4 0xe5894855) (xg-b3 0xec8148) (xg-b4 frame)
+        (xg-bytes 0xec8148e5894855 7) (xg-b4 frame)
         (xg-b4 0xf84d894c) (xg-params 0 n))))
 ;; KOTOBA-1080: a stop with number n (io-stop-text, seed/02). ud1 with a register operand holds a number up to 63 in three
 ;; bytes, ud1 with a displacement a larger one; ud2 is a stop without a number. All raise the same signal, and the
@@ -110,14 +115,14 @@
         :else (-> M (xg-b3 0x80b90f) (xg-b4 n))))
 (defn- xg-fuel [M :vector-i64] :vector-i64
   ;; Positive context fuel only. A unit is charged at each source charge site.
-  (-> M (xg-b4 0x08418b49) (xg-b3 0xc08548)
-      (xg-b2 0x027f) (xg-b2 0x0b0f)
-      (xg-b3 0xc8ff48) (xg-b4 0x08418949)))
+  (-> M (xg-bytes 0xc0854808418b49 7)
+      (xg-bytes 0xb0f027f 4)
+      (xg-bytes 0x8418949c8ff48 7)))
 (defn- xg-bin-op [M :vector-i64 op :i64] :vector-i64
   (case op
     1 (xg-b3 M 0xc80148) 2 (xg-b3 M 0xc82948)
     3 (xg-b4 M 0xc1af0f48)
-    4 (-> M (xg-b2 0x9948) (xg-b3 0xf9f748))
+    4 (-> M (xg-bytes 0xf9f7489948 5))
     5 (xg-b3 M 0xc82148) 6 (xg-b3 M 0xc80948)
     7 (xg-b3 M 0xc83148) 8 (xg-b3 M 0xe0d348)
     9 (xg-b3 M 0xe8d348) 10 (xg-b3 M 0xf8d348)
@@ -130,7 +135,7 @@
 (defn- xg-fmem [M :vector-i64 t :i64 op :i64 n :i64] :vector-i64
   (xg-b4 (xg-bytes M op n) (xg-temp M t)))
 (defn- xg-f32-out [M :vector-i64 t :i64] :vector-i64
-  (-> M (xg-b4 0xc07e0f66) (xg-b3 0xc06348) (xg-save t)))
+  (-> M (xg-bytes 0xc06348c07e0f66 7) (xg-save t)))
 (defn- xg-f64-out [M :vector-i64 t :i64] :vector-i64
   (-> M (xg-bytes 0xc07e0f4866 5) (xg-save t)))
 (defn- xg-fout [M :vector-i64 f32 :bool t :i64] :vector-i64 (if f32 (xg-f32-out M t) (xg-f64-out M t)))
@@ -150,7 +155,7 @@
 (defn- xg-bin [M :vector-i64 op :i64 t :i64] :vector-i64
   (cond (xg-fl-bin? op) (if (= (xg-get M 4) 0) (xg-fbin M op t) (xg-fl-bin M op t))
         (= op 11) (-> M (xg-load t 0x858b48) (xg-load (inc t) 0x8d8b48)
-                      (xg-b3 0xe1f748) (xg-b3 0xd08948) (xg-save t))
+                      (xg-bytes 0xd08948e1f748 6) (xg-save t))
         :else (-> M (xg-load t 0x858b48) (xg-load (inc t) 0x8d8b48) (xg-bin-op op) (xg-save t))))
 (defn- xg-cc [cc :i64] :i64 (case cc 1 0x94 2 0x9c 3 0x9f 4 0x9e 5 0x9d 0))
 ;; eq lt le gt ge unordered: ucomiss / ucomisd, then a flag test that is false when unordered (lt and le compare the
@@ -160,7 +165,7 @@
         x (if swap (inc t) t) y (if swap t (inc t))
         v (-> M (xg-fmem x (if f32 0x85100ff3 0x85100ff2) 4)
               (xg-fmem y (if f32 0x852e0f 0x852e0f66) (if f32 3 4)))]
-    (-> (case k 0 (-> v (xg-b3 0xc0940f) (xg-b3 0xc19b0f) (xg-b2 0xc820))
+    (-> (case k 0 (-> v (xg-bytes 0x20c19b0fc0940f 7) (xg-bytes 0xc8 1))
                 1 (xg-b3 v 0xc0970f) 3 (xg-b3 v 0xc0970f)
                 2 (xg-b3 v 0xc0930f) 4 (xg-b3 v 0xc0930f)
                 5 (xg-b3 v 0xc09a0f)
@@ -169,7 +174,7 @@
 (defn- xg-cmp [M :vector-i64 cc :i64 t :i64] :vector-i64
   (if (xg-fl-cmp? cc) (if (= (xg-get M 4) 0) (xg-fcmp M cc t) (xg-fl-cmp M cc t))
     (-> M (xg-load t 0x858b48) (xg-load (inc t) 0x8d8b48)
-      (xg-b3 0xc83948) (xg-byte 0x0f) (xg-byte (xg-cc cc)) (xg-byte 0xc0)
+      (xg-bytes 0xfc83948 4) (xg-byte (xg-cc cc)) (xg-byte 0xc0)
       (xg-b3 0xc0b60f) (xg-save t))))
 (defn- xg-un [M :vector-i64 op :i64 t :i64] :vector-i64
   (if (xg-fl-un? op) (if (= (xg-get M 4) 0) (xg-fun M op t)
@@ -208,20 +213,20 @@
 (defn- xg-fl-minmax [M :vector-i64 wide :bool maximum :bool] :vector-i64
   (let [m1 (xg-fl-ucomi M wide 0xc1)
         nan-at (+ (xg-pos m1) 2)
-        m2 (-> m1 (xg-b2 0x8a0f) (xg-z4))
+        m2 (-> m1 (xg-bytes 0x8a0f 6))
         equal-at (+ (xg-pos m2) 2)
-        m3 (-> m2 (xg-b2 0x840f) (xg-z4)
+        m3 (-> m2 (xg-bytes 0x840f 6)
                (xg-b4 (if maximum 0xc1420f48 0xc1470f48)))
         done1 (+ (xg-pos m3) 1)
-        m4 (-> m3 (xg-byte 0xe9) (xg-z4))
+        m4 (-> m3 (xg-bytes 0xe9 5))
         equal-pos (xg-pos m4)
         m5 (xg-b3 m4 (if maximum 0xc82148 0xc80948))
         done2 (+ (xg-pos m5) 1)
-        m6 (-> m5 (xg-byte 0xe9) (xg-z4))
+        m6 (-> m5 (xg-bytes 0xe9 5))
         nan-pos (xg-pos m6)
         m7 (xg-fl-ucomi m6 wide 0xc0)
         quiet-at (+ (xg-pos m7) 2)
-        m8 (-> m7 (xg-b2 0x8a0f) (xg-z4) (xg-b3 0xc88948))
+        m8 (-> m7 (xg-bytes 0x48000000008a0f 7) (xg-bytes 0xc889 2))
         quiet-pos (xg-pos m8)
         m9 (-> m8 (xg-b2 0xba48) (xg-bytes (if wide 0x8000000000000 0x400000) 8)
                (xg-b3 0xd00948))
@@ -252,8 +257,8 @@
 ;; (0xc3e0000000000000) is the one valid operand with that answer. rcx = the answer, rax = the operand's bits:
 ;; cmp rcx,1 sets OF for MIN alone, so a valid conversion pays one compare and one never-taken branch.
 (defn- xg-fl-truncate [M :vector-i64] :vector-i64
-  (-> M (xg-bytes 0xc82c0f48f2 5) (xg-b4 0x01f98348) (xg-b2 0x0f71)      ; cvttsd2si rcx,xmm0; cmp rcx,1; jno +15
-      (xg-b4 0x10c0c148) (xg-bytes 0xc3e03d48 6) (xg-b2 0x0374) (xg-stop-bytes 5) ; rol rax,16; cmp rax,0xc3e0; je +3; stop
+  (-> M (xg-bytes 0x8348c82c0f48f2 7) (xg-bytes 0xf7101f9 4)      ; cvttsd2si rcx,xmm0; cmp rcx,1; jno +15
+      (xg-bytes 0xe03d4810c0c148 7) (xg-bytes 0x3740000c3 5) (xg-stop-bytes 5) ; rol rax,16; cmp rax,0xc3e0; je +3; stop
       (xg-b3 0xc88948)))                                                    ; mov rax,rcx
 (defn- xg-fl-un [M :vector-i64 op :i64 t :i64] :vector-i64
   (let [wide (or (<= op UOP-F64-SQRT) (= op UOP-F64-TO-I64) (= op UOP-F64-TO-F32))
@@ -291,14 +296,14 @@
     16 (-> M (xg-load t 0x858b48) (xg-bytes 0x3ff8ba0f48 5) (xg-save t))
     17 (-> M (xg-load t 0x858b48) (xg-bytes 0x3ff0ba0f48 5) (xg-save t))
     18 (-> M (xg-fmem t 0x85510ff2 4) (xg-f64-out t))
-    24 (-> M (xg-load t 0x858b48) (xg-byte 0x35) (xg-b4 0x80000000) (xg-b3 0xc06348) (xg-save t))
-    25 (-> M (xg-load t 0x858b48) (xg-byte 0x25) (xg-b4 0x7fffffff) (xg-b3 0xc06348) (xg-save t))
+    24 (-> M (xg-load t 0x858b48) (xg-bytes 0x63488000000035 7) (xg-bytes 0xc0 1) (xg-save t))
+    25 (-> M (xg-load t 0x858b48) (xg-bytes 0x63487fffffff25 7) (xg-bytes 0xc0 1) (xg-save t))
     26 (-> M (xg-fmem t 0x85510ff3 4) (xg-f32-out t))
     33 (-> M (xg-fmem t 0x852a0f48f2 5) (xg-f64-out t))
     34 (-> M (xg-fmem t 0x855a0ff2 4) (xg-f32-out t))
     35 (-> M (xg-fmem t 0x855a0ff3 4) (xg-f64-out t))
     36 (-> M (xg-fmem t 0x852a0f48f3 5) (xg-f32-out t))
-    37 (-> M (xg-fmem t 0x852c0f48f3 5) (xg-b3 0xc18948) (xg-b3 0xd9f748) (xg-b2 (if (= (xg-get M 4) 0) 0x0e71 0x0f71))
+    37 (-> M (xg-fmem t 0x852c0f48f3 5) (xg-bytes 0xd9f748c18948 6) (xg-b2 (if (= (xg-get M 4) 0) 0x0e71 0x0f71))
            (xg-b2 0xbd81) (xg-b4 (xg-temp M t)) (xg-b4 0xdf000000)
            (xg-b2 (if (= (xg-get M 4) 0) 0x0274 0x0374)) (xg-stop-bytes (if (= (xg-get M 4) 0) 0 5))
            (xg-save t))
@@ -342,7 +347,7 @@
            (and (<= c 5) (xg-tail? M (inc i) b 64))
            ;; No outgoing stack arguments survive frame removal. The caller's
            ;; return address and SysV entry alignment are kept by leave/jmp.
-           (-> M (xg-call-args b 0 c) (xg-b4 0xf84d8b4c) (xg-byte 0xc9) (xg-rel 0xe9 1 1 a))
+           (-> M (xg-call-args b 0 c) (xg-bytes 0xc9f84d8b4c 5) (xg-rel 0xe9 1 1 a))
            ;; KOTOBA-1047: profile 0 (object route) reserves no static outgoing area in xg-frame,
            ;; so a 6..16-parameter internal call allocates a 16-aligned outgoing slot below rsp (32..96 B).
            :else (if (and (= (xg-get M 4) 0) (> c 5))
@@ -359,18 +364,18 @@
       16 (if (= (xg-get M 4) 0) (-> M (xg-rel 0x058d48 3 5 b) (xg-save a)) (xr-str M a b))
       17 (xr-vec M a b)
       18 (if (xs-rt? M (xg-get M 0)) M (xg-fuel M))
-      19 (-> M (xg-load a 0x858b48) (xg-b4 0xf84d8b4c) (xg-b2 0xc3c9))
+      19 (-> M (xg-load a 0x858b48) (xg-bytes 0xc3c9f84d8b4c 6))
       20 (if (or (= (xg-get M 4) 1) (= (xg-get M 4) 3)) (xg-stop-bytes M a) (xg-b2 M 0x0b0f))
       21 (xr-tab M a b c)
       22 (-> M (xg-rel 0x058d48 3 1 b) (xg-save a))
       23 (let [v (-> M (xg-call-args b 0 c) (xg-load (+ b c) 0x858b48) (xg-b4 0xf84d8b4c))]
            (if (and (<= c 5) (xg-tail? M (inc i) b 64))
-             (-> v (xg-byte 0xc9) (xg-b2 0xe0ff))
+             (-> v (xg-bytes 0xe0ffc9 3))
              (-> v (xg-b2 0xd0ff) (xg-save b))))
       24 (xr-vecp M a b c)
       25 (-> M (xg-b3 0x958948) (xg-b4 (xg-temp M a)))
       26 (-> M (xg-load (inc a) 0x958b48) (xg-load a 0x858b48)
-             (xg-b4 0xf84d8b4c) (xg-b2 0xc3c9))
+             (xg-bytes 0xc3c9f84d8b4c 6))
       (xg-err M 7101 op))))
 
 ;; Admission inspects all SIR, including unreachable/unused functions.
@@ -656,7 +661,8 @@
                                leaf-ok (and (not (xg-fl-sir? op a))
                                             (or (xg-op-in? op 8134648)
                                                 (and (= op OP-RT) (lw-ar-op? a))
-                                                (and (= op OP-RT) (xs-on? M) (or (= a 160) (= a 168) (= a 176) (= a 208) (= a 209)))
+                                                (and (= op OP-RT) (xs-on? M) (or (= a 56) (= a 64) (= a 72) (= a 160) (= a 168) (= a 176) (= a 208) (= a 209)))
+                                                (and (= op OP-STR) (xs-on? M))
                                                 (and (= op OP-VEC) (xs-on? M) (<= (xg-sb M j) 16))
                                                 (and (= op OP-CALL)
                                                      (or (and (>= (xs-intr M a) 0) (<= (xs-intr M a) 5) (not= (xs-intr M a) 4))
@@ -923,6 +929,7 @@
 (defn- xg-patch32 [M :vector-i64 at :i64 target :i64] :vector-i64
   (loop [u 0 dv (- target (+ at 4)) cur M]
     (if (= u 4) cur (recur (inc u) (u64-shift-right dv 8) (xg-put-byte cur (+ at u) (bit-and dv 255))))))
+(defn- xg-jp [M :vector-i64 p :i64 target :i64] :vector-i64 (xg-patch32 M (- p 4) target))
 (defn- xg-jcc-stub [M :vector-i64 S :vector-i64 cc :i64 k :i64] :vector-i64
   ;; KOTOBA-1045: jcc rel32 to the function's trap stub k (0: exhausted fuel, 1: refusal), emitted by xg-fn-opt
   ;; before the prologue, so the checks fall through and the trap bytes leave the hot path.
@@ -1001,11 +1008,11 @@
 (defn- xg-vc-pf1 [M :vector-i64 S :vector-i64 k :i64] :vector-i64
   (let [vs (xg-vc-vs S k) cp (xg-vc-disp S k) hr (xg-lreg S vs) vr (xg-vc-reg-k S k)
         m1 (-> (if (>= hr 0) (xg-mov-rr M 0 hr) (xg-rbp-op M 0x8b 0 (xg-local vs)))
-               (xg-bytes 0x813b49c8ff48 6) (xg-b4 1072) (xg-b2 0x0073))
+               (xg-bytes 0x30813b49c8ff48 7) (xg-bytes 0x73000004 5))
         jp (xg-pos m1)
         m2 (-> m1 (xg-bytes 0x81034904e0c148 7) (xg-b4 1064)
                (xg-b4 0x08488b48) (xg-rbp-op 0x89 1 (- cp 8))
-               (xg-bytes 0x03e0c148008b48 7) (xg-b3 0x810349) (xg-b4 1080)
+               (xg-bytes 0x3e0c148008b48 7) (xg-bytes 0x438810349 7)
                (xg-rbp-op 0x89 0 cp) (cond-> (>= vr 0) (xg-mov-rr vr 0)))]
     (xg-put-byte m2 (dec jp) (- (xg-pos m2) jp))))
 (defn- xg-vc-zero [M :vector-i64 S :vector-i64] :vector-i64
@@ -1015,7 +1022,7 @@
         (recur (inc k) (-> cur (xg-rbp-imm 0xc7 0 d 0 4) (xg-rbp-imm 0xc7 0 (- d 8) 0 4)))))))
 (defn- xg-fn-opt [M0 :vector-i64 S :vector-i64 f :i64 n :i64] :vector-i64
   (let [sa (xg-pos M0)
-        M (-> M0 (xg-b4 0x0841c749) (xg-z4) (xg-b2 0x0b0f)
+        M (-> M0 (xg-bytes 0x841c749 7) (xg-bytes 0xb0f00 3)
               (cond-> (xg-sv= S 184 11) (xg-b4 0x0859894d)) (xg-stop-bytes 1))   ; every jump to stub 1 is a position outside
         z-st (-> S (vector-assoc! 186 sa) (vector-assoc! 187 (+ sa 10)) (vector-assoc! 189 0))
         at (vector-at M MM-CODE-N)
@@ -1066,9 +1073,9 @@
 ;; ---- Inline static vector-count / vector-at / vector-assoc / vector-assoc! (xs-on? + profile 1) ----
 (defn- xg-rt-vec-bounds [M :vector-i64 S :vector-i64] :vector-i64
   ;; rax = handle; validates 1 <= h <= vec_used at [r9+1072], leaves rax = descriptor ptr
-  (let [m0 (-> M (xg-b3 0xc8ff48) (xg-b3 0x813b49) (xg-b4 1072))
+  (let [m0 (-> M (xg-bytes 0x30813b49c8ff48 7) (xg-bytes 0x4 3))
         m1 (xg-jcc-stub m0 S 0x83 1)]
-    (-> m1 (xg-b4 0x04e0c148) (xg-b3 0x810349) (xg-b4 1064))))
+    (-> m1 (xg-bytes 0x81034904e0c148 7) (xg-bytes 0x428 4))))
 ;; Lever 4: the register holding the item pointer of the cache at [rbp+cp], or -1. The frame slot stays written too.
 (defn- xg-vc-reg [S :vector-i64 cp :i64] :i64
   (loop [k 0 n (vector-at S 178)]
@@ -1079,8 +1086,8 @@
         jend (xg-pos mj)
         mc (-> mj (xg-load-t S t 0) (xg-rt-vec-bounds S)
                (xg-b4 0x08508b4c) (xg-rbp-op 0x89 10 (- cp 8))
-               (xg-b3 0x108b4c) (xg-b4 0x03e2c149)
-               (xg-b3 0x91034d) (xg-b4 1080) (xg-rbp-op 0x89 10 cp)
+               (xg-bytes 0x3e2c149108b4c 7)
+               (xg-bytes 0x43891034d 7) (xg-rbp-op 0x89 10 cp)
                (xg-mov-rr (let [vr (xg-vc-reg S cp)] (if (>= vr 0) vr 10)) 10))]
     (xg-put-byte mc (dec jend) (- (xg-pos mc) jend))))
 ;; KOTOBA-1085: slot 248 moves a vector's items, so the kept item pointers are forgotten (as in the prologue) after it
@@ -1090,8 +1097,8 @@
 ;; slot 248 for the handle in temp t, as xr-own (seed/71): the call runs only while the mark is set. The handle stays the
 ;; same, so t and everything the generated code knows stay as they are; only the kept item pointers go, after the call.
 (defn- xg-own [M :vector-i64 S :vector-i64 t :i64] :vector-i64
-  (let [m1 (-> M (xg-spill-rax S) (xg-spill-r10 S) (xr-own-can) (xg-load-t S t 6) (xg-b3 0x818b49) (xg-b4 1712)
-               (xg-b4 0xfcf044f6) (xg-byte 1) (xg-b2 0x0074))
+  (let [m1 (-> M (xg-spill-rax S) (xg-spill-r10 S) (xr-own-can) (xg-load-t S t 6) (xg-bytes 0x6b0818b49 7)
+               (xg-bytes 0x7401fcf044f6 7))
         p (xg-pos m1)
         m2 (-> m1 (xr-call RT-VECTOR-OWN) (xg-vc-forget S))]
     (xg-put-byte m2 (dec p) (- (xg-pos m2) p))))
@@ -1108,7 +1115,7 @@
                (cond-> (>= hr 0) (xg-mov-rr 0 hr) (< hr 0) (xg-rbp-op 0x8b 0 (xg-local hs)))
                (xg-rt-vec-bounds S)
                (xg-rbp-op 0x89 1 cp) (xg-b4 0x08488b48) (xg-rbp-op 0x89 1 (- cp 8)))]
-    (-> mf (xg-b3 0x008b48) (xg-b4 0x03e0c148) (xg-b3 0x810349) (xg-b4 1080)
+    (-> mf (xg-bytes 0x3e0c148008b48 7) (xg-bytes 0x438810349 7)
         (xg-rbp-op 0x8b 1 cp) (xg-rbp-op 0x89 0 cp)
         (xg-mov-rr (let [vr (xg-vc-reg S cp)] (if (>= vr 0) vr 0)) 0)
         (xg-rbp-op 0x3b 1 (- cp 8)) (xg-jcc-stub S 0x83 1))))
@@ -1165,14 +1172,11 @@
   (let [m0 (-> M (xg-flush-except S t (inc t)) (xg-load-t S t 6) (xg-load-t S (inc t) 2))
         z0 (-> S (xg-clear-t t) (xg-clear-t (inc t)) (vector-assoc! 192 0))
         p (xg-pos m0) slow (+ p 79)
-        m1 (-> m0 (xg-b4 0xff4e8d48) (xg-b3 0x893b49) (xg-b4 1032) (xg-cpa-short 0x73 slow)  ; handle - 1 <u pairs
-               (xg-b3 0x818b49) (xg-b4 1040) (xg-b4 0x00083c80) (xg-cpa-short 0x74 slow)     ; marked
-               (xg-b4 0x04e1c148) (xg-b3 0x890349) (xg-b4 1024)                              ; the pair
-               (xg-b4 0x08513b48) (xg-cpa-short 0x73 slow)                                             ; index <u length
-               (xg-b3 0x018b48) (xg-b3 0x898b49) (xg-b4 384)
-               (xg-b3 0xc08548) (xg-b2 0x0a79)                                                    ; offset < 0:
-               (xg-b3 0xd0f748) (xg-b3 0x898b49) (xg-b4 1048)                                ; ~offset, the pool
-               (xg-b3 0xc80148) (xg-b4 0x1004b60f) (xg-b2 0xc084) (xg-b2 0x0079))       ; ASCII: done
+        m1 (-> m0 (xg-bytes 0x893b49ff4e8d48 7) (xg-bytes 0x408 4) (xg-cpa-short 0x73 slow)
+               (xg-bytes 0x410818b49 7) (xg-bytes 0x83c80 4) (xg-cpa-short 0x74 slow)
+               (xg-bytes 0x89034904e1c148 7) (xg-bytes 0x513b4800000400 7) (xg-byte 8) (xg-cpa-short 0x73 slow)
+               (xg-bytes 0x80898b49018b48 7) (xg-bytes 0x79c08548000001 7) (xg-bytes 0x898b49d0f7480a 7)
+               (xg-bytes 0xc8014800000418 7) (xg-bytes 0x79c0841004b60f 7) (xg-byte 0))
         jp (xg-pos m1)
         m2 (xr-call m1 RT-STRING-CODE-POINT-AT)
         z1 (xg-set-rax S t)]
@@ -1181,101 +1185,134 @@
 (defn- xg-leaf-wrap [M :vector-i64 S :vector-i64 pre? :bool] :vector-i64
   (if (xg-sv= S 1 0) M
     (if pre?
-      (-> M (xg-bytes 0x5041525657 5) (xg-b4 0x51415341) (xg-b4 0x51f875ff) (xg-b4 0xf84d894c)
+      (-> M (xg-bytes 0x53415041525657 7) (xg-bytes 0x4c51f875ff5141 7) (xg-bytes 0xf84d89 3)
           (cond-> (xg-sv= S 184 11) (xg-b4 0x0859894d)))
-      (-> M (xg-b4 0xf8458f59) (xg-bytes 0x58415b415941 6) (xg-b3 0x5f5e5a)))))
+      (-> M (xg-bytes 0x415941f8458f59 7) (xg-bytes 0x5f5e5a58415b 6)))))
 ;; KOTOBA-1045 s4 lever 5: inline leaf-safe OP-VEC (n<=16, xs-on?); cold fallback preserves xr-vec arena diagnostics.
 (defn- xg-vec-inline [M :vector-i64 S :vector-i64 t :i64 n :i64] :vector-i64
   (let [m0 (loop [k 0 cur (-> M (xg-flush-fuel S) (xg-spill-rax S) (xg-spill-r10 S))]
              (if (= k n) cur (recur (inc k) (xg-mat-temp cur S (+ t k)))))
         zf (vector-assoc! S 192 0)
-        m1 (-> m0 (xg-b3 0x918b4d) (xg-b4 1088)
-               (cond-> (> n 0) (-> (xg-bytes 0x428d49 3) (xg-byte n) (xg-b2 0x3d48) (xg-b4 0x10000000) (xg-b2 0x870f) (xg-z4))))
+        m1 (-> m0 (xg-bytes 0x440918b4d 7)
+               (cond-> (> n 0) (-> (xg-bytes 0x428d49 3) (xg-byte n) (xg-hex "483d000000100f8700000000"))))
         pja (if (> n 0) (xg-pos m1) 0)
-        m2 (-> m1 (xg-b3 0x898b49) (xg-b4 1072) (xg-b3 0xf98148) (xg-b4 0x400000) (xg-b2 0x830f) (xg-z4))
+        m2 (-> m1 (xg-hex "498b89300400004881f9000040000f8300000000"))
         pjae (xg-pos m2)
         m3 (if (> n 0)
-             (-> m2 (xg-b3 0x818949) (xg-b4 1088) (xg-b3 0x813b49) (xg-b4 1784)
-                 (xg-b2 0x0776) (xg-b3 0x818949) (xg-b4 1784))
+             (-> m2 (xg-hex "49898140040000493b81f80600007607498981f8060000"))
              m2)
-        m4 (-> m3 (xg-b3 0xc88948) (xg-b4 0x04e0c148) (xg-b3 0x810349) (xg-b4 1064)
-               (xg-b3 0x10894c) (xg-b4 0x0840c748) (xg-b4 n)
-               (xg-b3 0x818b49) (xg-b4 1712) (xg-b4 0xc804c748) (xg-z4)
-               (xg-b3 0xc1ff48) (xg-b3 0x898949) (xg-b4 1072))
+        m4 (-> m3 (xg-hex "4889c848c1e004490381280400004c891048c74008") (xg-b4 n)
+               (xg-hex "498b81b006000048c704c80000000048ffc149898930040000"))
         m5 (if (> n 0)
-             (loop [k 0 cur (-> m4 (xg-b4 0x03e2c149) (xg-b3 0x91034d) (xg-b4 1080))]
+             (loop [k 0 cur (-> m4 (xg-hex "49c1e2034d039138040000"))]
                (if (= k n) cur
                  (recur (inc k) (-> (xg-rbp-op cur 0x8b 0 (xg-temp cur (+ t k)))
                                     (cond-> (= k 0) (xg-b3 0x028949) (> k 0) (-> (xg-bytes 0x428949 3) (xg-byte (* 8 k))))))))
              m4)
-        m6 (-> m5 (xg-b3 0xc88948) (xg-byte 0xe9) (xg-z4))
+        m6 (-> m5 (xg-hex "4889c8e900000000"))
         pdone (xg-pos m6) sat pdone
-        m7 (-> m6 (cond-> (> pja 0) (xg-patch32 (- pja 4) sat)) (xg-patch32 (- pjae 4) sat)
+        m7 (-> m6 (cond-> (> pja 0) (xg-jp pja sat)) (xg-jp pjae sat)
                (xg-leaf-wrap S true) (xr-vec t n) (xg-rbp-op 0x8b 0 (xg-temp m6 t)) (xg-leaf-wrap S false))
         z1 (xg-set-rax S t)]
-    (xg-patch32 m7 (- pdone 4) (xg-pos m7))))
-;; KOTOBA-1045 s4 lever 5: inline leaf-safe RT-VECTOR-CONJ (slot 160, m in {0,1}, id=0, tail, scope=0); cold fallback preserves kxrt-conj.
+    (xg-jp m7 pdone (xg-pos m7))))
+;; KOTOBA-1045 s4 lever 5 / KOTOBA-1071: inline leaf-safe RT-VECTOR-CONJ (slot 160, m in {0,1,2}, g in {0,1}, id>=0 tail/region, scope=0); cold fallback preserves kxrt-conj.
 (defn- xg-conj-inline [M :vector-i64 S :vector-i64 t :i64] :vector-i64
   (let [m0 (-> M (xg-spill-rax S) (xg-spill-r10 S) (xg-mat-temp S t) (xg-mat-temp S (inc t)))
         zf (vector-assoc! S 192 0)
-        j1 (-> m0 (xg-rbp-op 0x8b 0 (xg-temp m0 t)) (xg-b3 0xc28949) (xg-b4 0x20eac149)
-               (xg-b4 0x01fa8349) (xg-b2 0x870f) (xg-z4))
+        j1 (-> m0 (xg-rbp-op 0x8b 0 (xg-temp m0 t)) (xg-hex "4989c249c1ea204983fa020f8700000000"))
         p1 (xg-pos j1)
-        j2 (-> j1 (xg-b2 0xc089) (xg-b3 0xc8ff48) (xg-b3 0x813b49) (xg-b4 1072)
-               (xg-b2 0x830f) (xg-z4))
+        j2 (-> j1 (xg-hex "89c048ffc8493b81300400000f8300000000"))
         p2 (xg-pos j2)
-        j3 (-> j2 (xg-b3 0xb98349) (xg-b4 1704) (xg-byte 0) (xg-b2 0x850f) (xg-z4))
+        j3 (-> j2 (xg-hex "4983b9a8060000000f8500000000"))
         p3 (xg-pos j3)
-        j4 (-> j3 (xg-b3 0xb98149) (xg-b4 1728) (xg-b4 0x400000) (xg-b2 0x870f) (xg-z4))
+        j4 (-> j3 (xg-hex "4981b9c0060000000040000f8700000000"))
         p4 (xg-pos j4)
-        j5 (-> j4 (xg-b3 0x898b49) (xg-b4 1712) (xg-b4 0xc10c8b48) (xg-b4 0xf1ba0f48) (xg-byte 32)
-               (xg-b3 0xd2114d) (xg-b3 0xc98548) (xg-b2 0x850f) (xg-z4))
+        j5 (-> j4 (xg-hex "498b89b0060000488b0cc1480fbaf1204d11d2480fbaf1214d11d2493b89c00600000f8700000000"))
         p5 (xg-pos j5)
-        j6 (-> j5 (xg-b4 0x04e0c148) (xg-b3 0x810349) (xg-b4 1064) (xg-b4 0x08488b48)
-               (xg-b3 0xf98148) (xg-b4 0x2000000) (xg-b2 0x830f) (xg-z4))
+        j5r (-> j5 (xg-hex "4885c90f8500000000"))
+        p5r (xg-pos j5r)
+        j6 (-> j5r (xg-hex "48c1e00449038128040000488b48084881f9000000020f8300000000"))
         p6 (xg-pos j6)
-        j7 (-> j6 (xg-b3 0x008b48) (xg-b3 0xc80148) (xg-b3 0x813b49) (xg-b4 1088)
-               (xg-b2 0x850f) (xg-z4))
+        j7 (-> j6 (xg-hex "488b004801c8493b81400400000f8500000000"))
         p7 (xg-pos j7)
-        j8 (-> j7 (xg-b2 0x3d48) (xg-b4 0x10000000) (xg-b2 0x830f) (xg-z4))
+        j8 (-> j7 (xg-hex "483d000000100f8300000000"))
         p8 (xg-pos j8)
-        j9 (-> j8 (xg-b3 0xb98149) (xg-b4 1072) (xg-b4 0x400000) (xg-b2 0x830f) (xg-z4))
+        j9 (-> j8 (xg-hex "4981b930040000000040000f8300000000"))
         p9 (xg-pos j9)
-        r0 (-> j9 (xg-b3 0x818b49) (xg-b4 1712) (xg-b3 0xc98548) (xg-b2 0x0074))
-        jz0 (xg-pos r0)
-        r1 (-> r0 (xg-b4 0x02fa8349) (xg-b2 0x0074))
-        je0 (xg-pos r1)
-        r2 (xg-b2 r1 0x0077)
-        ja1 (xg-pos r2)
-        r3 (-> r2 (xg-rbp-op 0x8b 10 (xg-temp r2 t)) (xg-b3 0xd28945)
-               (xg-b4 0xd044c742) (xg-byte 0xfc) (xg-b4 1))
-        atr1 (xg-pos r3)
-        r4 (-> r3 (xg-put-byte (dec ja1) (- atr1 ja1))
-               (xg-b3 0x918b4d) (xg-b4 1072) (xg-b4 0xd004c74a) (xg-z4)
-               (xg-b4 0xd044c742) (xg-byte 4) (xg-b4 1) (xg-b2 0x00eb))
-        jrd (xg-pos r4) atr0 jrd
-        r5 (-> r4 (xg-put-byte (dec jz0) (- atr0 jz0)) (xg-put-byte (dec je0) (- atr0 je0))
-               (xg-b3 0x918b4d) (xg-b4 1072) (xg-b4 0xd004c74a) (xg-z4))
-        atrd (xg-pos r5)
-        mc (-> r5 (xg-put-byte (dec jrd) (- atrd jrd))
-               (xg-b3 0x81ff49) (xg-b4 1280) (xg-b3 0x81ff49) (xg-b4 1288)
-               (xg-b3 0xd0894c) (xg-b4 0x04e0c148) (xg-b3 0x810349) (xg-b4 1064)
-               (xg-b3 0x918b4d) (xg-b4 1088) (xg-b3 0xca2949) (xg-b3 0x10894c)
-               (xg-b3 0xc1ff48) (xg-b4 0x08488948)
-               (xg-b3 0x898b49) (xg-b4 1088) (xg-b3 0x818b49) (xg-b4 1080)
-               (xg-rbp-op 0x8b 10 (xg-temp r5 (inc t))) (xg-b4 0xc814894c)
-               (xg-b3 0xc1ff48) (xg-b3 0x898949) (xg-b4 1088)
-               (xg-b3 0x893b49) (xg-b4 1784) (xg-b2 0x0776) (xg-b3 0x898949) (xg-b4 1784)
-               (xg-b3 0x818b49) (xg-b4 1072) (xg-b3 0xc0ff48) (xg-b3 0x818949) (xg-b4 1072)
-               (xg-byte 0xe9) (xg-z4))
-        pdone (xg-pos mc) sat pdone
-        ms (-> mc (xg-patch32 (- p1 4) sat) (xg-patch32 (- p2 4) sat) (xg-patch32 (- p3 4) sat)
-               (xg-patch32 (- p4 4) sat) (xg-patch32 (- p5 4) sat) (xg-patch32 (- p6 4) sat)
-               (xg-patch32 (- p7 4) sat) (xg-patch32 (- p8 4) sat) (xg-patch32 (- p9 4) sat)
+        dl (if (xg-s8? (xg-temp j9 t)) 0 3)
+        r0 (-> j9 (xg-hex "498b81b0060000514885c974") (xg-byte (+ 0x65 dl))
+               (xg-hex "4983fa04720f4983fa0872") (xg-byte (+ 0x14 dl))
+               (xg-hex "49f7c20100000075") (xg-byte (+ 0x0b dl))
+               (xg-rbp-op 0x8b 1 (xg-temp j9 t))
+               (xg-hex "89c9834cc8fc01498b893004000048c704c8000000004983fa04720c")
+               (xg-hex "4983fa0873104983fa067241c744c80401000000eb")
+               (xg-hex "374983fa09750ac744c80402000000eb27c744c804")
+               (xg-hex "03000000eb1d498b893004000048c704c8000000")
+               (xg-hex "004983fa087208c744c804020000004989ca59"))
+        mc (-> r0 (xg-hex "49ff810005000049ff81080500004c89d048c1e004490381280400004d8b91400400004929ca4c891048ffc148894808498b8940040000498b8138040000")
+               (xg-rbp-op 0x8b 10 (xg-temp r0 (inc t)))
+               (xg-hex "4c8914c848ffc149898940040000493b89f80600007607498989f8060000498b813004000048ffc049898130040000e900000000"))
+        pdone (xg-pos mc)
+        reg0 (-> mc (xg-patch32 (- p5r 4) pdone)
+                 (xg-hex "5256574889ca4889c748ffc948c1e104490389b80600004889fe48c1e6044903b128040000488b4608483d000000020f8300000000"))
+        rp1 (xg-pos reg0)
+        reg1 (-> reg0 (xg-hex "480306483b010f8500000000"))
+        rp2 (xg-pos reg1)
+        reg2 (-> reg1 (xg-hex "4885c00f8800000000"))
+        rp3 (xg-pos reg2)
+        reg3 (-> reg2 (xg-hex "483b41080f8300000000"))
+        rp4 (xg-pos reg3)
+        reg4 (-> reg3 (xg-hex "488b4108493b81400400000f8700000000"))
+        rp5 (xg-pos reg4)
+        reg5 (-> reg4 (xg-hex "4981b930040000000040000f8300000000"))
+        rp6 (xg-pos reg5)
+        reg6 (-> reg5 (xg-hex "488b0148ff01498b89380400004152")
+                 (xg-rbp-op 0x8b 10 (xg-temp reg5 (inc t)))
+                 (xg-hex "4c8914c1415a48ffc0493b81f80600007607498981f8060000498b89b00600004983fa04720f4983fa08720e49f7c2010000007505834cf90401498b8130040000488914c14983fa04720c4983fa0873104983fa067222c744c10401000000eb184983fa09750ac744c10402000000eb08c744c1040300000049ff810005000049ff81c806000048c1e00449038128040000488b0e488908488b4e0848ffc148894808498b813004000048ffc0498981300400005f5e5ae900000000"))
+        rpdone (xg-pos reg6)
+        slowpop (xg-b3 reg6 0x5a5e5f)
+        sat (xg-pos slowpop)
+        ms (-> slowpop (xg-jp p1 sat) (xg-jp p2 sat) (xg-jp p3 sat) (xg-jp p4 sat) (xg-jp p5 sat)
+               (xg-jp p6 sat) (xg-jp p7 sat) (xg-jp p8 sat) (xg-jp p9 sat)
+               (xg-jp rp1 rpdone) (xg-jp rp2 rpdone) (xg-jp rp3 rpdone) (xg-jp rp4 rpdone) (xg-jp rp5 rpdone) (xg-jp rp6 rpdone)
                (xg-leaf-wrap S true) (xg-rbp-op 0x8b 6 (xg-temp mc t)) (xg-rbp-op 0x8b 2 (xg-temp mc (inc t)))
                (xr-call RT-VECTOR-CONJ) (xg-leaf-wrap S false))
+        z1 (xg-set-rax S t)
+        done (xg-pos ms)]
+    (-> ms (xg-jp pdone done) (xg-jp rpdone done))))
+;; KOTOBA-1071: inline leaf-safe RT-PAIR-NEW/OP-STR (lit<0: pair-new, lit>=0: OP-STR) and RT-PAIR-FIRST/SECOND (64/72).
+(defn- xg-pnew-inline [M :vector-i64 S :vector-i64 t :i64 lit :i64] :vector-i64
+  (let [str? (>= lit 0)
+        len (if str? (vector-at M (+ MM-LIT-BASE (* lit MM-LIT-W) LF-LEN)) 0)
+        m0 (if str? (-> M (xg-spill-rax S) (xg-spill-r10 S))
+             (-> M (xg-spill-rax S) (xg-spill-r10 S) (xg-mat-temp S t) (xg-mat-temp S (inc t))))
+        m1 (-> m0 (xg-hex "498b8108040000483d000000010f8300000000"))
+        p1 (xg-pos m1)
+        m2 (-> m1 (xg-hex "4889c148c1e10449038900040000"))
+        m3 (if str? (-> m2 (xg-rel 0xba41 2 4 lit) (xg-bytes 0x841c74811894c 7) (xg-b4 len))
+             (-> m2 (xg-rbp-op 0x8b 10 (xg-temp m2 t)) (xg-b3 0x11894c)
+                 (xg-rbp-op 0x8b 10 (xg-temp m2 (inc t))) (xg-b4 0x0851894c)))
+        m4 (-> m3 (xg-hex "498b8910040000c604010048ffc049898108040000e900000000"))
+        pdone (xg-pos m4)
+        ms (-> m4 (xg-jp p1 pdone) (xg-leaf-wrap S true))
+        ma (if str? (-> ms (xg-rel 0xbe 1 4 lit) (xg-byte 0xba) (xg-b4 len))
+             (-> ms (xg-rbp-op 0x8b 6 (xg-temp ms t)) (xg-rbp-op 0x8b 2 (xg-temp ms (inc t)))))
+        me (-> ma (xr-call 56) (xg-leaf-wrap S false))
         z1 (xg-set-rax S t)]
-    (xg-patch32 ms (- pdone 4) (xg-pos ms))))
+    (xg-jp me pdone (xg-pos me))))
+(defn- xg-pget-inline [M :vector-i64 S :vector-i64 slot :i64 t :i64] :vector-i64
+  (let [m0 (-> M (xg-spill-rax S) (xg-spill-r10 S) (xg-mat-temp S t))
+        m1 (-> m0 (xg-rbp-op 0x8b 0 (xg-temp m0 t)) (xg-hex "48ffc8493b81080400000f8300000000"))
+        p1 (xg-pos m1)
+        m2 (-> m1 (xg-bytes 0x81034904e0c148 7)
+               (cond-> (= slot 64) (xg-bytes 0x8b4800000400 7) (= slot 64) (xg-bytes 0xe9 5)
+                       (= slot 72) (xg-bytes 0x408b4800000400 7) (= slot 72) (xg-bytes 0xe908 6)))
+        pdone (xg-pos m2)
+        ms (-> m2 (xg-jp p1 pdone)
+               (xg-leaf-wrap S true) (xg-rbp-op 0x8b 6 (xg-temp m2 t))
+               (xr-call slot) (xg-leaf-wrap S false))
+        z1 (xg-set-rax S t)]
+    (xg-jp ms pdone (xg-pos ms))))
 (defn- xg-rt-inline [M :vector-i64 S :vector-i64 slot :i64 t :i64 dr :i64] :vector-i64
   (let [rt (vector-at S 176)
         cp (let [pk (if (xg-tk= S t 2) (xg-vc-pk S (xg-tval S t)) -1)]
@@ -1312,7 +1349,7 @@
                   z0 (xg-clear-t S (inc t))
                   m2 (-> m1 (xg-rt-vec-bounds S) (xg-b4 0x08483b48))
                   m3 (xg-jcc-stub m2 S 0x83 1)
-                  m4 (-> m3 (xg-b3 0x080348) (xg-b3 0x818b49) (xg-b4 1080)
+                  m4 (-> m3 (xg-bytes 0x38818b49080348 7) (xg-bytes 0x4 3)
                          (xg-b4 0xc8048b48))
                   z1 (xg-set-rax S t)]
               m4)
@@ -1327,45 +1364,19 @@
                            :else (-> ms (xg-load-t S (inc t) 8) (xg-load-t S (+ t 2) 11) (xg-load-t S t 0)))
                   z0 (xg-clear-t S (inc t)) z1 (xg-clear-t S (+ t 2))
                   m2 (-> m1 (xg-b3 0xc28948) (xg-rt-vec-bounds S)
-                         (xg-b4 0x08403b4c) (xg-b2 0x0372) (xg-stop-bytes 1)
-                         (xg-b3 0x308b48) (xg-b4 0x08488b48)
-                         (xg-b3 0x918b4d) (xg-b4 1088)
-                         (xg-b4 0x0a3c8d49) (xg-b3 0xff8148) (xg-b4 0x10000000)
+                         (xg-bytes 0x37208403b4c 6) (xg-stop-bytes 1)
+                         (xg-bytes 0x8488b48308b48 7)
+                         (xg-bytes 0x440918b4d 7)
+                         (xg-bytes 0xff81480a3c8d49 7) (xg-bytes 0x10000000 4)
                          (xg-b2 0x0376) (xg-stop-bytes 4)
-                         (xg-b3 0x818b49) (xg-b4 1072)
-                         (xg-b2 0x3d48) (xg-b4 0x400000)
-                         (xg-b2 0x830f) (xg-z4))
+                         (xg-bytes 0x430818b49 7)
+                         (xg-bytes 0x4000003d48 6)
+                         (xg-bytes 0x830f 6))
                   jslow (xg-pos m2)
-                  m3 (-> m2 (xg-b3 0xfa8948) (xg-b3 0x818b49) (xg-b4 1080)
-                         (xg-b4 0xf0348d48) (xg-b4 0xd03c8d4a)
-                         ;; Size-dispatched SSE2 movdqu 32B/8B copy (n<=64) with cld; rep movsq (n>64)
-                         (xg-bytes 0x0200f98148 7) (xg-b2 0x4677) (xg-bytes 0x247204f98348 6)
-                         (xg-bytes 0x4e6f0ff3066f0ff3 8) (xg-bytes 0x077f0ff310 5)
-                         (xg-bytes 0x48104f7f0ff3 6) (xg-bytes 0x4820c7834820c683 8)
-                         (xg-bytes 0x04f9834804e983 7) (xg-bytes 0x1b74c98548dc73 7)
-                         (xg-bytes 0x07d60f66067e0ff3 8) (xg-bytes 0x08c7834808c68348 8)
-                         (xg-bytes 0x04ebeb75c9ff48 7) (xg-b4 0xa548f3fc)
-                         (xg-b3 0xd0014d) (xg-b4 0xc01c894e)
-                         (xg-b3 0x918949) (xg-b4 1088)
-                         (xg-b3 0x913b49) (xg-b4 1784) (xg-b2 0x0776)
-                         (xg-b3 0x918949) (xg-b4 1784)
-                         (xg-b3 0xd2294c) (xg-b3 0x818b49) (xg-b4 1072)
-                         (xg-b3 0xc18948) (xg-b4 0x04e1c148)
-                         (xg-b3 0x890349) (xg-b4 1064)
-                         (xg-b3 0x11894c) (xg-b4 0x08518948)
-                         (xg-b3 0xb98b49) (xg-b4 1712)
-                         (xg-b4 0xc704c748) (xg-z4)
-                         (xg-b3 0xc0ff48) (xg-b3 0x818949) (xg-b4 1072)
-                         (xg-b2 0x17eb))
+                  m3 (-> m2 (xg-hex "4889fa498b8138040000488d34f04a8d3cd04881f90002000077464883f9047224f30f6f06f30f6f4e10f30f7f07f30f7f4f104883c6204883c7204883e9044883f90473dc4885c9741bf30f7e06660fd6074883c6084883c70848ffc975ebeb04fcf348a54d01d04e891cc049899140040000493b91f80600007607498991f80600004c29d2498b81300400004889c148c1e104490389280400004c891148895108498bb9b006000048c704c70000000048ffc049898130040000eb17"))
                   disp (- (xg-pos m3) jslow)
-                  m4 (-> m3 (xg-put-byte (- jslow 4) disp)
-                         (xg-put-byte (- jslow 3) (u64-shift-right disp 8))
-                         (xg-put-byte (- jslow 2) (u64-shift-right disp 16))
-                         (xg-put-byte (- jslow 1) (u64-shift-right disp 24))
-                         (xg-b3 0xcf894c) (xg-b3 0xd68948)
-                         (xg-b3 0xc2894c) (xg-b3 0xd9894c)
-                         (xg-b3 0x91ff41) (xg-b4 184)
-                         (xg-b4 0xf84d8b4c))
+                  m4 (-> m3 (xg-patch32 (- jslow 4) (xg-pos m3))
+                         (xg-hex "4c89cf4889d64c89c24c89d941ff91b80000004c8b4df8"))
                   z2 (xg-set-rax S t)]
               m4)
           (and (= slot 208) (< cp 0))
@@ -1392,20 +1403,17 @@
                   z0 (xg-clear-t S (inc t)) z1 (xg-clear-t S (+ t 2))
                   m2 (-> m1 (xg-b3 0xc28949) (xg-rt-vec-bounds S) (xg-b4 0x08483b48))
                   m3 (xg-jcc-stub m2 S 0x83 1)
-                  mj (-> m3 (xg-b3 0x080348) (xg-b3 0x818b49) (xg-b4 1712)
-                         (xg-bytes 0xfcd044f642 5) (xg-byte 1) (xg-b2 0x840f) (xg-z4))
+                  mj (-> m3 (xg-hex "480308498b81b006000042f644d0fc010f8400000000"))
                   jz (xg-pos mj)
                   lf? (not= (vector-at S 1) 0)
-                  ms (-> mj (xg-b4 0xff428d49) (xg-b4 0x04e0c148) (xg-b3 0x810349) (xg-b4 1064)
-                         (xg-b3 0x082b48)
+                  ms (-> mj (xg-hex "498d42ff48c1e00449038128040000482b08")
                          (cond-> lf? (xg-leaf-wrap S true) (not lf?) (xg-b2 0x5251))
                          (xg-b3 0xd6894c) (xr-call RT-VECTOR-OWN) (xg-b3 0xc28949)
                          (cond-> lf? (xg-leaf-wrap S false) (not lf?) (xg-b2 0x595a))
                          (xg-vc-zero S)
-                         (xg-b4 0xff428d49) (xg-b4 0x04e0c148) (xg-b3 0x810349) (xg-b4 1064)
-                         (xg-b3 0x080348))
+                         (xg-hex "498d42ff48c1e00449038128040000480308"))
                   m4 (-> (xg-patch32 ms (- jz 4) (xg-pos ms))
-                         (xg-b3 0x818b49) (xg-b4 1080) (xg-b4 0xc8148948) (xg-b3 0xd0894c))
+                         (xg-hex "498b8138040000488914c84c89d0"))
                   z2 (xg-set-rax S t)]
               m4)
           :else
@@ -1419,8 +1427,8 @@
                   z0 (xg-clear-t S (inc t)) z1 (xg-clear-t S (+ t 2))
                   m2 (-> m1 (xg-b3 0xc28949) (xg-rt-vec-bounds S) (xg-b4 0x08483b48))
                   m3 (xg-jcc-stub m2 S 0x83 1)
-                  m4 (-> m3 (xg-b3 0x080348) (xg-b3 0x818b49) (xg-b4 1080)
-                         (xg-b4 0xc8148948) (xg-b3 0xd0894c))
+                  m4 (-> m3 (xg-bytes 0x38818b49080348 7) (xg-bytes 0x4 3)
+                         (xg-bytes 0xd0894cc8148948 7))
                   z2 (xg-set-rax S t)]
               m4))))
 
@@ -1486,7 +1494,7 @@
                                            (cond-> d0? (xg-byte 0))))
                                    (or (= rv 4) (= rv 8))
                                      (let [ss (if (= rv 4) 2 3)]
-                                       (-> m0 (xg-rex 1 0 lr 0) (xg-byte 0x8d) (xg-byte 0x04)
+                                       (-> m0 (xg-rex 1 0 lr 0) (xg-bytes 0x48d 2)
                                            (xg-byte (bit-or (i64-shift-left ss 6) (bit-or (i64-shift-left (bit-and lr 7) 3) 5)))
                                            (xg-bytes 0 4)))
                                    :else
@@ -1605,7 +1613,7 @@
   (let [rt (vector-at S 176)
         m0 (xg-demote-if2 M S t)
         eff (xg-cmp-eff S t cc true)
-        m1 (-> (xg-emit-cmp-pair m0 S t) (xg-byte 0x0f) (xg-byte (bit-xor (xg-cc eff) (if not? 1 0))) (xg-byte 0xc0) (xg-b3 0xc0b60f))
+        m1 (-> (xg-emit-cmp-pair m0 S t) (xg-byte 0x0f) (xg-byte (bit-xor (xg-cc eff) (if not? 1 0))) (xg-bytes 0xc0b60fc0 4))
         z0 (xg-clear-t S (inc t)) z1 (xg-set-rax S t) zb (vector-assoc! S 204 (inc t))]
     m1))
 (defn- xg-brz-opt [M :vector-i64 S :vector-i64 i :i64 t :i64 lbl :i64 nz :bool] :vector-i64
@@ -1637,7 +1645,7 @@
         m0 (if (>= rk 0)
              (let [m (if (< rk 5) (xg-mov-rr M (case rk 0 7 1 6 2 2 3 1 8) 0)
                        (let [o (* 8 (- rk 5)) s8 (xg-s8? o)]
-                         (-> M (xg-byte 0x48) (xg-byte 0x89) (xg-byte (if s8 0x44 0x84))
+                         (-> M (xg-bytes 0x8948 2) (xg-byte (if s8 0x44 0x84))
                              (xg-byte 0x24) (xg-bytes o (if s8 1 4)))))
                    z (xg-clear-t S (+ t rk))]
                m)
@@ -1654,7 +1662,7 @@
                             (let [tk (xg-tkind S (+ t j)) tv (xg-tval S (+ t j))
                                   lr (cond (= tk 4) 10 (= tk 2) (xg-lreg S tv) :else -1) off (* 8 (- j 5)) s8 (xg-s8? off)]
                               (if (and (= tk 1) (xg-s32? tv))
-                                (-> cur (xg-byte 0x48) (xg-byte 0xc7) (xg-byte (if s8 0x44 0x84))
+                                (-> cur (xg-bytes 0xc748 2) (xg-byte (if s8 0x44 0x84))
                                     (xg-byte 0x24) (xg-bytes off (if s8 1 4)) (xg-b4 tv))
                                 (let [r (if (>= lr 0) lr 10)
                                       mc (if (>= lr 0) cur (xg-load-t (xg-spill-r10 cur S) S (+ t j) 10))]
@@ -1673,7 +1681,7 @@
       1 (let [m0 (xg-demote-if2 M S t)
               m1 (xg-ld2 m0 S t)
               z0 (xg-clear-t S (inc t))
-              m2 (-> m1 (xg-b3 0x088948) (xg-b3 0xc88948))
+              m2 (-> m1 (xg-bytes 0xc88948088948 6))
               z1 (xg-set-rax S t)]
           m2)
       2 (let [m0 (xg-demote-if M S t)
@@ -1683,7 +1691,7 @@
       3 (let [m0 (xg-demote-if2 M S t)
               m1 (xg-ld2 m0 S t)
               z0 (xg-clear-t S (inc t))
-              m2 (-> m1 (xg-b2 0x0888) (xg-b3 0xc88948))
+              m2 (-> m1 (xg-bytes 0xc889480888 5))
               z1 (xg-set-rax S t)]
           m2)
       5 (let [m0 (xg-demote-if M S t)
@@ -2183,7 +2191,7 @@
         z0 (-> (xg-clear-all S) (vector-assoc! 193 prev-pin))
         m2 (if bad (xg-err m1 7102 -1) m1)]
     (if to-r10?
-      (-> m2 (xg-byte 0x41) (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc2))
+      (-> m2 (xg-bytes 0xf41 2) (xg-byte setop) (xg-byte 0xc2))
       (-> m2 (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc0)))))
 ;; KOTOBA-1095 (x86-64 step 2): recognize pure range tests (and (>= s lo) (<= s hi)) (either order, < / > / <= / >=,
 ;; lo/hi in [-2^31+1, 2^31-1], lo <= hi, hi - lo <= 2^31-1) and emit lea/sub + cmp + setbe (1 unsigned compare).
@@ -2251,7 +2259,7 @@
                  :else
                    (-> M (xg-rbp-op 0x8b 0 (xg-local s)) (xg-alu-ri 5 0 lo) (xg-alu-ri 7 0 span)))]
     (if to-r10?
-      (-> m1 (xg-byte 0x41) (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc2))
+      (-> m1 (xg-bytes 0xf41 2) (xg-byte setop) (xg-byte 0xc2))
       (-> m1 (xg-byte 0x0f) (xg-byte setop) (xg-byte 0xc0)))))
 ;; Emit chain tail starting at pos (right after first leaf's BRZ/BRNZ). Leaves 0/1 in r10b (or al if depth>0).
 (defn- xg-bc-emit-tail [M :vector-i64 S :vector-i64 pos :i64 t :i64 lbl :i64 is-or :bool depth :i64] :vector-i64
@@ -2355,7 +2363,7 @@
             c1? (and (xg-op? M r1i OP-CONST) (xg-op? M r0i OP-CONST))
             v1 (if c1? (xg-sb M r1i) -1) v0 (if c1? (xg-sb M r0i) -1)]
         (cond (and c1? (= v1 1) (= v0 0)) (xg-b4 M 0xc2b60f41)
-              (and c1? (= v1 0) (= v0 1)) (-> M (xg-b4 0xc2b60f41) (xg-b2 0x0134))
+              (and c1? (= v1 0) (= v0 1)) (-> M (xg-bytes 0x134c2b60f41 6))
               :else (-> M (xg-cmov-emit S (inc lp1) 1 0)
                           (xg-cmov-emit S (inc bc-end) 1 1)
                           (xg-b3 0xd28445)
@@ -3076,18 +3084,18 @@
                                        (= (bit-and rv (dec rv)) 0)
                                          (let [k (xg-ctz rv)]
                                            (if (= k 1)
-                                             (-> m1 (xg-b3 0xc18948) (xg-b4 0x3fe9c148)
-                                                 (xg-b3 0xc80148) (xg-b3 0xf8d148))
-                                             (-> m1 (xg-b3 0xc18948) (xg-b4 0x3ff9c148)
+                                             (-> m1 (xg-bytes 0x3fe9c148c18948 7)
+                                                 (xg-bytes 0xf8d148c80148 6))
+                                             (-> m1 (xg-bytes 0x3ff9c148c18948 7)
                                                  (xg-b3 0xe9c148) (xg-byte (- 64 k))
-                                                 (xg-b3 0xc80148) (xg-b3 0xf8c148) (xg-byte k))))
+                                                 (xg-bytes 0xf8c148c80148 6) (xg-byte k))))
                                        :else
                                          (let [mv (xg-div-magic rv false)
                                                sh (xg-div-magic rv true)
                                                ma (if (< mv 0) (xg-mov-rr m1 10 0) m1)
                                                mb (-> ma (xg-b2 0xb948) (xg-bytes mv 8) (xg-b3 0xe9f748))
                                                mc (if (< mv 0) (xg-rr-op mb 0x01 2 10) mb)
-                                               md (-> mc (xg-b3 0xd08948) (xg-b4 0x3fe8c148))
+                                               md (-> mc (xg-bytes 0x3fe8c148d08948 7))
                                                me (cond (= sh 1) (xg-b3 md 0xfad148)
                                                         (> sh 1) (-> md (xg-b3 0xfac148) (xg-byte sh))
                                                         :else md)]
@@ -3171,7 +3179,7 @@
                                         mf (xg-flush-fuel M S)
                                         m0 (xg-flush-except mf S b (inc b))
                                         m1 (-> m0 (xg-load-t S b 0) (xg-load-t S (inc b) 1)
-                                               (xg-b2 0x9948) (xg-b3 0xf9f748) (xg-b3 0xd28548))
+                                               (xg-bytes 0x8548f9f7489948 7) (xg-bytes 0xd2 1))
                                         bop (if (< (+ i 7) sir-n) (xg-so M (+ i 7)) 0)
                                         fuse-br? (and (xg-br? bop) (xg-sa? M (+ i 7) t0)
                                                       (let [final (xg-thread-lbl M (xg-sb M (+ i 7)) t0 bop 8)
@@ -3182,7 +3190,7 @@
                                             m2 (xg-rel m1 (if (= bop OP-BRZ) 0x850f 0x840f) 2 2 final)
                                             za (xg-clear-all S)]
                                         (xg-code-run m2 S (+ i 8)))
-                                      (let [m2 (-> m1 (xg-b3 0xc0940f) (xg-b3 0xc0b60f))
+                                      (let [m2 (-> m1 (xg-bytes 0xc0b60fc0940f 6))
                                             za (xg-clear-all S) z1 (xg-set-rax S t0) zb (vector-assoc! S 204 (inc t0))]
                                         (xg-code-run m2 S (+ i 7)))))
                                 r2b-ok?
@@ -3195,7 +3203,7 @@
                                         mf (xg-flush-fuel M S)
                                         m0 (xg-flush-except mf S b (inc b))
                                         m1 (-> m0 (xg-load-t S b 0) (xg-load-t S (inc b) 1)
-                                               (xg-b2 0x9948) (xg-b3 0xf9f748))
+                                               (xg-bytes 0xf9f7489948 5))
                                         m2 (if (xg-local-dead-after? M (+ i 14) sq) m1
                                              (xg-store-l m1 S sq 0))
                                         rsnt (xg-lreg S snt)
@@ -3213,7 +3221,7 @@
                                         m1 (if (= rk 3)
                                              (-> m0 (xg-mov-rr 1 0) (xg-load-t S b 0))
                                              (-> m0 (xg-load-t S b 0) (xg-load-t S (inc b) 1)))
-                                        m2 (-> m1 (xg-b2 0x9948) (xg-b3 0xf9f748))
+                                        m2 (-> m1 (xg-bytes 0xf9f7489948 5))
                                         za (xg-clear-all S) z1 (xg-set-rax S b)]
                                     (xg-code-run m2 S (inc i)))))))
                   (= a 11)
@@ -3223,7 +3231,7 @@
                           m1 (if (= rk 3)
                                (-> m0 (xg-mov-rr 1 0) (xg-load-t S b 0))
                                (-> m0 (xg-load-t S b 0) (xg-load-t S (inc b) 1)))
-                          m2 (-> m1 (xg-b3 0xe1f748) (xg-b3 0xd08948))
+                          m2 (-> m1 (xg-bytes 0xd08948e1f748 6))
                           z0 (xg-clear-t S (inc b)) z1 (xg-set-rax S b)]
                       (xg-code-run m2 S (inc i)))
                   (and (= a 5) (xg-tk= S (inc b) 1) (> (xg-tval S (inc b)) 0) (<= (xg-tval S (inc b)) 2147483647)
@@ -3271,7 +3279,7 @@
                                     m0 (xg-demote-if2 M S b)
                                     tr2 (if (and (= tr 0) (not= rt b) (not= rt (inc b)) (>= rt 0)) 10 tr)
                                     m1 (-> m0 (xg-rex 0 0 0 tr2) (xg-byte 0xf7) (xg-byte (bit-or 0xc0 (xg-r7 tr2))) (xg-b4 rv0)
-                                           (xg-byte 0x0f) (xg-byte (if hn 0x95 0x94)) (xg-byte 0xc0) (xg-b3 0xc0b60f))
+                                           (xg-byte 0x0f) (xg-byte (if hn 0x95 0x94)) (xg-bytes 0xc0b60fc0 4))
                                     z0 (xg-clear-t S (inc b)) z1 (xg-set-rax S b) zb (vector-assoc! S 204 (inc b))]
                                 (xg-code-run m1 S bx))))
                   (and (= a 7) (xg-tk= S (inc b) 1) (= (xg-tval S (inc b)) -9223372036854775808)
@@ -3308,7 +3316,7 @@
                           (xg-code-run m1 S (inc bx)))
                         (let [rt (vector-at S 176)
                               m0 (xg-demote-if2 M S b)
-                              m1 (-> (xg-emit-cmp-pair m0 S b) (xg-byte 0x0f) (xg-byte (bit-xor ucc (if hn 1 0))) (xg-byte 0xc0) (xg-b3 0xc0b60f))
+                              m1 (-> (xg-emit-cmp-pair m0 S b) (xg-byte 0x0f) (xg-byte (bit-xor ucc (if hn 1 0))) (xg-bytes 0xc0b60fc0 4))
                               z0 (xg-clear-t S (inc b)) z1 (xg-set-rax S b) zb (vector-assoc! S 204 (inc b))]
                           (xg-code-run m1 S bx))))
                   :else
@@ -3910,11 +3918,17 @@
                               (let [s (xg-sa mf (inc i)) dlr (xg-lreg S s) m0 (xg-mat-slot mf S s b (inc b))]
                                 (xg-code-run (xg-rt-inline m0 S 176 b dlr) S (+ i 2)))
                             :else (xg-code-run (xg-rt-inline mf S a b 0) S (inc i)))))
+                  (if (and (xs-on? mf) (= a 56) (= c 2))
+                    (xg-code-run (xg-pnew-inline mf S b -1) S (inc i))
+                  (if (and (xs-on? mf) (or (= a 64) (= a 72)) (= c 1))
+                    (xg-code-run (xg-pget-inline mf S a b) S (inc i))
                   (if (and (xs-on? mf) (= a RT-VECTOR-CONJ) (= c 2))
                     (xg-code-run (xg-conj-inline mf S b) S (inc i))
                   (if (and (xs-on? mf) (= a RT-STRING-CODE-POINT-AT) (= c 2))
                     (xg-code-run (xg-cpa mf S b) S (inc i))
-                    (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i))))))))
+                    (let [m0 (xg-flush-all mf S) z (xg-clear-all S)] (xg-code-run (xg-one m0 i) S (inc i))))))))))
+            (and (= op OP-STR) (xs-on? M) (<= (vector-at M (+ MM-LIT-BASE (* b MM-LIT-W) LF-LEN)) 2147483647))
+              (xg-code-run (xg-pnew-inline (xg-flush-fuel M S) S a b) S (inc i))
             (and (= op OP-VEC) (xs-on? M) (<= b 16))
               (xg-code-run (xg-vec-inline M S a b) S (inc i))
             (= op OP-FUEL)
@@ -3936,7 +3950,7 @@
                 (if tail
                   (let [z1 (xg-clear-all S)]
                     (xg-code-run (-> m1 (xg-epi-opt S) (xg-b2 0xe0ff)) S (inc i)))
-                  (let [m2 (-> m1 (xg-b4 0xf84d8b4c) (xg-b2 0xd0ff) (xg-vc-forget S))
+                  (let [m2 (-> m1 (xg-bytes 0xd0fff84d8b4c 6) (xg-vc-forget S))
                         z1 (xg-set-rax S b)
                         zfv (vector-assoc! S 192 0)]
                     (xg-code-run m2 S (inc i)))))
@@ -4665,10 +4679,10 @@
   ;; Linux entry: context RIP-relative, call main, write its full i64 to stdout,
   ;; exit 0 on an exact eight-byte write or EX_IOERR (74) otherwise.
   (-> M (xg-rel 0x0d8d4c 3 3 0) (xg-rel 0xe8 1 1 (xg-get M 1))
-      (xg-byte 0x50) (xg-bytes 0x00000001b8 5) (xg-bytes 0x00000001bf 5)
-      (xg-b3 0xe68948) (xg-bytes 0x00000008ba 5) (xg-b2 0x050f)
-      (xg-b4 0x08f88348) (xg-bytes 0x00000000bf 5) (xg-b2 0x0574)
-      (xg-bytes 0x0000004abf 5) (xg-bytes 0x0000003cb8 5) (xg-b2 0x050f) (xg-b2 0x0b0f)))
+      (xg-bytes 0xbf00000001b850 7) (xg-bytes 0x1 4)
+      (xg-bytes 0x8bae68948 7) (xg-bytes 0x50f00 3)
+      (xg-bytes 0xbf08f88348 7) (xg-bytes 0x5740000 4)
+      (xg-bytes 0x3cb80000004abf 7) (xg-bytes 0xb0f050f000000 7)))
 (defn- xg-fix-target [M :vector-i64 kind :i64 target :i64] :i64
   (case kind 1 (dec (xg-f M target FF-CODE))
              2 (dec (bit-and (vector-at M (+ MM-LABEL-BASE target)) 4294967295))

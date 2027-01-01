@@ -165,7 +165,8 @@ Signature convention for a ported function: every dynamic parameter is `[:ref :f
 * Host: `node --stack-size=4096 .../nbb/cli.js --classpath "<wt-A src>:$(cat wall-cp-9.txt)" -e "(require 'kotoba.compiler.frontend)"`
   after every step, plus the sema suite against the pre-change tree (same classpath, old `src` first): see the commit
   notes for the numbers.
-* **Per-definition differential (landed): `scripts/selfhost-wall/tm-diff.sh`.** `tm-gen.py` expands the reader
+* **Per-definition differential (landed, since removed with the rest of `scripts/selfhost-wall`; what follows
+  describes how it worked and what it found): `tm-diff.sh`.** `tm-gen.py` expands the reader
   conditionals of frontend.cljk with the `:kotoba` feature, picks the definitions named in `tm-names.txt` and appends
   `tm-tail.cljk` (a case dispatcher `tm-run`). The resulting stand-alone module is checked by `amu check` (this is how
   the ported definitions are verified while the file-level frontier is still far away: it passed `OK`) and run on the KIR
@@ -477,8 +478,8 @@ boolean" on the interpreter; `(if (f x) true false)` is the spelling that works 
 `check-value-types!` (literal-byte bounds included), `elaborate-named-abilities` / `elaborate-named-ability` (the host's `used`
 volatile is the pair `[form used]` returned by every arm; the capability and source-operation registries sit in the context tables),
 the loop family `infer-loop-helper-results` (`loop-helper-exit-type`, `loop-helper-result`, `loop-exit-forms`, the marker walk),
-`check-loop-recur-argument-types!`, `resolve-loop-helper-param-types` (the host form is in analyze.cljk; the Kotoba body is in infer.cljk
-beside the `ie-` passes it runs) and `infer-closure-refinements` (the fixed point over `{function {:params #{i} :result? b}}`; the host's
+`check-loop-recur-argument-types!`, `resolve-loop-helper-param-types` (the host form is in analyze.cljk; the Kotoba body is in
+infer_loop_params.cljk, which the Kotoba route reaches through infer_bridge.cljk) and `infer-closure-refinements` (the fixed point over `{function {:params #{i} :result? b}}`; the host's
 volatile `next-facts` is the facts value each walker answers; an expression's status is an i64: 0 unknown, 1 closure, 2 trap).
 Everything new is private: the linked project's export bound is 1024 clauses and infer's closure sits at it, so none of these can be
 exported until infer's own surface is cut (the sibling work).
