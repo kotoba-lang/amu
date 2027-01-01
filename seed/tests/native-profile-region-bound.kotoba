@@ -1,10 +1,12 @@
 (ns seed.profile-region-bound (:export [main]))
 ;; Each fork consumes one private growth row until the existing row limit;
 ;; the final iteration must use exact-size copying, not enlarge that limit.
-;; Each round hands its vector to the next one and checks it at exit so nothing is released automatically (KOTOBA-1071).
+;; Each round hands its vector to the next one and passes it to a helper at exit so nothing is
+;; released automatically while definition-cids still scans main (KOTOBA-1071).
+(defn- check [v :vector-i64] :i64 (if (> (vector-count v) 0) 0 1))
 (defn main [] :i64
   (loop [i 0 last (vector-alloc 1)]
-    (if (= i 4194305) (if (> (vector-count last) 0) 0 1)
+    (if (= i 4194305) (check last)
       (let [base (vector-alloc 1) blocker (vector-alloc 1)
             next (vector-conj base i)]
         (if (and (> (vector-count last) 0) (= (vector-count blocker) 1) (= (vector-at blocker 0) 0)

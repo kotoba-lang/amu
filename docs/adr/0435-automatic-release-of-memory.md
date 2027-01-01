@@ -101,7 +101,9 @@ tables live in `docs/benchmarks/automatic-release-20270101/`.
   `missing-override` exit `1` with no output.
 - Embench `--no-crypto-hw` (`--target aarch64-macos`): `19/19` extracted payloads exact match vs `seed/bench/registry-arm.kotoba`.
 - `aarch64-linux` FN headroom (`kir-execution-compiler + 64`, `xa-movc`): `9,902,296 B` (`1,632,040 B` below `MM-OUT-CAP`).
-- `definition-cids seed/tests/native-profile-region-bound.kotoba`: `SCANNED 2/2` (`main`, `__kotoba_loop_1`).
+- `definition-cids seed/tests/native-profile-region-bound.kotoba`: `SCANNED 3/3` (`check`, `main`, `__kotoba_loop_1`);
+  `large-vectors-v1` exact `KEXE_ARENA_USE`: `regions=4194304`, `reserved-words=16777216`, `vectors=12582916`,
+  `vector-items=33554437`.
 - Linux 19-kernel Embench `perf stat -e instructions` vs `963366c7c`: `0.99776× .. 1.00087×`; Apple M4 wall geomean: `0.9937×`.
 - `KOTOBA-1078` `fuzz/differential/last_check.py`: `PASS 71 of 71, 10 compilers broken on purpose`.
 - `G+856` poison & trap proofs: `xr_all5` (`rc=48`, 5-rep median `14.284 ms` normal vs `16.875 ms` poison on `gad@gad`;

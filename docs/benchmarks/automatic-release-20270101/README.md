@@ -80,7 +80,7 @@ Linux x86-64 `perf stat -e instructions` (`new / 963366c7c`): **`0.99776x .. 1.0
 - **`KOTOBA-1078` `fuzz/differential/last_check.py`:** `PASS 71 of 71, 10 compilers broken on purpose` (`1ebb9af93`-merged).
 - **Negative UAF traps (`KEXE_ARENA_POISON=1`, `G+856`):** `uaf_neg_pair` and `uaf_neg_pair_raw` both trap `SIGILL` (`rc=120`).
 - **Budget controls (`KEXE_ARENA_POISON=1`, `G+856`):** `native-static-unscoped-budget.kotoba` and `native-profile-region-bound.kotoba` (`vectors=4194304`, `regions=1398101`) trap `:vector-table-exhausted` (`rc=120`).
-- **Embench `--no-crypto-hw` & `cids` (`1ebb9af93`-merged):** `19/19` extracted payloads exact match vs `seed/bench/registry-arm.kotoba`; `definition-cids seed/tests/native-profile-region-bound.kotoba` `SCANNED 2/2` (`main`, `__kotoba_loop_1`).
+- **Embench `--no-crypto-hw` & `cids` (`1ebb9af93`-merged):** `19/19` extracted payloads exact match vs `seed/bench/registry-arm.kotoba`; `definition-cids seed/tests/native-profile-region-bound.kotoba` `SCANNED 3/3` (`check`, `main`, `__kotoba_loop_1`); `large-vectors-v1` exact `KEXE_ARENA_USE`: `regions=4194304`, `reserved-words=16777216`, `vectors=12582916`, `vector-items=33554437`.
 - **`macos-code` differential fuzzing (`qemu-aarch64-static`, `1ebb9af93`-merged):** `PASS 193 agreed, 0 did not, 9 s` (`cases` `33 ok / 121 not-run-here`, `general` `80/80`, `vector` `80/80`).
 - **Linux x86-64 differential fuzzing with `--poison` (final `1ebb9af93`-merged tree, `1,085 / 1,085` agreed, `0` wrong, `0` UAF):**
   - `cases` single: `154 / 154` (3 s)
