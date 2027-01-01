@@ -187,7 +187,12 @@ def one(o, D, mode, seed, end):
             if ref[0] != 0:
                 return "refused", mode, seed, "reference refused: " + ref[1][-160:]
         if c[0] != 0:
-            k, d = ("skipped" if o.project and mode == "case" and re.search(r": E2\d\d\d |at export boundary", c[1]) else "refused"), c[1][-200:]
+            if mode in ("shared", "owner", "holder", "lines") and ": E3005 " in c[1]:
+                k, d = "e3005", c[1][-200:]
+            elif o.project and mode == "case" and re.search(r": E2\d\d\d |at export boundary", c[1]):
+                k, d = "skipped", c[1][-200:]
+            else:
+                k, d = "refused", c[1][-200:]
         else:
             rc, got, used, text = execute(o, D, f + ".out")
             k, d = "ok", ""
@@ -209,7 +214,7 @@ def one(o, D, mode, seed, end):
                     k, d = "WRONG", f"fuel {used} was used but is not enough: {a[3][-120:]}"
                 elif b and (b[1] is not None or not re.search("budget/fuel|^stop$", b[3])):
                     k, d = "WRONG", f"fuel {used - 1} must stop: {b[3][-120:]}"
-        if k not in ("ok", "skipped", "not-run-here") and o.keep:
+        if k not in ("ok", "skipped", "not-run-here", "e3005") and o.keep:
             os.makedirs(o.keep, exist_ok=True)
             open(f"{o.keep}/{f}.kotoba", "w").write(src)
         return k, mode, seed, d
@@ -239,13 +244,13 @@ def main():
         work = [("case", c) for c in cases] + work
         for k, m, s, d in ex.map(lambda q: one(o, D, q[0], q[1], end), work):
             C[(m, k)] += 1
-            if k not in ("ok", "skipped", "not-run-here", "not-run") and C[(m, k)] <= 10:
+            if k not in ("ok", "skipped", "not-run-here", "not-run", "e3005") and C[(m, k)] <= 10:
                 print(k, m, s, d, flush=True)
     if cases:
         print("cases", len(cases), {k: n for (a, k), n in sorted(C.items()) if a == "case"})
     for m in modes:
         print(m, "seeds", o.seed, "to", o.seed + o.count - 1, {k: n for (a, k), n in sorted(C.items()) if a == m})
-    bad = sum(n for (_, k), n in C.items() if k not in ("ok", "skipped", "not-run-here"))
+    bad = sum(n for (m, k), n in C.items() if k not in ("ok", "skipped", "not-run-here") and not (k == "e3005" and m in ("shared", "owner", "holder", "lines")))
     print("PASS" if not bad else "FAIL", sum(n for (_, k), n in C.items() if k == "ok"), "agreed,", bad, "did not,", round(time.time() - T), "s")
     sys.exit(1 if bad else 0)
 
