@@ -36,7 +36,8 @@ hash can never be stale. Kotoba already has this identity: the `native-definitio
 `-checked-definition` and `-build` workflows compute DefCIDs, SCCs and symbolic-relocation objects.
 
 Use: **a build output is a pure function of content**, so it may be reused when every input hash matches.
-`scripts/seed/content_reuse.py` already does this per call, keyed by file hashes.
+`scripts/seed/content_reuse.cljc` already computes this key per call from file hashes and can record the outputs under
+it, but it still executes every call: a stored output is not reused yet.
 
 Do not use (owner rule, JUN-358): **verdicts, approvals, fuel state, side effects and receipts are never
 reused.** Unison would also cache test results; we do not. A reused image is still run fresh by every gate
@@ -52,7 +53,8 @@ schedule.
 | -- | -- | -- | -- |
 | T0 | the PR does not change a definition the compiler image depends on (gates, tests, docs, workflow text) | every image is an artifact hit; all gates execute fresh, sharded wide | <= 5 min |
 | T1 | the PR changes compiler definitions | rebuild only the reverse closure (changed DefCIDs, their SCC and dependents), reuse the rest; all gates execute fresh | <= 5 min once persistent object reuse is qualified (JUN-358 steps 2-6); until then the T1 time is what it is today |
-| T2 | push to main, schedule, dispatch | full uncached chain, C0 included | unbounded, unchanged |
+| T2 | schedule, dispatch | full uncached chain, C0 included | unbounded, unchanged |
+| T2 without C0 | push to main | the `main` tier of `scripts/seed/selfhost-bootstrap.cljc`: the chain without the C0 provenance; a job the merge group already passed may be skipped | unbounded, unchanged |
 
 A change class is computed from content (the set of changed DefCIDs against main's index), not from paths.
 Paths stay as the coarse first filter only.
@@ -63,7 +65,7 @@ Paths stay as the coarse first filter only.
 
 Key = sha256 over: the producing image (first), every input file or DefCID named by the call, argv, the
 full environment with the output directory as `$OUT`, host ISA, and `REUSE_VERSION` (the existing key
-material of `content_reuse.py`; DefCIDs replace whole-file hashes as the unit in T1). A hit restores outputs
+material of `content_reuse.cljc`; DefCIDs replace whole-file hashes as the unit in T1). A hit restores outputs
 and verifies them against the recorded pins; any mismatch reruns the call.
 
 Where it lives: the GitHub Actions cache, **written only by push-to-main and scheduled runs**, **read-only

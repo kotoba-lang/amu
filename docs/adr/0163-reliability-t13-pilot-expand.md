@@ -21,6 +21,11 @@ Add two pure-product pilot cases:
 Suite size **5 → 7**. Full kotoba-lang matrix still admission-blocked for most
 collection fixtures.
 
+Note 2027-01-01 (KOTOBA-1131): that block is gone. The kotoba-lang manifest
+(`lang/conformance/manifest.edn`) records every `collections/` run case as
+executed on `:kir`; the open part is the `:native-host` runner, which the same
+manifest lists under `:unexecuted-backends`.
+
 ## Evidence
 
 - `kbb -M:conformance` 7/7

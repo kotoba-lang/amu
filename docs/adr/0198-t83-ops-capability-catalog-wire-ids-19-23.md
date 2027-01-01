@@ -29,3 +29,14 @@ knew 1–18 — named `(cap-call :secret/get …)` failed as unregistered.
 
 - Named capability tests; backend qualification still gates only
   provider-conformance kit set (unchanged count 9)
+
+Note 2027-01-01 (KOTOBA-1131), what has changed since:
+
+- The frontend now lives in the kotoba repository
+  (`lib/kotoba.kotobaSema/src/kotoba/compiler/frontend/base.cljk` loads the
+  catalog, `frontend_tables.cljk` holds the fallback map). The fallback maps
+  names to wire ids, so what has to agree with the catalog is the names and ids,
+  not the bytes.
+- The provider-conformance kit set has grown to 13 capabilities on this date
+  (`resources/kotoba/lang/backend-provider-qualification-v2.edn`), and a count of
+  9 is refused (`test/kotoba/compiler/backend_qualification_test.cljk`).
