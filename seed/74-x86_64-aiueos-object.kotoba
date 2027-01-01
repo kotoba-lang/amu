@@ -1996,6 +1996,11 @@
                     (xg-patch st at (xo-adrp-word 9 (+ text-va at) (+ data-va tgt)) 4)
                   (= fk 20)
                     (xg-patch st at (bit-or 0x91000129 (i64-shift-left (bit-and (+ data-va tgt) 4095) 10)) 4)
+                  (or (= fk 21) (= fk 22))
+                    (let [m (xg-f st tgt FF-EXPORT)
+                          va (+ (if (= (quot (xo-array-slot m) 8) 0) bss-va high-va) (xo-array-offset st (xo-array-slot m)))]
+                      (xg-patch st at (if (= fk 21) (xo-adrp-word 9 (+ text-va at) va)
+                                        (bit-or 0x91000129 (i64-shift-left (bit-and va 4095) 10))) 4))
                   :else st)))))))
 ;; KOTOBA-1045 amu-s5: --dwarf on the x86_64 ET_DYN route describes every function body (DW_TAG_subprogram with
 ;; DW_AT_frame_base rbp and one DW_TAG_formal_parameter per parameter at rbp - 16 - 8i, typed i64 / f64 when the
@@ -2100,7 +2105,7 @@
         needed (xo-arg-val "--needed" 4) slen (string-length soname) nlen (string-length needed)
         sysn (xo-arg-val "--system-needed" 4) snlen (string-length sysn) sysd (if (> snlen 0) 1 0)
         t (if (and (= mach 62) (xo-uses-tls? M)) 1 0) nimp (+ nx t) nsyms (+ 1 cnt nd nx t)
-        L (if (and (= mach 62) (xo-uses-arrays? M)) 2 0)
+        L (if (xo-uses-arrays? M) 2 0)
         names (xo-names-len NS 1 cnt 0) dnames (xo-names-len DX 1 nd 0) xnames (xo-names-len NX 1 nx 0)
         base (+ slen 10) imp-str (if (> nx 0) (if (> nlen 0) (inc nlen) 22) 0)
         sys-off (+ base names dnames xnames imp-str 15)
@@ -3186,6 +3191,8 @@
     (cond (= m FF-EXTERN-MARK)
             (let [mr (loop [ri 0 cur M] (if (= ri c) cur (recur (inc ri) (xa-lt cur ri (+ t ri)))))]
               (-> mr (xa-fixrec 18 f) (xa-w 0x94000000) (xa-x7) (xa-st 0 t)))
+          (xo-array-mark? m)
+            (-> M (xa-fixrec 21 f) (xa-w 0x90000009) (xa-fixrec 22 f) (xa-w 0x91000129) (xa-st 9 t))
           (>= m FF-CELL-LOAD-MARK)
             (let [off (+ 80 (* 8 (cond (>= m FF-CELL-ADDR-MARK) (- m FF-CELL-ADDR-MARK)
                                        (>= m FF-CELL-STORE-MARK) (- m FF-CELL-STORE-MARK)
@@ -3232,26 +3239,28 @@
       (ao-relas (-> M (xo-u8 off 4294967571) (xo-u8 0 (+ off 4)) (xo-out-hex "15010000010000000000000000000000"))
                 (inc i) cnt SH))))
 (defn- ao-elf [M :vector-i64 S :string NS :vector-i64 cnt :i64 X :vector-i64 NX :vector-i64 D :vector-i64 DX :vector-i64 SH :vector-i64 fuel :i64] :vector-i64
-  (let [tlen (xg-pos M) tpad (if (= (bit-and tlen 7) 0) 0 4)
-        text-off 512 data-off (+ text-off tlen tpad) ncells (xo-ncells M 1 0) dsize (+ 80 (* 8 ncells))
+  (let [L (if (xo-uses-arrays? M) 2 0) tlen (xg-pos M) tpad (if (= (bit-and tlen 7) 0) 0 4)
+        text-off (+ 512 (* 64 L)) data-off (+ text-off tlen tpad) ncells (xo-ncells M 1 0) dsize (+ 80 (* 8 ncells))
         nx (vector-at X 0) nd (vector-at D 0)
         xsites (loop [k 1 acc 0]
                  (if (>= k (vector-at M MM-FIX-N)) acc
                    (let [fk (vector-at M (+ MM-FIX-BASE (* k MM-FIX-W) 1))]
-                     (recur (inc k) (if (or (= fk 18) (= fk 19) (= fk 20)) (inc acc) acc)))))
+                     (recur (inc k) (if (and (>= fk 18) (<= fk 22)) (inc acc) acc)))))
         rela-off (+ data-off dsize) rela-size (+ (* 48 cnt) (* 24 xsites))
-        sym-off (+ rela-off rela-size) sym-size (* 24 (+ cnt 2 nx nd))
+        sym-off (+ rela-off rela-size) sym-size (* 24 (+ cnt 2 L nx nd))
         str-off (+ sym-off sym-size) names (xo-names-len NS 1 cnt 0)
         xnames (xo-names-len NX 1 nx 0) dnames (xo-names-len DX 1 nd 0)
-        str-len (+ names 9 xnames dnames) shstr-off (+ str-off str-len) shstr-len 50
+        str-len (+ names 9 xnames dnames) shstr-off (+ str-off str-len) shstr-len (if (= L 0) 50 65)
         mrel (-> M (mem-set MM-OUT-N 1)
-                 (xo-out-hex "7f454c460201010000000000000000000100b700010000000000000000000000000000000000000040000000000000000000000040000000000040000700060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+                 (xo-out-hex "7f454c460201010000000000000000000100b70001000000000000000000000000000000000000004000000000000000000000004000000000004000") (xo-o2 (+ 7 L)) (xo-out-hex "060000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
                  (xo-shdr 1 1 6 0 text-off tlen 0 0 16 0)
                  (xo-shdr 7 1 3 0 data-off dsize 0 0 8 0)
                  (xo-shdr 13 4 0x40 0 rela-off rela-size 4 1 8 24)
-                 (xo-shdr 24 2 0 0 sym-off sym-size 5 2 8 24)
+                 (xo-shdr 24 2 0 0 sym-off sym-size 5 (+ 2 L) 8 24)
                  (xo-shdr 32 3 0 0 str-off str-len 0 0 1 0)
                  (xo-shdr 40 3 0 0 shstr-off shstr-len 0 0 1 0)
+                 (cond-> (= L 2) (-> (xo-shdr 50 8 3 0 (+ shstr-off shstr-len) (xo-section-size M 0) 0 0 16 0)
+                                     (xo-shdr 55 8 3 0 (+ shstr-off shstr-len) (xo-section-size M 1) 0 0 16 0)))
                  (xg-out-code 1)
                  (cond-> (= tpad 4) (xg-out 0 4))
                  (xo-u8 0 fuel) (xo-out-hex "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000") (xo-zero-words ncells)
@@ -3260,18 +3269,24 @@
              (if (>= k (vector-at cur MM-FIX-N)) cur
                (let [b (+ MM-FIX-BASE (* k MM-FIX-W)) at (vector-at cur b) fk (vector-at cur (+ b 1)) tgt (vector-at cur (+ b 2))]
                  (recur (inc k)
-                        (cond (= fk 18) (-> cur (xo-u8 at (+ (* (+ cnt 1 (xo-xrank X tgt 1)) 4294967296) 283)) (xo-o8 0))
+                        (cond (= fk 18) (-> cur (xo-u8 at (+ (* (+ cnt 1 L (xo-xrank X tgt 1)) 4294967296) 283)) (xo-o8 0))
                               (= fk 19) (-> cur (xo-u8 at 4294967571) (xo-o8 tgt))
                               (= fk 20) (-> cur (xo-u8 at 4294967573) (xo-o8 tgt))
+                              (or (= fk 21) (= fk 22))
+                                (let [m (xg-f cur tgt FF-EXPORT)]
+                                  (-> cur (xo-u8 at (+ (* (+ 2 (quot (xo-array-slot m) 8)) 4294967296) (if (= fk 21) 275 277)))
+                                          (xo-o8 (xo-array-offset cur (xo-array-slot m)))))
                               :else cur)))))]
     (-> mx
         (xo-sym 0 0 0 0 0)
         (xo-sym (+ names 1) 0x01 2 0 80)
+        (cond-> (= L 2) (-> (xo-sym 0 0x03 7 0 0) (xo-sym 0 0x03 8 0 0)))
         (xo-fsyms NS 1 cnt SH 1)
         (xo-xsyms NX 1 nx (+ names 9)) (xo-dsyms D DX 1 nd (+ names 9 xnames))
         (xg-out 0 1) (xo-fnames S NS 1 cnt) (xo-o8 0x747865746e6f63)
         (xo-xnames S NX 1 nx) (xo-dnames S DX 1 nd)
-        (xo-out-hex "002e74657874002e64617461002e72656c612e74657874002e73796d746162002e737472746162002e736873747274616200"))))
+        (xo-out-hex "002e74657874002e64617461002e72656c612e74657874002e73796d746162002e737472746162002e736873747274616200")
+        (cond-> (= L 2) (-> (xg-out 0x69682e007373622e 8) (xg-out 0x007373625f6867 7))))))
 (defn- ao-macho [M :vector-i64 S :string NS :vector-i64 cnt :i64 SH :vector-i64 fuel :i64] :vector-i64
   (let [tlen (xg-pos M) ncells (xo-ncells M 1 0) dsize (+ 80 (* 8 ncells))
         code-off 4096 text-seg (max 16384 (bit-and (+ code-off tlen 16383) -16384))
@@ -3325,7 +3340,8 @@
                          (and (>= em FF-CELL-LOAD-MARK) (< em (+ FF-CELL-LOAD-MARK XO-MAX-CELLS)))
                          (and (>= em FF-CELL-STORE-MARK) (< em (+ FF-CELL-STORE-MARK XO-MAX-CELLS)))
                          (and (>= em FF-CELL-ADDR-MARK) (< em (+ FF-CELL-ADDR-MARK XO-MAX-CELLS)))
-                         (and (>= em FF-CELL-NAME-MARK) (< em (+ FF-CELL-NAME-MARK XO-MAX-CELLS))))
+                         (and (>= em FF-CELL-NAME-MARK) (< em (+ FF-CELL-NAME-MARK XO-MAX-CELLS)))
+                         (and (not= mode 2) (xo-array-mark? em)))
                    (recur (inc f) st)
                    (xg-err st 7102 f)))))
         admitted (-> m2 (xo-check-sir 1) (ao-scan S) (ao-check 1))]
