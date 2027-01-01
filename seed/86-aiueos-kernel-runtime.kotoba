@@ -120,7 +120,7 @@
 ;; retain their existing refusal rules. Consumers must narrow it explicitly.
 (def KM-BOOT-BYTES 16544)
 (defn- km-owned-region [M :vector-i64 f :i64 i :i64 t :i64] :i64
-  (if (not= (xg-get M 4) 2) -1
+  (if (or (not= (xg-get M 4) 2) (= (vector-at M XU-OBJ-FLAG) 1) (= (vector-at M XU-UEFI-FLAG) 1)) -1
     (cond (= (km-intr M f) KM-EFFECTS) (+ 4294967296 16384)
           (= (km-intr M f) KM-BOOT-INFO) (+ 4294967296 KM-BOOT-BYTES)
           (= (km-intr M f) KM-OWNED-PAGE) (+ 4294967296 4096)

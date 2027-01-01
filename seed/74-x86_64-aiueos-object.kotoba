@@ -199,14 +199,20 @@
 ;; long mode and cannot leave it. A separate block after the atomics, appended only to a source that names one of them.
 (def XK-SYS-FIRST 51)
 (def XK-INTR-SYS 56)
-;; ids 56..68 (KOTOBA-1045 amu-x86-uefi-pe32-application, ADR 0427 / Part B): the UEFI firmware boundary, appended only on
+;; ids 56..57 (KOTOBA-1047): binary u32 spinlock acquire/release (kernel-try-lock-u32, kernel-unlock-u32),
+;; matching seed/86 km-lock (0->1 / 1->0, length <= 4096, base non-null, index+4 <= length, returns 1/0).
+;; Appended in tier 16 only to sources that call either form, preserving bytes of all other objects.
+(def XK-LOCK-FIRST 56)
+(def XK-INTR-LOCK 58)
+;; ids 58..70 (KOTOBA-1045 amu-x86-uefi-pe32-application, ADR 0427 / Part B): the UEFI firmware boundary, appended only on
 ;; --target x86_64-aiueos-uefi-v1 (xk-uefi-lib), so no other route can name them.
-;;   56..60 (Part A): kernel-system-table, kernel-load-ptr, kernel-uefi-call2/4/6
-;;   61..68 (Part B): kernel-jump-to, kernel-scratch-region, kernel-uefi-alloc-region, ucs2, guid, bytes-literal,
+;;   58..62 (Part A): kernel-system-table, kernel-load-ptr, kernel-uefi-call2/4/6
+;;   63..70 (Part B): kernel-jump-to, kernel-scratch-region, kernel-uefi-alloc-region, ucs2, guid, bytes-literal,
 ;;                    bytes-literal-length, kernel-function-address
-(def XK-UEFI-FIRST 56)
-(def XK-INTR-UEFI 69)
+(def XK-UEFI-FIRST 58)
+(def XK-INTR-UEFI 71)
 (def XU-UEFI-FLAG 215)
+(def XU-OBJ-FLAG 216)
 (def XK-STUB-CNT 219)
 (def XK-SSA-BASE 12884901888)
 (def XK-UEFI-RW 9007199254740992)
@@ -303,9 +309,10 @@
           43 "kernel-fence-load" 44 "kernel-fence-store" 45 "kernel-fence-full" 46 "kernel-mfence"
           47 "kernel-atomic-load-acq" 48 "kernel-atomic-store-rel" 49 "kernel-atomic-fetch-add64" 50 "kernel-atomic-cas64"
           51 "kernel-lidt" 52 "kernel-lgdt" 53 "kernel-write-cr3" 54 "kernel-cr0-set-bits" 55 "kernel-cr0-clear-bits"
-          56 "kernel-system-table" 57 "kernel-load-ptr" 58 "kernel-uefi-call2" 59 "kernel-uefi-call4" 60 "kernel-uefi-call6"
-          61 "kernel-jump-to" 62 "kernel-scratch-region" 63 "kernel-uefi-alloc-region"
-          64 "ucs2" 65 "guid" 66 "bytes-literal" 67 "bytes-literal-length" 68 "kernel-function-address" ""))
+          56 "kernel-try-lock-u32" 57 "kernel-unlock-u32"
+          58 "kernel-system-table" 59 "kernel-load-ptr" 60 "kernel-uefi-call2" 61 "kernel-uefi-call4" 62 "kernel-uefi-call6"
+          63 "kernel-jump-to" 64 "kernel-scratch-region" 65 "kernel-uefi-alloc-region"
+          66 "ucs2" 67 "guid" 68 "bytes-literal" 69 "bytes-literal-length" 70 "kernel-function-address" ""))
 (defn- xk-memory-lib [] :string
   "\n(defn- kernel-load-u32 [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-store-u32 [b :i64 n :i64 i :i64 v :i64] :i64 0)\n(defn- kernel-subregion [b :i64 n :i64 o :i64 l :i64] :i64 b)\n(defn- kernel-load-u32-16k [b :i64 n :i64 i :i64] :i64 0)\n")
 (defn- xk-lib [] :string
@@ -333,19 +340,20 @@
         12 "(defn- kernel-fence-load [] :i64 0)\n(defn- kernel-fence-store [] :i64 0)\n(defn- kernel-fence-full [] :i64 0)\n"
         13 "(defn- kernel-mfence [] :i64 0)\n"
         14 "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n"
-        "(defn- kernel-lidt [b :i64 l :i64] :i64 0)\n(defn- kernel-lgdt [b :i64 l :i64] :i64 0)\n(defn- kernel-write-cr3 [p :i64] :i64 p)\n(defn- kernel-cr0-set-bits [m :i64] :i64 0)\n(defn- kernel-cr0-clear-bits [m :i64] :i64 0)\n"))))
+        15 "(defn- kernel-lidt [b :i64 l :i64] :i64 0)\n(defn- kernel-lgdt [b :i64 l :i64] :i64 0)\n(defn- kernel-write-cr3 [p :i64] :i64 p)\n(defn- kernel-cr0-set-bits [m :i64] :i64 0)\n(defn- kernel-cr0-clear-bits [m :i64] :i64 0)\n"
+        "(defn- kernel-try-lock-u32 [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-unlock-u32 [b :i64 n :i64 i :i64] :i64 0)\n"))))
 (defn- xk-uefi-arity [k :i64] :i64
-  (cond (or (= k 22) (= k 23) (= k 26) (= k 27) (= k 28) (= k 29) (and (>= k 43) (<= k 46)) (= k 56) (= k 62)) 0
-        (or (= k 24) (= k 25) (= k 32) (= k 34) (= k 47) (and (>= k 53) (<= k 55)) (and (>= k 64) (<= k 68))) 1
-        (or (= k 4) (= k 5) (and (>= k 18) (<= k 21)) (= k 33) (= k 48) (= k 49) (= k 51) (= k 52) (= k 57) (= k 61)) 2
-        (or (= k 0) (= k 3) (= k 6) (= k 8) (= k 10) (= k 12) (= k 14) (= k 16) (= k 35) (= k 37) (= k 39) (= k 41) (= k 50)) 3
-        (or (= k 1) (= k 2) (= k 7) (= k 9) (= k 11) (= k 13) (= k 15) (= k 17) (= k 36) (= k 38) (= k 40) (= k 42) (= k 58)) 4
+  (cond (or (= k 22) (= k 23) (= k 26) (= k 27) (= k 28) (= k 29) (and (>= k 43) (<= k 46)) (= k 58) (= k 64)) 0
+        (or (= k 24) (= k 25) (= k 32) (= k 34) (= k 47) (and (>= k 53) (<= k 55)) (and (>= k 66) (<= k 70))) 1
+        (or (= k 4) (= k 5) (and (>= k 18) (<= k 21)) (= k 33) (= k 48) (= k 49) (= k 51) (= k 52) (= k 59) (= k 63)) 2
+        (or (= k 0) (= k 3) (= k 6) (= k 8) (= k 10) (= k 12) (= k 14) (= k 16) (= k 35) (= k 37) (= k 39) (= k 41) (= k 50) (= k 56) (= k 57)) 3
+        (or (= k 1) (= k 2) (= k 7) (= k 9) (= k 11) (= k 13) (= k 15) (= k 17) (= k 36) (= k 38) (= k 40) (= k 42) (= k 60)) 4
         (or (= k 30) (= k 31)) 5
-        (or (= k 59) (= k 63)) 6
-        (= k 60) 8
+        (or (= k 61) (= k 65)) 6
+        (= k 62) 8
         :else 0))
 (defn- xk-uefi-lib [] :string
-  (string-concat (xk-lib-tier 15)
+  (string-concat (xk-lib-tier 16)
     "(defn- kernel-system-table [] :i64 0)\n(defn- kernel-load-ptr [p :i64 o :i64] :i64 0)\n(defn- kernel-uefi-call2 [f :i64 o :i64 a :i64 b :i64] :i64 0)\n(defn- kernel-uefi-call4 [f :i64 o :i64 a :i64 b :i64 c :i64 d :i64] :i64 0)\n(defn- kernel-uefi-call6 [f :i64 o :i64 a :i64 b :i64 c :i64 d :i64 e :i64 g :i64] :i64 0)\n(defn- kernel-jump-to [entry :i64 arg :i64] :i64 0)\n(defn- kernel-scratch-region [] :i64 0)\n(defn- kernel-uefi-alloc-region [bs :i64 off :i64 t :i64 mt :i64 pages :i64 hint :i64] :i64 0)\n(defn- ucs2 [s :string] :i64 0)\n(defn- guid [s :string] :i64 0)\n(defn- bytes-literal [s :string] :i64 0)\n(defn- bytes-literal-length [s :string] :i64 0)\n(defn- kernel-function-address [f :i64] :i64 0)\n"))
 (defn- xk-has [S :string s :string] :bool (>= (string-index-of S s) 0))
 (defn- xk-has-any [S :string L :string] :bool
@@ -357,24 +365,27 @@
             :else (recur i (inc j))))))
 (defn- xk-uefi-named? [S :string] :bool
   (xk-has-any S "(kernel-system-table|(kernel-load-ptr|(kernel-uefi-|(kernel-jump-to|(kernel-scratch-region|(kernel-function-address|(ucs2 |(guid |(bytes-literal |(bytes-literal-length "))
-(defn- xk-lib-for [S :string] :string
-  (xk-lib-tier
-    (cond (xk-has-any S "(kernel-lidt|(kernel-lgdt|(kernel-write-cr3|(kernel-cr0-") 15
-          (xk-has S "(kernel-atomic-") 14
-          (xk-has S "(kernel-mfence") 13
-          (xk-has S "(kernel-fence-") 12
-          (xk-has-any S "(kernel-load-u8-4k|(kernel-store-u8-4k|(kernel-load-u16-4k|(kernel-store-u16-4k|(kernel-load-u32-4k|(kernel-store-u32-4k|(kernel-load-u64-4k|(kernel-store-u64-4k") 11
-          (xk-has S "kernel-in-u32") 10
-          (xk-has S "kernel-write-msr") 9
-          (xk-has S "kernel-read-msr") 8
-          (xk-has-any S "kernel-dot-f32|kernel-dequant-dot-ptq1-0") 7
-          (xk-has S "kernel-pause") 6
-          (xk-has S "kernel-wait-interrupt") 5
-          (xk-has-any S "kernel-cr4-set-bits|kernel-xcr0-set-bits|kernel-read-cr4|kernel-xgetbv") 4
-          (xk-has-any S "kernel-cpuid-e|kernel-rdtsc|kernel-rdrand") 3
-          (xk-has-any S "(kernel-load-u8-16k|(kernel-store-u8-16k|(kernel-load-u16-16k|(kernel-store-u16-16k|(kernel-load-u64-16k|(kernel-store-u64-16k") 2
-          (xk-has-any S "(kernel-load-u8|(kernel-store-u8|(kernel-load-u16|(kernel-store-u16|(kernel-load-u64|(kernel-store-u64") 1
-          :else 0)))
+(defn- xk-tier-for [S :string] :i64
+  (cond (xk-has-any S "(kernel-try-lock-u32|(kernel-unlock-u32") 16
+        (xk-has-any S "(kernel-lidt|(kernel-lgdt|(kernel-write-cr3|(kernel-cr0-") 15
+        (xk-has S "(kernel-atomic-") 14
+        (xk-has S "(kernel-mfence") 13
+        (xk-has S "(kernel-fence-") 12
+        (xk-has-any S "(kernel-load-u8-4k|(kernel-store-u8-4k|(kernel-load-u16-4k|(kernel-store-u16-4k|(kernel-load-u32-4k|(kernel-store-u32-4k|(kernel-load-u64-4k|(kernel-store-u64-4k") 11
+        (xk-has S "kernel-in-u32") 10
+        (xk-has S "kernel-write-msr") 9
+        (xk-has S "kernel-read-msr") 8
+        (xk-has-any S "kernel-dot-f32|kernel-dequant-dot-ptq1-0") 7
+        (xk-has S "kernel-pause") 6
+        (xk-has S "kernel-wait-interrupt") 5
+        (xk-has-any S "kernel-cr4-set-bits|kernel-xcr0-set-bits|kernel-read-cr4|kernel-xgetbv") 4
+        (xk-has-any S "kernel-cpuid-e|kernel-rdtsc|kernel-rdrand") 3
+        (xk-has-any S "(kernel-load-u8-16k|(kernel-store-u8-16k|(kernel-load-u16-16k|(kernel-store-u16-16k|(kernel-load-u64-16k|(kernel-store-u64-16k") 2
+        (xk-has-any S "(kernel-load-u8|(kernel-store-u8|(kernel-load-u16|(kernel-store-u16|(kernel-load-u64|(kernel-store-u64") 1
+        :else 0))
+(defn- xk-lib-for [S :string] :string (xk-lib-tier (xk-tier-for S)))
+(defn- xk-lib-count [S :string] :i64
+  (case (xk-tier-for S) 0 6 1 12 2 18 3 24 4 28 5 29 6 30 7 32 8 33 9 34 10 35 11 43 12 46 13 47 14 51 15 56 XK-INTR-LOCK))
 ;; Only the object route recognizes the stubs. The static route (seed/75, M[197] > 0) keeps
 ;; kxrt-ccall's function id in M[200], so without the M[197] guard the three functions after it
 ;; would be taken for the store, subregion and 16 KiB load (found by an independent review).
@@ -616,14 +627,14 @@
 (defn- xk-uefi-tag [M :vector-i64 i :i64 w :i64 k :i64] :vector-i64
   (let [lit (xg-si M w IF-B) lp (+ MM-LIT-BASE (* lit MM-LIT-W))
         off (vector-at M (+ lp LF-B)) len (vector-at M (+ lp LF-LEN)) cur (vector-at M (+ lp LF-POOL))
-        blen (case k 64 (xk-utf8-ucs2-len M off len) 65 (if (xk-guid-ok? M off len) 16 -1)
+        blen (case k 66 (xk-utf8-ucs2-len M off len) 67 (if (xk-guid-ok? M off len) 16 -1)
                      (if (xk-hex-ok? M off len) (quot len 2) -1))
-        tag (case k 64 -1 65 -2 66 -3 (if (= cur -3) -3 -4))
-        ok (and (>= blen 0) (if (or (= k 66) (= k 67)) (or (= cur 0) (= cur -3) (= cur -4)) (or (= cur 0) (= cur tag))))]
+        tag (case k 66 -1 67 -2 68 -3 (if (= cur -3) -3 -4))
+        ok (and (>= blen 0) (if (or (= k 68) (= k 69)) (or (= cur 0) (= cur -3) (= cur -4)) (or (= cur 0) (= cur tag))))]
     (if (not ok) (xg-err M 7109 i)
       (let [sb (+ MM-SIR-BASE (* w MM-SIR-W))
             z (-> M (mem-set (+ lp LF-POOL) tag) (mem-set (+ lp LF-TOK) blen))]
-        (if (= k 67) (-> z (mem-set sb OP-CONST) (mem-set (+ sb IF-B) blen) (mem-set (+ sb IF-C) 0))
+        (if (= k 69) (-> z (mem-set sb OP-CONST) (mem-set (+ sb IF-B) blen) (mem-set (+ sb IF-C) 0))
           (mem-set z (+ sb IF-C) 1))))))
 (defn- xk-uefi-prep [M :vector-i64] :vector-i64
   (if (or (xo-e? M) (not= (vector-at M XU-UEFI-FLAG) 1)) M
@@ -631,11 +642,11 @@
           p1 (loop [i 1]
                (if (or (xo-e? M) (>= i n)) M
                  (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) k (if (= op OP-CALL) (xk-intr M a) -1)]
-                   (cond (= k 63) (if (< (xk-lit64 M i (+ b 4) 1 1099511627776) 0) (xg-err M 7109 i) (recur (inc i)))
-                         (and (>= k 64) (<= k 67))
+                   (cond (= k 65) (if (< (xk-lit64 M i (+ b 4) 1 1099511627776) 0) (xg-err M 7109 i) (recur (inc i)))
+                         (and (>= k 66) (<= k 69))
                            (let [w (xk-str-w M i b)]
                              (if (< w 0) (xg-err M 7109 i) (let [z (xk-uefi-tag M i w k)] (recur (inc i)))))
-                         (= k 68)
+                         (= k 70)
                            (let [fi (xk-lit64 M i b 1 (dec fs))]
                              (if (or (< fi 1) (not (or (= (xg-f M fi FF-KIND) FK-DEFN) (= (xg-f M fi FF-KIND) FK-PRIV))))
                                (xg-err M 7109 i) (recur (inc i))))
@@ -653,7 +664,7 @@
   (if (or (xo-e? M) (not= (vector-at M XU-UEFI-FLAG) 1)) M
     (loop [i 1]
       (if (>= i (xo-sn M)) M
-        (if (and (= (xg-si M i IF-OP) OP-CALL) (= (xk-intr M (xg-si M i IF-A)) 68))
+        (if (and (= (xg-si M i IF-OP) OP-CALL) (= (xk-intr M (xg-si M i IF-A)) 70))
           (let [b (xg-si M i IF-B) fi (xk-lit64 M i b 1 (dec (vector-at M 200))) sb (+ MM-SIR-BASE (* i MM-SIR-W))]
             (if (< fi 1) (xg-err M 7109 i)
               (let [z (-> M (mem-set sb OP-FADDR) (mem-set (+ sb IF-A) b) (mem-set (+ sb IF-B) fi) (mem-set (+ sb IF-C) 0))]
@@ -700,8 +711,24 @@
         (>= k XK-EXTERN) (xk-extern-call M (- k XK-EXTERN) t)
         ;; KOTOBA-175 (ADR 0402): the user-plc-v1 capability call
         (and (= k XK-CAP-CALL) (> (vector-at M XU-CAP-CALL-FN) 0)) (xpl-cap-call M t)
-        ;; ADR 0427: the UEFI firmware boundary, ids 56..60
+        ;; KOTOBA-1047: x86_64 binary u32 spinlock (matches seed/86 km-lock: length <= 4096, base != 0, index+4 <= length)
         (>= k XK-UEFI-FIRST) (xk-uefi-intrinsic M (- k XK-UEFI-FIRST) t)
+        (>= k XK-LOCK-FIRST)
+          (let [release (= k (inc XK-LOCK-FIRST)) trap (vector-at M MM-LABEL-N) end (inc trap)]
+            (if (>= end MM-LABEL-CAP) (xg-err M 7104 end)
+              (-> M (mem-set MM-LABEL-N (inc end))
+                  (xg-load t 0x958b48) (xg-load (inc t) 0x8d8b48) (xg-load (+ t 2) 0x858b48)
+                  (xg-bytes 0xf98148 3) (xg-bytes 4096 4) (xg-rel 0x870f 2 2 trap)
+                  (xg-bytes 0xd28548 3) (xg-rel 0x840f 2 2 trap)
+                  (xg-bytes 0xc83948 3) (xg-rel 0x830f 2 2 trap)
+                  (xg-bytes 0xce8948 3) (xg-bytes 0xc62948 3)
+                  (xg-bytes 0xfe8148 3) (xg-bytes 4 4) (xg-rel 0x820f 2 2 trap)
+                  (xg-bytes 0x021c8d4c 4)
+                  (xg-byte 184) (xg-bytes (if release 1 0) 4)
+                  (xg-byte 191) (xg-bytes (if release 0 1) 4)
+                  (xg-bytes 0x3bb10f41f0 5) (xg-bytes 0xc0940f 3) (xg-bytes 0xc0b60f 3)
+                  (xg-rel 0xe9 1 2 end) (xg-label trap) (xg-bytes 0x0b0f 2)
+                  (xg-label end) (xg-save t))))
         ;; KOTOBA-1045 (ADR 0415): the kernel-entry system instructions, ids 51..55
         (>= k XK-SYS-FIRST) (xk-sys-intrinsic M (- k XK-SYS-FIRST) t)
         ;; ADR-0410 L1 SMP atomics (x86_64, ids 47..50; null-guarded, TSO/LOCK)
@@ -915,6 +942,7 @@
 (defn- xk-scan [M :vector-i64 S :string] :vector-i64
   (xk-scan-count M S
     (cond (xk-has S "(defn- kernel-system-table [] :i64") XK-INTR-UEFI
+          (xk-has S "(defn- kernel-try-lock-u32 [b :i64 n :i64 i :i64] :i64") XK-INTR-LOCK
           (xk-has S "(defn- kernel-lidt [b :i64 l :i64] :i64") XK-INTR-SYS
           (xk-has S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 51
           (xk-has S "(defn- kernel-mfence [] :i64") XK-INTR-MFENCE
@@ -1063,7 +1091,7 @@
                                 (if (= s 0) (+ XK-SSA-BASE k) s))
                               0))
                         :else 0)
-                (and (= op OP-CALL) (= (vector-at M XU-UEFI-FLAG) 1) (= (xk-intr M a) 67))
+                (and (= op OP-CALL) (= (vector-at M XU-UEFI-FLAG) 1) (= (xk-intr M a) 69))
                   (let [v (xk-lit M j b)] (if (and (>= v 0) (< v 2147483648)) (+ 4294967296 v) 0))
                 :else 0))))))
 ;; An explicit paired length and a proven fixed length may describe the same
@@ -1250,11 +1278,11 @@
                                       (+ ro (if (and (>= nc 4294967296) (< nc 8589934592)) (+ XK-UEFI-RW (- nc 4294967296)) n)))
                                     n)
                                   -1))
-                            (and u? (= ki 62)) (+ XK-UEFI-RW 16384)
-                            (and u? (= ki 63))
+                            (and u? (= ki 64)) (+ XK-UEFI-RW 16384)
+                            (and u? (= ki 65))
                               (let [pg (xk-lit64 M j (+ b 4) 1 1099511627776)]
                                 (if (>= pg 1) (+ XK-UEFI-RW (* pg 4096)) -1))
-                            (and u? (>= ki 64) (<= ki 66))
+                            (and u? (>= ki 66) (<= ki 68))
                               (let [w (xk-str-w M j b)]
                                 (if (>= w 0)
                                   (+ XK-UEFI-RO XK-UEFI-RW
@@ -1329,9 +1357,10 @@
                         :else false))
           e7106 (and call? (not e7107)
                   (or (and (xk-window-k? k) (not (xk-pair-ok-w? M i b (xk-store-k? k))))
+                      (and (or (= k XK-LOCK-FIRST) (= k (inc XK-LOCK-FIRST))) (not (xk-pair-ok-w? M i b true)))
                       (and (xk-simd-k? k) (or (not (xk-pair-ok? M i b)) (not (xk-pair-ok? M i (+ b 2)))))
                       (and (>= k XK-RECORD) (< k XK-CELL-ADDR) (not (xk-record-ok? M i)))
-                      (and (> fe 0) (< fe FF-EXTERN-MARK) (not (and (= (xg-get M 4) 0) (= fe 1) (xk-pure-leaf? M a))))))
+                      (and (> fe 0) (< fe FF-EXTERN-MARK) (not (and (or (= (xg-get M 4) 0) (= (vector-at M XU-OBJ-FLAG) 1)) (= fe 1) (xk-pure-leaf? M a))))))
           size (if (and (not e7107) (not e7106) (xk-raw-ok? k)) (xk-extent-constant M i (xk-src M i (inc b) 0)) -1)]
       (cond e7107 (xg-err M 7107 i)
             e7106 (xg-err M 7106 i)
@@ -1367,7 +1396,7 @@
 ;; passes a float in xmm0..7, which the shim and the extern call did not do. ADR 0421 added :f64 to explicit exports
 ;; (class 2) and ADR 0424 to extern-* declarations on the elf64-rel object (class 3).
 (defn- xo-type [M :vector-i64 t :i64 float :bool] :bool
-  (or (xg-type M t) (and float (= (xg-get M 4) 0) (or (= t TY-F32) (= t TY-F64)))))
+  (or (xg-type M t) (and float (or (= (xg-get M 4) 0) (= (vector-at M XU-OBJ-FLAG) 1)) (or (= t TY-F32) (= t TY-F64)))))
 (defn- xo-types [M :vector-i64 f :i64 i :i64 n :i64 float :bool] :bool
   (if (= i n) true (and (xo-type M (ck-pt M f i) float) (xo-types M f (inc i) n float))))
 ;; KOTOBA-1045 (ADR 0421), object routes only (multi): a private function may also take and return :string (a word
@@ -1375,7 +1404,7 @@
 ;; take and return :f64 (xo-shim). :string never crosses an export.
 (defn- xo-type-k [M :vector-i64 t :i64 cls :i64] :bool
   (case cls
-    1 (or (xo-type M t true) (and (or (= (xg-get M 4) 0) (= (vector-at M XU-UEFI-FLAG) 1)) (= t TY-STR)))
+    1 (or (xo-type M t true) (and (or (= (xg-get M 4) 0) (= (vector-at M XU-UEFI-FLAG) 1) (= (vector-at M XU-OBJ-FLAG) 1)) (= t TY-STR)))
     2 (or (xg-type M t) (and (= (xg-get M 4) 0) (= t TY-F64)))
     3 (or (xg-type M t) (and (= (xg-get M 4) 0) (= t TY-F64)))
     (xo-type M t false)))
@@ -1396,10 +1425,10 @@
 (defn- xo-check-sir-o [M :vector-i64 i :i64] :vector-i64
   (if (or (xo-e? M) (= i (xo-sn M))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) c (xg-si M i IF-C)]
-      (cond (and (= (xg-get M 4) 0) (xo-float-sir? op a)) (xo-check-sir-o M (inc i))
+      (cond (and (or (= (xg-get M 4) 0) (= (vector-at M XU-OBJ-FLAG) 1)) (xo-float-sir? op a)) (xo-check-sir-o M (inc i))
             ;; KOTOBA-1045 (ADR 0421 / Part C): string literal on object route or UEFI project; string-length on object only
-            (and (or (= (xg-get M 4) 0) (= (vector-at M XU-UEFI-FLAG) 1))
-                 (or (= op OP-STR) (and (= (xg-get M 4) 0) (= op OP-RT) (= a RT-STRING-LENGTH-VIA) (= c 1))))
+            (and (or (= (xg-get M 4) 0) (= (vector-at M XU-UEFI-FLAG) 1) (= (vector-at M XU-OBJ-FLAG) 1))
+                 (or (= op OP-STR) (and (or (= (xg-get M 4) 0) (= (vector-at M XU-OBJ-FLAG) 1)) (= op OP-RT) (= a RT-STRING-LENGTH-VIA) (= c 1))))
               (xo-check-sir-o M (inc i))
             :else (let [one (xg-check-sir-at M i)]
                     (if (xo-e? one) one (xo-check-sir-o M (inc i))))))))
@@ -1447,7 +1476,7 @@
 (defn- xo-check-sir [M :vector-i64 i :i64] :vector-i64
   (if (or (xo-e? M) (= i (xo-sn M))) M
     (let [op (xg-si M i IF-OP) a (xg-si M i IF-A)]
-      (if (and (= (xg-get M 4) 0) (xo-float-sir? op a)) (xo-check-sir M (inc i))
+      (if (and (or (= (xg-get M 4) 0) (= (vector-at M XU-OBJ-FLAG) 1)) (xo-float-sir? op a)) (xo-check-sir M (inc i))
         (let [one (xg-check-sir-at M i)]
           (if (xo-e? one) one (xo-check-sir M (inc i))))))))
 
@@ -1475,16 +1504,20 @@
                 (<= (xg-f M f FF-SIR) 0) (> (xg-frame M f) 4096)) (xg-refuse-fn M S f a b)
             (= (xg-f M f FF-EXPORT) 1)
               (if (= (xg-get M 4) 2)
-                (if (= (vector-at M XU-UEFI-FLAG) 1) (xo-check-fns-n M S (inc f) multi)
-                (let [name (string-substring S a b) v (iv-vector name) live (lv-id name)]
-                  (cond (string=? name "main")
-                          (if (or (not= (xg-get M 1) 0) (not= n 0)) (xg-err M 7102 f)
-                            (xo-check-fns-n (xg-set M 1 f) S (inc f) multi))
-                        (lv-typed? M f live) (xo-check-fns-n M S (inc f) multi)
-                        (and (>= v 0) (= n 4) (= (xg-f M f FF-RTYPE) TY-I64)
-                             (= (ck-pt M f 0) TY-I64) (= (ck-pt M f 1) TY-I64)
-                             (= (ck-pt M f 2) TY-I64) (= (ck-pt M f 3) TY-I64)) (xo-check-fns-n M S (inc f) multi)
-                        :else (xg-err M 7102 f))))
+                (cond (= (vector-at M XU-UEFI-FLAG) 1) (xo-check-fns-n M S (inc f) multi)
+                      (= (vector-at M XU-OBJ-FLAG) 1)
+                        (if (> n XO-EXT-MAX-ARGS) (xg-err M 7102 f)
+                          (xo-check-fns-n (if (= (xg-get M 1) 0) (xg-set M 1 f) M) S (inc f) multi))
+                      :else
+                      (let [name (string-substring S a b) v (iv-vector name) live (lv-id name)]
+                        (cond (string=? name "main")
+                                (if (or (not= (xg-get M 1) 0) (not= n 0)) (xg-err M 7102 f)
+                                  (xo-check-fns-n (xg-set M 1 f) S (inc f) multi))
+                              (lv-typed? M f live) (xo-check-fns-n M S (inc f) multi)
+                              (and (>= v 0) (= n 4) (= (xg-f M f FF-RTYPE) TY-I64)
+                                   (= (ck-pt M f 0) TY-I64) (= (ck-pt M f 1) TY-I64)
+                                   (= (ck-pt M f 2) TY-I64) (= (ck-pt M f 3) TY-I64)) (xo-check-fns-n M S (inc f) multi)
+                              :else (xg-err M 7102 f))))
                 (cond (= (xg-get M 1) 0) (xo-check-fns-n (xg-set M 1 f) S (inc f) multi)
                       multi (xo-check-fns-n M S (inc f) multi)
                       :else (xg-err M 7102 f)))
@@ -2496,7 +2529,7 @@
 ;; mode: 0=relocatable ELF, 1=ET_DYN shared ELF, 2=Win64 PE32+ DLL, 3=PE32+ EFI application (ADR 0427)
 (defn- xo-build-m [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
   (let [obj? (= mode 0) allow-ext (or obj? (= mode 1))
-        m0 (-> M (mem-set XU-UEFI-FLAG 0) (mem-set XK-STUB-CNT 0) (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true))
+        m0 (-> M (mem-set XU-UEFI-FLAG 0) (mem-set XU-OBJ-FLAG 0) (mem-set XK-STUB-CNT 0) (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0) (xo-check-fns-n S 1 true))
         m1 (if (= mode 3) (xo-efi-prepare m0 S) m0)
         ei0 (if (and (= mode 3) (xo-ok? m1)) (xg-get m1 1) 0)
         admitted0 (-> (if allow-ext (xo-mark-externs m1 S 1) (xo-refuse-externs m1 S 1))
@@ -2574,11 +2607,12 @@
 ;; refuses; here it traps by (assert ...) -- ud2 -- and is otherwise the same definition.
 (def XO-F32-FROM-BITS-LIB "(defn- f32-from-bits [b :i64] :f32 (if (or (< b -2147483648) (> b 2147483647)) (__r6-as :f32 (vector-at [0] 1)) (__r6-as :f32 b)))")
 (def XO-F32-FROM-BITS "(defn- f32-from-bits [b :i64] :f32 (do (assert (and (>= b -2147483648) (<= b 2147483647))) (__r6-as :f32 b)))")
-(defn- xo-lib [S :string] :string
-  (let [L (ck-r6b-lib S) at (string-index-of L XO-F32-FROM-BITS-LIB)]
+(defn- xo-lib-patch [L :string] :string
+  (let [at (string-index-of L XO-F32-FROM-BITS-LIB)]
     (if (< at 0) L
       (string-concat (string-concat (string-substring L 0 at) XO-F32-FROM-BITS)
                      (string-substring L (+ at (string-length XO-F32-FROM-BITS-LIB)) (string-length L))))))
+(defn- xo-lib [S :string] :string (xo-lib-patch (ck-r6b-lib S)))
 (defn- xo-source [S :string path :string out :string mode :i64 fuel :i64] :i64
   (if (and (not= mode 3) (xk-uefi-named? S))
     ;; ADR 0427 / Part B: the UEFI boundary exists on --target x86_64-aiueos-uefi-v1 only
@@ -3021,7 +3055,29 @@
           22 "kernel-store-u32-16k" 23 "kernel-load-u64-16k" 24 "kernel-store-u64-16k"
           25 "kernel-dmb-ish" 26 "kernel-dsb-sy" 27 "kernel-isb"
           28 "kernel-atomic-load-acq" 29 "kernel-atomic-store-rel" 30 "kernel-atomic-fetch-add64" 31 "kernel-atomic-cas64"
-          32 "kernel-sysreg-read" 33 "kernel-sysreg-write" ""))
+          32 "kernel-try-lock-u32" 33 "kernel-unlock-u32"
+          34 "kernel-sysreg-read" 35 "kernel-sysreg-write" ""))
+(defn- ao-arity [k :i64] :i64
+  (cond (and (>= k 25) (<= k 27)) 0
+        (or (= k 28) (= k 34)) 1
+        (or (= k 29) (= k 30) (= k 35)) 2
+        (or (= k 0) (= k 3) (= k 4) (= k 6) (= k 8) (= k 10) (= k 12) (= k 14) (= k 16) (= k 18) (= k 20) (= k 23) (= k 31) (= k 32) (= k 33)) 3
+        :else 4))
+(defn- ao-lock-lib [] :string
+  "(defn- kernel-try-lock-u32 [b :i64 n :i64 i :i64] :i64 0)\n(defn- kernel-unlock-u32 [b :i64 n :i64 i :i64] :i64 0)\n")
+(defn- ao-atomic-lib [] :string
+  "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n")
+(defn- ao-lib-count [S :string] :i64
+  (cond (xk-has S "(kernel-sysreg-") 36
+        (xk-has-any S "(kernel-try-lock-u32|(kernel-unlock-u32") 34
+        (xk-has S "(kernel-atomic-") 32
+        :else AO-INTR-N))
+(defn- ao-lib-for [S :string] :string
+  (let [n (ao-lib-count S)]
+    (cond (= n 36) (string-concat (ao-lib) (string-concat (ao-atomic-lib) (string-concat (ao-lock-lib) (ao-sysreg-lib))))
+          (= n 34) (string-concat (ao-lib) (string-concat (ao-atomic-lib) (ao-lock-lib)))
+          (= n 32) (string-concat (ao-lib) (ao-atomic-lib))
+          :else (ao-lib))))
 (defn- ao-lib [] :string
   (string-concat
     (string-concat (xk-memory-lib) (xk-width-lib))
@@ -3048,7 +3104,8 @@
 (defn- ao-sysreg-lib [] :string
   "(defn- kernel-sysreg-read [reg :i64] :i64 0)\n(defn- kernel-sysreg-write [reg :i64 value :i64] :i64 0)\n")
 (defn- ao-scan [M :vector-i64 S :string] :vector-i64
-  (let [cnt (cond (xk-has S "(defn- kernel-sysreg-read [reg :i64] :i64") 34
+  (let [cnt (cond (xk-has S "(defn- kernel-sysreg-read [reg :i64] :i64") 36
+                  (xk-has S "(defn- kernel-try-lock-u32 [b :i64 n :i64 i :i64] :i64") 34
                   (xk-has S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 32
                   :else AO-INTR-N)
         n (xo-top-fn M) first (- n cnt)]
@@ -3083,10 +3140,11 @@
           m (if (= op OP-CALL) (xg-f M a FF-EXPORT) 0)]
       (cond (and (= op OP-CALL) (>= m FF-CELL-NAME-MARK) (< m (+ FF-CELL-NAME-MARK XO-MAX-CELLS))) (xg-err M 7102 a)
             (and (= op OP-CALL) (ao-window? k) (not (xk-pair-ok? M i b))) (xg-err M 7106 i)
-            (and (= op OP-CALL) (> m 0) (< m FF-EXTERN-MARK) (not (and (= (xg-get M 4) 0) (= m 1) (xk-pure-leaf? M a)))) (xg-err M 7106 i)
+            (and (= op OP-CALL) (or (= k 32) (= k 33)) (not (xk-pair-ok-w? M i b true))) (xg-err M 7106 i)
+            (and (= op OP-CALL) (> m 0) (< m FF-EXTERN-MARK) (not (and (or (= (xg-get M 4) 0) (= (vector-at M XU-OBJ-FLAG) 1)) (= m 1) (xk-pure-leaf? M a)))) (xg-err M 7106 i)
             ;; ADR 0416: the register is a literal in its direction's closed list
-            (and (= k 32) (not (ao-sysreg-read? (xk-lit M i b)))) (xg-err M 7113 i)
-            (and (= k 33) (not (ao-sysreg-write? (xk-lit M i b)))) (xg-err M 7113 i)
+            (and (= k 34) (not (ao-sysreg-read? (xk-lit M i b)))) (xg-err M 7113 i)
+            (and (= k 35) (not (ao-sysreg-write? (xk-lit M i b)))) (xg-err M 7113 i)
             (and (ao-window? k) (not= k 2))
               (let [size (xk-extent-constant M i (xk-src M i (inc b) 0))]
                 (if (and (>= size 4294967296) (> (- size 4294967296) (ao-bound k)))
@@ -3094,7 +3152,7 @@
                   (ao-check-at M (inc i))))
             :else (ao-check-at M (inc i))))))
 (defn- ao-check [M :vector-i64 i :i64] :vector-i64
-  (if (or (xo-e? M) (xk-memo-on? M)) (ao-check-at M i)
+  (if (or (not= (xg-get M 4) 0) (xo-e? M) (xk-memo-on? M)) (ao-check-at M i)
     (let [words (* (xo-fn M) XK-REGION-STRIDE) top (vector-at M MM-HEAP-TOP)
           steps (vector-at M 198)]
       (if (or (<= words 0) (> (+ top words) MM-HEAP-END) (< top 256)) (ao-check-at M i)
@@ -3160,6 +3218,21 @@
              (case width 1 0x382B692C 2 0x782B692C 4 0xB82B692C 0xF82B692C)
              (case width 1 0x386B6929 2 0x786B6929 4 0xB86B6929 0xF86B6929))]
     (-> v3 (xa-w op) (xa-w (enc-b 2)) (xa-w 0xD4200000) (xa-st (if store 12 9) t))))
+;; KOTOBA-1047: AArch64 binary u32 spinlock using ARMv8.0 LDAXR/STLXR (0->1 / 1->0, length <= 4096,
+;; base non-null, index+4 <= length, 4-byte aligned, trapping brk #0 before touching memory, returning 1/0).
+(defn- ao-lock [M :vector-i64 release :bool t :i64] :vector-i64
+  (-> M (xa-lt 9 t) (xa-lt 10 (inc t)) (xa-lt 11 (+ t 2))
+      (xa-w (enc-cmp-i 10 4096)) (xa-w (enc-bcond 8 22))
+      (xa-w (enc-cbz 9 21))
+      (xa-w (enc-cmp-r 11 10)) (xa-w (enc-bcond 2 19))
+      (xa-w (enc-sub-r 13 10 11)) (xa-w (enc-cmp-i 13 4)) (xa-w (enc-bcond 3 16))
+      (xa-w (enc-add-r 9 9 11)) (xa-w 0xF240053F) (xa-w (enc-bcond 1 13))
+      (xa-w (if release 0xD280002A 0xD280000A)) (xa-w (if release 0xD280000B 0xD280002B))
+      (xa-w 0x885FFD2C) (xa-w 0x6B0A019F) (xa-w (enc-bcond 1 5))
+      (xa-w 0x880DFD2B) (xa-w 0x35FFFF8D)
+      (xa-w 0xD2800029) (xa-w (enc-b 5))
+      (xa-w 0xD5033F5F) (xa-w 0xD2800009) (xa-w (enc-b 2))
+      (xa-w 0xD4200000) (xa-st 9 t)))
 (defn- ao-intrinsic [M :vector-i64 k :i64 t :i64] :vector-i64
   (cond (= k 2)
           (-> M (xa-lt 9 t) (xa-lt 10 (+ t 1)) (xa-lt 11 (+ t 2)) (xa-lt 12 (+ t 3))
@@ -3172,20 +3245,22 @@
         (and (>= k 28) (<= k 31))
           (-> M (xa-lt 9 t) (cond-> (>= k 29) (xa-lt 10 (inc t))) (cond-> (= k 31) (xa-lt 11 (+ t 2)))
               (iv-hex (case k 28 "490000b5000020d420fddfc8" 29 "490000b5000020d42afd9fc8000080d2" 30 "490000b5000020d420fd5fc80b000a8b2bfd0cc8acffff35" "490000b5000020d420fd5fc81f000aeb610000542bfd0cc88cffff35")) (xa-st 0 t))
+        (or (= k 32) (= k 33)) (ao-lock M (= k 33) t)
         :else (xg-err M 7101 OP-CALL)))
 ;; ADR 0416: mrs x9, <reg> / msr <reg>, x9 with the literal the check admitted (E7113)
 (defn- ao-sysreg [M :vector-i64 i :i64 k :i64 t :i64] :vector-i64
   (let [v (xk-lit M i t)]
-    (if (= k 32)
+    (if (= k 34)
       (-> M (xa-w (bit-or 0xD5200009 v)) (xa-st 9 t))
       (-> M (xa-lt 9 (inc t)) (xa-w (bit-or 0xD5000009 v)) (xa-w 0xD2800009) (xa-st 9 t)))))
-;; KOTOBA-1047: internal calls with 6..8 parameters allocate a 16-aligned 32-byte outgoing slot below sp
-;; after loading temps 0..4 into x0..x4, temps 5..c-1 into x14..x16, and context into x7 from the caller frame.
-(defn- ao-stack-loads [M :vector-i64 t :i64 i :i64 n :i64] :vector-i64
-  (if (= i n) M (ao-stack-loads (xa-lt M (+ 9 i) (+ t i)) t (inc i) n)))
-(defn- ao-stack-stores [M :vector-i64 i :i64 n :i64] :vector-i64
+;; KOTOBA-1047: internal calls with 6..16 parameters allocate a 16-aligned outgoing slot below sp
+;; after loading temps 0..4 into x0..x4 and context into x7, then copy temps 5..c-1 through x16.
+(defn- ao-stack-args [M :vector-i64 t :i64 i :i64 n :i64 S :i64] :vector-i64
   (if (= i n) M
-    (ao-stack-stores (xa-w M (bit-or 0xF90003E0 (bit-or (i64-shift-left (- i 5) 10) (+ 9 i)))) (inc i) n)))
+    (ao-stack-args
+      (-> M (xa-w (bit-or 0xF94003F0 (i64-shift-left (quot (+ (xa-frame M) (xg-temp M (+ t i)) S) 8) 10)))
+            (xa-w (bit-or 0xF90003F0 (i64-shift-left (- i 5) 10))))
+      t (inc i) n S)))
 (defn- ao-call [M :vector-i64 i :i64 f :i64 t :i64 c :i64] :vector-i64
   (let [m (xg-f M f FF-EXPORT)]
     (cond (= m FF-EXTERN-MARK)
@@ -3202,10 +3277,13 @@
                     (>= m FF-CELL-STORE-MARK) (-> v (xa-lt 10 t) (xa-w 0xF900012A) (xa-st 10 t))
                     :else (-> v (xa-w 0xF9400129) (xa-st 9 t))))
           (<= c 5) (xa-call M i f t c)
-          :else (-> M (xa-args t 0 5) (ao-stack-loads t 5 c) (xa-x7)
-                      (xa-w 0xD10083FF) (ao-stack-stores 5 c)
+          :else (let [S (bit-and (+ (* 8 (- c 5)) 15) -16)]
+                  (-> M (xa-args t 0 5) (xa-x7)
+                      (xa-w (bit-or 0xD10003FF (i64-shift-left S 10)))
+                      (ao-stack-args t 5 c S)
                       (xa-fixrec 11 f) (xa-w 0x94000000)
-                      (xa-w 0x910083FF) (xa-x7) (xa-st 0 t)))))
+                      (xa-w (bit-or 0x910003FF (i64-shift-left S 10)))
+                      (xa-x7) (xa-st 0 t))))))
 (defn- ao-one [M :vector-i64 i :i64] :vector-i64
   (let [op (xg-si M i IF-OP) a (xg-si M i IF-A) b (xg-si M i IF-B) c (xg-si M i IF-C)]
     (case op
@@ -3219,7 +3297,7 @@
       10 (-> M (xa-fixrec 12 a) (xa-w 0x14000000))
       11 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB4000009))
       12 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB5000009))
-      13 (let [k (ao-intr M a)] (cond (or (= k 32) (= k 33)) (ao-sysreg M i k b) (>= k 0) (ao-intrinsic M k b) :else (ao-call M i a b c)))
+      13 (let [k (ao-intr M a)] (cond (or (= k 34) (= k 35)) (ao-sysreg M i k b) (>= k 0) (ao-intrinsic M k b) :else (ao-call M i a b c)))
       18 (xa-fuel M)
       19 (-> M (xa-lt 0 a) (xa-epilogue) (xa-w 0xD65F03C0))
       20 (xa-w M 0xD4200000)
@@ -3329,7 +3407,7 @@
     ;; __LINKEDIT starts at 32 + 152 + 152 = 336; vmsize at +32 (368), filesize at +48 (384)
     (-> m3 (xs-out-patch 368 link-vm 8) (xs-out-patch 384 link-sz 8))))
 (defn- ao-build [M :vector-i64 S :string fuel :i64 mode :i64] :vector-i64
-  (let [m1 (-> M (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0) (mem-set XU-CAP-CALL-FN 0)
+  (let [m1 (-> M (mem-set XU-UEFI-FLAG 0) (mem-set XU-OBJ-FLAG 0) (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0) (mem-set XU-CAP-CALL-FN 0)
                (xg-set 0 0) (xg-set 1 0) (xg-set 2 fuel) (xg-set 4 0)
                (xo-check-fns-n S 1 true))
         m1b (xo-refuse-fl-externs (xo-refuse-tls (if (= mode 2) (xo-refuse-externs m1 S 1) (xo-mark-externs m1 S 1))) -1)
@@ -3380,13 +3458,7 @@
                   (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))
 (defn- ao-source [S :string path :string out :string mode :i64 fuel :i64] :i64
   (let [sysreg? (xk-has S "(kernel-sysreg-")
-        atomics (string-concat (ao-lib)
-                  (string-concat "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n"
-                    "(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n"))
-        al (cond sysreg? (string-concat atomics (ao-sysreg-lib))
-                 (xk-has S "(kernel-atomic-") atomics
-                 :else (ao-lib))
-        text (string-concat (string-concat S (xo-lib S)) al) front (xg-front-raw text)]
+        text (string-concat (string-concat S (xo-lib S)) (ao-lib-for S)) front (xg-front-raw text)]
     (cond (and sysreg? (not= mode 0))
             (let [w (io-err "seed-aarch64-aiueos-object: E7113 system registers are admitted only in the aarch64-aiueos-kernel-v1 ELF64 ET_REL object (ADR 0416); detail 0\n")] 1)
           (xo-e? front) (drv-fail front path)

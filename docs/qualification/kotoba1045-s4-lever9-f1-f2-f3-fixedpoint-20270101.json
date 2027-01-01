@@ -1,12 +1,12 @@
 {
   "schema": "amu.wave7.f1-f2-f3-fixedpoint.v1",
-  "generatedAt": "2027-01-01T05:29:48Z",
-  "scope": "codex:KOTOBA-1047 PR 1 (also keeping codex:KOTOBA-1045 pin binding current): aarch64-aiueos-kernel-v1 .bss/.high_bss array stubs (ADR 0385 / ADR 0387) on ET_REL and ET_DYN, keeping arm64-ios MH_DYLIB refused E7102 and AARCH64_ONE_EXPORT_SHA256 byte-identical. Edits seed/80-aarch64-linux.kotoba (xa-fix skips 18..22) and seed/74-x86_64-aiueos-object.kotoba (3412 lines, contracts/ratchet-baseline.json 3396 -> 3412: xo-patch-code fk 21/22, xo-et-dyn L, ao-call xo-array-mark?, ao-elf .bss/.high_bss + local section syms + shifted CALL26, ao-build mode != 2). Zero Rule 32 raise (MM-WORDS 33390592 < 2^25). Unblocks 13/13 M3 live .bss engines on aarch64-aiueos-kernel-v1 with NDK aarch64 static link + qemu-aarch64-static live execution (a=87 b=107, exit 0).",
+  "generatedAt": "2027-01-01T08:53:13Z",
+  "scope": "codex:KOTOBA-1047 PR 2 merged with origin/main 6f3701c79 (#2071, #2073; keeping codex:KOTOBA-1045 pin binding current): dual-ISA kernel-try-lock-u32/kernel-unlock-u32 on standalone --artifact object (x86_64 lock cmpxchg + ud2; aarch64 ARMv8.0 ldaxr/stlxr/clrex + brk #0), locked multi-module --artifact object (--source-path/--source-lock) on both x86_64-aiueos-kernel-v1 and aarch64-aiueos-kernel-v1 (kp-obj-elf, kp-copy-link-m, ao-call/ao-stack-args 6..16 params, seed/70:349 dynamic 16-aligned outgoing stack slot 32..96 B fixing silent stack overwrite on 10..16-param internal calls in profile 0), and Rule 32 static MM-NODE-CAP 917504 -> 933888 (MM-WORDS 33521664 < 2^25, 32768 words free; host-entry on f434f144 had [416, 448) free NODEs). Merged seed/70-x86_64-linux.kotoba (4796 lines) and seed/76-x86_64-static-rt.kotoba (4534 lines) from 6f3701c79 cleanly; contracts/ratchet-baseline.json combines 70: 4796, 74: 3484, 76: 4534. ADR 0400 untouched (0xe9/0xf4 still refused E7107).",
   "sourceManifest": "seed/FULL-MANIFEST",
   "sourceUnity": {
     "modules": 64,
-    "bytes": 5391313,
-    "sha256": "625a5b523b054cd348bc3a33586f49d35fccf441e7cade26a1dbe2b79be12e02"
+    "bytes": 5405800,
+    "sha256": "d0f4510f94255316b056c0ec0c011234c53a6eaf8246e2b5d2daee947c19cd92"
   },
   "f1EqF2EqF3AllVerified": true,
   "aarch64Macos": {
@@ -14,8 +14,8 @@
     "host": "Darwin arm64 25.4.0",
     "rootCompiler": {
       "path": "seed/bootstrap/aarch64-macos/amu-full-root.macho",
-      "bytes": 5205696,
-      "sha256": "65d8e4a7b8f2e39e3dd48846f3b99e062c2ebbd332e520a6bac9a756f59b5959"
+      "bytes": 5222112,
+      "sha256": "f04282fa1d4804942e2b6348998b5e5db16153e80971a271c7e10797ade18d1a"
     },
     "packager": {
       "path": "seed/bootstrap/aarch64-macos/kotoba-packager-root.macho",
@@ -23,191 +23,211 @@
       "sha256": "c5b7f4f60df51b7e0d83a1730a93bbf7bde78b533eaa9ae080c1df998050a5e4"
     },
     "f1EqF2EqF3": true,
-    "fixedPointContainerSha256": "061b12a7828db9e66c5ebc15a472d9c32944738acdcdc90556a630cc8ce5d6ea",
-    "fixedPointSignedSha256": "65d8e4a7b8f2e39e3dd48846f3b99e062c2ebbd332e520a6bac9a756f59b5959",
+    "fixedPointContainerSha256": "7d6ec025ddf8abf4b69bb1d946315f88a878f382b78e32593f01167d3a411f45",
+    "fixedPointSignedSha256": "f04282fa1d4804942e2b6348998b5e5db16153e80971a271c7e10797ade18d1a",
     "generations": [
       {
         "stage": "F1",
         "container": {
-          "sha256": "061b12a7828db9e66c5ebc15a472d9c32944738acdcdc90556a630cc8ce5d6ea"
-        },
-        "unsigned": {
-          "sha256": "1cd88b7270b89258b5fa79dfd609d362efc76fabdefc771caa81f4550bd11fd6"
+          "bytes": 5156403,
+          "sha256": "7d6ec025ddf8abf4b69bb1d946315f88a878f382b78e32593f01167d3a411f45"
         },
         "signed": {
-          "bytes": 5205696,
-          "sha256": "65d8e4a7b8f2e39e3dd48846f3b99e062c2ebbd332e520a6bac9a756f59b5959"
+          "bytes": 5222112,
+          "sha256": "f04282fa1d4804942e2b6348998b5e5db16153e80971a271c7e10797ade18d1a"
         }
       },
       {
         "stage": "F2",
         "container": {
-          "sha256": "061b12a7828db9e66c5ebc15a472d9c32944738acdcdc90556a630cc8ce5d6ea"
-        },
-        "unsigned": {
-          "sha256": "1cd88b7270b89258b5fa79dfd609d362efc76fabdefc771caa81f4550bd11fd6"
+          "bytes": 5156403,
+          "sha256": "7d6ec025ddf8abf4b69bb1d946315f88a878f382b78e32593f01167d3a411f45"
         },
         "signed": {
-          "bytes": 5205696,
-          "sha256": "65d8e4a7b8f2e39e3dd48846f3b99e062c2ebbd332e520a6bac9a756f59b5959"
+          "bytes": 5222112,
+          "sha256": "f04282fa1d4804942e2b6348998b5e5db16153e80971a271c7e10797ade18d1a"
         }
       },
       {
         "stage": "F3",
         "container": {
-          "sha256": "061b12a7828db9e66c5ebc15a472d9c32944738acdcdc90556a630cc8ce5d6ea"
-        },
-        "unsigned": {
-          "sha256": "1cd88b7270b89258b5fa79dfd609d362efc76fabdefc771caa81f4550bd11fd6"
+          "bytes": 5156403,
+          "sha256": "7d6ec025ddf8abf4b69bb1d946315f88a878f382b78e32593f01167d3a411f45"
         },
         "signed": {
-          "bytes": 5205696,
-          "sha256": "65d8e4a7b8f2e39e3dd48846f3b99e062c2ebbd332e520a6bac9a756f59b5959"
+          "bytes": 5222112,
+          "sha256": "f04282fa1d4804942e2b6348998b5e5db16153e80971a271c7e10797ade18d1a"
         }
       }
     ],
-    "observedBy": "repin-all-pins (1 round, PASS_ALL_PINS_FIXED_POINT + PASS_ALL_PINS_CURRENT) + check-aiueos-user-macos-native (PASS_MAC_NATIVE_USER_TARGET_SELFHOST a4c9232290f5c172de67411a20bd292ad703865ce69f2fdb66136140508376f8)"
+    "observedBy": "repin-all-pins (2 rounds, PASS_ALL_PINS_FIXED_POINT + PASS_ALL_PINS_CURRENT with signed --check rebuild F1=F2=7d6ec025ddf8abf4b69bb1d946315f88a878f382b78e32593f01167d3a411f45, PASS_MAC_NATIVE_USER_TARGET_SELFHOST a4c9232290f5c172de67411a20bd292ad703865ce69f2fdb66136140508376f8)"
   },
   "x86_64LinuxGad": {
     "target": "x86_64-linux",
     "format": "static",
     "host": "Linux x86_64 (AMD RYZEN AI MAX+ 395 w/ Radeon 8060S)",
     "bootstrapImage": {
-      "bytes": 8892768,
-      "sha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83"
+      "bytes": 9348256,
+      "sha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d"
     },
     "publicX86Alias": {
       "path": "bin/x86_64-linux/amu",
-      "bytes": 8946016,
-      "sha256": "12d7aac5442d1e10c2ab7895eef30045af3d430ce4cf9f797c179267e3b404ac"
+      "bytes": 9401504,
+      "sha256": "248714aeb819f07a3b86ae4817cfa99adc3f3c8c554b5a5863e5a8bcac4f6663"
     },
     "aarch64LinuxStaticRoot": {
       "path": "seed/bootstrap/aarch64-linux-static-root.elf",
-      "bytes": 5448872,
-      "sha256": "5471f400a7c5375856e2d0d688fd4de7690a297c99bc4927052747c4982ae888"
+      "bytes": 5465256,
+      "sha256": "3c56a7b51033f6f33f8d8c3c6cc80cd4f24ed4284d72036be72aafa06bca914f"
     },
     "matchesCheckedInPublicX86Image": true,
     "f1EqF2EqF3": true,
-    "fixedPointSha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83",
+    "fixedPointSha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
     "generations": [
       {
-        "stage": "F1",
-        "bytes": 8892768,
-        "sha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83",
-        "seconds": 8.177,
-        "producerSha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83"
+        "bytes": 9348256,
+        "sha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "producerSha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "stage": "F1"
       },
       {
-        "stage": "F2",
-        "bytes": 8892768,
-        "sha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83",
-        "seconds": 3.05,
-        "producerSha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83"
+        "bytes": 9348256,
+        "sha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "producerSha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "stage": "F2"
       },
       {
-        "stage": "F3",
-        "bytes": 8892768,
-        "sha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83",
-        "seconds": 2.671,
-        "producerSha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83"
+        "bytes": 9348256,
+        "sha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "producerSha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "stage": "F3"
       }
     ],
-    "crossVersionBootstrapFromOriginMain7dd94ac3": [
+    "crossVersionBootstrapFromOriginMain6f3701c79": [
       {
-        "stage": "F1",
-        "bytes": 8892768,
-        "sha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83",
-        "seconds": 2.745,
-        "producerSha256": "d9f018d2d3d78486992d91ef6b8b51ca7ac88b655184b719f9b270aa7d3a26d3"
+        "bytes": 9348256,
+        "sha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "producerSha256": "1d0395beabb2a6b73b0785b18bd7b6b434289825db6e12175eedd460d8890316",
+        "stage": "F1"
       },
       {
-        "stage": "F2",
-        "bytes": 8892768,
-        "sha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83",
-        "seconds": 2.752,
-        "producerSha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83"
+        "bytes": 9348256,
+        "sha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "producerSha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "stage": "F2"
       },
       {
-        "stage": "F3",
-        "bytes": 8892768,
-        "sha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83",
-        "seconds": 3.81,
-        "producerSha256": "ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83"
+        "bytes": 9348256,
+        "sha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "producerSha256": "e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d",
+        "stage": "F3"
       }
     ]
   },
   "tableHeadroom": {
-    "mmWords": 33390592,
+    "mmWords": 33521664,
     "mmWordsCapExclusive": 33554432,
-    "mmWordsFree": 163840,
+    "mmWordsFree": 32768,
     "mmTokCap": 1130496,
-    "mmNodeCap": 917504,
+    "mmNodeCap": 933888,
     "mmFnCap": 10240,
     "mmSirCap": 720896,
     "mmOutCap": 11534336,
-    "rule32RaiseNeeded": false,
+    "rule32RaiseNeeded": true,
     "x86_64Linux": {
       "kirExecutionCompiler": {
-        "tok": 82426,
-        "node": 81601,
-        "fn": 1463
+        "tok": 79708,
+        "node": 78910,
+        "fn": 1442
       },
       "definitionGraphWholeProducer": {
-        "tok": 82888,
-        "node": 82059,
-        "fn": 1465
+        "tok": 80170,
+        "node": 79368,
+        "fn": 1444
       },
       "negativeControls": [
-        "TOK: kir-execution-compiler + 16891 -> 65535 left, refused",
-        "FN: kir-execution-compiler + 1208 -> 255 left, refused"
+        "TOK: kir-execution-compiler + 14173 -> 65535 left, refused",
+        "FN: kir-execution-compiler + 1187 -> 255 left, refused"
       ],
       "status": "PASS_NATIVE_TABLE_HEADROOM"
     },
     "aarch64Linux": {
       "kirExecutionCompiler": {
-        "tok": 83563,
-        "node": 82727,
-        "fn": 1463
+        "tok": 81092,
+        "node": 80281,
+        "fn": 1442
       },
-      "definitionGraphWholeProducer": {
-        "tok": 84025,
-        "node": 83184,
-        "fn": 1465
-      },
-      "negativeControls": [
-        "TOK: kir-execution-compiler + 18028 -> 65535 left, refused",
-        "FN: kir-execution-compiler + 1208 -> 255 left, refused"
-      ],
-      "status": "PASS_NATIVE_TABLE_HEADROOM"
+      "definitionGraphWholeProducer": "unmeasured-locally-battery-guardrail-verified-by-ci",
+      "status": "PARTIAL_KIR_VERIFIED_DG_CI"
     }
   },
-  "kotoba1047Aarch64BssVerification": {
+  "kotoba1047Pr2LockMultimodObjVerification": {
     "kotobaCommit": "358e5d6c45121e5314f6a4c663c1ebde1013f32a",
-    "m3LiveBssEnginesAarch64": "13/13 OK",
-    "avb2Call26ShiftVerified": "sh_info=4, CALL26=[(10, o1_avb_rsa2048_sha256_verify, 0)]",
-    "noArrayOneExportSha256": "d710bd0170d39382cce70b3ebd795c1cb54beee248f5a15e25b010842aa84181",
-    "ndkAarch64Link": "AARCH64_NDK_LINK_OK 7360 bytes",
-    "qemuAarch64StaticExec": "a=87 b=107 exit=0",
-    "regressionTest": "scripts/seed/amu-k1047-a64-bss.test.mts 2/2 PASS (ET_REL + ET_DYN + 13 negative controls)"
+    "m3LiveBssEnginesBothIsas": "13/13 x86_64, 13/13 aarch64",
+    "pairedMultiModObjectsPassedBothIsas": [
+      "aiueos/mldsa_verify.kotoba (LOCK(4): x64 88161 B, a64 62427 B)",
+      "aiueos/mldsa_sample.kotoba (LOCK(2): x64 47682 B, a64 34602 B)",
+      "aiueos/value_runtime_syscall_plan.kotoba (x64 2396 B, a64 1866 B)",
+      "value-handle-plan.kotoba (x64 3669 B, a64 2875 B)"
+    ],
+    "valueHandleArenaLockUnblocked": "E2101 cleared on both ISAs; remaining E7106 detail 7 is ADR 0373 literal 4096 in kotoba source",
+    "x86OneExportSha256": "4d68de1d09d2404b9df5bfabed223ae8b084962e26acee44f73a519e78122af7",
+    "a64OneExportSha256": "d710bd0170d39382cce70b3ebd795c1cb54beee248f5a15e25b010842aa84181",
+    "liveGadExec": "X64: ops=42 t1=1 t2=0 u1=1 ms=76 mr=100; A64 (NDK r27c + qemu-aarch64-static): ops=42 t1=1 t2=0 u1=1 ms=76 mr=100",
+    "regressionTests": [
+      "scripts/seed/amu-k1047-pr2-lock-multimod-obj.test.mts 2/2 PASS",
+      "scripts/seed/amu-k1047-a64-bss.test.mts 2/2 PASS",
+      "scripts/seed/amu-uefi-application.test.mts 3/3 PASS (incl. OVMF KVM boot)",
+      "scripts/static-ratchets.test.mts 10/10 PASS",
+      "scripts/perf-contract-amu.test.mts 4/4 PASS"
+    ]
   },
   "differentialFuzz": {
-    "x86_64LinuxFuelCount500": "PASS 4000 agreed, 0 did not, 109 s",
-    "x86_64LinuxFoldCount500PlusCases154": "PASS 654 agreed, 0 did not, 16 s",
-    "x86_64Kx64MultiModuleCount150": "PASS 600 agreed, 0 did not, 3 s",
-    "x86_64Kx64CasesModules24": "PASS 24 agreed, 0 did not, 0 s",
-    "mapsModelCount150": "ok 150, sequences 2473, size<=32 71, size>31 79, 9.8 s",
+    "x86_64LinuxFuelCount500PlusCases154": "PASS 4654 agreed, 0 did not, 200 s",
+    "x86_64Kx64MultiModuleCount150PlusCases24": "PASS 624 agreed, 0 did not, 4 s",
+    "mapsModelCount150": "ok 150, sequences 2473, size<=32 71, size>31 79, 15.7 s",
     "mapsProjects": "196 ok 0 bad",
     "lastCheckKotoba1078": "PASS 71 of 71, 10 compilers broken on purpose"
   },
   "safetyAndReseals": {
     "x86BcSafety": "PASS_X86_BC_SAFETY",
+    "aiueosObjectExports": "PASS_AIUEOS_OBJECT_EXPORTS",
+    "aiueosAarch64Object": "PASS_AIUEOS_AARCH64_OBJECT",
     "aiueosObjectArrays": "PASS_AIUEOS_OBJECT_ARRAYS",
     "aiueosObjectArrayWindows": "PASS_AIUEOS_OBJECT_ARRAY_WINDOWS",
     "macSafety6": "6/6 PASS (boundaries, cross-module, determinism, omitted, vector-bounds, vector-write-bounds)",
+    "nativeStaticProfileGenerator": "PASS_NATIVE_STATIC_PROFILE_GENERATOR",
+    "nativeLockedScalarProject": "PASS_NATIVE_AIUEOS_LOCKED_SCALAR_PROJECT",
+    "nativeLockPackaging": "PASS_NATIVE_LOCK_PACKAGING",
     "s3Reseal": "PASS_ET_DYN_MULTIMOD_TLS_LIVE ec20d5b50e2db9c1d78bf900ed61d879d6246651f42ab7e2bd4464de4b1275cc [1000000, 2000000, 3000000]",
-    "s5Reseal": "PASS_DWARF_UNWIND_DEFCID_CACHE produce+consume ff9b3960395bcdced4d8e0b28220f8dd14112a07282062aa8c6d5b3282213e83 (dwarf=No errors.)",
+    "s5Reseal": "PASS_DWARF_UNWIND_DEFCID_CACHE produce+consume e3bc4819460ddcbf14a17d597ec4d24964212f8ad48418d6abc6eab75803111d (dwarf=No errors.)",
     "repinCleanupControls": "PASS_ALL_PINS_FIXED_POINT + PASS_ALL_PINS_CURRENT (REPIN_TMP_LEAKS=0)"
   },
+  "rule32Decisions": [
+    {
+      "schema": "owner-gate-decision.v1",
+      "version": "2026-12-18.4",
+      "rule": "compiler-static-capacity-raise",
+      "decision": "agent-autonomous-execute",
+      "requiresOwner": false,
+      "digest": "ec4980d6b0e973d67f3d6517605f1bd026ff44bd7e8efec8ab60f9a2ddd00837",
+      "capacity": "MM-NODE-CAP",
+      "fromValue": 917504,
+      "toValue": 933888,
+      "mmWordsAfter": 33521664,
+      "mmWordsLimit": 33554432,
+      "prNumber": 2072,
+      "evaluatedAt": "2027-01-01T08:53:13.881Z",
+      "reasons": [
+        "fixed-point-repin",
+        "six-safety-checks",
+        "F1=F2=F3",
+        "MM-WORDS<2^25",
+        "heap/results/fixtures-unchanged",
+        "single-open-cap-raise-pr"
+      ]
+    }
+  ],
   "publicReleaseQualified": false,
   "mandatoryCDCIReplaced": false
 }
