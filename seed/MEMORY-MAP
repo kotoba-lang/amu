@@ -207,11 +207,14 @@
 ;; 262144 bytes (11796480 -> 11534336) and raising static MM-TOK-CAP by 32768 entries (+131072 words, 1097728 -> 1130496)
 ;; yields MM-WORDS 33390592 < 2^25 (163840 words free; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24 runtime
 ;; fixtures unchanged). Capacity only.
+;; NODE growth (2027-01-01, KOTOBA-1047, owner-gates rule 32): host-entry on f434f144 left [416, 448) free NODEs out of 917504.
+;; Raising static MM-NODE-CAP by 16384 records (+131072 words, 917504 -> 933888) yields MM-WORDS 33521664 < 2^25 (32768 words free;
+;; heap size, core seed/00-ns.kotoba, all other static capacities, all 19 workloads and all 24 runtime fixtures unchanged). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1130496]
-;; [:s MM-NODE-CAP 917504]
+;; [:s MM-NODE-CAP 933888]
 ;; [:s MM-FN-CAP 10240]
 ;; [:s MM-SIR-CAP 720896]
 ;; [:s MM-CODE-CAP 2097152]

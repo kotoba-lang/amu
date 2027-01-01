@@ -344,9 +344,9 @@
            ;; return address and SysV entry alignment are kept by leave/jmp.
            (-> M (xg-call-args b 0 c) (xg-b4 0xf84d8b4c) (xg-byte 0xc9) (xg-rel 0xe9 1 1 a))
            ;; KOTOBA-1047: profile 0 (object route) reserves no static outgoing area in xg-frame,
-           ;; so a 6..8-parameter internal call allocates a 16-aligned 32-byte outgoing slot below rsp.
+           ;; so a 6..16-parameter internal call allocates a 16-aligned outgoing slot below rsp (32..96 B).
            :else (if (and (= (xg-get M 4) 0) (> c 5))
-                   (-> M (xg-b4 0x20ec8348) (xg-call-args b 0 c) (xg-b4 0xf84d8b4c) (xg-rel 0xe8 1 1 a) (xg-b4 0x20c48348) (xg-save b))
+                   (let [so (if (<= c 9) 32 (bit-and (+ (* 8 (- c 5)) 15) -16))] (-> M (xg-b3 0xec8348) (xg-byte so) (xg-call-args b 0 c) (xg-b4 0xf84d8b4c) (xg-rel 0xe8 1 1 a) (xg-b3 0xc48348) (xg-byte so) (xg-save b)))
                    (-> M (xg-call-args b 0 c) (xg-b4 0xf84d8b4c) (xg-rel 0xe8 1 1 a) (xg-save b))))
       ;; KOTOBA-1045 (ADR 0421): on the object route (profile 0) a string is the address of its [length][bytes] in
       ;; .text (seed/74 xo-kpool), so string-length is one load and a literal one RIP-relative LEA; seed/74

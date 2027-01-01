@@ -11,6 +11,8 @@
 ;; v2 reserves the second MiB for kernel RX text. v3 keeps that text limit,
 ;; then leaves a separate MiB before data so the next user region can grow.
 ;; v1 and v2 keep their byte-for-byte layouts.
+(def KP-OBJ-PREFIX 640)
+(defn- kp-a64? [] :bool (string=? (io-arg 3) "aarch64-aiueos-kernel-v1"))
 (defn- kp-v2? [] :bool (string=? (io-arg 3) "x86_64-aiueos-kernel-v2"))
 (defn- kp-v3? [] :bool (string=? (io-arg 3) "x86_64-aiueos-kernel-v3"))
 (defn- kp-uefi? [] :bool (string=? (io-arg 3) "x86_64-aiueos-uefi-v1"))
@@ -37,8 +39,9 @@
 ;; Calls within a module are xg's existing rel32 fixups. Its imported
 ;; interface stubs become rel32 tail jumps to the already compiled module.
 ;; Every stub keeps the same arguments, return address and hidden context.
-(defn- kp-copy-link [M :vector-i64 L :vector-i64] :vector-i64
+(defn- kp-copy-link-m [M :vector-i64 L :vector-i64 md :i64] :vector-i64
   (let [base (pj-l L pj-k-base) size (xg-pos M) asked (pj-last-note M L)
+        obj? (>= md 2) a64? (= md 3) min-t (if obj? KP-OBJ-PREFIX 77)
         copied (loop [i 0]
                  (if (>= i size) 0
                    (let [w (pj-ibset L (+ base i) (xg-code-byte M i))] (recur (inc i)))))
@@ -46,44 +49,64 @@
                   (if (or (>= k (pj-l L pj-k-nstub)) (not (pj-ok M))) 0
                     (let [f (+ (pj-l L pj-k-stub0) k)
                           at (+ base (dec (xg-f M f FF-CODE)))
-                          target (pj-l L (+ pj-t-base k))
-                          delta (- target (+ at 5))]
-                      (if (or (< at base) (> (+ at 5) (+ base size)) (< target 77)
-                              (>= target base) (< delta -2147483648) (> delta 2147483647))
-                        (let [w (pj-err M E-PROJ-IMAGE 0)] 0)
-                        (let [w (pj-ibset L at 233) w2 (pj-put32 L (inc at) delta)] (recur (inc k)))))))
+                          target (pj-l L (+ pj-t-base k))]
+                      (if a64?
+                        (let [diff (- target at) dw (quot diff 4)]
+                          (if (or (< at base) (> (+ at 4) (+ base size)) (< target min-t)
+                                  (>= target base) (not= (bit-and diff 3) 0)
+                                  (< dw -33554432) (> dw 33554431))
+                            (let [w (pj-err M E-PROJ-IMAGE 0)] 0)
+                            (let [w (pj-put32 L at (bit-or 0x14000000 (bit-and dw 0x03FFFFFF)))] (recur (inc k)))))
+                        (let [delta (- target (+ at 5))]
+                          (if (or (< at base) (> (+ at 5) (+ base size)) (< target min-t)
+                                  (>= target base) (< delta -2147483648) (> delta 2147483647))
+                            (let [w (pj-err M E-PROJ-IMAGE 0)] 0)
+                            (let [w (pj-ibset L at 233) w2 (pj-put32 L (inc at) delta)] (recur (inc k)))))))))
         filled (pj-ls L pj-k-img (+ base size))]
     M))
+(defn- kp-copy-link [M :vector-i64 L :vector-i64] :vector-i64 (kp-copy-link-m M L 0))
 
 (defn- kp-emit-module [M :vector-i64 L :vector-i64 G :vector-i64 S :string m :i64] :vector-i64
-  (let [u? (kp-uefi?)
-        base0 (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 4 2) (mem-set XU-UEFI-FLAG (if u? 1 0))
+  (let [md (kg-mode G) u? (= md 1) obj? (>= md 2) a64? (= md 3)
+        base0 (-> M (xg-set 0 0) (xg-set 1 0) (xg-set 4 2)
+                    (mem-set XU-UEFI-FLAG (if u? 1 0)) (mem-set XU-OBJ-FLAG (if obj? 1 0))
                     (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0) (mem-set 202 0)
                     (mem-set 203 0) (mem-set 205 0) (mem-set 206 0))
         prep0 (if (and u? (= m 0)) (xo-efi-prepare base0 S) base0)
-        admitted (if u?
-                   (-> prep0 (xo-check-fns-n S 1 true) (xo-refuse-externs S 1) (xo-check-sir-o 1)
-                       (xk-scan-count S XK-INTR-UEFI false) (xk-uefi-prep))
-                   (-> prep0 (xo-check-fns S 1) (xg-check-sir 1)
-                       (xk-scan-count S XK-WINDOW-N false) (km-scan S)))
+        admitted (cond u?
+                         (-> prep0 (xo-check-fns-n S 1 true) (xo-refuse-externs S 1) (xo-check-sir-o 1)
+                             (xk-scan-count S XK-INTR-UEFI false) (xk-uefi-prep))
+                       obj?
+                         (let [p1 (-> prep0 (xo-check-fns-n S 1 true) (xo-refuse-externs S 1)
+                                      (xo-refuse-tls) (xo-refuse-fl-externs -1))]
+                           (if a64? (-> p1 (xo-check-sir 1) (ao-scan S))
+                             (-> p1 (xo-check-sir-o 1) (xk-scan S))))
+                       :else
+                         (-> prep0 (xo-check-fns S 1) (xg-check-sir 1)
+                             (xk-scan-count S XK-WINDOW-N false) (km-scan S)))
         entry (xg-get admitted 1)]
     (cond (not (pj-ok admitted)) admitted
           (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
-          (and (= m 0) (or (= entry 0) (not= (xg-f admitted entry FF-NPARAMS) (if u? 2 0)))) (xg-err admitted 7102 entry)
+          (and (= m 0) obj? (= entry 0)) (xg-err admitted 7102 0)
+          (and (= m 0) (not obj?) (or (= entry 0) (not= (xg-f admitted entry FF-NPARAMS) (if u? 2 0)))) (xg-err admitted 7102 entry)
           :else
           (let [lowered (if u? (xk-uefi-kfa-lower admitted) admitted)
-                code (-> lowered (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
-                         (xg-index-labels 1)
-                         (cond-> u? (xg-set 4 0))
-                         (xg-code 1)
-                         (cond-> u? (xg-set 4 2))
-                         (cond-> u? (xo-kpool)) (xg-fix 1))
+                code (if a64?
+                       (xa-fix (-> lowered (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
+                                   (xg-index-labels 1) (ao-code 1 (vector-at lowered 200) false)) 1)
+                       (-> lowered (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
+                           (xg-index-labels 1)
+                           (cond-> (or u? obj?) (xg-set 4 0))
+                           (xg-code 1)
+                           (cond-> (or u? obj?) (xg-set 4 2))
+                           (cond-> (or u? obj?) (xo-kpool)) (xg-fix 1)))
                 size (xg-pos code)]
             (cond (not (pj-ok code)) code
                   ;; Report the required cumulative text extent, not this
                   ;; module's size, so the fixed code/data boundary is visible.
-                  (> (+ (pj-l L pj-k-base) size) (kp-text-cap)) (xg-err code 7104 (+ (pj-l L pj-k-base) size))
-                  :else (let [linked (kp-copy-link code L)
+                  (and (not obj?) (> (+ (pj-l L pj-k-base) size) (kp-text-cap))) (xg-err code 7104 (+ (pj-l L pj-k-base) size))
+                  (>= (+ (pj-l L pj-k-base) size 4096) MM-OUT-CAP) (xg-err code 7104 (+ (pj-l L pj-k-base) size))
+                  :else (let [linked (kp-copy-link-m code L md)
                               proof (kg-note code L G S m)
                               marked (if (= m 0) (pj-ls L KP-ENTRY (+ (pj-l L pj-k-base) (xg-f code entry FF-CODE))) L)]
                           linked))))))
@@ -92,10 +115,17 @@
 ;; after the canonical import trailer. Account for both suffixes when
 ;; finding import stubs. The canonical checker owns parameter refinement.
 (defn- kp-module-h [M :vector-i64 L :vector-i64 P :string G :vector-i64 m :i64 H :vector-i64] :string
-  (let [context (pj-ls L pj-k-errmod m) u? (kp-uefi?)
+  (let [context (pj-ls L pj-k-errmod m) md (kg-mode G) u? (= md 1) obj? (>= md 2) a64? (= md 3)
         S0 (pj-src M L P m) trailer (pj-trailer L P m)
-        S1 (if (pj-ok M) (string-concat S0 (ck-r6b-lib-t S0 "")) S0)
-        S (string-concat S1 (string-concat trailer (if u? (xk-uefi-lib) (string-concat (km-lib) (xk-memory-lib)))))
+        raw-lib (if (pj-ok M) (ck-r6b-lib-t S0 "") "")
+        S1 (if (pj-ok M) (string-concat S0 (if obj? (xo-lib-patch raw-lib) raw-lib)) S0)
+        intr-lib (cond u? (xk-uefi-lib)
+                       obj? (if a64? (ao-lib-for S0) (xk-lib-for S0))
+                       :else (string-concat (km-lib) (xk-memory-lib)))
+        intr-cnt (cond u? XK-INTR-UEFI
+                       obj? (if a64? (ao-lib-count S0) (xk-lib-count S0))
+                       :else (+ XK-WINDOW-N (km-count)))
+        S (string-concat S1 (string-concat trailer intr-lib))
         base (bit-and (+ (pj-l L pj-k-img) 15) -16)
         w (-> L (pj-ls pj-k-errmod m) (pj-ls pj-k-trail (string-length S1))
               (pj-ls pj-k-base base) (pj-mset m pj-mf-base base))
@@ -103,17 +133,21 @@
         M2 (if (pj-ok M1) (pj-refcheck (pj-qscan (pj-norm M1 L S) L P S m) L P m) M1)
         M3 (if (pj-ok M2) (pj-splice M2 L) M2)
         M4 (if (pj-ok M3) (nm-run M3 S) M3)
-        stubs (if (pj-ok M4) (pj-ls L pj-k-stub0 (- (vector-at M4 MM-FN-N) (pj-l L pj-k-nstub) (if u? XK-INTR-UEFI (+ XK-WINDOW-N (km-count))))) L)
+        stubs (if (pj-ok M4) (pj-ls L pj-k-stub0 (- (vector-at M4 MM-FN-N) (pj-l L pj-k-nstub) intr-cnt)) L)
         M4k (if (and u? (pj-ok M4)) (xo-kfa-walk M4 S (vector-alloc (max 1 (vector-at M4 MM-SYM-N))) 1 (pj-l L pj-k-stub0)) M4)
         M5 (if (pj-ok M4k) (ck-run-h M4k S H) M4k)]
     (cond (ck-hint-again? H M5) (kp-module-h (pj-reset M5) L P G m H)
           (not (pj-ok M5)) (let [w2 (pj-err-back M5 L S m (string-length S1))] P)
           :else
-          (let [scanned (if u?
-                          (-> M5 (mem-set XU-UEFI-FLAG 1) (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0)
-                              (xk-scan-count S XK-INTR-UEFI false))
-                          (-> M5 (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0)
-                              (xk-scan-count S XK-WINDOW-N false) (km-scan S)))
+          (let [scanned (cond u?
+                                (-> M5 (mem-set XU-UEFI-FLAG 1) (mem-set XU-OBJ-FLAG 0) (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0)
+                                    (xk-scan-count S XK-INTR-UEFI false))
+                              obj?
+                                (let [p0 (-> M5 (mem-set XU-UEFI-FLAG 0) (mem-set XU-OBJ-FLAG 1) (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0))]
+                                  (if a64? (ao-scan p0 S) (xk-scan p0 S)))
+                              :else
+                                (-> M5 (mem-set XU-UEFI-FLAG 0) (mem-set XU-OBJ-FLAG 0) (mem-set 197 0) (mem-set 200 0) (mem-set 201 0) (mem-set XK-STUB-CNT 0)
+                                    (xk-scan-count S XK-WINDOW-N false) (km-scan S)))
                 lowered (if (pj-ok scanned) (lw-run-raw scanned) scanned)
                 emitted (if (pj-ok lowered) (kp-emit-module lowered L G S m) lowered)]
             (cond (not (pj-ok emitted)) P
@@ -123,7 +157,7 @@
 
 (defn- kp-project [M :vector-i64 L :vector-i64 P :string G :vector-i64 root :i64] :string
   (let [discovered (pj-discover M L P root)
-        reserved (pj-ls L pj-k-img 77)]
+        reserved (pj-ls L pj-k-img (if (>= (kg-mode G) 2) KP-OBJ-PREFIX 77))]
     (loop [k 0 P discovered]
       (if (or (>= k (pj-l L pj-k-nord)) (not (pj-ok M))) (let [last (pj-last-check M (pj-l L pj-k-asked) (pj-last-list L))] P)
         (recur (inc k) (kp-module-h M L P G (pj-l L (+ pj-o-base k)) (ck-hint-new)))))))
@@ -270,34 +304,99 @@
                (string=? flag "--source-path") (string=? flag "--source-lock") (string=? flag "--source-lock-sha256")
                (string=? flag "--shown-cwd") (string=? flag "--shown-paths"))
            (kp-options? (+ i 2))))))
+;; Emit an ET_REL kernel object for a locked multi-module graph on x86_64 or AArch64.
+;; Shims occupy [0 .. KP-OBJ-PREFIX); module code starts at KP-OBJ-PREFIX.
+(defn- kp-obj-elf [M :vector-i64 L :vector-i64 G :vector-i64 P :string fuel :i64 a64? :bool] :vector-i64
+  (let [S0 (pj-src M L P 0) size (pj-l L pj-k-img)
+        empty0 (xo-va 0)
+        E (loop [g KG-UFIRST cnt 0 V (xo-va XO-MAX-EXPORTS)]
+            (if (>= g (vector-at G 0)) (vector-assoc! V 0 cnt)
+              (if (and (= (kg-f G g 3) 0) (= (kg-f G g 1) 1))
+                (if (>= cnt XO-MAX-EXPORTS)
+                  (vector-assoc! V 0 (inc XO-MAX-EXPORTS))
+                  (recur (inc g) (inc cnt) (vector-assoc! V (inc cnt) g)))
+                (recur (inc g) cnt V))))
+        cnt (vector-at E 0)]
+    (if (or (= cnt 0) (> cnt XO-MAX-EXPORTS)) (xg-err M 7102 0)
+      (let [NS (loop [i 1 V (xo-va (* 2 XO-MAX-EXPORTS))]
+                 (if (> i cnt) (vector-assoc! V 0 cnt)
+                   (let [g (vector-at E i)]
+                     (recur (inc i) (-> V (vector-assoc! (- (* 2 i) 1) (kg-f G g 5))
+                                          (vector-assoc! (* 2 i) (kg-f G g 6)))))))
+            clash? (xo-clash-all? S0 NS cnt empty0 0 empty0 0)]
+        (if clash? (xg-err M 7102 0)
+          (let [setup (loop [i 1 cur M]
+                        (if (> i cnt) cur
+                          (let [g (vector-at E i) fb (+ MM-FN-BASE (* g MM-FN-W))]
+                            (recur (inc i)
+                                   (-> cur (mem-set (+ fb FF-NPARAMS) (kg-f G g 0))
+                                           (mem-set (+ fb FF-RTYPE) TY-I64)
+                                           (mem-set (+ fb FF-PT0) TY-I64)
+                                           (mem-set (+ fb (+ FF-PT0 1)) TY-I64)
+                                           (mem-set (+ fb (+ FF-PT0 2)) TY-I64)
+                                           (mem-set (+ fb (+ FF-PT0 3)) TY-I64)
+                                           (mem-set (+ fb (+ FF-PT0 4)) TY-I64)
+                                           (mem-set (+ fb FF-CODE) (inc (kg-f G g 2)))
+                                           (mem-set (+ fb FF-EXPORT) 1))))))
+                SH (if a64? (ao-shim-table setup E) (xo-shim-table setup E fuel))
+                shim-end (+ (vector-at SH (- (* 2 cnt) 1)) (vector-at SH (* 2 cnt)))]
+            (if (or (> shim-end KP-OBJ-PREFIX) (< size KP-OBJ-PREFIX))
+              (xg-err setup 7104 (max shim-end size))
+              (let [mbase (mem-set (mem-set setup MM-CODE-N 1) MM-FIX-N 1)
+                    shimmed (if a64?
+                              (xa-fix (ao-shims mbase E 1 fuel) 1)
+                              (xg-fix (xo-shims mbase E 1 fuel) 1))
+                    padded (loop [i shim-end cur shimmed]
+                             (if (>= i KP-OBJ-PREFIX) cur
+                               (if a64? (recur (+ i 4) (xa-w cur 0xD503201F))
+                                 (recur (inc i) (xg-byte cur 204)))))
+                    copied (loop [i KP-OBJ-PREFIX]
+                             (if (>= i size) 0
+                               (let [w (xg-put-byte padded i (pj-ib L i))] (recur (inc i)))))
+                    ready (-> padded (mem-set MM-CODE-N (inc size)) (mem-set MM-FIX-N 1))]
+                (if (xo-e? ready) ready
+                  (if a64? (ao-elf ready S0 NS cnt empty0 empty0 empty0 empty0 SH fuel)
+                    (xo-elf ready S0 NS cnt empty0 empty0 empty0 empty0 SH fuel)))))))))))
 (defn- kp-command [] :i64
-  (let [n (io-argc) path (io-arg 1) u? (kp-uefi?)
+  (let [n (io-argc) path (io-arg 1) u? (kp-uefi?) a64? (kp-a64?)
+        x64-k1? (string=? (io-arg 3) "x86_64-aiueos-kernel-v1")
         output-index (drv-pj-flag 1 n "--output") artifact-index (drv-pj-flag 1 n "--artifact")
-        raw-art (if (< artifact-index 0) (if u? "application" "") (io-arg artifact-index))
+        raw-art (if (< artifact-index 0)
+                  (cond u? "application" (or a64? x64-k1?) "object" :else "")
+                  (io-arg artifact-index))
+        obj? (and (or a64? x64-k1?) (string=? raw-art "object"))
+        md (cond u? 1 a64? 3 obj? 2 :else 0)
         fuel-index (drv-pj-flag 1 n "--fuel") out (if (< output-index 0) "" (io-arg output-index))
-        fuel (if (< fuel-index 0) 1000000 (xg-budget (io-arg fuel-index)))]
+        fuel (if (< fuel-index 0) 1000000 (xg-budget (io-arg fuel-index)))
+        art-ok (cond u? (string=? raw-art "application")
+                     a64? (string=? raw-art "object")
+                     x64-k1? (or (string=? raw-art "object") (string=? raw-art "image"))
+                     :else (string=? raw-art "image"))]
     (cond (or (< (drv-pj-lock-arg 1 n -1) 0) (= (drv-pj-has 1 n "--unpinned") 1)) (drv-fail0 E-PROJ-UNPINNED)
           (and u? (not (string=? raw-art "application")))
             (let [w (io-err "seed-x86_64-aiueos-object: E7100 expected compile SOURCE --target x86_64-aiueos-uefi-v1 [--artifact application] --source-lock LOCK --output NEW [--fuel POSITIVE_BUDGET]\n")] 2)
-          (or (not (kp-options? 4)) (not (string=? raw-art (if u? "application" "image")))
+          (or (not (kp-options? 4)) (not art-ok)
               (= (string-length out) 0) (< fuel 1)
               (= (drv-pj-has 1 n "--format") 1) (= (drv-pj-has 1 n "--payload") 1)) (drv-usage)
           (= (io-exists out) 1) (drv-fail0 E-WRITE)
           :else
-          (let [M (mem-new) L (pj-new-l) G (kg-new-u u?)
+          (let [M (mem-new) L (pj-new-l) G (kg-new-m md)
                 P0 (drv-pj-roots L (pj-new-p L) 1 n)
                 locked (drv-pj-lock M L P0 path)
                 P (if (pj-ok M) (kp-project M L (pj-padd L locked path) G (dec (pj-n L))) locked)
                 admitted (if (pj-ok M) (kg-check M L G P) M)
-                image (if (pj-ok admitted) (kp-image admitted L G fuel) admitted)]
+                image (cond (not (pj-ok admitted)) admitted
+                            obj? (kp-obj-elf admitted L G P fuel a64?)
+                            :else (kp-image admitted L G fuel))]
             (cond (>= (vector-at image MM-ERR) 7100)
                   (let [w (io-err (string-concat "kernel project in " (string-concat (pj-err-path L P) ":\n")))
                         a (pj-l L KP-ERR-NAME-START) b (pj-l L KP-ERR-NAME-END)
                         source (if (> b a) (pj-src image L P (pj-l L pj-k-errmod)) "")
                         named (if (and (> b a) (>= a 0) (<= b (string-length source)))
                                 (io-err (string-concat "kernel function " (string-concat (string-substring source a b) ":\n"))) 0)]
-                    (xo-report image (pj-err-path L P) out))
+                    (if a64? (ao-report image (pj-err-path L P) out) (xo-report image (pj-err-path L P) out)))
                   (not (pj-ok image))
                   (if (= (pj-l L pj-k-nmod) 0) (drv-fail-in image path "") (drv-pj-fail image L P))
+                  obj? (if a64? (ao-report image path out) (xo-report image path out))
                   :else (let [written (out-write-v image out (+ MM-OUT-BASE 1) (dec (vector-at image MM-OUT-N)))]
                           (if (= (io-exists out) 1) 0 (drv-fail0 E-WRITE))))))))

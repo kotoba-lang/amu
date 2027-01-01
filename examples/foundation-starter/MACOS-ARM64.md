@@ -74,7 +74,7 @@ otool -L bin/amu
 ```
 
 Expected CLI SHA-256:
-`e9904019f9eeb967925bfcc4d5bed09bee03f530ec028e99903e74d6cd393494`.
+`4678b4f9644b41abdb6724d1db5df95c656540fbd9bfe2a888f941cf86e45b33`.
 `file -L` identifies ARM64 Mach-O; `otool -L` lists no dylibs.
 The source recipe, image, compiler and packager pins are in
 [`cli.json`](../../seed/bootstrap/aarch64-macos/cli.json).

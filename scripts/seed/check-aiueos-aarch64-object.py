@@ -727,17 +727,16 @@ def run_all(compiler: pathlib.Path, outdir: pathlib.Path) -> dict:
     verify_exports_table(priv_elf, [("call_p6", 6), ("call_p7", 7), ("call_p8", 8), ("win_p8", 4), ("f32_priv8", 8)])
     check_no_callee_saved_clobber(priv_elf["words"])
     pws = priv_elf["words"]
-    # Verify exact ao-call 6..8-param sequences: sub sp,#32; str x14..x(8+c),[sp,#0..]; bl target; add sp,#32
+    # Verify ao-call 6..16-param sequences: sub sp,#S; (ldr x16,[sp,#...]; str x16,[sp,#k*8])*; bl; add sp,#S
     ao_calls = []
     for idx in range(len(pws) - 6):
-        if pws[idx] == 0xD10083FF and pws[idx + 1] == 0xF90003EE:
-            k = 1
-            if pws[idx + 2] == 0xF90007EF:
-                k = 2
-                if pws[idx + 3] == 0xF9000BF0:
-                    k = 3
-            if (pws[idx + 1 + k] & 0xFC000000) == 0x94000000 and pws[idx + 2 + k] == 0x910083FF:
-                ao_calls.append(5 + k)
+        sz = ((pws[idx] >> 10) & 0xFFF) if (pws[idx] & 0xFFC003FF) == 0xD10003FF else 0
+        if sz < 16 or (sz & 15): continue
+        j, k = idx + 1, 0
+        while j + 1 < len(pws) and (pws[j] & 0xFFC003FF) == 0xF94003F0 and pws[j + 1] == (0xF90003F0 | (k << 10)):
+            k, j = k + 1, j + 2
+        if k and sz == ((8 * k + 15) & -16) and j + 1 < len(pws) and (pws[j] & 0xFC000000) == 0x94000000 and pws[j + 1] == (0x910003FF | (sz << 10)):
+            ao_calls.append(5 + k)
     if sorted(ao_calls) != [6, 7, 8, 8, 8]:
         fail(f"priv678 ao-call arities={ao_calls}, want [6, 7, 8, 8, 8]")
     # Verify fmin s0, s0, s1 (0x1E215800) and fmax s0, s0, s1 (0x1E214800) emitted for f32-min / f32-max

@@ -9,13 +9,15 @@
 (def KG-XFIRST (+ 1 KM-INTR-N))
 (def KG-FIRST (+ KG-XFIRST XK-WINDOW-N))
 (def KG-UFIRST (+ KG-XFIRST XK-INTR-UEFI))
-(defn- kg-new-u [uefi :bool] :vector-i64
-  (let [first (if uefi KG-UFIRST KG-FIRST)
+(defn- kg-new-m [mode :i64] :vector-i64
+  (let [first (if (= mode 0) KG-FIRST KG-UFIRST)
         G (vector-alloc (+ KG-SBASE (* MM-SIR-CAP MM-SIR-W)))]
-    (-> G (vector-assoc! 0 first) (vector-assoc! 1 1) (vector-assoc! 2 first))))
-(defn- kg-new [] :vector-i64 (kg-new-u false))
+    (-> G (vector-assoc! 0 first) (vector-assoc! 1 1) (vector-assoc! 2 first) (vector-assoc! 3 mode))))
+(defn- kg-new-u [uefi :bool] :vector-i64 (kg-new-m (if uefi 1 0)))
+(defn- kg-new [] :vector-i64 (kg-new-m 0))
 (defn- kg-first [G :vector-i64] :i64 (vector-at G 2))
-(defn- kg-uefi? [G :vector-i64] :bool (= (vector-at G 2) KG-UFIRST))
+(defn- kg-mode [G :vector-i64] :i64 (vector-at G 3))
+(defn- kg-uefi? [G :vector-i64] :bool (= (kg-mode G) 1))
 (defn- kg-f [G :vector-i64 f :i64 k :i64] :i64
   (vector-at G (+ KG-FBASE (* f KG-FW) k)))
 (defn- kg-fset [G :vector-i64 f :i64 k :i64 value :i64] :vector-i64
@@ -26,7 +28,9 @@
           (= (kg-f G f 2) addr) f
           :else (recur (inc f)))))
 (defn- kg-callee [M :vector-i64 L :vector-i64 G :vector-i64 f :i64 base :i64] :i64
-  (let [stub (pj-l L pj-k-stub0) k (if (kg-uefi? G) -1 (km-intr M f)) x (xk-intr M f)]
+  (let [stub (pj-l L pj-k-stub0) md (kg-mode G)
+        k (if (= md 0) (km-intr M f) -1)
+        x (if (= md 3) (ao-intr M f) (xk-intr M f))]
     (cond (and (> f 0) (< f stub)) (+ base (dec f))
           (>= k 0) (inc k)
           (>= x 0) (+ KG-XFIRST x)
@@ -34,20 +38,20 @@
             (kg-target G (pj-l L (+ pj-t-base (- f stub))))
           :else -1)))
 (defn- kg-note [M :vector-i64 L :vector-i64 G :vector-i64 S :string m :i64] :vector-i64
-  (let [base (vector-at G 0) end (+ base (dec (pj-l L pj-k-stub0))) u? (kg-uefi? G)
+  (let [base (vector-at G 0) end (+ base (dec (pj-l L pj-k-stub0))) md (kg-mode G) u? (= md 1) obj? (>= md 2)
         room (if (>= end MM-FN-CAP) (xg-err M 7104 end) M)
         functions (loop [f 1]
                     (if (or (>= f (pj-l L pj-k-stub0)) (not (pj-ok M))) 0
                       (let [g (+ base (dec f)) sb (+ MM-SYM-BASE (* (xg-f M f FF-SYM) MM-SYM-W))
                             name (string-substring S (vector-at M (+ sb SF-START)) (vector-at M (+ sb SF-END)))
                             exported (and (= m 0) (= (xg-f M f FF-EXPORT) 1))
-                            vector (if (and exported (not u?)) (iv-vector name) -1)
-                            live (if (and exported (not u?)) (lv-id name) -1)
-                            ex (if exported (if u? 2 (cond (>= vector 0) 2 (>= live 0) 3 :else 1)) 0)
+                            vector (if (and exported (= md 0)) (iv-vector name) -1)
+                            live (if (and exported (= md 0)) (lv-id name) -1)
+                            ex (if exported (cond u? 2 obj? 1 (>= vector 0) 2 (>= live 0) 3 :else 1) 0)
                             w (-> G (kg-fset g 0 (xg-f M f FF-NPARAMS))
                                     (kg-fset g 1 ex)
                                     (kg-fset g 2 (+ (pj-l L pj-k-base) (dec (xg-f M f FF-CODE))))
-                                    (kg-fset g 3 m) (kg-fset g 4 (if u? 0 (inc (if (>= live 0) live vector))))
+                                    (kg-fset g 3 m) (kg-fset g 4 (if (= md 0) (inc (if (>= live 0) live vector)) 0))
                                     (kg-fset g 5 (vector-at M (+ sb SF-START)))
                                     (kg-fset g 6 (vector-at M (+ sb SF-END))))]
                         (recur (inc f)))))
@@ -183,7 +187,7 @@
           (<= bound 0) (xg-err round 7106 0)
           :else (kg-contract-fixedpoint round prune (dec bound)))))
 (defn- kg-contracts [M :vector-i64] :vector-i64
-  (let [first (if (= (vector-at M XU-UEFI-FLAG) 1) KG-UFIRST KG-FIRST)
+  (let [first (if (or (= (vector-at M XU-UEFI-FLAG) 1) (= (vector-at M XU-OBJ-FLAG) 1)) KG-UFIRST KG-FIRST)
         words (* (vector-at M MM-FN-N) 16) allocation (mem-alloc M (+ (* words 3) (vector-at M MM-SIR-N)))
         base (if (pj-ok allocation) (vector-at allocation MM-R0) 0)]
     (if (= base 0) M
@@ -231,11 +235,12 @@
             inferred (kg-contract-fixedpoint M false (* words 2))]
         (if (pj-ok inferred) (kg-contract-fixedpoint inferred true (* words 2)) inferred)))))
 (defn- kg-check [M :vector-i64 L :vector-i64 G :vector-i64 P :string] :vector-i64
-  (let [u? (kg-uefi? G) first (kg-first G)
+  (let [md (kg-mode G) u? (= md 1) obj? (>= md 2) a64? (= md 3) first (kg-first G)
         functions (loop [f 1]
                     (if (>= f (vector-at G 0)) M
                       (let [k (- f KG-XFIRST)
-                            n (cond (and u? (>= f KG-XFIRST) (< f first)) (xk-uefi-arity k)
+                            n (cond (and a64? (>= f KG-XFIRST) (< f first)) (ao-arity k)
+                                    (and (or u? obj?) (>= f KG-XFIRST) (< f first)) (xk-uefi-arity k)
                                     (< f KG-XFIRST) (km-arity (dec f))
                                     (< f first) (if (= k 2) 4 (if (= k 1) 4 3))
                                     :else (kg-f G f 0))
@@ -253,12 +258,17 @@
                            (recur (inc i)))))
         prepared (-> M (mem-set MM-FN-N (vector-at G 0)) (mem-set MM-SIR-N (vector-at G 1))
                        (mem-set XU-UEFI-FLAG (if u? 1 0))
-                       (mem-set 197 0) (mem-set 200 KG-XFIRST) (mem-set 201 1) (mem-set XK-STUB-CNT 0)
+                       (mem-set XU-OBJ-FLAG (if obj? 1 0))
+                       (mem-set 197 0) (mem-set 200 KG-XFIRST)
+                       (mem-set 201 (case md 2 0 3 36 1))
+                       (mem-set XK-STUB-CNT (case md 2 XK-INTR-LOCK 3 36 0))
                        (mem-set 202 0) (mem-set 203 0) (mem-set 205 0) (mem-set 206 0)
                        (mem-set 207 0) (mem-set 209 0)
-                       (cond-> (not u?) (lv-link-contracts G))
+                       (cond-> (= md 0) (lv-link-contracts G))
                        (kg-contracts))
-        checked (if u? (xk-check prepared 1) (-> prepared (xk-check 1) (km-check 1)))
+        checked (cond a64? (ao-check prepared 1)
+                      (or u? obj?) (xk-check prepared 1)
+                      :else (-> prepared (xk-check 1) (km-check 1)))
         owner (if (= (vector-at checked MM-ERR) 7106)
                 (let [i (vector-at checked MM-ERR-N)
                       diagnostic (kg-diag checked L G P i)
