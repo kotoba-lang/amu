@@ -756,6 +756,16 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.gate.outputs.skip != 'true'
         with:
+          name: kototama-receipt-v3-arm64
+          path: |
+            ${{ runner.temp }}/kototama-receipt-v3-arm64/report.json
+            ${{ runner.temp }}/kototama-receipt-v3-arm64/gate.stdout
+            ${{ runner.temp }}/kototama-receipt-v3-arm64/gate.stderr
+            ${{ runner.temp }}/kototama-receipt-v3-arm64-digests.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.gate.outputs.skip != 'true'
+        with:
           name: kototama-cache-abi-arm64
           path: ${{ runner.temp }}/kototama-cache-abi-arm64
           if-no-files-found: warn
@@ -1057,6 +1067,10 @@ jobs:
             ${{ runner.temp }}/kototama-receipt-x86_64/report.json
             ${{ runner.temp }}/kototama-receipt-x86_64/gate.stdout
             ${{ runner.temp }}/kototama-receipt-x86_64/gate.stderr
+            ${{ runner.temp }}/kototama-receipt-v3-x86_64/report.json
+            ${{ runner.temp }}/kototama-receipt-v3-x86_64/gate.stdout
+            ${{ runner.temp }}/kototama-receipt-v3-x86_64/gate.stderr
+            ${{ runner.temp }}/kototama-receipt-v3-x86_64-digests.json
             ${{ runner.temp }}/b2-image/b2-image.json
             ${{ runner.temp }}/b2-libc/b2-libc.json
             ${{ runner.temp }}/b2-libc/*.stdout

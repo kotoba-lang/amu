@@ -10,7 +10,7 @@
 
 (def shards
   (u/pydict "core" (python/tuple ["native-cdci" "aiueos-projects" "zero-watermark" "live-abi"
-                                  "kototama-receipt" "b2-image" "kototama-i64" "b2-libc"
+                                  "kototama-receipt" "kototama-receipt-v3" "b2-image" "kototama-i64" "b2-libc"
                                   "fs2-x86" "aiueos-boot" "clock-entropy" "aiueos-image"])
             "extensions" (python/tuple ["kernel-memory" "flock-vector" "kototama-cache-abi" "kototama-cache-host"])
             "x86-dupes" (python/tuple ["label-proof-index" "runtime-profile" "ccf-filter"])))

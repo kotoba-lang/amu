@@ -19,8 +19,8 @@
         before (copy/deepcopy plan)
         original (into {} (map (fn [row] [(u/geti row "name") row])) (x86 plan))
         selected (vec (mapcat #(select-x86 plan %) (shard-names)))]
-    (is (= 19 (count selected)))
-    (is (= 19 (count (set (map #(u/geti % "name") selected)))))
+    (is (= 20 (count selected)))
+    (is (= 20 (count (set (map #(u/geti % "name") selected)))))
     (is (every? (fn [row] (u/deq row (get original (u/geti row "name")))) selected))
     (is (u/deq plan before))
     (.append (u/geti (first selected) "argv") "--invalid-test-token")
@@ -80,14 +80,14 @@
   (with-root [root]
     (proofs root)
     (let [result (S/verify plan-path root "success")]
-      (is (= 19 (u/geti result "executedGates")))
+      (is (= 20 (u/geti result "executedGates")))
       (is (false? (u/geti result "qualificationReplacement"))))))
 
 (deftest join-accepts-the-four-vcpu-runner-capacity
   (with-root [root]
     (proofs root 4 nil)
     (let [result (S/verify plan-path root "success")]
-      (is (= [19 4] [(u/geti result "executedGates") (u/geti result "capacityPerRunner")])))))
+      (is (= [20 4] [(u/geti result "executedGates") (u/geti result "capacityPerRunner")])))))
 
 (deftest join-refuses-an-unbounded-capacity
   (doseq [capacity [1 3 8]]
@@ -99,7 +99,7 @@
   (with-root [root]
     (proofs root 2 ["core" "extensions"])
     (let [result (S/verify plan-path root "success" "pr")]
-      (is (= 16 (u/geti result "executedGates")))
+      (is (= 17 (u/geti result "executedGates")))
       (is (= (sort (vec (u/geti S/shards "x86-dupes"))) (sort (vec (u/geti result "deferredToMain")))))
       ;; main and full still require all nineteen
       (doseq [tier ["main" "full"]]
