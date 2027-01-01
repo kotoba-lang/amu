@@ -16,3 +16,8 @@ The complete consumer closure must still pass the aggregate contract tests,
 JDK-free scalar and recursive-record execution through the real W^X loader,
 and the recursive-record plus entryless-library Windows profile checks. No
 legacy production fallback or held operation is widened by this pin advance.
+
+Note 2027-01-01 (KOTOBA-1131): v6 and the verifier commit above are the values of
+this pin advance, and both have moved since. The ABI version in use (v8 on this
+date) is in `test/kotoba/compiler/aggregate_abi_test.cljk`, the verifier commit
+in `deps-lock.edn`.

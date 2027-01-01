@@ -31,6 +31,12 @@ label collisions. Swap cycles use the existing frame-backed parallel-copy
 temporary. The full Amu suite executes both available macOS ISA loaders and
 includes the string-index, count-down, loop-call, and fuel-boundary regressions.
 
+Note 2027-01-01 (KOTOBA-1131): the paragraph above describes the suite of that
+time. These regressions are in `isa-execution-test`, which only the JVM runner
+lists; that runner was retired on 2026-09-11, `run-tests.cljk` does not run the
+namespace, and the C loader it compiled (`tools/kexe_loader.c`) has been removed.
+Running them on the C-free loaders is not built yet (KOTOBA-1132).
+
 The loop-call hot edge avoids re-executing two entry-home moves; its direct
 edge performs two home updates instead of two ABI staging moves followed by
 two entry-home moves. This is structural instruction evidence. It is not a
