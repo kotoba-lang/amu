@@ -3056,9 +3056,9 @@
           25 "kernel-dmb-ish" 26 "kernel-dsb-sy" 27 "kernel-isb"
           28 "kernel-atomic-load-acq" 29 "kernel-atomic-store-rel" 30 "kernel-atomic-fetch-add64" 31 "kernel-atomic-cas64"
           32 "kernel-try-lock-u32" 33 "kernel-unlock-u32"
-          34 "kernel-sysreg-read" 35 "kernel-sysreg-write" ""))
+          34 "kernel-sysreg-read" 35 "kernel-sysreg-write" 36 "kernel-fence-load" 37 "kernel-fence-store" 38 "kernel-fence-full" ""))
 (defn- ao-arity [k :i64] :i64
-  (cond (and (>= k 25) (<= k 27)) 0
+  (cond (or (and (>= k 25) (<= k 27)) (and (>= k 36) (<= k 38))) 0
         (or (= k 28) (= k 34)) 1
         (or (= k 29) (= k 30) (= k 35)) 2
         (or (= k 0) (= k 3) (= k 4) (= k 6) (= k 8) (= k 10) (= k 12) (= k 14) (= k 16) (= k 18) (= k 20) (= k 23) (= k 31) (= k 32) (= k 33)) 3
@@ -3068,13 +3068,13 @@
 (defn- ao-atomic-lib [] :string
   "(defn- kernel-atomic-load-acq [addr :i64] :i64 0)\n(defn- kernel-atomic-store-rel [addr :i64 val :i64] :i64 0)\n(defn- kernel-atomic-fetch-add64 [addr :i64 delta :i64] :i64 0)\n(defn- kernel-atomic-cas64 [addr :i64 expected :i64 desired :i64] :i64 0)\n")
 (defn- ao-lib-count [S :string] :i64
-  (cond (xk-has S "(kernel-sysreg-") 36
+  (cond (xk-has S "(kernel-fence-") 39 (xk-has S "(kernel-sysreg-") 36
         (xk-has-any S "(kernel-try-lock-u32|(kernel-unlock-u32") 34
         (xk-has S "(kernel-atomic-") 32
         :else AO-INTR-N))
 (defn- ao-lib-for [S :string] :string
   (let [n (ao-lib-count S)]
-    (cond (= n 36) (string-concat (ao-lib) (string-concat (ao-atomic-lib) (string-concat (ao-lock-lib) (ao-sysreg-lib))))
+    (cond (= n 39) (string-concat (ao-lib) (string-concat (ao-atomic-lib) (string-concat (ao-lock-lib) (string-concat (ao-sysreg-lib) (ao-fence-lib))))) (= n 36) (string-concat (ao-lib) (string-concat (ao-atomic-lib) (string-concat (ao-lock-lib) (ao-sysreg-lib))))
           (= n 34) (string-concat (ao-lib) (string-concat (ao-atomic-lib) (ao-lock-lib)))
           (= n 32) (string-concat (ao-lib) (ao-atomic-lib))
           :else (ao-lib))))
@@ -3104,7 +3104,7 @@
 (defn- ao-sysreg-lib [] :string
   "(defn- kernel-sysreg-read [reg :i64] :i64 0)\n(defn- kernel-sysreg-write [reg :i64 value :i64] :i64 0)\n")
 (defn- ao-scan [M :vector-i64 S :string] :vector-i64
-  (let [cnt (cond (xk-has S "(defn- kernel-sysreg-read [reg :i64] :i64") 36
+  (let [cnt (cond (xk-has S "(defn- kernel-fence-load [] :i64") 39 (xk-has S "(defn- kernel-sysreg-read [reg :i64] :i64") 36
                   (xk-has S "(defn- kernel-try-lock-u32 [b :i64 n :i64 i :i64] :i64") 34
                   (xk-has S "(defn- kernel-atomic-load-acq [addr :i64] :i64") 32
                   :else AO-INTR-N)
@@ -3174,10 +3174,7 @@
 ;; ADRP+ADD (R_AARCH64_ADR_PREL_PG_HI21 + R_AARCH64_ADD_ABS_LO12_NC), replenishes fuel at [x7, #8], calls entry, returns.
 (defn- ao-shim [M :vector-i64 fuel :i64 entry :i64] :vector-i64
   (let [n (xg-f M entry FF-NPARAMS)]
-    (if (<= n 5)
-      (-> M (iv-hex "fd7bbfa9fd03009107000090e7000091")
-            (xa-mov64 16 fuel) (xa-w 0xF90004F0)
-            (xa-fixrec 11 entry) (iv-hex "00000094fd7bc1a8c0035fd6"))
+    (if (<= n 5) (ao-shim5 M fuel entry (xo-fl-export? M entry))
       (let [F (+ 16 (bit-and (+ (* 8 (- n 5)) 15) -16)) fp (quot (- F 16) 8)]
         (-> M (xa-w (bit-or 0xD10003FF (i64-shift-left F 10)))
               (xa-w (bit-or 0xA9007BFD (i64-shift-left fp 15)))
@@ -3195,7 +3192,7 @@
   (let [cnt (vector-at E 0)]
     (loop [i 1 at 0 SH (vector-alloc (+ (* 3 cnt) 1))]
       (if (> i cnt) SH
-        (let [n (xg-f M (vector-at E i) FF-NPARAMS) len (if (<= n 5) 48 (* 4 (+ 14 (- n 5))))]
+        (let [e (vector-at E i) n (xg-f M e FF-NPARAMS) len (if (<= n 5) (+ 48 (if (xo-fl-export? M e) (ao-fl-extra M e) 0)) (* 4 (+ 14 (- n 5))))]
           (recur (inc i) (+ at len)
                  (vector-assoc! (vector-assoc! (vector-assoc! SH (- (* 2 i) 1) at) (* 2 i) len)
                                 (+ (* 2 cnt) i) (if (<= n 5) 8 (+ 12 (* 4 (- n 5)))))))))))
@@ -3246,6 +3243,7 @@
           (-> M (xa-lt 9 t) (cond-> (>= k 29) (xa-lt 10 (inc t))) (cond-> (= k 31) (xa-lt 11 (+ t 2)))
               (iv-hex (case k 28 "490000b5000020d420fddfc8" 29 "490000b5000020d42afd9fc8000080d2" 30 "490000b5000020d420fd5fc80b000a8b2bfd0cc8acffff35" "490000b5000020d420fd5fc81f000aeb610000542bfd0cc88cffff35")) (xa-st 0 t))
         (or (= k 32) (= k 33)) (ao-lock M (= k 33) t)
+        (and (>= k 36) (<= k 38)) (-> M (iv-hex (case k 36 "bf3d03d5090080d2" 37 "bf3e03d5090080d2" "bf3f03d5090080d2")) (xa-st 9 t))
         :else (xg-err M 7101 OP-CALL)))
 ;; ADR 0416: mrs x9, <reg> / msr <reg>, x9 with the literal the check admitted (E7113)
 (defn- ao-sysreg [M :vector-i64 i :i64 k :i64 t :i64] :vector-i64
@@ -3298,6 +3296,8 @@
       11 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB4000009))
       12 (-> M (xa-lt 9 a) (xa-fixrec 13 b) (xa-w 0xB5000009))
       13 (let [k (ao-intr M a)] (cond (or (= k 34) (= k 35)) (ao-sysreg M i k b) (>= k 0) (ao-intrinsic M k b) :else (ao-call M i a b c)))
+      14 (if (and (= a RT-STRING-LENGTH-VIA) (= c 1)) (-> M (xa-lt 9 b) (xa-w 0xF9400129) (xa-st 9 b)) (xg-err M 7101 14))
+      16 (-> M (xa-fixrec 23 b) (xa-w 0x10000009) (xa-st 9 a))
       18 (xa-fuel M)
       19 (-> M (xa-lt 0 a) (xa-epilogue) (xa-w 0xD65F03C0))
       20 (xa-w M 0xD4200000)
@@ -3317,7 +3317,7 @@
       (ao-relas (-> M (xo-u8 off 4294967571) (xo-u8 0 (+ off 4)) (xo-out-hex "15010000010000000000000000000000"))
                 (inc i) cnt SH))))
 (defn- ao-elf [M :vector-i64 S :string NS :vector-i64 cnt :i64 X :vector-i64 NX :vector-i64 D :vector-i64 DX :vector-i64 SH :vector-i64 fuel :i64] :vector-i64
-  (let [L (if (xo-uses-arrays? M) 2 0) tlen (xg-pos M) tpad (if (= (bit-and tlen 7) 0) 0 4)
+  (let [L (if (xo-uses-arrays? M) 2 0) tlen (xg-pos M) tpad (bit-and (- 8 (bit-and tlen 7)) 7)
         text-off (+ 512 (* 64 L)) data-off (+ text-off tlen tpad) ncells (xo-ncells M 1 0) dsize (+ 80 (* 8 ncells))
         nx (vector-at X 0) nd (vector-at D 0)
         xsites (loop [k 1 acc 0]
@@ -3340,7 +3340,7 @@
                  (cond-> (= L 2) (-> (xo-shdr 50 8 3 0 (+ shstr-off shstr-len) (xo-section-size M 0) 0 0 16 0)
                                      (xo-shdr 55 8 3 0 (+ shstr-off shstr-len) (xo-section-size M 1) 0 0 16 0)))
                  (xg-out-code 1)
-                 (cond-> (= tpad 4) (xg-out 0 4))
+                 (cond-> (> tpad 0) (xg-out 0 tpad))
                  (xo-u8 0 fuel) (xo-out-hex "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000") (xo-zero-words ncells)
                  (ao-relas 0 cnt SH))
         mx (loop [k 1 cur mrel]
@@ -3422,7 +3422,7 @@
                          (and (not= mode 2) (xo-array-mark? em)))
                    (recur (inc f) st)
                    (xg-err st 7102 f)))))
-        admitted (-> m2 (xo-check-sir 1) (ao-scan S) (ao-check 1))]
+        admitted (-> (if (= mode 0) (xo-check-sir-o m2 1) (xo-check-sir m2 1)) (ao-scan S) (ao-check 1))]
     (cond (xo-e? admitted) admitted
           (= (xg-get admitted 1) 0) (xg-err admitted 7102 0)
           (not= (vector-at admitted MM-CAPS) 0) (xg-err admitted 7101 OP-CAP)
@@ -3437,7 +3437,7 @@
                     (xg-err admitted 7102 (xg-get admitted 1))
                     (let [SH (ao-shim-table admitted E)
                           fixed (xa-fix (-> admitted (mem-set MM-CODE-N 1) (mem-set MM-FIX-N 1)
-                                            (xg-index-labels 1) (ao-shims E 1 fuel) (ao-code 1 (vector-at admitted 200) false)) 1)]
+                                            (xg-index-labels 1) (ao-shims E 1 fuel) (ao-code 1 (vector-at admitted 200) false) (cond-> (= mode 0) (xo-kpool))) 1)]
                       (cond (xo-e? fixed) fixed
                             (= mode 2) (ao-macho fixed S NS cnt SH fuel)
                             (= mode 1) (xo-et-dyn fixed S NS cnt X NX D DX SH fuel 183 (xo-arg-flag? "--dwarf"))

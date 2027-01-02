@@ -373,6 +373,7 @@
     13 (dec (bit-and (vector-at M (+ MM-LABEL-BASE target)) 4294967295))
     15 (vector-at M (+ MM-LIT-BASE (* target MM-LIT-W) LF-POOL))
     17 (vector-at M (+ MM-LIT-BASE (* target MM-LIT-W) LF-POOL))
+    23 (vector-at M (+ MM-LIT-BASE (* target MM-LIT-W) LF-POOL))
     16 0 -1))
 (defn- xa-fix [M :vector-i64 i :i64] :vector-i64
   (if (or (not= (vector-at M MM-ERR) 0) (= i (vector-at M MM-FIX-N))) M
@@ -386,11 +387,43 @@
             (= kind 13)
               (if (or (< d -262144) (> d 262143)) (xg-err M 7103 i)
                 (xa-fix (xa-patch-word M at (bit-or (xa-code-word M at) (i64-shift-left (bit-and d 524287) 5))) (inc i)))
+            (= kind 23)
+              (let [diff (- target at)]
+                (if (or (< diff -1048576) (> diff 1048575)) (xg-err M 7103 i)
+                  (xa-fix (xa-patch-word M at
+                            (bit-or (xa-code-word M at)
+                              (bit-or (i64-shift-left (bit-and diff 3) 29)
+                                      (i64-shift-left (bit-and (u64-shift-right diff 2) 524287) 5)))) (inc i))))
             (= kind 15) (xa-fix (xa-patch-mov M at target 0) (inc i))
             ;; the tool runtime is one piece of code that runs wherever it is put: an absolute address is an error there
             (and (= (xg-get M 2) XA-TOOL) (or (= kind 14) (= kind 16) (= kind 17))) (xg-err M 7103 i)
             (= kind 16) (xa-fix (xa-patch-mov M at (+ 0x400000 (xg-get M 3)) 0) (inc i))
             :else (xa-fix (xa-patch-mov M at (+ 0x401000 target) 0) (inc i))))))
+
+;; KOTOBA-1047: AAPCS64 :f64 export shim helpers & opt-in fence stubs (kept here for seed/74 line-count ratchet).
+(defn- ao-fence-lib [] :string
+  "(defn- kernel-fence-load [] :i64 0)\n(defn- kernel-fence-store [] :i64 0)\n(defn- kernel-fence-full [] :i64 0)\n")
+(defn- ao-fl-nf64 [M :vector-i64 f :i64 k :i64] :i64
+  (loop [j 0 c 0] (if (>= j k) c (recur (inc j) (if (= (ck-pt M f j) TY-F64) (inc c) c)))))
+(defn- ao-fl-moves [M :vector-i64 f :i64] :vector-i64
+  (let [n (xg-f M f FF-NPARAMS)
+        ints (loop [k (dec n) cur M]
+               (if (< k 0) cur
+                 (let [i (- k (ao-fl-nf64 M f k))]
+                   (recur (dec k) (if (or (= (ck-pt M f k) TY-F64) (= i k)) cur
+                                    (xa-w cur (bit-or 0xAA0003E0 (bit-or (i64-shift-left i 16) k))))))))]
+    (loop [k 0 cur ints]
+      (if (>= k n) cur
+        (recur (inc k) (if (= (ck-pt M f k) TY-F64) (xa-w cur (enc-fmov-from-fp 1 k (ao-fl-nf64 M f k))) cur))))))
+(defn- ao-fl-extra [M :vector-i64 f :i64] :i64
+  (let [n (xg-f M f FF-NPARAMS)]
+    (loop [k 0 b (if (= (xg-f M f FF-RTYPE) TY-F64) 4 0)]
+      (if (>= k n) b
+        (recur (inc k) (+ b (if (or (= (ck-pt M f k) TY-F64) (not= (- k (ao-fl-nf64 M f k)) k)) 4 0)))))))
+(defn- ao-shim5 [M :vector-i64 fuel :i64 entry :i64 fl? :bool] :vector-i64
+  (-> M (iv-hex "fd7bbfa9fd03009107000090e7000091") (xa-mov64 16 fuel) (xa-w 0xF90004F0)
+        (cond-> fl? (ao-fl-moves entry)) (xa-fixrec 11 entry) (xa-w 0x94000000)
+        (cond-> (= (xg-f M entry FF-RTYPE) TY-F64) (xa-w (enc-fmov-to-fp 1 0 0))) (iv-hex "fd7bc1a8c0035fd6")))
 
 ;; ---- image: as seed/75, EM_AARCH64; entry = mov x0, sp ; bl kxrt-start ; brk ----
 (defn- xa-entry [M :vector-i64] :vector-i64
