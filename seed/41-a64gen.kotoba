@@ -22891,30 +22891,37 @@
 ;; (flag 32) has no register and takes its user's (flag 64) position.
 (defn- t2-mask-w [k :i64] :i64
   (if (and (> k 0) (< k 9223372036854775807) (= (bit-and k (inc k)) 0)) (gn-tz (bit-not k) 0) 0))
-(defn- t2-prod-kind [M :vector-i64 m :i64 v :i64] :i64
+(defn- t2-ubfx-kind [M :vector-i64 m :i64 v :i64] :i64
   (if (or (<= m 0) (not= (t2-op-of M m) t2-bin) (not= (t2-xf M m t2-x-uses) 1) (not= (t2-vf M m t2-f-blk) (t2-vf M v t2-f-blk))
           (not= (bit-and (t2-xf M m t2-x-flags) 127) 0) (t2-gone? M m))
     0
     (let [bop (t2-vf M m t2-f-a) vbop (t2-vf M v t2-f-a)
           a (t2-res M (t2-vf M m t2-f-b)) b (t2-res M (t2-vf M m t2-f-c))
           ox (t2-res M (if (= m (t2-res M (t2-vf M v t2-f-c))) (t2-vf M v t2-f-b) (t2-vf M v t2-f-c)))]
-      (cond (and (or (= vbop BOP-ADD) (= vbop BOP-SUB)) (= bop BOP-MUL) (not (t2-isconst? M a)) (not (t2-isconst? M b))) 1
+      ;; KOTOBA-1045: (and (ushr x s) (2^w - 1)) -> ubfx d, x, #s, #w (s > 0, s + w <= 64).
+      (if (and (= vbop BOP-AND) (= bop BOP-USHR) (not (t2-isconst? M a)) (t2-isconst? M b)
+               (> (bit-and (t2-kval M b) 63) 0) (t2-isconst? M ox)
+               (let [w (t2-mask-w (t2-kval M ox))] (and (> w 0) (<= (+ (bit-and (t2-kval M b) 63) w) 64))))
+        4
+        0))))
+(defn- t2-prod-kind [M :vector-i64 m :i64 v :i64] :i64
+  (if (or (<= m 0) (not= (t2-op-of M m) t2-bin) (not= (t2-xf M m t2-x-uses) 1) (not= (t2-vf M m t2-f-blk) (t2-vf M v t2-f-blk))
+          (not= (bit-and (t2-xf M m t2-x-flags) 127) 0) (t2-gone? M m))
+    0
+    (let [bop (t2-vf M m t2-f-a) a (t2-res M (t2-vf M m t2-f-b)) b (t2-res M (t2-vf M m t2-f-c))]
+      (cond (and (= bop BOP-MUL) (not (t2-isconst? M a)) (not (t2-isconst? M b))) 1
 ;; BEGIN GENERATED scaled-multiply
-            (and (or (= vbop BOP-ADD) (= vbop BOP-SUB)) (= bop BOP-MUL) (not (t2-isconst? M a)) (t2-isconst? M b) (> (gn-pow2 (t2-kval M b)) 0)) 2
-            (and (or (= vbop BOP-ADD) (= vbop BOP-SUB)) (= bop BOP-MUL) (t2-isconst? M a) (not (t2-isconst? M b)) (> (gn-pow2 (t2-kval M a)) 0)) 2
+            (and (= bop BOP-MUL) (not (t2-isconst? M a)) (t2-isconst? M b) (> (gn-pow2 (t2-kval M b)) 0)) 2
+            (and (= bop BOP-MUL) (t2-isconst? M a) (not (t2-isconst? M b)) (> (gn-pow2 (t2-kval M a)) 0)) 2
 ;; END GENERATED scaled-multiply
             ;; A SUB of a product by a non-power-of-two constant can use MSub.
-            (and (= bop BOP-MUL) (= vbop BOP-SUB) (not (t2-isconst? M a)) (t2-isconst? M b)
+            (and (= bop BOP-MUL) (= (t2-vf M v t2-f-a) BOP-SUB) (not (t2-isconst? M a)) (t2-isconst? M b)
                  (> (t2-kval M b) 1) (= (gn-pow2 (t2-kval M b)) 0)) 3
-            (and (= bop BOP-MUL) (= vbop BOP-SUB) (t2-isconst? M a) (not (t2-isconst? M b))
+            (and (= bop BOP-MUL) (= (t2-vf M v t2-f-a) BOP-SUB) (t2-isconst? M a) (not (t2-isconst? M b))
                  (> (t2-kval M a) 1) (= (gn-pow2 (t2-kval M a)) 0)) 3
 ;; BEGIN GENERATED scaled-shift-left
-            (and (or (= vbop BOP-ADD) (= vbop BOP-SUB)) (= bop BOP-SHL) (not (t2-isconst? M a)) (t2-isconst? M b) (> (bit-and (t2-kval M b) 63) 0)) 2
+            (and (= bop BOP-SHL) (not (t2-isconst? M a)) (t2-isconst? M b) (> (bit-and (t2-kval M b) 63) 0)) 2
 ;; END GENERATED scaled-shift-left
-            ;; KOTOBA-1045: (and (ushr x s) (2^w - 1)) -> ubfx d, x, #s, #w (s > 0, s + w <= 64).
-            (and (= vbop BOP-AND) (= bop BOP-USHR) (not (t2-isconst? M a)) (t2-isconst? M b)
-                 (> (bit-and (t2-kval M b) 63) 0) (t2-isconst? M ox)
-                 (let [w (t2-mask-w (t2-kval M ox))] (and (> w 0) (<= (+ (bit-and (t2-kval M b) 63) w) 64)))) 4
             :else 0))))
 (defn- t2-rem-reuse? [M :vector-i64 m :i64 v :i64] :bool
   (let [a (t2-res M (t2-vf M m t2-f-b)) b (t2-res M (t2-vf M m t2-f-c))
@@ -22944,7 +22951,9 @@
               okop (or comm (= vbop BOP-SUB))]
           (if (not okop) M
             (let [x (t2-res M (t2-vf M v t2-f-b)) y (t2-res M (t2-vf M v t2-f-c))
-                  ky (t2-prod-kind M y v) kx (if comm (t2-prod-kind M x v) 0)
+                  addsub (or (= vbop BOP-ADD) (= vbop BOP-SUB))
+                  ky (if addsub (t2-prod-kind M y v) (t2-ubfx-kind M y v))
+                  kx (if comm (if addsub (t2-prod-kind M x v) (t2-ubfx-kind M x v)) 0)
                   m (cond (and (> ky 0) (or (= ky 4) (not (t2-isconst? M x)))) y
                           (and (> kx 0) (or (= kx 4) (not (t2-isconst? M y)))) x
                           :else 0)]
