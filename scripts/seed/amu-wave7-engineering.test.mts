@@ -929,7 +929,7 @@ describe("Deliverable 2: In-seed ADR-0410 atomics, ET_DYN, DWARF, PE32+, arm64-i
       assert.equal(img.readUInt16LE(pe + 6), 3, "sections");
       assert.equal(img.readUInt16LE(pe + 22), 0x22, "characteristics");
       const opt = pe + 24;
-      assert.equal(img.readUInt16LE(opt), 0x20b, "PE32+");
+      assert.equal(img.readUInt16LE(opt), 0x20b, "PE32+"); assert.equal(img.readBigUInt64LE(opt + 24), 0x05000000n, "ImageBase 80 MiB");
       assert.equal(img.readUInt16LE(opt + 68), 10, "subsystem: EFI application");
       assert.equal(img.readUInt16LE(opt + 70), 0x160, "DllCharacteristics");
       assert.equal(img.readUInt32LE(opt + 152 + 4), 12, "one 12-byte base-relocation block");

@@ -93,6 +93,7 @@ describe("x86_64-aiueos-uefi-v1 PE32+ application (KOTOBA-1045 / KOTOBA-1088)", 
       }
       const img = readFileSync(path.join(work, "sf.efi"));
       const pe = img.readUInt32LE(0x3c);
+      assert.equal(img.readBigUInt64LE(pe + 24 + 24), 0x05000000n, "Part B PE32+ ImageBase >= 80 MiB (no 0x400000 collision)");
       const shData = pe + 24 + 240 + 40;
       assert.equal(img.subarray(shData, shData + 8).toString("ascii").replace(/\0+$/, ""), ".data");
       assert.equal(img.readUInt32LE(shData + 8), 16480, ".data VirtualSize = 96 + 16384");
@@ -280,6 +281,7 @@ describe("x86_64-aiueos-uefi-v1 PE32+ application (KOTOBA-1045 / KOTOBA-1088)", 
       assert.equal(efiBytes.readUInt32LE(pe), 0x00004550);
       assert.equal(efiBytes.readUInt16LE(pe + 24 + 68), 10);
       assert.equal(efiBytes.readUInt32LE(pe + 24 + 16), 0x1000);
+      assert.equal(efiBytes.readBigUInt64LE(pe + 24 + 24), 0x05000000n, "Part C multi-module PE32+ ImageBase >= 80 MiB (no 0x400000 collision)");
       const objdump = findLlvmTool(["llvm-objdump", "/opt/homebrew/Cellar/llvm@20/20.1.8/bin/llvm-objdump", "/opt/homebrew/opt/llvm/bin/llvm-objdump"]);
       const asm = runCmd(objdump, ["-d", path.join(work, "BOOTX64.EFI")], work);
       assert.equal(asm.status, 0, asm.stderr);
@@ -483,6 +485,86 @@ describe("x86_64-aiueos-uefi-v1 PE32+ application (KOTOBA-1045 / KOTOBA-1088)", 
           assert.ok(res.stderr.includes(expected), `${nm} (${tgt}): expected ${expected}, got ${res.stderr}`);
           assert.ok(!existsSync(outPath), `${nm} (${tgt}) wrote ${outPath}`);
         }
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("loads at high ImageBase (0x05000000) and allocates kernel/linker.ld .high_bss [0x400000, 0x600000) on gad OVMF KVM (KOTOBA-1045 / KOTOBA-1048)", (t) => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "amu-uefi-hbase-"));
+    try {
+      const src = [
+        "(defn- put [out s] (kernel-uefi-call2 out 8 out s))",
+        "(defn- shutdown [st] (let [rt (kernel-load-ptr st 88)] (kernel-uefi-call4 rt 104 2 0 0 0)))",
+        "(defn efi-main [h st]",
+        "  (let [out (kernel-load-ptr st 64)",
+        "        bs (kernel-load-ptr st 96)",
+        "        scr (kernel-scratch-region)",
+        "        clr-li (kernel-store-u64-16k scr 16384 0 0)",
+        "        li-st (kernel-uefi-call4 bs 152 h (guid \"5B1B31A1-9562-11D2-8E3F-00A0C969723B\") (kernel-subregion scr 16384 0 8) 0)",
+        "        li (kernel-load-u64-16k scr 16384 0)",
+        "        base (if (and (= li-st 0) (not= li 0)) (kernel-load-ptr li 64) 0)",
+        "        set-hint (kernel-store-u64-16k scr 16384 64 4194304)",
+        "        al-st (kernel-uefi-call4 bs 40 2 2 512 (kernel-subregion scr 16384 64 8))",
+        "        got (kernel-load-u64-16k scr 16384 64)",
+        "        p0 (if (= base 83886080) (put out (ucs2 \"IMAGE_BASE_OK\\r\\n\")) (put out (ucs2 \"IMAGE_BASE_BAD\\r\\n\")))",
+        "        p1 (if (and (= al-st 0) (= got 4194304)) (put out (ucs2 \"HIGH_BSS_OK\\r\\n\")) (put out (ucs2 \"HIGH_BSS_BAD\\r\\n\")))]",
+        "    (kernel-jump-to (kernel-function-address shutdown) st)))",
+      ].join("\n");
+      writeFileSync(path.join(work, "hbase.kotoba"), src + "\n");
+      const r = runNativeRoot(AMU_ROOT, work, ["compile", "hbase.kotoba", "--target", "x86_64-aiueos-uefi-v1", "--output", "hbase.efi"]);
+      assert.equal(r.status, 0, r.stderr);
+      const img = readFileSync(path.join(work, "hbase.efi"));
+      const pe = img.readUInt32LE(0x3c);
+      assert.equal(img.readBigUInt64LE(pe + 24 + 24), 0x05000000n, "ImageBase must be 0x05000000");
+      if (runCmd("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "gad@gad", "true"], ROOT).status !== 0) {
+        t.skip("gad@gad unreachable: high ImageBase OVMF boot skipped");
+        return;
+      }
+      const remoteDir = execFileSync(
+        "ssh",
+        ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad@gad", "mktemp -d /tmp/amu-uefi-hbase.XXXXXX"],
+        { cwd: ROOT, encoding: "utf8", timeout: 20_000 },
+      ).trim();
+      assert.ok(remoteDir.startsWith("/tmp/amu-uefi-hbase."), `unexpected remote dir: ${remoteDir}`);
+      try {
+        execFileSync("scp", ["-q", "-o", "BatchMode=yes", path.join(work, "hbase.efi"), `gad@gad:${remoteDir}/hbase.efi`], {
+          cwd: ROOT,
+          timeout: 60_000,
+        });
+        const py = [
+          "import json, shutil, subprocess",
+          "from pathlib import Path",
+          `d = Path(${JSON.stringify(remoteDir)})`,
+          "(d / 'boot/EFI/BOOT').mkdir(parents=True)",
+          "shutil.copy(d / 'hbase.efi', d / 'boot/EFI/BOOT/BOOTX64.EFI')",
+          "shutil.copy('/usr/share/OVMF/OVMF_VARS_4M.fd', d / 'vars.fd')",
+          "cmd = ['qemu-system-x86_64', '-enable-kvm', '-m', '256', '-machine', 'q35',",
+          "  '-drive', 'if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd',",
+          "  '-drive', 'if=pflash,format=raw,file=' + str(d / 'vars.fd'),",
+          "  '-drive', 'format=raw,file=fat:rw:' + str(d / 'boot'),",
+          "  '-display', 'none', '-serial', 'file:' + str(d / 'serial.log'), '-net', 'none', '-no-reboot']",
+          "try:",
+          "  status = subprocess.run(cmd, capture_output=True, timeout=60).returncode",
+          "except subprocess.TimeoutExpired:",
+          "  status = 'timeout'",
+          "log = (d / 'serial.log').read_bytes().decode('latin-1')",
+          "print(json.dumps({'status': status, 'log': log}))",
+        ].join("\n");
+        const raw = execFileSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "gad@gad", "python3 -"], {
+          cwd: ROOT,
+          input: py,
+          encoding: "utf8",
+          timeout: 120_000,
+        });
+        const run = JSON.parse(raw) as { status: number | string; log: string };
+        assert.equal(run.status, 0, run.log);
+        const after = run.log.slice(run.log.indexOf("BdsDxe: starting"));
+        assert.match(after, /IMAGE_BASE_OK\r\n/, after);
+        assert.match(after, /HIGH_BSS_OK\r\n/, after);
+      } finally {
+        runCmd("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "gad@gad", `rm -rf ${remoteDir}`], ROOT);
       }
     } finally {
       rmSync(work, { recursive: true, force: true });
