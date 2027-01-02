@@ -20,7 +20,7 @@
  ;; Index 0 of every table is the NULL record: it is never written, fills start at 1, and a field value 0
  ;; means "none" (no child, no symbol, no function, no label ...). `mem-new` sets every *-N fill to 1.
  :constants
- [[:c MM-WORDS 19267584 "words in M; below the native static runtime's 2^25-item vector limit"]
+ [[:c MM-WORDS 19398656 "words in M; below the native static runtime's 2^25-item vector limit"]
   [:c MM-NULL 0 "the null index of every table"]
   [:c MM-LAYOUT-VERSION 1 "value of M[MM-VERSION] after mem-new"]
 
@@ -114,30 +114,35 @@
   ;; (E3001); SIR +98304 records / +393216 words; every later base, MM-HEAP-END and MM-WORDS +393216 (heap size
   ;; unchanged; MM-WORDS 16646144 < 16M items). Capacity only: guest images are byte-identical (see
   ;; docs/evidence/same-algo-m104-20261015).
-  [:c MM-SIR-BASE 9306368] [:c MM-SIR-W 4] [:c MM-SIR-CAP 491520]
-  [:c MM-LABEL-BASE 11272448] [:c MM-LABEL-W 1] [:c MM-LABEL-CAP 131072]
+  ;; SIR growth (2027-01-02, KOTOBA-1045 amu-s4 aarch64, owner-gates rule 32): compact a64-va-opt (RT-VECTOR-ASSOC 184->208)
+  ;; plus t2-limm-rep pushed core (seed/MANIFEST) n + lw-ar-count past 491520 into (493568, 494080], causing G1 to skip
+  ;; KOTOBA-1071 arena-release insertion (seed/30-lower.kotoba:3822) while F2 ran it (G1 != G2 == G3). Core SIR +32768 records
+  ;; (+131072 words, 491520 -> 524288); every later core base, MM-HEAP-END and MM-WORDS +131072 (heap size unchanged at
+  ;; 1765120 words, MM-WORDS 19398656 < 2^25; static profile overrides MM-SIR-CAP to 753664, so 00-ns-static.kotoba is unchanged).
+  [:c MM-SIR-BASE 9306368] [:c MM-SIR-W 4] [:c MM-SIR-CAP 524288]
+  [:c MM-LABEL-BASE 11403520] [:c MM-LABEL-W 1] [:c MM-LABEL-CAP 131072]
   ;; CODE growth (2026-12-25, KOTOBA-1071): the core image (seed/MANIFEST) with the value-origin/element-taint
   ;; auto arena reclamation pass exceeded 655360 words (~659.6k words). Raise core MM-CODE-CAP by +131072 words
   ;; (+512 KiB of ARM64 code); every later core base, MM-HEAP-END and MM-WORDS +131072 (heap size unchanged;
   ;; static profile overrides MM-CODE-CAP to 2097152 so 00-ns-static.kotoba is unchanged).
-  [:c MM-CODE-BASE 11403520] [:c MM-CODE-W 1] [:c MM-CODE-CAP 786432]
+  [:c MM-CODE-BASE 11534592] [:c MM-CODE-W 1] [:c MM-CODE-CAP 786432]
   ;; FIX growth (2026-12-25, KOTOBA-1076): the core image needed about 98,000 of 98304 fix-up records before the names people
   ;; write first and their hints, and more after them. FIX +32768 records (+131072 words); every later core base, MM-HEAP-END
   ;; and MM-WORDS +131072 (heap size unchanged; the static profile overrides MM-FIX-CAP, so 00-ns-static.kotoba is unchanged).
-  [:c MM-FIX-BASE 12189952] [:c MM-FIX-W 4] [:c MM-FIX-CAP 131072]
-  [:c MM-LIT-BASE 12714240] [:c MM-LIT-W 4] [:c MM-LIT-CAP 16384]
+  [:c MM-FIX-BASE 12321024] [:c MM-FIX-W 4] [:c MM-FIX-CAP 131072]
+  [:c MM-LIT-BASE 12845312] [:c MM-LIT-W 4] [:c MM-LIT-CAP 16384]
   ;; Decimal lowering grows this compiler's literal bytes past 262144. Keep
   ;; every other capacity and the heap size unchanged; shift following bases.
-  [:c MM-LITB-BASE 12779776] [:c MM-LITB-W 1] [:c MM-LITB-CAP 524288]
-  [:c MM-EXP-BASE 13304064] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
+  [:c MM-LITB-BASE 12910848] [:c MM-LITB-W 1] [:c MM-LITB-CAP 524288]
+  [:c MM-EXP-BASE 13435136] [:c MM-EXP-W 4] [:c MM-EXP-CAP 1024]
   ;; OUT growth (2026-10-15): the compiler's own image neared 2 MiB (T2 + certified kernels); MM-OUT-CAP +2097152 bytes,
   ;; MM-HEAP-BASE, MM-HEAP-END and MM-WORDS +2097152 (heap size unchanged; MM-WORDS 16252928 < 16M items).
   ;; OUT growth (2026-12-25, KOTOBA-1080): with the pass that follows vectors (KOTOBA-1084, KOTOBA-1085) the core image needs
   ;; 3,180,931 bytes and stopped with E5001 at 3145728 in the Mac G1 core generation. MM-OUT-CAP +1048576 bytes, MM-HEAP-BASE,
   ;; MM-HEAP-END and MM-WORDS +1048576 (heap size unchanged, MM-WORDS 19267584 < 2^25; the static profile overrides
   ;; MM-OUT-CAP, so 00-ns-static.kotoba is unchanged).
-  [:c MM-OUT-BASE 13308160] [:c MM-OUT-W 1] [:c MM-OUT-CAP 4194304]
-  [:c MM-HEAP-BASE 17502464] [:c MM-HEAP-END 19267584]
+  [:c MM-OUT-BASE 13439232] [:c MM-OUT-W 1] [:c MM-OUT-CAP 4194304]
+  [:c MM-HEAP-BASE 17633536] [:c MM-HEAP-END 19398656]
 ;; Static profile (2026-10-22, JUN-29 / M2): seed/00-ns-static.kotoba, used by the loaderless static closures, is this
 ;; block with MM-TOK-CAP 786432, MM-CODE-CAP 2097152, MM-FIX-CAP 262144, MM-LITB-CAP 1048576 and MM-OUT-CAP 12582912 (every later base, MM-HEAP-END
 ;; and MM-WORDS shifted by 12845056; MM-WORDS 29491200, heap size unchanged). The stack-machine static
@@ -210,17 +215,22 @@
 ;; NODE growth (2027-01-01, KOTOBA-1047, owner-gates rule 32): host-entry on f434f144 left [416, 448) free NODEs out of 917504.
 ;; Raising static MM-NODE-CAP by 16384 records (+131072 words, 917504 -> 933888) yields MM-WORDS 33521664 < 2^25 (32768 words free;
 ;; heap size, core seed/00-ns.kotoba, all other static capacities, all 19 workloads and all 24 runtime fixtures unchanged). Capacity only.
+;; SIR/OUT rebalance (2027-01-02, KOTOBA-1045 amu-s4 aarch64, owner-gates rule 32): host-entry hit E3001 at 720896 SIR records
+;; (~1,410 free SIR ops on 4ca9a625a) when adding compact a64-va-opt (RT-VECTOR-ASSOC 184->208), while aarch64-linux
+;; kir-execution-compiler+64 stays ~1.50 MiB below 11403264. Returning static MM-OUT-CAP by 131072 bytes (11534336 -> 11403264)
+;; and raising static MM-SIR-CAP by 32768 records (+131072 words, 720896 -> 753664) keeps MM-WORDS 33521664 < 2^25 (32768 words free;
+;; heap size, core seed/00-ns.kotoba, all 19 workloads and all 24 runtime fixtures unchanged). Capacity only.
 ;; These eight rows are consumed by seed/gen-static-ns.kotoba. That native
 ;; generator derives every downstream base and checks the2^25 vector bound.
 ;; BEGIN STATIC OVERRIDES
 ;; [:s MM-TOK-CAP 1130496]
 ;; [:s MM-NODE-CAP 933888]
 ;; [:s MM-FN-CAP 10240]
-;; [:s MM-SIR-CAP 720896]
+;; [:s MM-SIR-CAP 753664]
 ;; [:s MM-CODE-CAP 2097152]
 ;; [:s MM-FIX-CAP 262144]
 ;; [:s MM-LITB-CAP 1048576]
-;; [:s MM-OUT-CAP 11534336]
+;; [:s MM-OUT-CAP 11403264]
 ;; END STATIC OVERRIDES
 ;; Historical LITB growth (2026-10-23, JUN-353): the combined compiler (seed/FULL-MANIFEST) reached 523 KiB of literal bytes and
 ;; vector-literal tables (lowering adds the tables to the same region); MM-LITB-CAP 1048576 (+524288), every later base,
