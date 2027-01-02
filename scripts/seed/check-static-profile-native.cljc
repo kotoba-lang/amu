@@ -44,13 +44,13 @@
             _ (run "existing-output" [tool normal policy good] :expected 1)
             _ (u/chk (= expected-static (.read_bytes good)))
             text (.read_text policy)
-            cases [["zero-node" (.replace text ";; [:s MM-NODE-CAP 933888]" ";; [:s MM-NODE-CAP 0]")]
+            cases [["zero-node" (.replace text ";; [:s MM-NODE-CAP 950272]" ";; [:s MM-NODE-CAP 0]")]
                    ["zero-sir" (.replace text ";; [:s MM-SIR-CAP 753664]" ";; [:s MM-SIR-CAP 0]")]
                    ["missing-sir" (.replace text ";; [:s MM-SIR-CAP 753664]\n" "")]
                    ["missing-fn" (.replace text ";; [:s MM-FN-CAP 10240]\n" "")]
-                   ["vector-budget" (.replace text ";; [:s MM-NODE-CAP 933888]" ";; [:s MM-NODE-CAP 33554432]")]
-                   ["duplicate-override" (str text "\n;; [:s MM-NODE-CAP 933888]\n")]
-                   ["missing-override" (.replace text ";; [:s MM-OUT-CAP 11403264]\n" "")]]]
+                   ["vector-budget" (.replace text ";; [:s MM-NODE-CAP 950272]" ";; [:s MM-NODE-CAP 33554432]")]
+                   ["duplicate-override" (str text "\n;; [:s MM-NODE-CAP 950272]\n")]
+                   ["missing-override" (.replace text ";; [:s MM-OUT-CAP 11206656]\n" "")]]]
         (doseq [[name bad] cases]
           (u/chk (not= bad text))
           (let [p (.joinpath work (str name ".policy")) destination (.joinpath work (str name ".kotoba"))]
